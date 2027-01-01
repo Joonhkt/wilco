@@ -60,7 +60,9 @@ internal sealed class HttpProxmoxTransport : IProxmoxTransport
         if (!ProxmoxPaths.IsSafePath(path))
             throw ProxmoxTransportException.UnsafePath(Messages.Error_Validation_Data);
         if (!_ReadMethods.Contains(method))
-            await _MutationGuard(new ProxmoxWrite(method, path, form), ct);
+            await _MutationGuard(new ProxmoxWrite(method, path, form) { StreamedBody = body is not null }, ct);
+        if (_Connection.LacksSecret)
+            throw ProxmoxErrors.NoSecret(_Connection);
         // A streamed body (file) is not replayed: the active URL only.
         var plan = _Entries.Plan();
         return await SendOverEntriesAsync(method, path, form, body is null ? plan : [plan[0]], timeout, ct, body);
@@ -71,6 +73,8 @@ internal sealed class HttpProxmoxTransport : IProxmoxTransport
         var full = ProxmoxPaths.WithQuery(path, query);
         if (!ProxmoxPaths.IsSafePath(full))
             throw ProxmoxTransportException.UnsafePath(Messages.Error_Validation_Data);
+        if (_Connection.LacksSecret)
+            throw ProxmoxErrors.NoSecret(_Connection);
         var index = _Entries.Plan()[0];
         var url = _Entries.Urls[index];
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(ProxmoxConnection.BaseAddressOf(url), full.TrimStart('/')));
@@ -124,7 +128,7 @@ internal sealed class HttpProxmoxTransport : IProxmoxTransport
         {
             // Veto evaluated again before each new send: the arming may expire between two attempts.
             if (attempt > 0 && !readOnly)
-                await _MutationGuard(new ProxmoxWrite(method, path, form), ct);
+                await _MutationGuard(new ProxmoxWrite(method, path, form) { StreamedBody = body is not null }, ct);
 
             var (response, failure) = await AttemptAsync(method, plan[attempt], path, fields, deadline, ct, body);
             if (response is not null)

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 
@@ -13,8 +14,8 @@ public static class MaintenanceBlockerRules
     /// <summary>"Remove the CD then migrate".</summary>
     public const string Eject = "eject";
 
-    /// <summary>"Leave: blocks the maintenance": the VM choices are removed.</summary>
-    public const string Block = "block";
+    /// <summary>"Delete its snapshots then migrate".</summary>
+    public const string DeleteSnapshots = "snapshots";
 
     /// <summary>
     ///     The reason holding a VM, the strongest first: a device blocks even without a CD, a CD can be removed, a snapshot can be deleted,
@@ -35,6 +36,20 @@ public static class MaintenanceBlockerRules
             : MaintenanceBlocker.Placement;
     }
 
+    /// <summary>A running VM with a choice to make or already made: held by something, or leaving only thanks to the CD removed or the snapshots deleted.</summary>
+    public static bool Asks(MaintenanceGuestDto guest)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        return guest is { Status: GuestStatuses.Running, HaMoved: false } && (guest.Blocker != MaintenanceBlocker.None || guest.EjectCd || guest.DeleteSnapshots);
+    }
+
+    /// <summary>What the choice is about: the reason that holds the VM, or the one its choice lifts.</summary>
+    public static MaintenanceBlocker Subject(MaintenanceGuestDto guest)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        return guest.EjectCd ? MaintenanceBlocker.LocalCd : guest.DeleteSnapshots ? MaintenanceBlocker.Snapshots : guest.Blocker;
+    }
+
     /// <summary>Does the CD hold the VM: local ISO mounted and "Remove the CD" not chosen.</summary>
     public static bool CdBlocks(IReadOnlyCollection<string> localCds, bool ejectChosen) => localCds is { Count: > 0 } && !ejectChosen;
 
@@ -51,53 +66,47 @@ public static class MaintenanceBlockerRules
     };
 
     /// <summary>
-    ///     Choices really possible for a held running VM: "Remove the CD then migrate" for a local CD, "Move anyway" if there
-    ///     is a host where it fits, then always "Shut down" and ONE "Leave" (running if the node stays on, blocking if it goes down), except for a VM that
-    ///     the pass tries without a choice (<paramref name="tried" />: nothing chosen blocks, the question comes if the reserve refuses it). Node shut down
-    ///     or restarted (<paramref name="asked" />, the choice is offered): move anyway, shut down or leave and block, never
-    ///     "leave running" on a node that stops: applies to any held VM as soon as the node shuts down or restarts
-    ///     (<paramref name="nodeGoesDown" />, full cycle, VM without a host: "Leave running" and "Leave: blocks" side by side).
+    ///     Choices really possible for a held running VM: "Remove the CD then migrate" for a local CD, "Delete the snapshots and move" for a snapshot on a
+    ///     local disk, "Move anyway" if there is a host where it fits, then always "Shut down". "Leave" only on a node that stays on: leaving it on a node
+    ///     that goes down would only block the maintenance, as choosing nothing does.
     /// </summary>
-    public static IReadOnlyList<string> Choices(MaintenanceBlocker blocker, bool hasForceTarget, bool tried = false, bool asked = false, bool nodeGoesDown = false)
+    public static IReadOnlyList<string> Choices(MaintenanceBlocker blocker, bool hasForceTarget, bool nodeGoesDown = false)
     {
-        var choices = AllChoices(blocker, hasForceTarget, tried, asked);
-        // A single "Leave": node going down, "Leave" blocks (nothing stays running on it); node
-        // staying on, "Leave" keeps it running and nothing blocks (the check is only a warning).
-        return [.. choices.Where(c => c != (nodeGoesDown ? MaintenanceStuckRules.Ignore : Block))];
+        if (blocker == MaintenanceBlocker.None)
+            return [];
+        string[] move = blocker switch
+        {
+            MaintenanceBlocker.LocalCd => [Eject],
+            MaintenanceBlocker.Snapshots => [DeleteSnapshots],
+            MaintenanceBlocker.NoRoom when hasForceTarget => [MaintenanceStuckRules.Move],
+            _ => []
+        };
+        string[] stay = nodeGoesDown ? [] : [MaintenanceStuckRules.Ignore];
+        return [.. move, MaintenanceStuckRules.Shutdown, .. stay];
     }
-
-    private static IReadOnlyList<string> AllChoices(MaintenanceBlocker blocker, bool hasForceTarget, bool tried, bool asked) => blocker switch
-    {
-        MaintenanceBlocker.None => [],
-        MaintenanceBlocker.LocalCd => [Eject, MaintenanceStuckRules.Shutdown, MaintenanceStuckRules.Ignore, Block],
-        MaintenanceBlocker.NoRoom when hasForceTarget && tried => [MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown, MaintenanceStuckRules.Ignore],
-        MaintenanceBlocker.NoRoom when hasForceTarget && asked => [MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown, Block],
-        MaintenanceBlocker.NoRoom when hasForceTarget => [MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown, MaintenanceStuckRules.Ignore, Block],
-        _ => [MaintenanceStuckRules.Shutdown, MaintenanceStuckRules.Ignore, Block]
-    };
 
     /// <summary>
     ///     What will happen, according to the choices; "Shut down all VMs that cannot migrate" applies to those without a choice.
-    ///     A VM for which the choice is asked remains a question as long as "Leave: blocks the maintenance" is not chosen (<paramref name="blockChosen" />).
+    ///     A VM for which the choice is asked remains a question until then.
     /// </summary>
     /// <param name="guest">The held VM.</param>
     /// <param name="shutdownAll">"VMs that cannot migrate: shut them down".</param>
-    /// <param name="blockChosen">"Leave: blocks" chosen for this VM.</param>
     /// <param name="nodeGoesDown">
     ///     The node shuts down or restarts (by default: yes). Otherwise ("Evacuate" alone) nothing chosen blocks: the VM stays, the evacuation is
     ///     partial (<see cref="MaintenanceBlockerOutcome.StaysPartial" />), as the verdict, the test and "Run" say.
     /// </param>
-    public static MaintenanceBlockerOutcome Outcome(MaintenanceGuestDto guest, bool shutdownAll, bool blockChosen = false, bool nodeGoesDown = true)
+    public static MaintenanceBlockerOutcome Outcome(MaintenanceGuestDto guest, bool shutdownAll, bool nodeGoesDown = true)
     {
         ArgumentNullException.ThrowIfNull(guest);
         return guest.EjectCd ? MaintenanceBlockerOutcome.EjectThenMigrate
+            : guest.DeleteSnapshots ? MaintenanceBlockerOutcome.DeleteSnapshotsThenMigrate
             : guest.MoveAnyway ? MaintenanceBlockerOutcome.MovedAnyway
             : guest.StayChosen ? MaintenanceBlockerOutcome.StaysRunning
             : guest.ShutdownChosen ? MaintenanceBlockerOutcome.ShutDown
             : guest.RetriedAtTurn ? MaintenanceBlockerOutcome.Retried
             : shutdownAll ? MaintenanceBlockerOutcome.ShutDown
             : guest.Tried ? MaintenanceBlockerOutcome.Tried
-            : guest.ChoiceAsked && !blockChosen ? MaintenanceBlockerOutcome.Asked
+            : guest.ChoiceAsked ? MaintenanceBlockerOutcome.Asked
             : nodeGoesDown ? MaintenanceBlockerOutcome.Blocks
             : MaintenanceBlockerOutcome.StaysPartial;
     }
@@ -109,6 +118,7 @@ public static class MaintenanceBlockerRules
         MaintenanceBlockerOutcome.StaysRunning => Messages.Maintenance_Outcome_StaysRunning,
         MaintenanceBlockerOutcome.MovedAnyway => Messages.Maintenance_Outcome_MovedAnyway,
         MaintenanceBlockerOutcome.EjectThenMigrate => Messages.Maintenance_Outcome_EjectThenMigrate,
+        MaintenanceBlockerOutcome.DeleteSnapshotsThenMigrate => Messages.Maintenance_Outcome_DeleteSnapshotsThenMigrate,
         MaintenanceBlockerOutcome.Tried => Messages.Maintenance_Outcome_Tried,
         MaintenanceBlockerOutcome.Asked => Messages.Maintenance_Outcome_Asked,
         MaintenanceBlockerOutcome.Retried => Messages.Maintenance_Outcome_Retried,
@@ -117,22 +127,27 @@ public static class MaintenanceBlockerRules
     };
 
     /// <summary>
-    ///     Choice applied to the lists of the request. "Remove the CD" and "Leave: blocks" remove the other choices of the VM; the others
-    ///     go through <see cref="MaintenanceStuckRules.Apply" /> (the CD is then no longer removed).
+    ///     Choice applied to the lists of the request. "Remove the CD" and "Delete its snapshots" remove the other choices of the VM; the
+    ///     others go through <see cref="MaintenanceStuckRules.Apply" /> (the CD is then no longer removed, nor the snapshots deleted).
     /// </summary>
-    public static void Apply(string choice, int vmId, ICollection<int> eject, ICollection<int> moveAnyway, ICollection<int> shutdown, ICollection<int> runningStay)
+    public static void Apply(string choice, int vmId, ICollection<int> eject, ICollection<int> moveAnyway, ICollection<int> shutdown, ICollection<int> runningStay,
+        ICollection<int> deleteSnapshots)
     {
         ArgumentNullException.ThrowIfNull(eject);
         ArgumentNullException.ThrowIfNull(moveAnyway);
         ArgumentNullException.ThrowIfNull(shutdown);
         ArgumentNullException.ThrowIfNull(runningStay);
+        ArgumentNullException.ThrowIfNull(deleteSnapshots);
         moveAnyway.Remove(vmId);
         shutdown.Remove(vmId);
         runningStay.Remove(vmId);
         eject.Remove(vmId);
+        deleteSnapshots.Remove(vmId);
         if (choice == Eject)
             eject.Add(vmId);
-        else if (choice != Block)
+        else if (choice == DeleteSnapshots)
+            deleteSnapshots.Add(vmId);
+        else
             MaintenanceStuckRules.Apply(choice, vmId, moveAnyway, shutdown, runningStay);
     }
 

@@ -24,6 +24,14 @@ public static class TokenArmingValidator
             return Messages.Error_TokenArming_NoGesture;
         if (request.Gestures.FirstOrDefault(g => TokenArmingRules.FindGesture(g) is not { } found || (found.McpOnly && !tool)) is { } unknown)
             return string.Format(CultureInfo.CurrentCulture, Messages.Error_TokenArming_UnknownGesture, unknown);
+        // Free command: alone in its request, on one VM (and at most one Docker container), with its exact text. Any other action carries the call of its tool, never a text from the API.
+        var withContent = request.Gestures.Any(g => TokenArmingRules.FindGesture(g)?.WithContent == true);
+        if (withContent
+                ? request.Gestures.Count != 1 || request.VmIds is not [_] || request.Names.Count > 1 || !request.Names.All(TokenArmingRules.IsDockerName)
+                : request.Content is not null && !tool)
+            return Messages.Error_TokenArming_NoObject;
+        if (withContent && GuestCommandRules.Problem(request.Content, GuestCommandRules.MaxCommandBytes) is { } problem)
+            return problem;
         var onDatacenter = request.Gestures.Count(g => TokenArmingRules.FindGesture(g)?.OnDatacenter == true);
         if (onDatacenter > 0)
         {
@@ -46,7 +54,7 @@ public static class TokenArmingValidator
         // Named item of a VM (Docker container of restart_container): one VM, one name, and this action alone. Free name (Docker and
         // Datacenters MCP tools: stack or containers and their action): without a comma, like a datacenter object. apply_tool tool: a single
         // named tool, on one or several VMs.
-        if (request.Names is { Count: > 0 }
+        if (request.Names is { Count: > 0 } && !withContent
             && !(request.Gestures.All(g => TokenArmingRules.FindGesture(g)?.Named == true)
                  && (request.VmIds is [_] || (request.Gestures is [TokenArmingRules.ToolApply] && request.VmIds is { Count: > 0 })) && request.Names is [var element]
                  && (request.Gestures.All(g => TokenArmingRules.FindGesture(g)?.FreeName == true)

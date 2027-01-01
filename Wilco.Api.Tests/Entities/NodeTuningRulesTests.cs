@@ -20,6 +20,20 @@ public sealed class NodeTuningRulesTests
                                  nag=present
                                  """;
 
+    [TestCase("net-back=held 1790000000 1790000090 timer", NodeNetworkReturn.Waiting, false)]
+    [TestCase("net-back=held 1790000000 0 alone", NodeNetworkReturn.Alone, false)]
+    [TestCase("net-back=held 1790000000 1790000090 trying", NodeNetworkReturn.Trying, false)]
+    [TestCase("net-back=held 1790000000 1790000090 stuck\nrepos=pending", NodeNetworkReturn.Stuck, true)]
+    [TestCase("net-back=back 1790000090 boot", NodeNetworkReturn.Back, false)]
+    [TestCase("net-back=none", NodeNetworkReturn.None, false)]
+    [TestCase("nag=removed", NodeNetworkReturn.None, false)]
+    public void ParseFacts_WhenTheScriptSaysWhatIsStillWaiting_ShouldReadIt(string lines, NodeNetworkReturn network, bool repos)
+    {
+        var facts = NodeTuningRules.ParseFacts($"version=1.0.0\n{lines}\n")!;
+
+        Assert.That((facts.NetworkReturn, facts.ReposPending), Is.EqualTo((network, repos)));
+    }
+
     [Test]
     public void AllRules()
     {

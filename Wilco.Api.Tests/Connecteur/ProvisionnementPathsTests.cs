@@ -27,6 +27,7 @@ public sealed class ProvisionnementPathsTests
     [TestCase("nodes/pve1/qemu")]
     [TestCase("access/users/../domains")]
     [TestCase("access/ticket")]
+    [TestCase("access/users?full=1;enabled=0")]
     public void Autorise_WhenReadingOtherPaths_ShouldBeFalse(string path) =>
         Assert.That(ProvisionnementPaths.Autorise(HttpMethod.Get, path), Is.False);
 

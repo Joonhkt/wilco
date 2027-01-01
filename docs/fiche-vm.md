@@ -106,7 +106,7 @@ Pour **CPU et RAM**, la barre et le grand chiffre donnent la moyenne des 5 derni
 
 Le cadre **Ressources** sert à ajuster le processeur, la mémoire, les disques et le réseau d'une VM. Certains changements s'appliquent à chaud, d'autres attendent un redémarrage : la fenêtre vous le dit pour chaque champ.
 
-1. Dans **Ressources**, cliquez le **crayon** de la tuile à modifier.
+1. Dans **Ressources**, cliquez le **crayon** de la tuile à modifier : **CPU et RAM**, **Disques** ou **Réseau**. Sa fenêtre réunit tout ce qui s'y change. Les boutons de la tuile (**Ajouter**, **Éjecter**, **Débrancher**…) ouvrent la même fenêtre, directement sur leur action.
 
    ![Les ressources](images/fiche-vm-3.png)
 
@@ -115,11 +115,15 @@ Le cadre **Ressources** sert à ajuster le processeur, la mémoire, les disques 
 3. Armez, puis validez.
 
 - **Changements en attente** : l'en-tête de Ressources les compte en orange. Un clic les liste, et **Garder l'actuel** en annule un. Seul le **Redémarrer** de {app} les applique. Un redémarrage lancé dans la VM, ou **Réinitialiser**, ne le fait pas.
-- **Type de CPU** : le nouveau type est pris au prochain arrêt suivi d'un démarrage. Sous Windows, seul « host » laisse la possibilité d'activer la VBS.
-- **RAM dynamique** : la VM rend de la RAM quand l'hôte dépasse environ 80 %, sans descendre sous le minimum que vous fixez. **Récupérer maintenant** le fait tout de suite, et demande au jeton `VM.Monitor` (PVE 8) ou `Sys.Modify` (PVE 9). Windows a besoin des pilotes VirtIO.
+- **Type de CPU** (fenêtre **CPU et RAM**) : le nouveau type est pris au prochain arrêt suivi d'un démarrage. Sous Windows, seul « host » laisse la possibilité d'activer la VBS.
+- **RAM dynamique** (même fenêtre) : cochez-la, et **Avancé** s'ouvre sur sa **mémoire minimale** et son **poids RAM**. La VM rend de la RAM quand l'hôte dépasse environ 80 %, sans descendre sous le minimum que vous fixez. **Récupérer maintenant** le fait tout de suite, et demande au jeton `VM.Monitor` (PVE 8) ou `Sys.Modify` (PVE 9). Windows a besoin des pilotes VirtIO.
+- **Avancé** (même fenêtre) montre aussi la **limite de CPU** (en cœurs, 0 : sans limite) et le **poids CPU** (100 : normal). Ces réglages s'appliquent à chaud, aux VM comme aux conteneurs. Plié, il dit ce qui diffère des valeurs habituelles.
+- **Poids RAM** : entre les VM d'un même hôte, celle qui a le plus grand poids garde le plus de RAM. 1000 est la valeur normale, et 0 empêche l'hôte de reprendre de la RAM tout seul.
 - La RAM d'une VM ne peut pas descendre sous le minimum de sa RAM dynamique.
-- **Insérer un CD** monte une ISO. Si le lecteur est occupé, vous pouvez remplacer le CD ou ajouter un 2e lecteur. **Démarrer dessus au prochain démarrage** place le lecteur en tête de l'ordre de démarrage.
-- **Débrancher** coupe une carte réseau sans la retirer, et **Rebrancher** la rétablit. {app} vous avertit si une machine en marche a la même IP.
+- Dans **Disques** et **Réseau**, chaque action se déplie sous la ligne du disque ou de la carte, dans la même fenêtre. Un disque ajouté devient une ligne de plus.
+- Un disque s'agrandit dans la fenêtre **Disques** : tapez les Go à ajouter. Il ne se réduit pas.
+- **Insérer un CD** (fenêtre **Disques**) monte une ISO. **Éjecter** la retire. Si le lecteur est occupé, vous pouvez remplacer le CD ou ajouter un 2e lecteur. **Démarrer dessus au prochain démarrage** place le lecteur en tête de l'ordre de démarrage.
+- **Débrancher** (fenêtre **Réseau**) coupe une carte réseau sans la retirer, et **Rebrancher** la rétablit. {app} vous avertit si une machine en marche a la même IP.
 
 ## Migrer, ajouter un disque, cloner {#migrer-ajouter-un-disque-cloner}
 
@@ -136,9 +140,11 @@ Cette section couvre les changements plus profonds : déplacer la VM vers un aut
 3. Cochez **Migrer les disques également** si besoin (**Un pour tous** ou **Un par disque**), armez, puis lancez.
 
 - Si un stockage local de la VM n'existe pas sur la cible, vous devez choisir où ses disques arrivent.
+- Une VM sous HA ne peut pas changer de stockage en migrant : Proxmox ignore ce choix. Les nœuds sans son stockage sont refusés, et {app} refuse avant de toucher aux snapshots. Retirez-la de la HA, migrez-la, puis remettez-la.
 - **Migrer quand même (au-delà de 80 %)** dépasse la réserve de RAM, pour cette migration seulement.
 - Une VM en CPU **host** devrait migrer à froid vers un processeur d'un autre modèle. La fenêtre signale ces cibles : elles restent possibles, mais déconseillées.
-- Un snapshot sur un disque local bloque la migration avec disques. **Supprimer le snapshot, puis migrer** lève le blocage, si vous avez le droit de supprimer des snapshots.
+- Un snapshot sur un disque local bloque la migration avec disques. Pour un conteneur, seulement sur un stockage qui ne sait pas envoyer ses snapshots (LVM-thin par exemple). **Supprimer le snapshot, puis migrer** lève le blocage, si vous avez le droit de supprimer des snapshots.
+- VM répliquée : la fenêtre dit, pour chaque cible, si la copie est déjà là et de quand elle date, si la réplication échoue, ou si elle va ailleurs. Allumée, une VM répliquée ne part que vers le nœud qui a sa copie, et ses snapshots la suivent. Éteinte, elle peut aller ailleurs, mais tout est recopié et la réplication peut s'arrêter ensuite.
 - Un modèle migre arrêté. Proxmox refuse de migrer un modèle à disque local qui a des clones liés.
 
 ### Cloner {#cloner}
@@ -155,7 +161,7 @@ Cette section couvre les changements plus profonds : déplacer la VM vers un aut
 
 ### Ajouter un disque {#ajouter-un-disque}
 
-1. Dans **Ressources**, cliquez **Ajouter** sous les disques.
+1. Dans **Ressources**, cliquez **Ajouter** sur la tuile **Disques**.
 
 2. Tapez la **taille** et choisissez le **stockage**. **Avancé** règle le cache write back, discard et IO thread, comme pour une [nouvelle VM](inventaire.md#nouvelle-vm-ressources).
 
@@ -165,15 +171,20 @@ Cette section couvre les changements plus profonds : déplacer la VM vers un aut
 
 ### Autres gestes sur les disques {#disques}
 
-- **Modifier un disque** (crayon) règle son cache, discard, SSD et **Inclure dans les sauvegardes**. Un disque exclu porte « hors sauvegarde ».
-- **Détacher seulement** retire le disque de la VM et garde le volume, que **Rattacher** remet. **Détacher et supprimer** l'efface, après avoir retapé le nom. La corbeille d'un volume inutilisé fait de même.
+Tout se trouve dans la fenêtre **Disques**, ouverte par son crayon ou par les boutons de la tuile.
+
+- **Options** règle le cache d'un disque, discard, SSD et **Inclure dans les sauvegardes**. Un disque exclu porte « hors sauvegarde ».
+- **Détacher seulement** retire le disque de la VM et garde le volume, que **Rattacher** remet. **Détacher et supprimer** l'efface, après avoir retapé le nom. **Supprimer**, sur un volume inutilisé, fait de même.
 - **Déplacer les disques** les envoie vers un autre stockage du nœud. Les anciens volumes ne sont supprimés que si vous cochez la case. Si la VM a des snapshots, vous choisissez de les supprimer (nom de la VM à retaper), ou de les garder avec la source.
 - **Démarrage** règle l'ordre de démarrage : glissez les disques, les CD et les cartes réseau. Un élément décoché n'est plus essayé. La même fenêtre ajoute un lecteur cloud-init à une VM qui n'en a pas.
+- Si la configuration de la VM a changé depuis l'ouverture de la fenêtre, rien n'est écrit et {app} demande de relire la VM.
 
 ### Autres gestes sur le matériel {#materiel}
 
+Tout se trouve dans la fenêtre **Réseau**, ouverte par son crayon ou par les boutons de la tuile.
+
 - **Ajouter une carte réseau** demande le réseau, un VLAN facultatif, le modèle (virtio d'office) et le pare-feu. L'ajout se fait à chaud avec virtio.
-- Le crayon d'une carte change aussi son adresse MAC, son débit plafonné et son MTU. **Retirer la carte** demande une confirmation.
+- **Modifier** une carte change aussi son adresse MAC, son débit plafonné et son MTU. **Retirer** demande une confirmation.
 - **PCI/USB** donne à la VM un périphérique du nœud, parmi les mappings du datacenter. Il est pris au prochain démarrage. La VM ne peut alors plus migrer à chaud, et ce geste est refusé sous HA.
 
 ### Conteneurs {#conteneurs}
@@ -183,6 +194,7 @@ Cette section couvre les changements plus profonds : déplacer la VM vers un aut
 - **Convertir** rend un conteneur privilégié non privilégié, ou l'inverse. {app} le sauvegarde, le restaure sous un nouveau numéro, le vérifie, puis échange les noms.
 - Après une conversion, l'original reste arrêté sous le nom « nom-ancien ». Supprimez-le après vérification, et ne démarrez jamais les deux : ils ont les mêmes MAC et IP.
 - La conversion est refusée si le conteneur est protégé, sous HA, s'il a des snapshots ou un montage hors sauvegarde.
+- Si l'original est démarré pendant la conversion, les noms ne sont pas échangés : ce qui y a été écrit manquerait au nouveau. Si la conversion échoue, l'original est remis en marche.
 
 ## Les onglets {#onglets}
 
@@ -214,6 +226,7 @@ Cet onglet active ou désactive le pare-feu Proxmox de la VM, ajoute des règles
 - « Sans effet » s'affiche quand le pare-feu du datacenter est désactivé : les règles de la VM ne servent alors à rien.
 - Une règle qui ouvre SSH à toute adresse est signalée « SSH ouvert à tous ».
 - **Options du pare-feu** règle le comportement par défaut en entrée et en sortie, les filtres MAC et IP, et les journaux.
+- Sur la VM qui porte {app}, un changement après lequel plus personne ne pourrait ouvrir {app} est refusé (port de l'adresse publique, 8443 ou 8080). Ajoutez d'abord une règle entrante ACCEPT pour ce port.
 
 ### Logiciels {#logiciels}
 
@@ -245,7 +258,7 @@ Cet onglet active ou désactive le pare-feu Proxmox de la VM, ajoute des règles
 
 ### Snapshot et redémarrage {#maj-snapshot}
 
-- Le snapshot s'appelle « avant-maj-JJMM-HHMMSS ». Avec **Après MAJ**, il n'est supprimé que si l'agent QEMU répond après la mise à jour et le redémarrage. Sinon il est gardé.
+- Le snapshot s'appelle « avant-maj-JJMM-HHMMSS ». Avec **Après MAJ**, il n'est supprimé que si l'agent QEMU répond après la mise à jour et le redémarrage. Sinon il est gardé. Il l'est aussi si la mise à jour a été interrompue.
 - Si un disque est sur un stockage sans snapshot, la case est grisée. En masse, ces VM sont mises à jour **sans snapshot**, et la fenêtre les nomme.
 - La page de l'opération permet d'annuler la suppression automatique, de supprimer les snapshots et de relancer les VM en échec ([Tâches](taches-audit.md#page-dune-operation)).
 - La pastille **redémarrage nécessaire ›** reste jusqu'au redémarrage. Les logiciels sont relus à la fin.
@@ -314,17 +327,27 @@ Sur une VM Windows, vous pouvez voir et couper la protection en temps réel, par
 
 ### Les deux chemins {#demenager-chemins}
 
-- **Lien direct, à chaud** : la VM continue de tourner. Il utilise `remote_migrate`, et le jeton doit avoir `Sys.Incoming` sur `/` et `VM.Allocate` sur `/inventory`.
+- **Lien direct, à chaud** : la VM continue de tourner. Un conteneur, lui, est arrêté le temps de la copie. Il utilise `remote_migrate`, et le jeton doit avoir `Sys.Incoming` sur `/` et `VM.Allocate` sur `/vms`.
 - **Par le PBS commun** : la VM est arrêtée, sauvegardée, restaurée à l'arrivée, puis démarrée. Les deux datacenters doivent utiliser le même serveur, le même datastore et le même namespace.
+- Une VM ou un conteneur qui a un snapshot, en marche ou arrêté, ne passe pas par le lien direct : supprimez d'abord ses snapshots.
+- Certaines options ne sont recréées par Proxmox que pour `root@pam`, jamais avec un jeton d'API. {app} les nomme et refuse le départ : retirez-les, ou déplacez la machine à la main en root.
+  - Lien direct, VM : `args`, `hookscript`, `affinity`, `hugepages`, port série ou parallèle de l'hôte, disque donné par son chemin (`/dev/…`).
+  - Lien direct, conteneur : `hookscript`, `devN`, `features` autres que `nesting`.
+  - Les deux chemins, conteneur : lignes `lxc.*` et dossiers de l'hôte.
+- Lien direct, VM : Proxmox copie les valeurs en cours. Les changements qui attendent un redémarrage ne suivent pas ; la fenêtre les nomme. Redémarrez la VM avant pour les garder.
 - Si aucun des deux n'est possible, le datacenter est grisé avec sa raison. Un nœud sans KVM est refusé pour une VM.
 
 ### Numéro, adresse et originale {#demenager-suite}
 
 - Le numéro proposé vient de l'IP d'arrivée (10.0.120.10 donne 120010), sinon c'est le même. S'il est pris, {app} propose le premier libre.
 - Cloud-init pose la nouvelle IP, avec un redémarrage d'environ 1 minute. Sans cloud-init, la fin de l'opération dit quoi changer dans la VM.
-- En cas d'erreur, vous choisissez de **Reprendre**, ou de laisser la VM au départ.
-- **L'originale reste arrêtée** au départ, et n'est jamais supprimée toute seule. Un rappel arrive après 7 jours (réglable) : vous la supprimez, ou vous la gardez 7 jours de plus.
-- Revenir au départ arrête la copie et redémarre l'originale.
+- Nouvelle ou gardée, l'adresse doit être libre à l'arrivée. Elle est relue avant la copie, puis avant le démarrage.
+- En cas d'erreur, vous choisissez de **Reprendre**, ou de laisser la VM au départ. Par le PBS, reprendre refait la sauvegarde. Une copie arrivée malgré une coupure du suivi n'est pas envoyée deux fois.
+- Si toute la copie est arrivée mais que la fin échoue (réseau, démarrage), l'originale est gardée : vous pouvez **revenir au départ** ou la supprimer. Démarrer l'originale est refusé tant que la copie tourne, même si {app} a été coupé pendant la copie. Une copie inachevée est dite telle : supprimez-la, l'originale est la seule entière. La supprimer est refusé si elle a tourné depuis.
+- Une VM ne déménage qu'une fois à la fois. Par le PBS, un disque hors sauvegarde bloque le départ, et la copie n'est démarrée que si tous les disques sont là.
+- **L'originale reste arrêtée** au départ, même si son nœud redémarre, et n'est jamais supprimée toute seule. Un rappel arrive après 7 jours (réglable) : vous la supprimez, ou vous la gardez 7 jours de plus.
+- Supprimer l'originale ou revenir au départ demande que les deux VM soient bien la même : même identifiant, même adresse MAC.
+- **Revenir au départ** se fait depuis la fenêtre du déménagement, ou plus tard depuis la page de sa tâche : la page de l'originale y mène, par **Supprimer ou ramener**. La copie s'arrête, l'originale redémarre et reprend son démarrage avec le nœud.
 - Pensez à ajouter la VM à une sauvegarde programmée de l'arrivée : la page de l'opération le propose.
 
 ## Sauvegardes {#sauvegardes}
@@ -335,7 +358,7 @@ Vous pouvez sauvegarder la VM tout de suite, vérifier qu'une sauvegarde program
 
    ![Nouvelle sauvegarde](images/fiche-vm-9.png)
 
-2. Cliquez **Sauvegarder**. L'armement n'est demandé qu'en mode stop.
+2. Cliquez **Sauvegarder**. L'armement n'est demandé qu'en mode stop, ou pour **Sauvegarder et purger** : ce bouton prend sa place quand le stockage contient déjà son maximum de sauvegardes de la VM. Les plus anciennes sont alors effacées, selon la rétention du stockage.
 
 3. Ouvrez l'onglet **Sauvegardes**. Il montre la **sauvegarde programmée** qui prend la VM, puis toutes ses sauvegardes.
 
@@ -349,31 +372,39 @@ Vous pouvez sauvegarder la VM tout de suite, vérifier qu'une sauvegarde program
 
 1. Dans l'onglet **Sauvegardes**, cliquez **Restaurer** sur la sauvegarde. La fenêtre montre son contenu. Un disque marqué **hors sauvegarde** n'y est pas.
 
-2. Choisissez les options, puis restaurez. **La VM est remplacée, sans retour**, et arrêtée d'abord si elle tourne.
+2. Choisissez les options, puis restaurez. **La VM est remplacée, sans retour**, et arrêtée d'abord si elle tourne. Si Proxmox refuse la restauration, elle est redémarrée.
 
 3. Pour garder la VM, choisissez plutôt **Restaurer vers une nouvelle VM**. Il faut la fonction « Création et suppression de VM ».
 
 - **Démarrer pendant la copie des disques** remet la VM en marche tout de suite, depuis une sauvegarde PBS. **Limite de débit**, en Mo/s, ménage le réseau.
-- Une sauvegarde dont le stockage est aussi déclaré par un autre datacenter ne peut pas écraser la VM, car elle peut venir de l'autre. Restaurez-la vers une nouvelle VM.
+- Une sauvegarde dont le stockage est aussi déclaré par un autre datacenter, ou par un datacenter illisible, ne peut pas écraser la VM, car elle peut venir de l'autre. Restaurez-la vers une nouvelle VM.
+- Restaurer en écrasant supprime aussi les **snapshots** de la VM : la fenêtre les nomme avant.
+- Un conteneur n'est pas écrasé si l'un de ses volumes manque dans la sauvegarde (point de montage sans l'option **Sauvegarde**, volume inutilisé) : Proxmox l'effacerait. {app} nomme ces volumes. Restaurez vers un nouveau conteneur.
+- Sur un tel stockage, supprimer, protéger, annoter ou parcourir une sauvegarde demande qu'elle porte le même identifiant (UUID) que la VM. Une personne limitée à certaines VM n'y voit aucune sauvegarde.
 - Pour une copie, **Carte réseau débranchée** est cochée d'office tant que l'originale existe, pour éviter deux machines à la même adresse.
 - Pendant la restauration, une carte montre l'avancement, puis la raison en cas d'échec.
 
 ### Récupérer des fichiers {#parcourir-les-fichiers}
 
-- **Parcourir les fichiers**, sur une sauvegarde PBS, ouvre son arbre avec une recherche. **Télécharger en .zip** prend ce que vous avez coché.
-- **Restaurer dans la VM** remet un fichier de 60 Ko au plus, à côté de l'original ou à sa place. Les autres limites sont dans les [Paramètres](parametres.md#sauvegardes-et-pbs).
+- **Parcourir les fichiers**, sur une sauvegarde PBS, ouvre son arbre avec une recherche. **Télécharger en .zip** prend ce que vous avez coché, 99 éléments au plus par signature si la production s'arme par [passkey](compte.md#passkeys).
+- **Restaurer dans la VM** remet un fichier de 60 Ko au plus, à côté de l'original ou à sa place. À sa place, l'actuel est gardé en `.avant`, puis `.avant-2` et ainsi de suite. Les autres limites sont dans les [Paramètres](parametres.md#sauvegardes-et-pbs).
 - **Vues du PBS** montre le groupe de la VM sur chaque PBS. Si le propriétaire diffère, la [commande de correction](pbs.md#proprietaire-incoherent) est donnée.
 
 ## Console VNC intégrée {#console-vnc-integree}
 
 La console donne l'écran et le clavier de la VM dans votre navigateur, même si son réseau est coupé. Elle choisit seule le bon mode : VNC pour une VM, terminal pour un conteneur ou une VM dont l'écran est le port série (`vga: serial0`).
 
-1. Ouvrez l'onglet **Console**. La VM doit être démarrée, et il n'y a pas besoin d'armer.
+1. Ouvrez l'onglet **Console**. La VM doit être démarrée, et il n'y a pas besoin d'armer. Si la production s'arme par [passkey](compte.md#passkeys), signez l'ouverture.
 
 2. Choisissez **VNC** ou **Terminal** pour forcer un mode. Le terminal d'une VM demande un port série `serial0`.
 
-3. Utilisez la barre : **Ctrl+Alt+Suppr**, **Taper** (envoie votre presse-papiers comme des frappes), **Capture**, **Touches** (Ctrl+Alt+F1 à F6), **Plein écran** et **Déconnecter**.
+3. Utilisez la barre : **Ctrl+Alt+Suppr**, **Coller** (tape dans la VM le dernier texte copié, sans Entrée), **Capture**, **Touches** (Ctrl+Alt+F1 à F6), **Plein écran** et **Déconnecter**.
 
+- **Coller** tape pour le clavier de la VM : son option `keyboard`, sinon celle du datacenter, sinon `en-us`. L'infobulle du bouton dit lequel. Si la VM utilise un autre clavier, réglez cette option. Claviers pris en charge : `fr`, `fr-be`, `fr-ch`, `de`, `en-us`, `en-gb`.
+- Si un caractère n'a pas de touche sûre sur ce clavier (`É` en `fr`), rien n'est collé et le message le nomme.
+- Sous Linux, gardez la variante standard du clavier : avec une variante sans touches mortes (`nodeadkeys`), `^` et `` ` `` arrivent suivis d'un espace.
+- « Le clavier n'a pas pu être lu » : réglez l'option `keyboard` de la VM, ou donnez `Sys.Audit` sur `/` au jeton.
+- Si le navigateur affiche son propre bouton « Coller », cliquez dessus. S'il refuse de donner le texte, faites Ctrl+V.
 - Si un mode ne s'ouvre pas en 8 secondes ([réglable](parametres.md)), l'autre prend le relais.
 - Chaque session est tracée. Elle se ferme après 8 heures, ou si vous perdez le droit.
 - Le jeton doit avoir `VM.Console`. Si {app} est derrière un reverse proxy, celui-ci doit laisser passer les WebSockets.
@@ -392,6 +423,7 @@ Une sauvegarde ou une migration plantée laisse parfois son verrou, sans tâche 
 
 - **Débloquer la VM** retire le verrou par la [clé SSH de maintenance](integrations.md#cle-ssh-de-maintenance). Il faut la fonction « Configuration des VM » et l'armement.
 - Le déblocage est refusé si une tâche tient encore la VM.
+- Verrou « rollback » : le retour à un snapshot n'est pas allé au bout, et les disques peuvent être à deux dates différentes. Débloquez la VM, puis refaites un retour **avant de la démarrer**. Tant que ce n'est pas fait, l'étiquette **Retour inachevé ›** reste en haut de la fiche et **Démarrer** le rappelle.
 
 ## Supprimer une VM {#supprimer}
 
@@ -404,7 +436,8 @@ Une suppression efface la VM et ses disques, **sans retour**. Vous verrez ici le
 3. Cochez ses sauvegardes si elles doivent disparaître avec elle, armez, puis confirmez.
 
 - Une VM **protégée** ne peut être ni supprimée, ni écrasée par une restauration. Le menu **⋯** la protège, ou retire la protection.
-- Les sauvegardes PBS ne peuvent pas être supprimées avec la VM si leur groupe est partagé avec un autre datacenter.
+- Une sauvegarde n'est pas supprimée avec la VM si un autre datacenter écrit, ou peut écrire, sur le même stockage (NAS ou PBS). La fenêtre le dit.
+- Une VM en cours de déménagement vers un autre datacenter ne peut pas être supprimée.
 - La VM est aussi retirée des sauvegardes programmées qui la prennent. La fenêtre les nomme.
 - **Convertir en template** est également sans retour. La VM doit être arrêtée, et il faut retaper son nom.
 

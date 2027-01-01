@@ -36,7 +36,7 @@ public sealed partial class InfraMcpIntegrationTests
             var acted = await mcp.CallToolAsync("run_client_action", new Dictionary<string, object?> { ["code"] = "mcptest", ["action"] = "RelaunchServices" });
             var asked = await TextAsync(mcp, "run_client_action", new() { ["code"] = "mcpprod", ["action"] = "RelaunchServices" });
             var request = await ClientRequestAsync("mcpprod");
-            var grant = await _Client.PostAsync($"/api/clients/mcpprod/arming-requests/{request!.Id}/grant", null);
+            var grant = await ArmingApproval.GrantAsync(_Client, $"/api/clients/mcpprod/arming-requests/{request!.Id}/grant");
             var granted = await mcp.CallToolAsync("run_client_action", new Dictionary<string, object?> { ["code"] = "mcpprod", ["action"] = "RelaunchServices" });
             var refused = await reader.CallToolAsync("run_client_action", new Dictionary<string, object?> { ["code"] = "mcptest", ["action"] = "RelaunchVpn" });
             var unknown = await mcp.CallToolAsync("check_client_check", new Dictionary<string, object?> { ["code"] = "nexistepas" });
@@ -50,7 +50,7 @@ public sealed partial class InfraMcpIntegrationTests
                 Assert.That(Text(acted), Does.Not.StartWith("Rien n'est fait"), "datacenter de test : le service est appelé");
                 Assert.That(asked, Does.StartWith("Rien n'est fait").And.Contain("/arming/clients/mcpprod/"), "production : le lien de la demande sur le client");
                 Assert.That(request is { Gestures: "client-relaunch", VmNames: "RelaunchServices", TargetKind: TokenArmingTarget.Client }, Is.True, "bouton nommé");
-                Assert.That(grant.IsSuccessStatusCode, Is.True);
+                Assert.That(grant.State, Is.EqualTo(TokenArmingState.Granted));
                 Assert.That(Text(granted), Does.Not.StartWith("Rien n'est fait"), "accordée : l'outil agit sous l'accord");
                 Assert.That(refused.IsError, Is.True);
                 Assert.That(unknown.IsError, Is.True);

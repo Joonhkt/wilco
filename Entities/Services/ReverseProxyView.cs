@@ -158,11 +158,11 @@ public static class ReverseProxyView
     /// <summary>Above the threshold, application groups are collapsed and the flow scrolls within its window.</summary>
     public static bool IsLarge(ReverseProxyReadingDto reading, int collapseAbove) => SiteCount(reading) > Math.Max(1, collapseAbove);
 
-    /// <summary>Proxies to fix: open API or unreadable configuration.</summary>
+    /// <summary>Proxies to fix: open API, unreadable configuration, or an old file to put back by hand.</summary>
     public static int ToFix(ReverseProxyPageDto page)
     {
         ArgumentNullException.ThrowIfNull(page);
-        return page.Proxies.Count(p => p.ApiOpen || p.State != ReverseProxyReadState.Read);
+        return page.Proxies.Count(p => p.ApiOpen || p.State != ReverseProxyReadState.Read || p.Error is { Length: > 0 });
     }
 
     /// <summary>

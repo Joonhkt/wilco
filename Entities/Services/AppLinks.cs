@@ -58,6 +58,9 @@ public static class AppLinks
     /// <summary>Ceph of a datacenter: the Ceph tab of its page ("/datacenters/{dc}?tab=ceph").</summary>
     public static string Ceph(string datacenterId) => Datacenter(datacenterId, CephTab);
 
+    /// <summary>Form of a datacenter or a PBS that tests the connection on arrival: it shows the certificate presented, to accept it.</summary>
+    public static string AcceptCertificate(string endpointId) => $"/infrastructure?edit={Uri.EscapeDataString(endpointId)}&test=1";
+
     /// <summary>Ceph page action opened on arrival: the pause flags window.</summary>
     public const string CephPauseAction = "pause";
 
@@ -229,6 +232,9 @@ public static class AppLinks
     public static string Guest(string datacenterId, int vmId, string? tab = null) =>
         $"{Datacenter(datacenterId)}/vms/{vmId.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
         + (tab is null ? "" : $"?tab={Uri.EscapeDataString(tab)}");
+
+    /// <summary>Software tab of a VM page, on the sheet of this software ("?tab=software&amp;flaw=nginx").</summary>
+    public static string GuestFlaw(string datacenterId, int vmId, string software) => $"{Guest(datacenterId, vmId, "software")}&flaw={Uri.EscapeDataString(software)}";
 
     /// <summary>Tab name from a "?tab=" address of the datacenter page: "storage" and "stockage" (like the node) lead to "storages"; the others as is.</summary>
     public static string? DatacenterTab(string? tab) =>

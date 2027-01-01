@@ -33,16 +33,18 @@ internal sealed partial class InfraMcpGestures
         McpCalls.RunAsync(logger, async () =>
         {
             await gate.CheckAsync(Mirror(), new McpTarget(target.Trim()), Tool(), false, ct);
-            return InfraMcpRules.HealthFix(await fixes.DiagnoseAsync(gate.User, target.Trim(), check.Trim(), TextRules.NullIfBlank(subject), ct)
-                                           ?? throw new McpException(Messages.Error_Mcp_HealthPointUnknown), await gate.IsPbsTargetAsync(target.Trim(), ct));
+            var fix = await fixes.DiagnoseAsync(gate.User, target.Trim(), check.Trim(), TextRules.NullIfBlank(subject), ct)
+                      ?? throw new McpException(Messages.Error_Mcp_HealthPointUnknown);
+            return InfraMcpRules.HealthFix(fix, await gate.IsPbsTargetAsync(target.Trim(), ct), FixPreviewId(target.Trim(), fix));
         });
 
     [McpServerTool(Name = "fix_health_point", Title = "Fix a health item", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Apply the gesture diagnose_health_point proposes for one get_health item (Fix on the Health page), only that one; the arming request names item, target, gesture." + Arming)]
+    [Description("Apply the gesture diagnose_health_point proposes for one get_health item, only that one; the request names item, target, gesture. Without previewId, may answer a preview." + Arming)]
     [McpMirror(typeof(HealthController), nameof(HealthController.FixAsync))]
     public Task<string> FixHealthPointAsync([Description("target of the item (get_health).")] [Required] [MaxLength(64)] string target,
         [Description("check of the item (get_health).")] [Required] [MaxLength(128)] string check,
-        [Description("subject of the item (get_health); omit when it has none.")] [MaxLength(256)] string? subject = null, CancellationToken ct = default) =>
+        [Description("subject of the item (get_health); omit when it has none.")] [MaxLength(256)] string? subject = null,
+        [Description("previewId given by diagnose_health_point, once the person agreed.")] [MaxLength(32)] string? previewId = null, CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
             // A PBS server item: clear message, without an audited access refusal.
@@ -60,7 +62,11 @@ internal sealed partial class InfraMcpGestures
 
             await gate.CheckAsync(Mirror(), new McpTarget(dc.Id), Tool(), true, ct);
             var point = (Check: check.Trim(), Subject: TextRules.NullIfBlank(subject));
-            var (wanted, shown) = await FixNameAsync(dc, point.Check, point.Subject, ct);
+            var fix = await FixableAsync(dc, point.Check, point.Subject, ct);
+            // List or choice: only the one of the diagnosis shown to the person; another one is shown first, and nothing is done.
+            if (InfraMcpRules.HealthFixNeedsPreview(fix) && FixPreviewId(dc.Id, fix) is var expected && !McpPreviewRules.Check(expected, previewId))
+                return (string.IsNullOrWhiteSpace(previewId) ? "" : Messages.Mcp_SMasse_PreviewChanged + Environment.NewLine) + InfraMcpRules.HealthFix(fix, previewId: expected);
+            var (wanted, shown) = (Name(dc, fix, point.Subject, point.Check), fix.Shown);
             var record = await inventory.GetDatacenterAsync(dc.Id, ct);
             return await gate.RunArmedAsync([new McpGesture(record, TokenArmingRules.HealthFix, null, wanted)], async () =>
             {
@@ -75,18 +81,19 @@ internal sealed partial class InfraMcpGestures
             }, ct);
         });
 
+    private static string FixPreviewId(string target, HealthFixDto fix) => InfraMcpRules.HealthFixPreviewId(target, fix);
 
     private static string Name(DatacenterDto dc, HealthFixDto fix, string? subject, string check) =>
         TokenArmingRules.HealthFixName(dc.Name, fix.TargetLabel ?? subject ?? check, fix.Gesture!, InfraMcpRules.HealthFixSeen(fix));
 
     /// <summary>
-    ///     Proposed and feasible action of this item, as a request name, with what the diagnosis shows (<see cref="HealthFixDto.Shown" />); unknown
-    ///     item, without an action or blocked: refusal.
+    ///     Proposed and feasible action of this item, with what the diagnosis shows (<see cref="HealthFixDto.Shown" />); unknown item, without
+    ///     an action or blocked: refusal.
     /// </summary>
-    private async Task<(string Name, string? Shown)> FixNameAsync(DatacenterDto dc, string check, string? subject, CancellationToken ct)
+    private async Task<HealthFixDto> FixableAsync(DatacenterDto dc, string check, string? subject, CancellationToken ct)
     {
         var fix = await fixes.DiagnoseAsync(gate.User, dc.Id, check, subject, ct) ?? throw new McpException(Messages.Error_Mcp_HealthPointUnknown);
-        return InfraMcpRules.CanFix(fix) ? (Name(dc, fix, subject, check), fix.Shown) : throw new McpException(string.Format(C, Messages.Error_Mcp_HealthFixNone, fix.Blocker ?? fix.Cause));
+        return InfraMcpRules.CanFix(fix) ? fix : throw new McpException(string.Format(C, Messages.Error_Mcp_HealthFixNone, fix.Blocker ?? fix.Cause));
     }
 
     // ------------------------------------------------------------------ certificats

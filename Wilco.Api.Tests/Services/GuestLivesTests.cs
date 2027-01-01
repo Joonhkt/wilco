@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -186,10 +187,10 @@ public sealed class GuestLivesTests
         var clock = new FixedTime(_Now);
         var lives = new GuestLives(services, clock, NullLogger<GuestLives>.Instance);
 
-        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu), Guest(141055, GuestType.Lxc)]);
-        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu), Guest(141055, GuestType.Lxc)]);
-        await lives.ObserveAsync("dc", [Guest(141055, GuestType.Qemu)]);
-        await lives.ObserveAsync("other", []);
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu), Guest(141055, GuestType.Lxc)], _Free);
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu), Guest(141055, GuestType.Lxc)], _Free);
+        await lives.ObserveAsync("dc", [Guest(141055, GuestType.Qemu)], _Free);
+        await lives.ObserveAsync("other", [], _Free);
         PveTaskListItem[] tasks =
         [
             new() { Upid = "UPID:a", Id = "300", Type = "qmdestroy", Status = "OK", StartTime = _Now.AddMinutes(-3).ToUnixTimeSeconds(), EndTime = _Now.AddMinutes(-2).ToUnixTimeSeconds() },
@@ -209,6 +210,98 @@ public sealed class GuestLivesTests
         });
     }
 
+    // The token of the datacenter lost its rights: Proxmox answers with an empty or shorter list, without an error.
+    [TestCase(0)]
+    [TestCase(1)]
+    public async Task GuestLives_WhenTheTokenNoLongerSeesTheVms_ShouldForgetNothing(int stillSeen)
+    {
+        var keeper = new RecordingKeeper();
+        var lives = Lives(keeper, new ManualTimeProvider(_Now));
+        GuestSummary[] all = [Guest(108, GuestType.Qemu), Guest(200, GuestType.Qemu), Guest(300, GuestType.Lxc)];
+        var asked = new List<int>();
+        Func<int, CancellationToken, Task<bool>> taken = (vmId, _) =>
+        {
+            asked.Add(vmId);
+            return Task.FromResult(false);
+        };
+
+        await lives.ObserveAsync("dc", all, taken);
+        for (var read = 0; read < 5; read++)
+            await lives.ObserveAsync("dc", all[..stillSeen], taken);
+        await lives.ObserveAsync("dc", all, taken);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(keeper.Forgotten, Is.Empty, "toujours dans le cluster : rien n'est fini");
+            Assert.That(asked, Is.EqualTo(all[stillSeen..].Select(g => g.VmId)), "demandé une fois, pas à chaque lecture");
+        });
+    }
+
+    [Test]
+    public async Task GuestLives_WhenAHiddenVmIsDeletedLater_ShouldForgetItOnceItsNumberIsFree()
+    {
+        var keeper = new RecordingKeeper();
+        var clock = new ManualTimeProvider(_Now);
+        var lives = Lives(keeper, clock);
+        var answers = new Queue<bool?>([null, false, true]);
+        Func<int, CancellationToken, Task<bool>> isFree = (_, _) => answers.Dequeue() is { } free ? Task.FromResult(free) : throw new HttpRequestException("injoignable");
+        var seen = new List<int>();
+
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu), Guest(200, GuestType.Qemu)], isFree);
+        foreach (var wait in new[] { 0, 1, 10 })
+        {
+            clock.Advance(TimeSpan.FromMinutes(wait));
+            await lives.ObserveAsync("dc", [Guest(200, GuestType.Qemu)], isFree);
+            seen.Add(keeper.Forgotten.Count);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(seen, Is.EqualTo(new[] { 0, 0, 1 }), "sans réponse, puis encore prise, puis libre");
+            Assert.That(keeper.Forgotten, Is.EqualTo(new[] { $"dc:108<{_Now.AddMinutes(11):HH:mm}" }));
+        });
+    }
+
+    [Test]
+    public async Task GuestLives_WhenTheFirstReadAfterAStartupMissesVms_ShouldOnlyForgetTheFreeNumbers()
+    {
+        var keeper = new RecordingKeeper { Kept = [108, 200, 300] };
+        var lives = Lives(keeper, new ManualTimeProvider(_Now));
+
+        await lives.ObserveAsync("dc", [], _Free);
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu)], (vmId, _) => Task.FromResult(vmId == 300));
+
+        Assert.That(keeper.Retained, Is.EqualTo(new[] { "dc:108,200" }), "200 cachée au jeton : gardée ; 300 supprimée pendant l'arrêt : oubliée");
+    }
+
+    // Security: the rights given on a VM would go to the next one of its number.
+    [Test]
+    public async Task GuestLives_WhenAKeeperFails_ShouldPassTheEndOnAgain()
+    {
+        var keeper = new RecordingKeeper { Failures = 1 };
+        var clock = new ManualTimeProvider(_Now);
+        var lives = Lives(keeper, clock);
+
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu)], _Free);
+        await lives.ObserveAsync("dc", [Guest(108, GuestType.Qemu)], _Free);
+        keeper.Failures = 1;
+        await lives.EndedAsync("dc", 108);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await lives.TasksSeenAsync("dc", []);
+        await lives.TasksSeenAsync("dc", []);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(keeper.Retained, Is.EqualTo(new[] { "dc:108" }), "first read failed: done at the next one");
+            Assert.That(keeper.Forgotten, Is.EqualTo(new[] { $"dc:108<{_Now:HH:mm}" }), "once, with the date of the end");
+        });
+    }
+
+    private static readonly Func<int, CancellationToken, Task<bool>> _Free = (_, _) => Task.FromResult(true);
+
+    private static GuestLives Lives(IGuestStateKeeper keeper, TimeProvider clock) =>
+        new(new ServiceCollection().AddSingleton(keeper).BuildServiceProvider(), clock, NullLogger<GuestLives>.Instance);
+
     private static GuestSummary Guest(int vmId, GuestType type) => new() { DatacenterId = "dc", DatacenterName = "dc", VmId = vmId, Type = type, Name = $"vm{vmId}", Node = "pve1" };
 
     private static GuestSoftwareRecord Read(int vmId, GuestType type, string os, DateTimeOffset at) =>
@@ -223,17 +316,31 @@ public sealed class GuestLivesTests
     {
         public List<string> Forgotten { get; } = [];
         public List<string> Retained { get; } = [];
+        public IReadOnlyCollection<int> Kept { get; init; } = [];
+
+        /// <summary>Next calls that fail.</summary>
+        public int Failures { get; set; }
+
+        public Task<IReadOnlyCollection<int>> KeptGuestsAsync(string datacenterId, CancellationToken ct) => Task.FromResult(Kept);
 
         public Task ForgetGuestsAsync(string datacenterId, IReadOnlyCollection<int> vmIds, DateTimeOffset before, CancellationToken ct)
         {
+            FailIfAsked();
             Forgotten.Add($"{datacenterId}:{string.Join(',', vmIds)}<{before:HH:mm}");
             return Task.CompletedTask;
         }
 
         public Task RetainGuestsAsync(string datacenterId, IReadOnlySet<int> alive, CancellationToken ct)
         {
+            FailIfAsked();
             Retained.Add($"{datacenterId}:{string.Join(',', alive.Order())}");
             return Task.CompletedTask;
+        }
+
+        private void FailIfAsked()
+        {
+            if (Failures-- > 0)
+                throw new InvalidOperationException("database");
         }
     }
 }

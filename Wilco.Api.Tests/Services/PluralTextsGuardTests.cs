@@ -31,7 +31,7 @@ public sealed partial class PluralTextsGuardTests
         "Packages_Win_WingetDone", "Clone_Step_Keys", "AuditText_Dashboard_Saved", "AuditText_Dashboard_SavedDropped", "AuditText_Wall_Created",
         "AuditText_Wall_Saved", "AuditText_Wall_Renamed", "AuditText_Labo_Settings", "AuditText_Labo_TemplateRemoved",
         "AuditText_Labo_GuacamoleRemoved", "AuditText_Client_DeployAbandoned", "AuditText_Firmware_Reset", "CephAlerts_Audit",
-        "ActionPlanner_Step_Done", "Configuration_Warning_UsersMatched", "GuestCommand_Audit_Lines", "NetworkAlign_Checked", "NicPinVerify_Renamed",
+        "Configuration_Warning_UsersMatched", "GuestCommand_Audit_Lines", "NetworkAlign_Checked", "NicPinVerify_Renamed",
         "NicPinVerify_Sdn", "NicPinVerify_Ifd", "Connector_Test_Gatus", "Gatus_Audit_ConfigWritten", "Health_WebCertificate_Expiring_Detail",
         "Probe_Audit_Migrated", "CephFix_Cause_FreeDisks", "Sante_Fix_Quorum_Cause", "Docker_Step_SnapshotDone", "Docker_Step_KeepDone",
         "Docker_Audit_Revert", "Sante_Fix_Snapshots_Cause", "Sante_Fix_Repos_Cause", "Sante_Fix_Repos_Target", "Health_TasksStopped",

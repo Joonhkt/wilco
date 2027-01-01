@@ -51,7 +51,16 @@ builder.WebHost.ConfigureKestrel(kestrel =>
         https.ClientCertificateValidation = (cert, _, _) => ControleCertificat.EstCoeur(cert, empreintes.Courantes(), TimeProvider.System.GetUtcNow());
     }));
     if (avecEcrans)
-        kestrel.ListenAnyIP(reglages.PortEcrans, ecoute => ecoute.UseHttps(certificatEcransCharge!));
+        kestrel.ListenAnyIP(reglages.PortEcrans, ecoute =>
+        {
+            var parAdresse = new ConnexionsParAdresse(KestrelPortail.ConnexionsParVisiteur, ProxysPortail.Partagee(reglages.ProxysDeConfiance));
+            ecoute.Use(suite => connexion => parAdresse.AppliquerAsync(connexion, suite));
+            ecoute.UseHttps(https =>
+            {
+                https.ServerCertificate = certificatEcransCharge;
+                https.ServerCertificateChain = chargementEcrans!.Chaine;
+            });
+        });
 });
 if (avecEcrans)
     EcransPortail.Ajouter(builder, reglages);

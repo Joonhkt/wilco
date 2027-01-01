@@ -118,6 +118,14 @@ public static partial class CephPoolRules
         return pool.RawUsedRate > 0 ? pool.RawUsedRate : pool.Type == "erasure" || pool.Size < 1 ? 1 : pool.Size;
     }
 
+    /// <summary>Copies of the pools, averaged by their data; null without a pool that holds any.</summary>
+    public static double? AverageCopies(IReadOnlyCollection<CephPoolDto> pools)
+    {
+        ArgumentNullException.ThrowIfNull(pools);
+        var data = pools.Sum(p => (double)NetUsed(p));
+        return data > 0 ? pools.Sum(p => NetUsed(p) * Copies(p)) / data : null;
+    }
+
     /// <summary>Quota level of a pool at the given threshold (fraction from 0 to 1): at the threshold, orange; reached, red.</summary>
     public static CephQuotaLevel QuotaLevel(CephPoolDto pool, double warning) => QuotaFraction(pool) switch
     {

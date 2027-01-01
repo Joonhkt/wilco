@@ -16,6 +16,25 @@ public interface IClusterIdentityGuard
     ///     but leads to another cluster than the first one read. Nothing refused on an unreadable address or unknown identity.
     /// </summary>
     Task<ClusterCheck> CheckAsync(ProxmoxConnection connection, string? selfId, CancellationToken ct);
+
+    /// <summary>
+    ///     Compares what a datacenter reads through its saved connection and through the one that replaces it. Everything is kept by VM number
+    ///     (rights, groups, schedules, notes): on another cluster it would apply to other VMs. Nothing refused when one of the two cannot be read.
+    /// </summary>
+    Task<ClusterMove> CompareAsync(ProxmoxConnection before, ProxmoxConnection after, CancellationToken ct);
+}
+
+/// <summary>Result of <see cref="IClusterIdentityGuard.CompareAsync" />.</summary>
+public enum ClusterMove
+{
+    /// <summary>Same cluster, or not known.</summary>
+    None,
+
+    /// <summary>The new connection leads to another cluster.</summary>
+    OtherCluster,
+
+    /// <summary>Same cluster, but the new connection sees no VM while the saved one sees some.</summary>
+    SeesNothing
 }
 
 /// <summary>Result of <see cref="IClusterIdentityGuard.CheckAsync" />: null = nothing to refuse.</summary>
@@ -42,6 +61,30 @@ internal sealed class ClusterIdentityGuard(IDatacenterRepository repository, IPr
         var declared = theirs.FirstOrDefault(t => t.Identity is { } identity && mine.Any(m => m.Identity.SameAs(identity))).Name;
         var different = mine.Skip(1).FirstOrDefault(m => !m.Identity.SameAs(mine[0].Identity)).Url;
         return new ClusterCheck(declared, different);
+    }
+
+    public async Task<ClusterMove> CompareAsync(ProxmoxConnection before, ProxmoxConnection after, CancellationToken ct)
+    {
+        var (was, becomes) = (ReadAsync(before, ct), ReadAsync(after, ct));
+        await Task.WhenAll(was, becomes);
+        // The certificate is left out: the same node may present another one through another address (reverse proxy).
+        if (await was is { } old && await becomes is { } next && !next.SameAs(old with { Fingerprint = null }))
+            return ClusterMove.OtherCluster;
+        return await GuestsAsync(after, ct) == 0 && await GuestsAsync(before, ct) > 0 ? ClusterMove.SeesNothing : ClusterMove.None;
+    }
+
+    /// <summary>VMs seen by a connection; null: not read.</summary>
+    private async Task<int?> GuestsAsync(ProxmoxConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            return (await clients.CreateForTest(connection, new CertificateCapture(), urls.ConnectGuard)
+                .GetAsync<List<PveResource>>("cluster/resources", new Dictionary<string, string?> { ["type"] = "vm" }, ct: ct)).Count;
+        }
+        catch (ProxmoxApiException)
+        {
+            return null;
+        }
     }
 
     private async Task<ClusterIdentity?> ReadAsync(ProxmoxConnection connection, CancellationToken ct)

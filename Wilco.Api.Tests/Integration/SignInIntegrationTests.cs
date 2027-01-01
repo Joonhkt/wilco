@@ -559,6 +559,11 @@ public sealed class SignInIntegrationTests
     private async Task SeedPersonAsync(string id, string login, string name, IReadOnlyList<string> keys, IReadOnlyList<string>? names = null)
     {
         await using var db = await Db();
+        // Their source is in use, but without a readable secret: people of a removed source would be refused, and nothing asks this one.
+        if (!await db.Directories.AnyAsync())
+            db.Directories.Add(new DirectoryRow { Server = "ldap.example.test" });
+        if (!await db.SignInProviders.AnyAsync(p => p.Id == "kc"))
+            db.SignInProviders.Add(new SignInProviderRow { Id = "kc", Kind = SignInProviderKind.Keycloak, ButtonName = "Seeded", ClientId = "seeded" });
         db.ExternalPeople.Add(new ExternalPersonRow
         {
             Id = id, Source = id.StartsWith("ldap:", StringComparison.Ordinal) ? SignInRules.DirectorySource : "kc", Login = login, DisplayName = name,

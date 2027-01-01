@@ -44,6 +44,13 @@ internal static class McpToolVisibility
     /// <summary>Read-only tool (ReadOnly annotation).</summary>
     public static bool IsReadOnly(string tool) => _ReadOnly.Value.Contains(tool);
 
+    /// <summary>
+    ///     Tool refused while the audit cannot be written: like the action it mirrors (<see cref="AuditWritableFilter" />); without a mirrored
+    ///     action (lab), every tool that is not read-only.
+    /// </summary>
+    public static bool NeedsAudit(string tool) =>
+        !IsReadOnly(tool) && (!_Mirrors.Value.TryGetValue(tool, out var mirror) || AuditWritableFilter.Applies(mirror.Method));
+
     private static IEnumerable<string> ToolNames(Type tools) =>
         tools.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name).OfType<string>();

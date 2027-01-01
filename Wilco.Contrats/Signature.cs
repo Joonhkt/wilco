@@ -71,9 +71,11 @@ public sealed class SignataireOrdres
 
     private EnveloppeSignee Signer(int v, byte[] charge)
     {
-        byte[] sig = _Cle.SignData(charge, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        return new EnveloppeSignee(v, _Kid, Base64Url.EncodeToString(charge), Base64Url.EncodeToString(sig));
+        return new EnveloppeSignee(v, _Kid, Base64Url.EncodeToString(charge), Base64Url.EncodeToString(Signature(charge)));
     }
+
+    /// <summary>Signature of these bytes, 64 bytes: the orders of the modules have an envelope of their own.</summary>
+    internal byte[] Signature(byte[] charge) => _Cle.SignData(charge, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
 }
 
 /// <summary>

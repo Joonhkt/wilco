@@ -236,7 +236,8 @@ public sealed class ClientsPageFixesGuardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(plan, Does.Match(@"catch \(OperationCanceledException\) when \(ct\.IsCancellationRequested\)[\s\S]*DecideAsync\(run, approve: false, CancellationToken\.None\)[\s\S]*FailedAsync\(run, Messages\.ClientNetwork_Run_Cancelled\)[\s\S]*throw;"));
+            Assert.That(plan, Does.Match(@"catch \(OperationCanceledException\) when \(ct\.IsCancellationRequested\)\r?\n\s+\{[^}]*FailedAsync\(run, await AbandonPlanAsync\(run, Messages\.ClientNetwork_Run_Cancelled\)\);\s+throw;"));
+            Assert.That(Body(source, "private async Task<string> AbandonPlanAsync("), Does.Contain("DecideAsync(run, approve: false, CancellationToken.None)"));
             Assert.That(apply, Does.Match(@"catch \(OperationCanceledException\) when \(ct\.IsCancellationRequested\)[\s\S]*FailedAsync\(run, Messages\.ClientNetwork_Run_Cancelled\)[\s\S]*throw;"));
         });
     }
@@ -341,7 +342,7 @@ public sealed class ClientsPageFixesGuardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(Body(source, "private async Task DecideAsync("), Does.Contain("catch (Exception ex) when (!approve && ex is ApiException or HttpRequestException)"));
+            Assert.That(Body(source, "private async Task<bool> DecideAsync("), Does.Contain("catch (Exception ex) when (!approve && ex is ApiException or HttpRequestException)"));
             Assert.That(source, Does.Contain("ClientNetworkDeployRules.HiddenCodes(known, access.Grants)"));
         });
     }

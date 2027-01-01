@@ -61,14 +61,27 @@
 
     private bool CanCreate => _Mappings is { CanModify: true } && _Access.CanOnDatacenter(Capabilities.NodesMaintenance, Overview.Datacenter.Id) && !_Access.IsViewingAs;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    private string? _LoadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_LoadedFor == Overview.Datacenter.Id)
+            return;
+        _LoadedFor = Overview.Datacenter.Id;
+        (_Mappings, _Error) = (null, null);
+        await LoadAsync();
+    }
 
     private static string Hardware(HardwareMappingDto mapping) =>
         mapping.Description ?? ObjectList.Values(mapping.Entries.Select(e => e.VendorDevice).Distinct());
 
     private async Task LoadAsync()
     {
-        var response = await _Api.GetHardwareMappingsAsync(Overview.Datacenter.Id);
+        var id = Overview.Datacenter.Id;
+        var response = await _Api.GetHardwareMappingsAsync(id);
+        // Another datacenter displayed during the reading: the mappings of the old one are not shown under the new one.
+        if (id != Overview.Datacenter.Id)
+            return;
         (_Mappings, _Error) = response.Success ? (response.Data, (ErrorDetail?)null) : (_Mappings, response.Error);
         StateHasChanged();
     }

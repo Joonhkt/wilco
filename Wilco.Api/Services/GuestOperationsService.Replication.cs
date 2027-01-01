@@ -4,8 +4,8 @@ using Wilco.Api.Proxmox;
 
 namespace Wilco.Api.Services;
 
-/// <summary>pvesr replication of a VM, as seen by Health: failing (last error) or late (last sync too old).</summary>
-public sealed record ReplicationJobState(string Id, int VmId, string? Target, bool Failed, string? Error, int FailCount);
+/// <summary>pvesr replication of a VM, as seen by Health: failing (last error) or late (last sync too old); <paramref name="Removing" />: marked for removal.</summary>
+public sealed record ReplicationJobState(string Id, int VmId, string? Target, bool Failed, string? Error, int FailCount, bool Removing = false);
 
 public partial interface IGuestOperationsService
 {
@@ -52,7 +52,7 @@ internal sealed partial class GuestOperationsService
         return
         [
             .. failed.Concat(late).Where(j => j.Guest is not null)
-                .Select(j => new ReplicationJobState(j.Id, j.Guest!.Value, j.Target, failed.Contains(j), j.Error, j.FailCount ?? 0))
+                .Select(j => new ReplicationJobState(j.Id, j.Guest!.Value, j.Target, failed.Contains(j), j.Error, j.FailCount ?? 0, !string.IsNullOrEmpty(j.RemoveJob)))
         ];
     }
 
@@ -61,6 +61,11 @@ internal sealed partial class GuestOperationsService
         if (!ReplicationJobId().IsMatch(jobId))
             throw Exceptions.ApiException.Validation(string.Format(System.Globalization.CultureInfo.CurrentCulture, Entities.Resources.Messages.Replication_BadId, jobId));
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
+        // Marked for removal: running it erases the copy of the disks on the target, it is no longer a sync.
+        var configured = await clients.CreateReader(context.Datacenter).GetAsync<List<PveReplicationJob>>("cluster/replication", ct: ct);
+        if (configured.Any(j => j.Id == jobId && !string.IsNullOrEmpty(j.RemoveJob)))
+            throw await RefusedAsync(context, user, AuditActions.ReplicationRun,
+                Exceptions.ApiException.InvalidState(string.Format(System.Globalization.CultureInfo.CurrentCulture, Entities.Resources.Messages.Replication_Removing, jobId)));
         // Replication starts from the node that carries the VM (its source); the node changes after a migration, hence FindGuestAsync.
         return await ExecuteAsync(context, user, AuditActions.ReplicationRun, "", $"job={jobId}; schedule_now",
             client => client.PostAsync($"nodes/{context.Guest.Node}/replication/{Uri.EscapeDataString(jobId)}/schedule_now", null, ct), changesInventory: false, ct: ct);

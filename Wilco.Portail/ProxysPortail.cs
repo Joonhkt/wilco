@@ -9,6 +9,22 @@ namespace Wilco.Portail;
 /// </summary>
 public static class ProxysPortail
 {
+    /// <summary>
+    ///     Addresses that speak for many people (<see cref="ConnexionsParAdresse" />): the trusted proxies, or without any set, every private
+    ///     source (a reverse proxy, as in <see cref="LimiteConnexion.Cle" />).
+    /// </summary>
+    public static Func<IPAddress, bool> Partagee(string? liste)
+    {
+        if (!LimiteConnexion.ProxysRegles(liste))
+            return LimiteConnexion.Privee;
+        var (options, _) = Lire(liste);
+        return adresse =>
+        {
+            var ip = adresse.IsIPv4MappedToIPv6 ? adresse.MapToIPv4() : adresse;
+            return options.KnownProxies.Contains(ip) || options.KnownIPNetworks.Any(r => r.Contains(ip));
+        };
+    }
+
     /// <summary>Options of the X-Forwarded-For filter for the list (IP addresses or CIDR networks, commas); unreadable entries are returned separately.</summary>
     public static (ForwardedHeadersOptions Options, IReadOnlyList<string> Illisibles) Lire(string? liste)
     {

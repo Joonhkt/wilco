@@ -69,7 +69,7 @@ You do not have to know these tools: Claude picks the right one. These tables ar
 | `get_guest` | Sheet of a VM: status, resources, network, IPs, scheduled backup, pending configuration, OS and end of support, then six [detail lines](#fiche-vm). |
 | `get_health` | Items to look at in [Health](sante.md), each with its reference (`target`, `check`, `subject`) and “gesture available” when it has one. |
 | `diagnose_health_point` | Diagnosis of an item: cause, proposed gesture, target, and whether it can be done now. |
-| `fix_health_point` | Applies the gesture proposed by the diagnosis, never another one, with the rights of the Health page: arming, the request names the item, the target and the gesture. |
+| `fix_health_point` | Applies the gesture proposed by the diagnosis, never another one, with the rights of the Health page: arming, the request names the item, the target and the gesture. When the gesture works on a list or a choice, the diagnosis gives a `previewId`, to give back. |
 | `list_tasks` · `list_guest_tasks` | Recent tasks, or those of a VM (UPID and operation number). |
 | `get_task_log` | Log of a task (UPID): state, exit status, last lines. |
 | `wait_task` | Waits for a task to end (UPID returned by an action), then gives its state and the end of the log. The wait is limited by the “Wait for a task by Claude” setting. |
@@ -106,7 +106,7 @@ You do not have to know these tools: Claude picks the right one. These tables ar
 | `list_docker_containers` | Containers of a Docker host: name, image, state, image date; sort `name` or `image-date`. |
 | `set_guest_network` | Change a network card: bridge, VLAN, and for a container IP and gateway; a VM's IP is set inside the VM. |
 | `why_hidden` | Says why a tool is hidden or refused: narrowed or read-only key, the Commands right, the domain right, or the key owner's function. |
-| `create_vm` · `clone_guest` · `migrate_guest` · `relocate_guest` · `delete_guest` | Create (with pool and tags), clone, migrate, relocate to another datacenter, delete (typed name). |
+| `create_vm` · `clone_guest` · `migrate_guest` · `relocate_guest` · `delete_guest` | Create (with pool and tags, on a VNet or a bridge), clone, migrate, relocate to another datacenter, delete (typed name). |
 | `create_container` | Create an unprivileged LXC container, like the New LXC window: template on the node or from the repository, network (VNet or bridge), root password or SSH keys, never logged. |
 
 - Each action answers in one line, with the Proxmox task and the [operation number](numeros.md) to follow it. It is logged under the number of the same action on screen, with the key number.
@@ -119,6 +119,7 @@ You do not have to know these tools: Claude picks the right one. These tables ar
 
 - You must be Infra admin, and have ticked the key's **Commands in a VM or CT** right on purpose. “Write everything” and “All my rights” never include it.
 - Arming is required. If “Production arming by passkey” is on, the tool is refused: each command is then signed in the interface.
+- The approval covers **that command only**: the request shows its exact text and its fingerprint. It works once. Another command, or the same one a second time, asks for approval again.
 - The duration, the length of the command and the size of the output are limited (Settings › Operations).
 - The command, its exit code, its duration and its output go to the audit log, and **secrets are not masked there**.
 
@@ -168,35 +169,45 @@ Claude follows the same rules as the screen ([Security](securite.md)). On a test
 
 ### In production {#armement-production}
 
-1. On the first call, Claude does **nothing**. It gives you a link to the arming request, which names the action and the VM. The request also arrives as a notification, with **See the request**.
-2. Someone whose arming covers every VM of the request clicks **Allow** or **Refuse**. To create or receive a VM, they must cover the whole datacenter. For anyone else, the request is not found.
-3. Claude calls the tool again, which acts under that approval only, for 15 minutes by default. Without an answer within 10 minutes, the request lapses.
+1. On the first call, Claude does **nothing**. It gives you a link to the arming request, which shows the action, the VM and the exact call: the tool and all its values, except secrets (•••). The request also arrives as a notification, with **See the request**.
+2. Someone whose arming covers every VM of the request clicks **Allow** or **Refuse**. If a VM of the request has changed since, nothing is granted. To create or receive a VM, they must cover the whole datacenter. For anyone else, the request is not found.
+3. Claude calls the tool again with the same values. The approval works **once**, within 15 minutes by default. A different call, or the same one a second time, asks for approval again. Without an answer within 10 minutes, the request lapses.
+
+- Some actions only write in {app}, and the screen does not arm them. A key still asks for a person's approval: changing the connection of a production datacenter or PBS or removing it, deleting the maintenance SSH key, ticking a team key by default, deploying a client, stopping a job, unscheduling a maintenance, deleting or resuming a schedule, silencing the notifications, forgetting a Docker host.
 
 For a production **PBS server** or **client**, the request is the same. It is granted by someone who has **Operate PBS** on that server, or **Operate the clients** on the whole client. The approval counts for it only.
 
+### Signing with a passkey {#armement-passkey}
+
+If “Production arming by passkey” is on, **Allow** asks for your [passkey](compte.md#passkeys).
+
+- It signs this exact request, once. Refusing does not need one.
+- Without an active passkey, nobody can allow the request: add yours in **My account**.
+- {app} then sends no code. If Claude asks you for one, do not give it.
+
 ### Answering with a code in Claude Code {#armement-code}
 
-If your own arming covers the request, you can grant it without leaving Claude Code. {app} sends you a 4-digit code by email and in your bell, never through Teams. Claude Code asks you for it, with the action, the VM and the datacenter. The right code counts as **Allow**.
+Without arming by passkey, and if your own arming covers the request, you can grant it without leaving Claude Code. {app} sends you a 4-digit code by email and in your bell, never through Teams. Claude Code asks you for it, with the action, the VM and the datacenter. The right code counts as **Allow**.
 
 - The code works once, for 2 minutes, with 3 tries. A new call does not reset the tries. Each refusal is logged, never the code.
-- After too many tries, an expired code or a closed question, the link is still there.
+- After too many tries, an expired code, a closed question or a VM that changed, the link is still there.
 - An API key used without Claude Code always goes through the link.
 
 ### Without a request {#armement-sans-demande}
 
-- A running **mandate** on the key, for this action and a group that contains the VM, lets the call through. It is logged with the mandate number. Without a mandate, the request page offers **Give a mandate** ([My account](compte.md#mandat)).
+- A running **mandate** on the key, for this action and a group that contains the VM, lets the call through, except actions that open root access. It is logged with the mandate number. Without a mandate, the request page offers **Give a mandate** ([My account](compte.md#mandat)).
 - A backup outside `stop` mode never needs arming, as on screen.
 
 ### What Claude can never do {#armement-limites}
 
 - To delete a VM, restore over it, roll back to a snapshot or delete one, the name or number of the VM is needed, **typed by you**. For a lab environment (`confirmName`), it is its name. Letter case does not matter.
 - A key never arms by itself and never decides on a request. The code only goes through your email and your bell, which does not show it to a key.
-- Your arming in the interface does not count for your keys. One key's approval counts neither for another key nor for you.
+- Your arming in the interface does not count for your keys, nor for a schedule made by a key: save it yourself to take it over under your name. One key's approval counts neither for another key nor for you.
 - The console, the Docker terminal and the node shell stay closed to a key. Claude goes through the command tools, with the **Commands** right.
 
 ## Good to know {#bon-a-savoir}
 
-- **API/MCP key**: if it leaks, revoke it in **My account**. It is refused from the next call. Changing your password revokes all your keys, as does disabling or deleting the account.
+- **API/MCP key**: if it leaks, revoke it in **My account**. It is refused from the next call, and an operation it started stops at its next write, after putting back what it had changed. Changing your password revokes all your keys, as does disabling or deleting the account.
 - **Language**: Claude gets the answers in your language (**My account**), like your emails.
 - **Functions closed to keys**: accounts, rights, keys and arming are refused to Claude, and these tools are not shown to it.
 - **Rate**: Claude's actions count in the same per-minute limit as your changes on screen.

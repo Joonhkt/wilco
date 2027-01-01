@@ -210,6 +210,16 @@ public static class CephCleanupRules
         return null;
     }
 
+    /// <summary>
+    ///     Trash of a pool read again right before it is emptied: still filled, and holding nothing more than what was shown. Unread: no.
+    /// </summary>
+    public static bool TrashAsShown(IReadOnlyList<CephCleanupPoolDto> shown, IReadOnlyList<CephCleanupPoolDto> now, string? pool)
+    {
+        ArgumentNullException.ThrowIfNull(shown);
+        ArgumentNullException.ThrowIfNull(now);
+        return now.FirstOrDefault(p => p.Name == pool)?.TrashImages is > 0 and var left && left <= shown.FirstOrDefault(p => p.Name == pool)?.TrashImages;
+    }
+
     /// <summary>Monitors, that of node <paramref name="node" /> first (Ceph menu of a node page), then by name.</summary>
     public static IReadOnlyList<CephCleanupMonDto> Focus(IEnumerable<CephCleanupMonDto> monitors, string? node) =>
         [.. monitors.OrderBy(m => node is not null && m.Node == node ? 0 : 1).ThenBy(m => m.Name, StringComparer.Ordinal)];

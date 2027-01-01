@@ -3,6 +3,7 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Wilco.Api.Auth;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 
 namespace Wilco.Api.Services;
@@ -30,7 +31,7 @@ public interface IGuestLockWaiter
 internal sealed class GuestLockedException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
 
 internal sealed class GuestLockWaiter(IGuestOperationsService guests, IJobRunner jobs, NodeSshService ssh, IInventoryService inventory, TimeProvider time,
-    HealthAfterChange health)
+    HealthAfterChange health, IAuditService audit, IRelocationStore relocations, QueuedRight right)
     : IGuestLockWaiter, IDisposable
 {
     /// <summary>
@@ -91,13 +92,17 @@ internal sealed class GuestLockWaiter(IGuestOperationsService guests, IJobRunner
             var label = AuditDisplay.ActionLabel(auditAction);
             // VM carrying the number when queued: re-read before the action (retry included), never another VM recreated under this number.
             var identity = await guests.CaptureIdentityAsync(datacenterId, vmId, ct);
+            var judge = right.Capture();
             var steps = new List<JobStep>
             {
-                new(string.Format(CultureInfo.CurrentCulture, Messages.Lock_WaitStep, locked.GuestName), (context, token) => WaitAsync(datacenterId, vmId, context, token)),
+                new(string.Format(CultureInfo.CurrentCulture, Messages.Lock_WaitStep, locked.GuestName), (context, token) => WaitAsync(datacenterId, vmId, context, token)) { Guard = true },
                 new(label, async (context, token) =>
                 {
                     if (await guests.EnsureSameGuestAsync(identity, token) == GuestIdentityMatch.Gone)
                         throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Lock_GuestGone, vmId, locked.GuestName));
+                    // Asked before the wait: the right is that of now, once for every action.
+                    if (judge is not null)
+                        await judge(token);
                     // The operation's warning (e.g. old volumes kept) must not get lost in the job.
                     var result = await operation(token);
                     if (result.Warning is { } warning)
@@ -106,7 +111,7 @@ internal sealed class GuestLockWaiter(IGuestOperationsService guests, IJobRunner
                 })
             };
             job = await jobs.StartAsync(ToolIds.LockWait, string.Format(CultureInfo.CurrentCulture, Messages.Lock_JobTitle, locked.GuestName, label),
-                locked.Datacenter, user, steps, 1, origin);
+                locked.Datacenter, user, steps, 1, origin, OperationCodes.ForAudit(auditAction, AuditEntityTypes.FromGuest(locked.Type)));
         }
         finally
         {
@@ -121,18 +126,74 @@ internal sealed class GuestLockWaiter(IGuestOperationsService guests, IJobRunner
 
     public async Task<OperationResult> UnlockAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct)
     {
-        if (await guests.GetLockAsync(datacenterId, vmId, ct) is not { } locked)
-            return new OperationResult();
-        if (!locked.Stale)
+        var locked = await guests.GetLockAsync(datacenterId, vmId, ct);
+        if (locked is { Stale: false })
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_UnlockBusy, locked.What));
+        var copyAt = await StartsBesideItsCopyAsync(datacenterId, vmId, ct);
+        if (locked is null)
+        {
+            if (copyAt is null)
+                return new OperationResult();
+            await guests.RelocationNetworkAsync(datacenterId, vmId, _NotWithTheNode, user, ct);
+            return Unlocked((await inventory.FindGuestAsync(datacenterId, vmId, ct)).Guest.Name, copyAt);
+        }
+
+        // Two orders, a single action: they share its number.
+        if (copyAt is not null && OperationScope.Current is null && OperationCodes.ForAudit(AuditActions.GuestUnlock, AuditEntityTypes.FromGuest(locked.Type)) is { } code)
+            OperationScope.Current = await audit.ReserveNumberAsync(code, locked.Datacenter, ct);
         var run = await ssh.RunAsync(locked.Datacenter, locked.Node, NodeSshCommand.Unlock, user, static _ => Task.CompletedTask, ct,
             NodeSshRules.UnlockArgument(vmId));
         inventory.Invalidate(datacenterId);
         if (!run.Success)
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_UnlockFailed, locked.GuestName, run.Error));
+        if (copyAt is not null)
+            try
+            {
+                await guests.RelocationNetworkAsync(datacenterId, vmId, _NotWithTheNode, user, ct);
+            }
+            catch (ApiException ex)
+            {
+                throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_UnlockedStillStarts, locked.GuestName, ex.Message));
+            }
+
         // The "locked" item of Health disappears without waiting for the next scheduled check.
         health.Request(datacenterId);
-        return new OperationResult();
+        return copyAt is null ? new OperationResult() : Unlocked(locked.GuestName, copyAt);
+    }
+
+    private static OperationResult Unlocked(string name, string copyAt) =>
+        new() { Done = string.Format(CultureInfo.CurrentCulture, Messages.Lock_UnlockedBesideCopy, name, copyAt) };
+
+    private static readonly Dictionary<string, string?> _NotWithTheNode = new() { ["onboot"] = "0" };
+
+    /// <summary>
+    ///     Datacenter of its copy, for the stopped original of a move that only its lock keeps from starting with its node, beside this copy; null
+    ///     otherwise. A copy that cannot be read counts as there.
+    /// </summary>
+    private async Task<string?> StartsBesideItsCopyAsync(string datacenterId, int vmId, CancellationToken ct)
+    {
+        var moves = (await relocations.KeptAsync(ct)).Concat(await relocations.UnfinishedAsync(datacenterId, [vmId], ct))
+            .Where(r => r.KeptOnSource && r.SourceId == datacenterId && r.VmId == vmId).DistinctBy(r => r.Id).ToList();
+        if (moves.Count == 0 || (await inventory.FindGuestAsync(datacenterId, vmId, ct)).Guest.IsRunning)
+            return null;
+        var original = await guests.GetRawConfigAsync(datacenterId, vmId, ct);
+        if (!RelocationService.StartsWithNode(original))
+            return null;
+        // An unfinished copy never runs: the original is the only one that can start with its node.
+        var cut = await guests.CutCopyAsync(datacenterId, vmId, ct) is { Silent: false } half ? half.DestinationName : null;
+        foreach (var move in moves.Where(m => cut is null || m.DestinationName != cut))
+            try
+            {
+                if (RelocationService.SameMachine(move.Type, original, await guests.GetRawConfigAsync(move.DestinationId, move.ArrivalVmId, ct)))
+                    return move.DestinationName;
+            }
+            catch (ApiException ex)
+            {
+                if (ex.Code != ApiErrorCodes.NotFound)
+                    return move.DestinationName;
+            }
+
+        return null;
     }
 
     /// <summary>First step of the job: VM free, the operation starts.</summary>

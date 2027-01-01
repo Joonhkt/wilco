@@ -48,6 +48,7 @@ public sealed class GuestPowerRulesTests
             Assert.Multiple(() =>
             {
                 Assert.That(GuestPowerRules.StartsInOneClick(PowerAction.Start, DatacenterProtection.Test), Is.True);
+                Assert.That(GuestPowerRules.StartsInOneClick(PowerAction.Start, DatacenterProtection.Test, fromAddress: true), Is.False, "un lien suivi demande toujours");
                 Assert.That(GuestPowerRules.StartsInOneClick(PowerAction.Shutdown, DatacenterProtection.Test), Is.False);
                 Assert.That(GuestPowerRules.StartsInOneClick(PowerAction.Start, DatacenterProtection.Production), Is.False);
                 Assert.That(GuestPowerRules.OnbootInOneClick(DatacenterProtection.Test), Is.True);

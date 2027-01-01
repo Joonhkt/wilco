@@ -151,6 +151,26 @@ public sealed class JetonsSignesTests
         });
     }
 
+    /// <summary>A question takes the number of the action asked, signed on screen or by the token, never the one of another action.</summary>
+    [TestCase("1392", 1392, "1392")]
+    [TestCase("1392", 3254, null)]
+    [TestCase("1392", 0, null, TestName = "NumeroterAsync_WhenTheQuestionNamesNoAction_ShouldGiveNoNumber")]
+    [TestCase("1392", 1397, "1397")]
+    public async Task NumeroterAsync_WhenTheCoreOnlyAsks_ShouldGiveTheNumberOfThatActionOnly(string premier, int demande, string? attendu)
+    {
+        var (armement, scopes, audit) = Veto();
+        var jeton = new AppUser(Alice, "alice@example.com", [], null, null) { TokenId = 7 };
+        scopes.GesturesAsync(7, Arg.Any<Ordre>(), Arg.Any<ProxmoxWrite?>(), Arg.Any<CancellationToken>()).Returns([premier, "1397"]);
+        audit.ReserveNumberAsync(Arg.Any<OperationCode>(), Arg.Any<DatacenterRecord>(), Arg.Any<CancellationToken>()).Returns(c => $"{c.Arg<OperationCode>()}1.26A-1");
+        OperationScope.Direct = new DirectNumbers();
+        var ordre = Ordre("") with { Emetteur = new Emetteur(Alice, null, NatureEmetteur.Personne, null, null) };
+
+        var numerote = await armement.NumeroterAsync(jeton, TestData.Datacenter("dc-prod"), ordre,
+            demande == 0 ? null : new OperationCode(demande / 100, demande % 100), CancellationToken.None);
+
+        Assert.That(numerote.Emetteur.NumeroOperation?[..4], Is.EqualTo(attendu));
+    }
+
     [Test]
     public async Task VerifierAsync_WhenPersonNotByToken_ShouldNotAskTheTokenScope()
     {

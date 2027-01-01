@@ -4,6 +4,7 @@ using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.LinkedModules;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -20,15 +21,21 @@ internal sealed partial class DockerService
     /// </summary>
     public async Task<JobDto> ApplyAsync(string datacenterId, int vmId, string stack, DockerStackFilesRequest request, AppUser user, CancellationToken ct)
     {
-        var saved = await SaveFilesAsync(datacenterId, vmId, stack, request, user, ct);
+        var saved = await SaveFilesAsync(datacenterId, vmId, stack, request, user, true, ct);
         var (datacenter, row, vm) = await HostAsync(datacenterId, vmId, ct);
         EnsureWritable(row, vm);
-        var target = await EditableStackAsync(row, vm, stack, ct);
+        var target = await EditableStackAsync(row, vm, stack, user, ct);
+        // A module refuses to start a stack that runs: an update applies the files either way.
+        var ready = await modules.ToChangeAsync(user, row, RecordUse.Root, ct) is not { } module ? null
+            : await modules.ReadyAsync(user, row, [module.Pull(target.Name), module.Action(DockerTargetKind.Stack, target.Name, DockerAction.Update, false)], ct);
         var (pull, up) = DockerCommands.Apply(target);
         JobStep[] steps =
         [
-            Step(datacenter, row, vm, DockerTargetKind.Stack, target.Name, DockerAction.Update, pull, user) with { Label = F(Messages.Docker_Step_Pull, target.Name) },
-            Step(datacenter, row, vm, DockerTargetKind.Stack, target.Name, DockerAction.Start, up, user) with
+            Step(datacenter, row, vm, DockerTargetKind.Stack, target.Name, DockerAction.Update, pull, user, order: ready?.Orders[0]) with
+            {
+                Label = F(Messages.Docker_Step_Pull, target.Name)
+            },
+            Step(datacenter, row, vm, DockerTargetKind.Stack, target.Name, DockerAction.Start, up, user, order: ready?.Orders[1]) with
             {
                 Label = F(Messages.Docker_Step_Up, target.Name), OnSuccess = token => KeepAppliedAsync(row, target, saved.Compose, user.Email, token)
             }
@@ -38,13 +45,36 @@ internal sealed partial class DockerService
     }
 
     /// <summary>Applied compose.yaml of a stack, kept by the API; empty if it has never been seen.</summary>
-    public async Task<DockerAppliedDto> GetAppliedAsync(string datacenterId, int vmId, string stack, CancellationToken ct)
+    public async Task<DockerAppliedDto> GetAppliedAsync(string datacenterId, int vmId, string stack, AppUser user, CancellationToken ct)
     {
         var (_, row, _) = await HostAsync(datacenterId, vmId, ct);
         await using var db = await contexts.CreateDbContextAsync(ct);
         var kept = await db.DockerComposes.AsNoTracking()
             .FirstOrDefaultAsync(c => c.DatacenterId == row.DatacenterId && c.VmId == vmId && c.Stack == stack, ct);
-        return kept is null ? new DockerAppliedDto() : new DockerAppliedDto { Compose = kept.Compose, AppliedAt = kept.AppliedAt, AppliedBy = kept.AppliedBy };
+        if (kept is null)
+            return new DockerAppliedDto();
+        var compose = kept.Compose;
+        // What is hidden in the files is hidden here too.
+        if (IsHidden(user, row) && await modules.ToChangeAsync(user, row, RecordUse.Root, ct) is { } module)
+        {
+            if ((await module.ShownFilesAsync(stack, ct)).Applied is not { } shown)
+                return new DockerAppliedDto();
+            compose = shown;
+        }
+
+        return new DockerAppliedDto { Compose = compose, AppliedAt = kept.AppliedAt, AppliedBy = kept.AppliedBy };
+    }
+
+    /// <summary>Are the secrets of the files that a module gives hidden: from an API key, and from anyone on a host connected for reading?</summary>
+    private static bool IsHidden(AppUser user, DockerHostRow row) => user.TokenId is not null || row.Access == DockerAccessLevel.Read;
+
+    /// <summary>The compose that the module of the host applied last, when it is not the one kept here.</summary>
+    private async Task RefreshKeptAsync(DockerHostRow row, DockerStackDto stack, string applied, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var hash = DockerComposeRules.Hash(applied);
+        if (!await db.DockerComposes.AnyAsync(c => c.DatacenterId == row.DatacenterId && c.VmId == row.VmId && c.Stack == stack.Name && c.Hash == hash, ct))
+            await KeepAppliedAsync(row, stack, applied, "", ct);
     }
 
     /// <summary>Keeps the applied compose of a stack (replaces the previous one); empty <paramref name="by" />: read on the host the first time.</summary>
@@ -72,13 +102,13 @@ internal sealed partial class DockerService
     }
 
     /// <summary>After a successful "Update": the compose.yaml in place becomes the applied compose. Unreadable: the old one is kept.</summary>
-    private async Task RefreshAppliedAsync(DockerHostRow row, string vm, DockerStackDto stack, string by, CancellationToken ct)
+    private async Task RefreshAppliedAsync(DockerHostRow row, string vm, DockerStackDto stack, AppUser user, CancellationToken ct)
     {
         if (!stack.Editable)
             return;
-        var run = await ExecuteAsync(row, vm, DockerCommands.ReadFiles(stack), null, null, ct);
+        var run = await ExecuteAsync(row, vm, DockerCommands.ReadFiles(stack), null, null, ct, asker: user);
         if (run.Error is null && DockerOutput.Files(run.Output, stack.ComposeFile) is { } files)
-            await KeepAppliedAsync(row, stack, files.Compose, by, ct);
+            await KeepAppliedAsync(row, stack, files.Compose, user.Email, ct);
     }
 
     /// <summary>Stack deleted: the applied compose and the previous images kept under its name are removed.</summary>

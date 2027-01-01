@@ -1,0 +1,13 @@
+@* State of a module or of a service: a shape for each, never the colour alone (disc, ring, triangle, square). *@
+<div class="mdl-state">
+    <span class="mdl-mark mdl-mark-@Status.Tone.ToString().ToLowerInvariant()">@Status.Label</span>
+    @if (Status.Detail is { } detail)
+    {
+        <small>@detail</small>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ModuleStatus Status { get; set; } = new(ModuleTone.Good, "");
+}

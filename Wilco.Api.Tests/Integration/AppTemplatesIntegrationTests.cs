@@ -19,7 +19,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Wilco.Api.Data;
 using Wilco.Api.Services;
-using Wilco.Connecteur.Ssh;
+using Wilco.Api.Tests.Support;
 using Wilco.Connecteur.Zone.Passkeys;
 
 namespace Wilco.Api.Tests.Integration;
@@ -59,8 +59,12 @@ public sealed class AppTemplatesIntegrationTests
             services.AddSingleton<ILoggerProvider>(_Logs);
             // Simulated passkey (like the demo): the local authentication of these tests would take the real verifier.
             services.AddSingleton<IVerificateurPasskey, VerificateurSimule>();
-            services.AddSingleton<INodeShell>(sp => new SignedRunShell(sp.GetRequiredService<Wilco.Api.Proxmox.IProxmoxClientFactory>(), this));
+            services.AddSingleton<INodeShell>(sp => new DirectNodeShell(sp.GetRequiredService<Wilco.Api.Proxmox.IProxmoxClientFactory>(), () => _Factory,
+                (_, command) => _SignedRun && command.StartsWith(NodeSshRules.Wire(NodeSshCommand.GuestRun) + " ", StringComparison.Ordinal)));
         });
+        // Upload cut by the previous stop of the program.
+        Directory.CreateDirectory(Path.GetDirectoryName(CutUpload)!);
+        await File.WriteAllTextAsync(CutUpload, "moitié");
         await _Factory.InitializeFakePveAsync(seed: 1);
         _Admin = Client("local:admin", [UserRoles.DevOps]);
         _Datacenter = await ApiFactory.CreateDatacenterAsync(_Admin, DatacenterProtection.Test);
@@ -135,6 +139,106 @@ public sealed class AppTemplatesIntegrationTests
         });
     }
 
+    /// <summary>A local account is "user:…" when signed in, and without that prefix in the groups of the Permissions page.</summary>
+    [TestCase(true, "id")]
+    [TestCase(false, "id")]
+    [TestCase(true, "name")]
+    [TestCase(false, "name")]
+    [TestCase(false, "login")]
+    public async Task Launchable_WhenTheTemplateIsOpenToAGroup_ShouldListItForItsMembersOnly(bool member, string typed)
+    {
+        var (id, group) = (Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"));
+        var key = "t-groupe-" + id[..6];
+        // The screen sends what is typed, as people and as groups.
+        var who = typed switch { "id" => group, "name" => "Group " + group[..8], _ => "g" + id[..8] };
+        string installer;
+        await using (var db = await Db())
+        {
+            installer = await db.Roles.Where(r => r.Name == "Installateur").Select(r => r.Id).SingleAsync();
+            db.Users.Add(new UserRow { Id = id, Login = "g" + id[..8], DisplayName = "Member", CreatedAt = DateTimeOffset.UtcNow });
+            db.Groups.Add(new GroupRow { Id = group, Name = "Group " + group[..8], CreatedAt = DateTimeOffset.UtcNow });
+            if (member)
+                db.GroupMembers.Add(new GroupMemberRow { GroupId = group, UserId = id });
+            await db.SaveChangesAsync();
+        }
+
+        await RightsSeed.GrantAsync(_Factory.Services, PrincipalType.User, id, installer);
+        await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template(key) with { Groups = [who], Users = [who] });
+
+        var open = await Client("user:" + id, []).GetDataAsync<IReadOnlyList<AppTemplateLaunchDto>>("/api/app-templates/launchable");
+
+        Assert.That(open.Any(t => t.Key == key), Is.EqualTo(member || typed == "login"));
+    }
+
+    /// <summary>An API key carries the displayed name of its owner, which the person chooses in "My account": it opens no template.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Launchable_WhenTheOwnerOfAKeyTakesTheNameOfAGroup_ShouldNotListItsTemplates(bool renamed)
+    {
+        var (id, group) = (Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"));
+        var key = "t-nom-" + id[..6];
+        var name = "Group " + group[..8];
+        string installer;
+        await using (var db = await Db())
+        {
+            installer = await db.Roles.Where(r => r.Name == "Installateur").Select(r => r.Id).SingleAsync();
+            db.Users.Add(new UserRow
+            {
+                Id = id, Login = "n" + id[..8], DisplayName = "Outsider", Email = "n" + id[..8] + "@example.test", EmailVerifiedAt = DateTimeOffset.UtcNow, CreatedAt = DateTimeOffset.UtcNow
+            });
+            db.Groups.Add(new GroupRow { Id = group, Name = name, CreatedAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        await RightsSeed.GrantAsync(_Factory.Services, PrincipalType.User, id, installer);
+        await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template(key) with { Groups = [name], Users = [name] });
+        var person = Client("user:" + id, []);
+        if (renamed)
+            (await person.PutAsJsonAsync("/api/me/account", new MyAccountUpdateRequest { DisplayName = name }, ApiFactory.Json)).EnsureSuccessStatusCode();
+        var token = await person.PostDataAsync<ApiTokenCreatedDto>("/api/me/tokens", new ApiTokenCreateRequest { Name = "k" + id[..6], Days = 1, Scope = $"{ApiTokenScopes.WriteAll},{ApiTokenScopes.AppsGrant}" });
+        using var client = _Factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+
+        var open = await client.GetDataAsync<IReadOnlyList<AppTemplateLaunchDto>>("/api/app-templates/launchable");
+
+        Assert.That(open.Any(t => t.Key == key), Is.False);
+    }
+
+    /// <summary>Some OpenID providers let people choose their own sign-in name: that of a group, or the name or address of a local account here, opens nothing.</summary>
+    [TestCase("group", false)]
+    [TestCase("local", false)]
+    [TestCase("address", false)]
+    [TestCase("group id", false)]
+    [TestCase("local id", false)]
+    [TestCase("free", true)]
+    public async Task Launchable_WhenAnOutsidePersonTakesANameOfHere_ShouldOnlyListWhatIsTheirs(string taken, bool listed)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var (key, outside, name) = ("t-dehors-" + id[..6], "oidc:labo:" + id, taken switch
+        {
+            "address" => "n_" + id[..8] + "@example.test", "group id" => id, "local id" => "user:" + id, _ => "Name " + id[..8]
+        });
+        string installer;
+        await using (var db = await Db())
+        {
+            installer = await db.Roles.Where(r => r.Name == "Installateur").Select(r => r.Id).SingleAsync();
+            if (taken is "group" or "group id")
+                db.Groups.Add(new GroupRow { Id = id, Name = taken == "group" ? name : "Group " + id[..8], CreatedAt = DateTimeOffset.UtcNow });
+            if (taken == "local")
+                db.Users.Add(new UserRow { Id = id, Login = name, DisplayName = "Local", CreatedAt = DateTimeOffset.UtcNow });
+            if (taken is "address" or "local id")
+                db.Users.Add(new UserRow { Id = id, Login = "a" + id[..8], DisplayName = "Local", Email = taken == "address" ? name : null, CreatedAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        await RightsSeed.GrantAsync(_Factory.Services, PrincipalType.User, outside, installer);
+        await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template(key) with { Groups = [name], Users = [name] });
+
+        var open = await Client(outside, [], name.ToUpperInvariant()).GetDataAsync<IReadOnlyList<AppTemplateLaunchDto>>("/api/app-templates/launchable");
+
+        Assert.That(open.Any(t => t.Key == key), Is.EqualTo(listed));
+    }
+
     [Test]
     public async Task Install_WhenThePersonIsNotInTheWhoOfTheTemplate_ShouldBeForbiddenAndAudited()
     {
@@ -171,11 +275,37 @@ public sealed class AppTemplatesIntegrationTests
         });
     }
 
+    /// <summary>Whoever does not see a VM must not learn that its number is in use.</summary>
+    [Test]
+    public async Task Install_WhenTheVmIsHiddenFromThePerson_ShouldAnswerLikeAnUnknownVm()
+    {
+        await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-cachee") with { Everyone = true, Where = AppTemplateWhere.All });
+        var lea = Client("test:lea", [UserRoles.WilcoLabo]);
+
+        async Task<(HttpStatusCode, string?)> ChoicesAsync(int vmId) => await ReadAsync(await lea.GetAsync($"/api/app-templates/choices?datacenterId={_Datacenter.Id}&vmId={vmId}"), vmId);
+        async Task<(HttpStatusCode, string?)> InstallAsync(int vmId, string template) => await ReadAsync(await lea.PostAsJsonAsync("/api/app-templates/install",
+            new AppInstallRequest { DatacenterId = _Datacenter.Id, VmId = vmId, Template = template }, ApiFactory.Json), vmId);
+        static async Task<(HttpStatusCode, string?)> ReadAsync(HttpResponseMessage response, int vmId) => (response.StatusCode,
+            (await response.Content.ReadFromJsonAsync<ApiResponse<object>>(ApiFactory.Json))?.Error?.Message.Replace($"{vmId}", "N", StringComparison.Ordinal));
+
+        var (choices, install, noTemplate) = (await ChoicesAsync(_OtherVm.VmId), await InstallAsync(_OtherVm.VmId, "t-cachee"), await InstallAsync(_OtherVm.VmId, "aucun"));
+        var unknown = await ChoicesAsync(98765);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(unknown.Item1, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(choices, Is.EqualTo(unknown));
+            Assert.That(install, Is.EqualTo(await InstallAsync(98765, "t-cachee")));
+            Assert.That(noTemplate, Is.EqualTo(await InstallAsync(98765, "aucun")), "modèle inconnu : même réponse");
+            Assert.That((await ChoicesAsync(_LaboVm.VmId)).Item1, Is.EqualTo(HttpStatusCode.OK), "sa propre VM de labo");
+        });
+    }
+
     [Test]
     public async Task Install_WhenOutsideTheLaboWithoutTheInstallRight_ShouldBeForbiddenAndWithItShouldRun()
     {
         await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-partout") with { Everyone = true, Where = AppTemplateWhere.All });
-        var lea = Client("test:lea", [UserRoles.WilcoLabo]);
+        var lea = Client("test:lea", [UserRoles.WilcoLabo, UserRoles.Support]);
         var bob = Client("test:bob", [UserRoles.Of(Capabilities.AppInstall)]);
         const string url = "/api/app-templates/install";
         var request = new AppInstallRequest { DatacenterId = _Datacenter.Id, VmId = _OtherVm.VmId, Template = "t-partout" };
@@ -258,6 +388,31 @@ public sealed class AppTemplatesIntegrationTests
     }
 
     [Test]
+    public async Task Save_WhenTheInstallCommandChanges_ShouldForgetTheSecretsNotTypedAgain()
+    {
+        var template = Template("t-oubli") with
+        {
+            Everyone = true, Where = AppTemplateWhere.All, InstallCommand = "./install.sh --token {{jeton}}",
+            Parameters = [new AppTemplateParameter { Name = "jeton", Type = AppParameterType.Secret }], Secrets = new Dictionary<string, string> { ["jeton"] = "S3cret-Garde-1" }
+        };
+        var created = await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", template);
+        var same = await DataAsync(template with { Secrets = null, Description = "autre texte" });
+        var other = await DataAsync(template with { Secrets = null, InstallCommand = "./autre.sh {{jeton}}" });
+        Assert.Multiple(() =>
+        {
+            Assert.That(same.SecretsSet, Does.Contain("jeton"));
+            Assert.That(other.SecretsSet, Does.Not.Contain("jeton"));
+        });
+
+        async Task<AppTemplateDto> DataAsync(AppTemplateSaveRequest request)
+        {
+            using var answer = await _Admin.PutAsJsonAsync($"/api/app-templates/{created.Id}", request, ApiFactory.Json);
+            answer.EnsureSuccessStatusCode();
+            return (await answer.Content.ReadFromJsonAsync<ApiResponse<AppTemplateDto>>(ApiFactory.Json))!.Data!;
+        }
+    }
+
+    [Test]
     public async Task Install_WhenProductionPasskeyIsOnAndTheDatacenterIsATest_ShouldBeRefusedBeforeAnyStep()
     {
         await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-passkey") with { Everyone = true, Where = AppTemplateWhere.All });
@@ -296,7 +451,7 @@ public sealed class AppTemplatesIntegrationTests
         await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-vu") with { Everyone = true, Where = AppTemplateWhere.All });
         var done = await FinishedAsync((await _Admin.PostDataAsync<JobDto>("/api/app-templates/install",
             new AppInstallRequest { DatacenterId = _Datacenter.Id, VmId = _OtherVm.VmId, Template = "t-vu" })).Id);
-        var lea = Client("test:lea", [UserRoles.WilcoLabo]);
+        var lea = Client("test:lea", [UserRoles.WilcoLabo, UserRoles.Support]);
 
         var choices = await lea.GetDataAsync<AppInstallChoicesDto>($"/api/app-templates/choices?datacenterId={_Datacenter.Id}&vmId={_OtherVm.VmId}");
 
@@ -624,7 +779,7 @@ public sealed class AppTemplatesIntegrationTests
 
         try
         {
-            var lea = Client("test:lea", [UserRoles.WilcoLabo]);
+            var lea = Client("test:lea", [UserRoles.WilcoLabo, UserRoles.Support]);
             var before = Scripts(_OtherVm.VmId).Count;
 
             using var refused = await lea.PostAsJsonAsync("/api/app-templates/install",
@@ -765,6 +920,32 @@ public sealed class AppTemplatesIntegrationTests
         });
     }
 
+    /// <summary>A secret was typed for the file in place: it stays with the same content, never goes to another one.</summary>
+    [TestCase("package", true)]
+    [TestCase("other", false)]
+    public async Task Upload_WhenTheTemplateKeepsASecret_ShouldKeepItForTheSameContentOnly(string sent, bool kept)
+    {
+        var template = Template("t-secret-" + sent) with
+        {
+            Source = AppSourceKind.ServerFile, InstallCommand = "tar xzf {{fichier}}",
+            Parameters = [new AppTemplateParameter { Name = "key", Type = AppParameterType.Secret }]
+        };
+        var created = await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", template);
+        async Task SendAsync(string content)
+        {
+            using var upload = await _Admin.PostAsync($"/api/app-templates/{created.Id}/file?fileName=app.tgz", new StringContent(content));
+            Assert.That(upload.StatusCode, Is.EqualTo(HttpStatusCode.OK), await upload.Content.ReadAsStringAsync());
+        }
+
+        await SendAsync("package");
+        await PutAsync($"/api/app-templates/{created.Id}", template with { Secrets = new Dictionary<string, string> { ["key"] = "typed" } });
+
+        await SendAsync(sent);
+
+        var read = (await _Admin.GetDataAsync<IReadOnlyList<AppTemplateDto>>("/api/app-templates")).Single(t => t.Id == created.Id);
+        Assert.That(read.SecretsSet, kept ? Is.EqualTo(new[] { "key" }) : Is.Empty);
+    }
+
     [Test]
     public async Task Upload_WhenTwoFilesAreSentAtOnce_ShouldKeepEachUploadApart()
     {
@@ -772,9 +953,9 @@ public sealed class AppTemplatesIntegrationTests
         var service = _Factory.Services.GetRequiredService<IAppTemplateService>();
         var first = new HeldStream([1, 2, 3]);
 
-        var slow = service.UploadAsync(created.Id, "a.bin", first, Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+        var slow = service.UploadAsync(created.Id, "a.bin", first, Wilco.Api.Auth.AppUser.System, null, CancellationToken.None);
         await first.Started.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        var fast = await service.UploadAsync(created.Id, "b.bin", new MemoryStream([4, 5]), Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+        var fast = await service.UploadAsync(created.Id, "b.bin", new MemoryStream([4, 5]), Wilco.Api.Auth.AppUser.System, null, CancellationToken.None);
         first.Release.SetResult();
         var late = await slow;
 
@@ -797,7 +978,7 @@ public sealed class AppTemplatesIntegrationTests
         var service = _Factory.Services.GetRequiredService<IAppTemplateService>();
 
         await Task.WhenAll(Enumerable.Range(1, 8).Select(n => Task.Run(() =>
-            service.UploadAsync(created.Id, $"f{n}.bin", new MemoryStream(Enumerable.Repeat((byte)n, n * 1000).ToArray()), Wilco.Api.Auth.AppUser.System,
+            service.UploadAsync(created.Id, $"f{n}.bin", new MemoryStream(Enumerable.Repeat((byte)n, n * 1000).ToArray()), Wilco.Api.Auth.AppUser.System, null,
                 CancellationToken.None))));
 
         var row = await db.AppTemplates.AsNoTracking().SingleAsync(t => t.Id == created.Id);
@@ -809,6 +990,219 @@ public sealed class AppTemplatesIntegrationTests
             Assert.That(row.FileName, Is.EqualTo($"f{onDisk[0]}.bin"));
             Assert.That(row.Revision, Is.EqualTo(revision + 8), "chaque envoi compté une fois");
         });
+    }
+
+    private string CutUpload => Path.Combine(_Factory.DataDirectory, "applications", "999.bin.abc.part");
+
+    [Test]
+    public void Start_WhenAnUploadWasCutByAStop_ShouldRemoveItsTemporaryFile() => Assert.That(File.Exists(CutUpload), Is.False);
+
+    [Test]
+    public async Task Install_WhenTheSentFileHasNoChecksum_ShouldBeRefusedBeforeAnyStep()
+    {
+        var template = await FileTemplateAsync("t-sans-somme");
+        await using (var db = await Db())
+            await db.AppTemplates.Where(t => t.Id == template.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Sha256, (string?)null));
+        var before = Scripts(_OtherVm.VmId).Count;
+        await PublicAddressAsync("https://wilco.test");
+        try
+        {
+            using var refused = await _Admin.PostAsJsonAsync("/api/app-templates/install", OnOtherVm("t-sans-somme"), ApiFactory.Json);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+                Assert.That(Scripts(_OtherVm.VmId), Has.Count.EqualTo(before));
+            });
+        }
+        finally
+        {
+            await PublicAddressAsync("");
+        }
+    }
+
+    [Test]
+    public async Task Upload_WhenTheRightIsWithdrawnDuringTheTransfer_ShouldChangeNothing()
+    {
+        var template = await FileTemplateAsync("t-droit-retire");
+        var role = await _Admin.PostDataAsync<RoleDto>("/api/rights/roles",
+            new RoleUpsertRequest { Name = "Modèles", Description = "Rôle de test", Functions = [Capabilities.AppTemplatesManage] });
+        var grant = await RightsSeed.GrantAsync(_Factory.Services, PrincipalType.User, "test:zoe", role.Id);
+        var zoe = Client("test:zoe", []);
+        Assert.That((await zoe.GetAsync("/api/app-templates")).StatusCode, Is.EqualTo(HttpStatusCode.OK), "le droit est donné");
+        using var content = new HeldContent("nouveau"u8.ToArray());
+
+        var sending = zoe.PostAsync($"/api/app-templates/{template.Id}/file?fileName=nouveau.tgz", content);
+        var folder = Path.Combine(_Factory.DataDirectory, "applications");
+        for (var i = 0; i < 300 && !sending.IsCompleted && Directory.GetFiles(folder, $"{template.Id}.bin.*.part").Length == 0; i++)
+            await Task.Delay(100);
+        Assert.That(sending.IsCompleted, Is.False, "envoi en cours");
+        await using (var db = await Db())
+        {
+            await db.RoleAssignments.Where(a => a.Id == grant).ExecuteDeleteAsync();
+            _Factory.Services.GetRequiredService<IAccessResolver>().Invalidate();
+        }
+
+        content.Release.SetResult();
+        using var refused = await sending;
+        await using var after = await Db();
+        var row = await after.AppTemplates.AsNoTracking().SingleAsync(t => t.Id == template.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(row.FileName, Is.EqualTo("app.tgz"));
+            Assert.That(File.ReadAllText(Path.Combine(folder, $"{template.Id}.bin")), Is.EqualTo("paquet"));
+        });
+    }
+
+    [Test]
+    public async Task Save_WhenSomebodySavesBetweenTheReadAndTheWrite_ShouldBeRefusedWithoutOverwriting()
+    {
+        var read = await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-croise"));
+        var contexts = await BeforeWriteContexts.CreateAsync(_Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>(), "app_templates",
+            () => PutAsync($"/api/app-templates/{read.Id}", Template("t-croise") with { Description = "première", ExpectedRevision = read.Revision }));
+        var service = ActivatorUtilities.CreateInstance<AppTemplateService>(_Factory.Services, contexts);
+
+        await Assert.ThatAsync(() => service.SaveAsync(read.Id, Template("t-croise") with { Description = "seconde", ExpectedRevision = read.Revision },
+            Wilco.Api.Auth.AppUser.System, CancellationToken.None), Throws.InstanceOf<Wilco.Api.Exceptions.ApiException>());
+
+        await using var db = await Db();
+        var row = await db.AppTemplates.AsNoTracking().SingleAsync(t => t.Id == read.Id);
+        Assert.That((contexts.Acted, row.Description, row.Revision), Is.EqualTo((true, "première", read.Revision + 1)));
+    }
+
+    /// <summary>The first step may ask for the file as soon as the job starts: its link must already exist, and must not outlive a refused start.</summary>
+    [Test]
+    public async Task Install_WhenTheTemplateSendsAFile_ShouldSaveItsLinkBeforeTheJobStarts()
+    {
+        var template = await FileTemplateAsync("t-lien");
+        var runner = Substitute.For<IJobRunner>();
+        var links = -1;
+        var refuse = false;
+        StartJob(runner).Returns(async _ =>
+        {
+            await using var during = await Db();
+            links = await during.AppFileLinks.CountAsync(l => l.TemplateId == template.Id && l.UsedAt == null);
+            return refuse ? throw Wilco.Api.Exceptions.ApiException.Conflict("refusé") : Job("job-lien");
+        });
+        var service = ActivatorUtilities.CreateInstance<AppTemplateService>(_Factory.Services, runner);
+        await PublicAddressAsync("https://wilco.test");
+        try
+        {
+            await service.InstallAsync(_Datacenter.Id, _OtherVm.VmId, OnOtherVm("t-lien"), Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+            var first = links;
+            await using var db = await Db();
+            var owner = await db.AppFileLinks.Where(l => l.TemplateId == template.Id).Select(l => l.JobId).SingleAsync();
+            refuse = true;
+            await Assert.ThatAsync(() => service.InstallAsync(_Datacenter.Id, _OtherVm.VmId, OnOtherVm("t-lien"), Wilco.Api.Auth.AppUser.System, CancellationToken.None),
+                Throws.InstanceOf<Wilco.Api.Exceptions.ApiException>());
+            var usable = await db.AppFileLinks.CountAsync(l => l.TemplateId == template.Id && l.UsedAt == null);
+
+            Assert.That((first, owner, usable), Is.EqualTo((1, "job-lien", 1)), "lien prêt au départ, rattaché au job ; celui du départ refusé est fermé");
+        }
+        finally
+        {
+            await PublicAddressAsync("");
+        }
+    }
+
+    [Test]
+    public async Task Install_WhenCancelledBetweenTwoSteps_ShouldNotBeNotedAsSucceeded()
+    {
+        await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates", Template("t-annule") with { Where = AppTemplateWhere.All, Everyone = true });
+        var runner = Substitute.For<IJobRunner>();
+        IReadOnlyList<JobStep> steps = [];
+        StartJob(runner).Returns(call =>
+        {
+            steps = call.Arg<IReadOnlyList<JobStep>>();
+            return Job("job-annule");
+        });
+        var service = ActivatorUtilities.CreateInstance<AppTemplateService>(_Factory.Services, runner);
+        await service.InstallAsync(_Datacenter.Id, _OtherVm.VmId, OnOtherVm("t-annule"), Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+        JobStepContext Context(int index) => new("job-annule", index, _ => Task.CompletedTask, _ => Task.CompletedTask);
+
+        // The checks pass, the job is stopped, only the cleanup still runs.
+        await steps[0].Run!(Context(0), CancellationToken.None);
+        await steps[^1].Run!(Context(3), CancellationToken.None);
+
+        await using var db = await Db();
+        Assert.That((await db.AppInstalls.AsNoTracking().SingleAsync(i => i.JobId == "job-annule")).Success, Is.False);
+    }
+
+    /// <summary>A withdrawn package in Health: whoever reads the page must not get the parameters of its address.</summary>
+    [Test]
+    public async Task Health_WhenAPackageIsWithdrawn_ShouldNotShowTheParametersOfItsAddress()
+    {
+        await using var db = await Db();
+        var package = db.AppPackages.Add(new AppPackageRow
+        {
+            Url = "https://depot.example.org/app.zip?token=s3cret", Sha256 = new string('a', 64), Name = "app", Version = "1", Manifest = "{}", Withdrawn = true,
+            CheckedAt = DateTimeOffset.UtcNow, AddedAt = DateTimeOffset.UtcNow
+        }).Entity;
+        await db.SaveChangesAsync();
+        var notes = new List<string?>();
+        try
+        {
+            var check = _Factory.Services.GetServices<IHealthContribution>().OfType<AppPackagesHealthContribution>().Single();
+            foreach (var dc in await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAllAsync(CancellationToken.None))
+                await check.CheckDatacenterAsync(dc, (_, _, _, _, _, _, items, _) => notes.AddRange(items!().Select(i => i.Note)), CancellationToken.None);
+        }
+        finally
+        {
+            db.AppPackages.Remove(package);
+            await db.SaveChangesAsync();
+        }
+
+        Assert.That(notes, Is.EqualTo(new[] { "https://depot.example.org/app.zip" }));
+    }
+
+    private static Task<JobDto> StartJob(IJobRunner runner) =>
+        runner.StartAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DatacenterRecord>(), Arg.Any<Wilco.Api.Auth.AppUser>(), Arg.Any<IReadOnlyList<JobStep>>(), Arg.Any<int>(),
+            Arg.Any<string?>(), Arg.Any<OperationCode?>());
+
+    private JobDto Job(string id) => new()
+    {
+        Id = id, Title = "t", Tool = ToolIds.AppInstall, DatacenterId = _Datacenter.Id, DatacenterName = "DC", RequestedBy = "alice@x"
+    };
+
+    private AppInstallRequest OnOtherVm(string template) => new() { DatacenterId = _Datacenter.Id, VmId = _OtherVm.VmId, Template = template };
+
+    /// <summary>Template that sends the file "paquet", open to everyone everywhere.</summary>
+    private async Task<AppTemplateDto> FileTemplateAsync(string key)
+    {
+        var created = await _Admin.PostDataAsync<AppTemplateDto>("/api/app-templates",
+            Template(key) with { Source = AppSourceKind.ServerFile, InstallCommand = "tar xzf {{fichier}}", Where = AppTemplateWhere.All, Everyone = true });
+        using var upload = await _Admin.PostAsync($"/api/app-templates/{created.Id}/file?fileName=app.tgz", new ByteArrayContent("paquet"u8.ToArray()));
+        Assert.That(upload.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        return created;
+    }
+
+    private async Task PublicAddressAsync(string address)
+    {
+        await using var scope = _Factory.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<ISettingsService>().SetAsync(global::Entities.Settings.SecuritySettings.PublicAddress.Key, address,
+            Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+    }
+
+    /// <summary>Body that sends a first block then waits for <see cref="Release" />: a long transfer.</summary>
+    private sealed class HeldContent(byte[] data) : HttpContent
+    {
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(data);
+            await stream.FlushAsync();
+            await Release.Task;
+            await stream.WriteAsync(data);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     /// <summary>Stream that returns a first block then waits for <see cref="Release" />: an upload still in progress.</summary>
@@ -887,34 +1281,6 @@ public sealed class AppTemplatesIntegrationTests
             new PasskeyResponseRequest { ChallengeId = challenge.ChallengeId, Response = response });
     }
 
-    /// <summary>
-    ///     Simulated node; during a signed installation (<see cref="_SignedRun" />), the "guest-run" line goes to the fake Proxmox without going through
-    ///     the simulated node's generic write, which a command scope does not cover.
-    /// </summary>
-    private sealed class SignedRunShell(Wilco.Api.Proxmox.IProxmoxClientFactory clients, AppTemplatesIntegrationTests owner) : INodeShell
-    {
-        private readonly SimulatedNodeShell _Inner = new(clients);
-
-        public async Task<NodeShellResult> ExecuteAsync(NodeShellTarget target, string command, Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
-        {
-            if (!owner._SignedRun || !command.StartsWith(NodeSshRules.Wire(NodeSshCommand.GuestRun) + " ", StringComparison.Ordinal))
-                return await _Inner.ExecuteAsync(target, command, onLines, ct);
-            using var fake = owner._Factory.CreateFakePveClient();
-            using var response = await fake.PostAsync($"api2/json/nodes/{target.Node}/fake-ssh", new FormUrlEncodedContent([new("command", command)]), ct);
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            var data = json.RootElement.GetProperty("data");
-            JsonElement? Field(string name) =>
-                data.EnumerateObject().Where(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(p => (JsonElement?)p.Value).FirstOrDefault();
-            string[] Lines(string name) => Field(name) is { ValueKind: JsonValueKind.Array } lines ? [.. lines.EnumerateArray().Select(l => l.GetString() ?? "")] : [];
-            var (output, errors) = (Lines("output"), Lines("errors"));
-            if (output.Length > 0)
-                await onLines(output);
-            if (errors.Length > 0)
-                await onLines(errors);
-            return new NodeShellResult(Field("exit")?.GetInt32() ?? 1, target.ExpectedHostKey ?? "", string.Join('\n', errors));
-        }
-    }
-
     /// <summary>API logs, all messages, to search them for a secret.</summary>
     private sealed class LogCapture : ILoggerProvider, ILogger
     {
@@ -972,14 +1338,14 @@ public sealed class AppTemplatesIntegrationTests
     private async Task<WilcoDbContext> Db() =>
         await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
 
-    private HttpClient Client(string subject, string[] roles)
+    private HttpClient Client(string subject, string[] roles, string? login = null)
     {
         var client = _Factory.CreateClient();
         var now = DateTime.UtcNow;
         var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = LocalAuth.Issuer, Audience = LocalAuth.Audience,
-            Claims = new Dictionary<string, object> { ["sub"] = subject, ["preferred_username"] = subject, ["roles"] = roles },
+            Claims = new Dictionary<string, object> { ["sub"] = subject, ["preferred_username"] = login ?? subject, ["roles"] = roles },
             NotBefore = now, IssuedAt = now, Expires = now + LocalAuth.TokenLifetime,
             SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(_Key), SecurityAlgorithms.HmacSha256)
         });

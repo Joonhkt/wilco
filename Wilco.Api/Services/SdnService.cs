@@ -31,11 +31,14 @@ public interface ISdnService
     /// <summary>Deletes a zone, a VNet or a subnet (name typed again; zone or VNet still in use: refused).</summary>
     Task<OperationResult> DeleteAsync(string datacenterId, SdnKind kind, string name, string? vnet, SdnDeleteRequest request, AppUser user, CancellationToken ct);
 
-    /// <summary>"Apply": a job (check nodes and bridges, PUT /cluster/sdn, then each node expected up to date).</summary>
-    Task<JobDto> ApplyAsync(string datacenterId, AppUser user, CancellationToken ct);
+    /// <summary>
+    ///     "Apply": a job (check nodes and bridges, PUT /cluster/sdn, then each node expected up to date). <paramref name="shown" />: fingerprint of
+    ///     the changes shown (<see cref="SdnRules.PendingFingerprint" />), refused (409) if they are no longer these; null: not compared.
+    /// </summary>
+    Task<JobDto> ApplyAsync(string datacenterId, AppUser user, CancellationToken ct, string? shown = null);
 
     /// <summary>"Discard the changes": POST /cluster/sdn/rollback (PVE 8.4+), refused without a pending change; armed, audited.</summary>
-    Task<OperationResult> RollbackAsync(string datacenterId, AppUser user, CancellationToken ct);
+    Task<OperationResult> RollbackAsync(string datacenterId, AppUser user, CancellationToken ct, string? shown = null);
 
     /// <summary>"New VNet": a job (check, zone created if requested, VNet, subnet, then applied to all nodes and each one checked).</summary>
     Task<JobDto> CreateVnetAsync(string datacenterId, SdnNewVnetRequest request, AppUser user, CancellationToken ct);
@@ -65,6 +68,7 @@ internal sealed class SdnService(
     ITaskTracker tracker,
     JobWaiter waiter,
     INetworkService network,
+    INodeNetworkEditService nodeNetwork,
     TimeProvider time,
     ILogger<SdnService> logger) : ISdnService
 {
@@ -182,9 +186,40 @@ internal sealed class SdnService(
                 throw ApiException.Validation(F(Messages.Sdn_Confirm, shown));
             if (SdnRules.DeleteRefusal(page, kind, name) is { } refusal)
                 throw ApiException.InvalidState(refusal);
+            if (kind == SdnKind.Vnet && await CutGuestsAsync(datacenter, [name], [], token) is { Count: > 0 } used)
+                throw ApiException.InvalidState(string.Join(Words.Semicolon, used));
             await writer.DeleteAsync(path, ct: token);
             return $"DELETE {path}";
         }, ct, page => kind == SdnKind.Subnet ? SubnetName(page, vnet, name) : null);
+    }
+
+    /// <summary>VMs cut off by the pending changes: VNets that go away, and nodes left without a VNet (zone limited, VNet moved to another zone).</summary>
+    private Task<IReadOnlyList<string>> CutGuestsAsync(DatacenterRecord datacenter, SdnPageDto page, CancellationToken ct)
+    {
+        var deleted = page.Zones.Where(z => z.Change == SdnChange.Deleted).Select(z => z.Name).ToHashSet(StringComparer.Ordinal);
+        var limited = page.Zones.Where(z => z.Nodes.Count > 0).ToDictionary(z => z.Name, z => z, StringComparer.Ordinal);
+        return CutGuestsAsync(datacenter, [.. page.Vnets.Where(v => v.Change == SdnChange.Deleted || deleted.Contains(v.Zone)).Select(v => v.Name)],
+            page.Vnets.Where(v => limited.TryGetValue(v.Zone, out var zone) && (zone.Change == SdnChange.Changed || v.Change == SdnChange.Changed))
+                .Select(v => (v.Name, limited[v.Zone].Nodes)).ToList(), ct);
+    }
+
+    /// <summary>
+    ///     Refusals naming the VMs and containers ("103 web") with a card plugged into a removed VNet, or into a VNet that their node no longer
+    ///     has; the ones whose cards could not be read are named too. Configurations read a few at a time, none when nothing goes away.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> CutGuestsAsync(DatacenterRecord datacenter, IReadOnlyList<string> removed,
+        IReadOnlyList<(string Vnet, IReadOnlyList<string> Nodes)> limited, CancellationToken ct)
+    {
+        if (removed.Count == 0 && limited.Count == 0)
+            return [];
+        var guests = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => removed.Count > 0 || limited.Any(l => !l.Nodes.Contains(g.Node, StringComparer.Ordinal)));
+        var (read, unread) = await GuestCards.ReadAsync(clients.CreateReader(datacenter), guests, settings.GetInteger(OperationsSettings.BulkParallelism), ct);
+        IReadOnlyList<string> On(string vnet, Func<GuestSummary, bool> concerned) =>
+            [.. read.Where(r => concerned(r.Guest) && NetworkAlignmentRules.CardsOn(r.Config, vnet).Count > 0).Select(r => GuestCards.Name(r.Guest))];
+        var reasons = removed.Select(v => SdnRules.VnetGuestsRefusal(v, On(v, _ => true)))
+            .Concat(limited.Select(l => SdnRules.VnetGuestsRefusal(l.Vnet, On(l.Vnet, g => !l.Nodes.Contains(g.Node, StringComparer.Ordinal)))))
+            .Append(GuestCards.Refusal(unread));
+        return [.. reasons.OfType<string>()];
     }
 
     /// <summary>
@@ -230,7 +265,7 @@ internal sealed class SdnService(
 
     // ------------------------------------------------------------------ jobs
 
-    public async Task<JobDto> ApplyAsync(string datacenterId, AppUser user, CancellationToken ct)
+    public async Task<JobDto> ApplyAsync(string datacenterId, AppUser user, CancellationToken ct, string? shown = null)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         await EnsureArmedAsync(datacenter, user, Messages.Sdn_Apply, ct);
@@ -240,8 +275,13 @@ internal sealed class SdnService(
             var page = await ReadPageAsync(datacenter, null, ct);
             if (SdnRules.ApplyRefusals(page) is { Count: > 0 } reasons)
                 throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, reasons);
-            var phases = new List<JobPhase> { JobPhase.Of(Messages.Sdn_Phase_Check, [Guarded(CheckStep(datacenter, user, requirePending: true))]) };
-            phases.AddRange(ApplyPhases(datacenter, user));
+            if (await CutGuestsAsync(datacenter, page, ct) is { Count: > 0 } cut)
+                throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, cut);
+            var pending = SdnRules.PendingFingerprint(page);
+            if (!string.IsNullOrWhiteSpace(shown) && shown != pending)
+                throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, [Messages.Sdn_Changed]);
+            var phases = new List<JobPhase> { JobPhase.Of(Messages.Sdn_Phase_Check, [Guarded(CheckStep(datacenter, user, pending))]) };
+            phases.AddRange(ApplyPhases(datacenter, user, now => SdnRules.PendingFingerprint(now) == pending ? null : Messages.Sdn_Changed));
             return await jobs.StartPhasesAsync(ToolIds.Sdn, F(Messages.Sdn_Apply_Title, datacenter.Name), datacenter, user, phases, AppLinks.Sdn(datacenter.Id));
         }
         finally
@@ -250,13 +290,16 @@ internal sealed class SdnService(
         }
     }
 
-    public async Task<OperationResult> RollbackAsync(string datacenterId, AppUser user, CancellationToken ct)
+    public async Task<OperationResult> RollbackAsync(string datacenterId, AppUser user, CancellationToken ct, string? shown = null)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         return await WriteAsync(datacenter, user, Messages.Sdn_Rollback, async (page, writer, token) =>
         {
             if (SdnRules.RollbackRefusal(page) is { } refusal)
                 throw ApiException.InvalidState(refusal);
+            // Saved by somebody else since the window was shown: never thrown away unseen.
+            if (!string.IsNullOrWhiteSpace(shown) && shown != SdnRules.PendingFingerprint(page))
+                throw ApiException.Conflict(Messages.Sdn_Changed);
             // The pending configuration goes back to the one in place; the nodes are not touched (nothing is applied).
             await writer.PostAsync("cluster/sdn/rollback", null, token);
             return $"POST cluster/sdn/rollback ({SdnRules.PendingCount(page)})";
@@ -283,7 +326,7 @@ internal sealed class SdnService(
                 JobPhase.Of(Messages.Sdn_Phase_Check, [Guarded(VnetCheckStep(datacenter, user, request))]),
                 JobPhase.Of(Messages.Sdn_Phase_Create, CreateSteps(datacenter, user, request, zone))
             };
-            phases.AddRange(ApplyPhases(datacenter, user));
+            phases.AddRange(ApplyPhases(datacenter, user, now => SdnRules.OthersPendingRefusal(now, request)));
             return await jobs.StartPhasesAsync(ToolIds.Sdn, F(Messages.Sdn_NewVnet_Title, vnet, datacenter.Name), datacenter, user, phases,
                 AppLinks.Sdn(datacenter.Id));
         }
@@ -298,7 +341,7 @@ internal sealed class SdnService(
     {
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.Sdn, null), ct);
         }
         catch (ApiException ex)
         {
@@ -319,10 +362,13 @@ internal sealed class SdnService(
 
     private static JobStep Guarded(JobStep step) => step with { Guard = true };
 
-    /// <summary>"Apply" then the check of each node (one step per node, in parallel).</summary>
-    private IEnumerable<JobPhase> ApplyPhases(DatacenterRecord datacenter, AppUser user) =>
+    /// <summary>
+    ///     "Apply" then the check of each node (one step per node, in parallel); <paramref name="unexpected" />: reason to stop when the pending
+    ///     changes are not the ones of the job.
+    /// </summary>
+    private IEnumerable<JobPhase> ApplyPhases(DatacenterRecord datacenter, AppUser user, Func<SdnPageDto, string?> unexpected) =>
     [
-        JobPhase.Of(Messages.Sdn_Phase_Apply, [Guarded(ApplyStep(datacenter, user))]),
+        JobPhase.Of(Messages.Sdn_Phase_Apply, [Guarded(ApplyStep(datacenter, user, unexpected))]),
         new(Messages.Sdn_Phase_Control, async ct =>
         {
             inventory.Invalidate(datacenter.Id);
@@ -332,12 +378,15 @@ internal sealed class SdnService(
     ];
 
     /// <summary>Everything read again at job start: a node gone or a bridge removed since the click stops everything, audited.</summary>
-    private JobStep CheckStep(DatacenterRecord datacenter, AppUser user, bool requirePending) => new(Messages.Sdn_Phase_Check, async (context, ct) =>
+    private JobStep CheckStep(DatacenterRecord datacenter, AppUser user, string pending) => new(Messages.Sdn_Phase_Check, async (context, ct) =>
     {
         var page = await ReadPageAsync(datacenter, context.JobId, ct);
-        var reasons = SdnRules.ApplyRefusals(page).Where(r => requirePending || r != Messages.Sdn_NothingToApply).ToList();
-        if (reasons.Count > 0)
+        if (SdnRules.ApplyRefusals(page) is { Count: > 0 } reasons)
             throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, reasons);
+        if (SdnRules.PendingFingerprint(page) != pending)
+            throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, [Messages.Sdn_Changed]);
+        if (await CutGuestsAsync(datacenter, page, ct) is { Count: > 0 } cut)
+            throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, cut);
         await context.ReportAsync(F(Messages.Sdn_Checked, page.Nodes.Count));
         return null;
     });
@@ -387,9 +436,20 @@ internal sealed class SdnService(
         return steps;
     }
 
-    /// <summary>PUT /cluster/sdn: the Proxmox "reloadnetworkall" task, awaited by the job.</summary>
-    private JobStep ApplyStep(DatacenterRecord datacenter, AppUser user) => new(Messages.Sdn_Step_Apply, (_, ct) =>
-        JobWriteAsync(datacenter, user, Messages.Sdn_Apply, "PUT cluster/sdn", w => w.PutAsync("cluster/sdn", null, ct)));
+    /// <summary>
+    ///     PUT /cluster/sdn: the Proxmox "reloadnetworkall" task, awaited by the job. Networks of the nodes read once more just before: a change
+    ///     saved on a node since the check, or in the SDN itself, would leave with it.
+    /// </summary>
+    private JobStep ApplyStep(DatacenterRecord datacenter, AppUser user, Func<SdnPageDto, string?> unexpected) => new(Messages.Sdn_Step_Apply, async (context, ct) =>
+    {
+        var page = await ReadPageAsync(datacenter, context.JobId, ct);
+        IReadOnlyList<string> reasons = page.Error is { } error ? [error] : [.. SdnRules.UnreachableNodes(page.Nodes), .. SdnRules.NodeNetworkRefusals(page)];
+        if (page.Error is null && unexpected(page) is { } other)
+            reasons = [.. reasons, other];
+        if (reasons.Count > 0)
+            throw await RefuseAsync(datacenter, user, Messages.Sdn_Apply, reasons);
+        return await JobWriteAsync(datacenter, user, Messages.Sdn_Apply, "PUT cluster/sdn", w => w.PutAsync("cluster/sdn", null, ct));
+    });
 
     /// <summary>One node: all its zones applied ("available"), read again until the "sdn.application.attente" delay; a zone in error fails at once.</summary>
     private JobStep NodeStep(DatacenterRecord datacenter, string node) => new(F(Messages.Sdn_Step_Node, node), async (context, ct) =>
@@ -441,10 +501,12 @@ internal sealed class SdnService(
     /// <remarks><paramref name="onlyVnet" />: subnets of this VNet only (addresses of a VNet), the page is then not complete.</remarks>
     private async Task<SdnPageDto> ReadPageAsync(DatacenterRecord datacenter, string? ignoreJob, CancellationToken ct, bool fresh = true, string? onlyVnet = null)
     {
-        var running = jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenter.Id && j.Tool == ToolIds.Sdn && !j.IsFinished && j.Id != ignoreJob);
+        var active = jobs.GetRecent().Where(j => j.DatacenterId == datacenter.Id && !j.IsFinished && j.Id != ignoreJob).ToList();
+        var running = active.FirstOrDefault(j => j.Tool == ToolIds.Sdn);
         var page = new SdnPageDto
         {
-            Datacenter = datacenter.ToRef(), CheckedAt = time.GetUtcNow(), RunningJobId = running?.Id, RunningJobTitle = running?.Title
+            Datacenter = datacenter.ToRef(), CheckedAt = time.GetUtcNow(), RunningJobId = running?.Id, RunningJobTitle = running?.Title,
+            NetworkJobTitle = active.FirstOrDefault(j => j.Tool is ToolIds.NetworkAlign or ToolIds.Maintenance)?.Title
         };
         var reader = clients.CreateReader(datacenter);
         var pending = new Dictionary<string, string?> { ["pending"] = "1" };
@@ -483,7 +545,9 @@ internal sealed class SdnService(
                     gate.Release();
                 }
             }));
-            var nodes = await Task.WhenAll((await nodesTask).OrderBy(n => n.Name, StringComparer.Ordinal).Select(n => ReadNodeAsync(reader, n, ct)));
+            var guarded = nodeNetwork.GuardedNodes(datacenter.Id);
+            var nodes = await BoundedReads.WhenAllAsync([.. (await nodesTask).OrderBy(n => n.Name, StringComparer.Ordinal)],
+                settings.GetInteger(OperationsSettings.BulkParallelism), async n => await ReadNodeAsync(reader, n, ct) with { NetworkGuarded = guarded.Contains(n.Name) }, ct);
             var zones = SdnParsers.Zones(await zonesTask);
             var withFree = WithFreeIps(subnets.SelectMany(s => s).ToList(), datacenter);
             // Nothing read: without SDN.Audit, Proxmox returns empty lists without error; the page says so rather than "0 VNet". Without SDN.Allocate:
@@ -636,10 +700,15 @@ internal sealed class SdnService(
             return new SdnNodeDto { Name = node.Name };
         try
         {
-            var network = reader.GetAsync<JsonElement>($"nodes/{E(node.Name)}/network", ct: ct);
+            var network = reader.GetEnvelopeAsync($"nodes/{E(node.Name)}/network", ct);
             var zones = reader.GetAsync<JsonElement>($"nodes/{E(node.Name)}/sdn/zones", ct: ct);
             await Task.WhenAll(network, zones);
-            return SdnParsers.Node(node.Name, SdnParsers.Bridges(await network), SdnParsers.NodeZones(await zones));
+            var envelope = await network;
+            var data = envelope.ValueKind == JsonValueKind.Object && envelope.TryGetProperty("data", out var read) ? read : default;
+            return SdnParsers.Node(node.Name, SdnParsers.Bridges(data), SdnParsers.NodeZones(await zones)) with
+            {
+                NetworkPending = NetworkAlignmentService.HasPendingChanges(envelope), Networks = SdnParsers.Networks(data)
+            };
         }
         catch (ApiException ex)
         {

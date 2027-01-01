@@ -1,0 +1,76 @@
+@inject IProxmoxApiClient _Api
+
+@* Remove a linked module: what stops, what becomes of the schedules that use it, and what is left to do by hand. *@
+<ArmedDialog @ref="_Dialog" Title="@T("Retirer {0}", Module.Name)" TitleIcon="bi-trash" CssClass="mdl-remove">
+    <ChildContent>
+        <p>@T("Son accès est coupé, ses pages disparaissent. L'historique reste.")</p>
+        @if (Module.Schedules > 0)
+        {
+            <fieldset class="mdl-remove-choice">
+                <legend>@Words.Format(Module.Schedules, T("{0} action programmée l'utilise"), T("{0} actions programmées l'utilisent"))</legend>
+                <label><input type="radio" name="mdl-schedules" class="form-check-input" checked="@(!_Delete)" @onchange="() => _Delete = false"/> @T("Les mettre en pause")</label>
+                <label><input type="radio" name="mdl-schedules" class="form-check-input" checked="@_Delete" @onchange="() => _Delete = true"/> @T("Les supprimer")</label>
+            </fieldset>
+        }
+        <p>@(Module.Server is { Length: > 0 } server ? T("Ensuite, supprimez le conteneur sur {0}.", server) : T("Ensuite, supprimez son conteneur."))</p>
+        <ModuleArming @ref="_Arming" Scope="@T("Retirer {0}", Module.Name)" OnChanged="StateHasChanged"/>
+        @if (_Error is { } error)
+        {
+            <div role="alert"><ApiErrorAlert Error="error"/></div>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="btn btn-danger" disabled="@(_Busy || _Arming is { IsMissing: true })" @onclick="RemoveAsync">
+            @if (_Busy)
+            {
+                <LoadingSpinner Inline="true"/>
+            }
+            else
+            {
+                <i class="bi @(_IsSigned ? "bi-fingerprint" : "bi-trash")" aria-hidden="true"></i>
+            }
+            @T("Retirer")
+        </button>
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private ArmedDialog? _Dialog;
+    private ModuleArming? _Arming;
+    private bool _IsSigned;
+    private ErrorDetail? _Error;
+    private bool _Delete;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public ModuleDto Module { get; set; } = new();
+
+    [Parameter]
+    public EventCallback OnRemoved { get; set; }
+
+    public async Task OpenAsync()
+    {
+        (_Error, _Delete) = (null, false);
+        _Busy = false;
+        _Arming!.Forget();
+        // As the API judges it: the module wants a passkey, or one arms the productions.
+        _IsSigned = Module.Proof == "passkey" || (await _Api.GetMyPasskeysAsync()).Data is { LastRemovable: false };
+        StateHasChanged();
+        await _Dialog!.ShowAsync();
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        _Error = null;
+        var answer = await _Arming!.SendAsync(() => _Api.RemoveModuleAsync(Module.Id, _Delete));
+        _Busy = false;
+        _Error = answer?.Error;
+        if (answer is not { Success: true })
+            return;
+        await _Dialog!.CloseAsync();
+        await OnRemoved.InvokeAsync();
+    }
+}

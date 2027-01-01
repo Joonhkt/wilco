@@ -253,7 +253,7 @@ else
                             <label class="rm-field">
                                 <span class="rm-lbl">@(selected.Kind == ReportBlockKind.Html ? "HTML" : T("Texte"))</span>
                                 <textarea class="form-control form-control-sm rm-text" rows="8" maxlength="@ReportMailRender.MaxText"
-                                          @onchange="e => Update(b => b with { Text = e.Value?.ToString() })">@selected.Text</textarea>
+                                          value="@selected.Text" @onchange="e => Update(b => b with { Text = e.Value?.ToString() })"></textarea>
                             </label>
                             <span class="rm-hint">@T("Mots-clés :") @foreach (var name in KeywordNames.Take(8))
                                                                {

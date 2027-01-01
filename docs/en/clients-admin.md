@@ -184,6 +184,9 @@ The deployment is a job. Each step waits for the previous one to succeed:
 
 - With **Snapshot before each installation**, the machine first gets an `avant-install-DDMM-HHMMSS` snapshot. It is removed if the installation succeeds, kept otherwise so that you can roll back. If the snapshot fails, nothing is installed.
 - The page is created **inactive** at launch, and activated at the end.
+- The state of the plan is read again in the launcher before approving or refusing it. If it was decided there in the meantime, it is not approved here.
+- Arming is checked again right before applying. If the datacenter was disarmed in the meantime, nothing is applied, the plan keeps waiting in the launcher and the page is kept, inactive.
+- If the launcher stops answering, {app} reads its state again several times. When the plan may still be applied, the page **stays**, inactive: check in the launcher before deleting it.
 - OpenTofu writes to Proxmox with the access of Semaphore or Terrakube, not with that of {app}. {app} keeps the launch and logs each step.
 
 ### Preparing Semaphore or Terrakube {#composer-preparer}
@@ -258,6 +261,8 @@ The **New client** wizard (`/clients/new`) runs your own Semaphore deployment te
 2. Click **Compute and check**: the **plan** shows the pool, the **VLAN**, the **VMs**, the environment and the entry, in green if free, in red if taken. Nothing is created.
 3. Click **Deploy**: the environment and the entry are created, then the deployment is started and followed. If it succeeds, **the entry becomes active**. Otherwise, [retry or abandon](#reprendre-un-deploiement-en-echec).
 
+If numbers of the plan were taken in the meantime, the deployment is refused and the new plan is shown: read it again, then confirm.
+
 The rules are read in the “.regles” Semaphore environment, which {app} never changes:
 
 | Variable | Role |
@@ -286,6 +291,7 @@ Destroying deletes a client's VMs and pool, with no way back. The action is in t
 
 - If the destruction succeeds, the entry is **marked destroyed**. It is kept, but can no longer be reactivated. The Semaphore environment stays as it is.
 - If it fails, nothing is marked.
+- It is refused if a VM number of the Semaphore environment is taken by a machine outside the client's pool, or if these numbers cannot be read.
 
 ## Deleting the page of a client never deployed {#supprimer-la-fiche}
 

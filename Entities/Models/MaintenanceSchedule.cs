@@ -54,6 +54,11 @@ public sealed record ScheduledMaintenanceDto
     /// <summary>Reason for a refusal at the scheduled time (<see cref="ScheduledMaintenanceState.Failed" />).</summary>
     public string? Message { get; init; }
 
+    /// <summary>List only, once started: current state of its job; null when it is not known (purged, or not found). "Done" alone only says that it left.</summary>
+    public JobState? LastJobState { get; init; }
+
+    /// <inheritdoc cref="ActionScheduleDto.LastJobOnlyPassed" />
+    public bool LastJobOnlyPassed { get; init; }
     /// <summary>The request as scheduled: reopens the wizard to modify it.</summary>
     public MaintenanceRequest Maintenance { get; init; } = new();
 }

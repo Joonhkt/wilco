@@ -1,0 +1,223 @@
+@page "/modules"
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject IToastService _Toasts
+
+@*
+    Administration › Modules: the containers that speak to each product for the application. One line per module, with one thing to do at
+    most: accept, cancel, look, ask the service again, or restart its container when the Docker module installed it. Read again every 10 s.
+*@
+<PageTitle>@T("Modules - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1>@T("Modules")<span class="title-dot" aria-hidden="true">.</span></h1>
+    <a class="btn btn-primary" href="/modules/add"><i class="bi bi-boxes" aria-hidden="true"></i> @T("Ajouter un module")</a>
+</div>
+
+@if (_Failure is { } failure)
+{
+    <div class="mb-3" role="alert"><ApiErrorAlert Error="failure"/></div>
+}
+<SectionLoad Ready="@(_Items is not null)" Error="_Error" OnRetry="LoadAsync">
+    @if (_Refused is { Count: > 0 })
+    {
+        <div class="alert alert-info">
+            <i class="bi bi-link-45deg" aria-hidden="true"></i> @T("À relier à la main : {0}.", ObjectList.Values(_Refused)) <a href="/modules/add">@T("Ajouter")</a>
+        </div>
+    }
+    @if (_Items is { Count: > 0 } items)
+    {
+        <ModuleProofNotice Items="items"/>
+        <section class="card">
+            <div class="section-header">
+                <h2><i class="bi bi-boxes" aria-hidden="true"></i> @Words.N(items.Count, T("module"), T("modules"))</h2>
+                <CsvExportButton FileName="modules" Build="() => CsvExport.Build(items, ModuleRules.Columns)"/>
+            </div>
+            <table class="mdl-table">
+                <thead>
+                <tr>
+                    <th scope="col">@T("Module")</th>
+                    <th scope="col">@T("Famille")</th>
+                    <th scope="col">@T("État")</th>
+                    <th scope="col">@T("Sur le serveur")</th>
+                    <th scope="col">@T("Gère")</th>
+                    <th scope="col">@T("Version")</th>
+                    <th scope="col"><span class="visually-hidden">@T("Action")</span></th>
+                </tr>
+                </thead>
+                @foreach (var group in Groups(items))
+                {
+                    <tbody>
+                    <tr class="mdl-group"><th scope="rowgroup" colspan="7">@group.Label</th></tr>
+                    @foreach (var module in group.Items)
+                    {
+                        var product = ModuleProducts.Of(module);
+                        var status = ModuleRules.Status(module);
+                        <tr @key="module.Id">
+                            <th scope="row"><div class="mdl-name">
+                                <i class="bi @product.Icon" aria-hidden="true"></i>
+                                <span>
+                                    <a href="@Href(module)">@module.Name</a>
+                                    <small class="mdl-phone">@product.Family</small>
+                                    @if (module.Picked is null)
+                                    {
+                                        <small>@T("pas fait par {app}")</small>
+                                    }
+                                </span>
+                            </div></th>
+                            <td class="mdl-wide">@product.Family</td>
+                            <td><ModuleStateMark Status="status"/></td>
+                            <td data-label="@T("Sur le serveur")">@module.Server<span class="mdl-phone-version"> · @T("version {0}", module.Version)</span></td>
+                            <td class="mdl-manages" data-label="@T("Gère")"><ObjectLines Text="@ObjectList.Lines(module.Places.Select(p => p.Label))"/></td>
+                            <td class="mdl-version">@module.Version</td>
+                            <td class="mdl-act">@Gesture(module, status.Gesture)</td>
+                        </tr>
+                    }
+                    </tbody>
+                }
+            </table>
+        </section>
+    }
+    else
+    {
+        <EmptyState Icon="bi-boxes" Title="@T("Aucun module relié")" Reason="@T("Un module parle à un produit (proxy, pare-feu, sauvegarde) à la place de {app}.")">
+            <a class="btn btn-secondary" href="/modules/add"><i class="bi bi-boxes" aria-hidden="true"></i> @T("Ajouter un module")</a>
+        </EmptyState>
+    }
+</SectionLoad>
+
+@code {
+    private static readonly TimeSpan _Reread = TimeSpan.FromSeconds(10);
+    private readonly CtsSlot _Life = new();
+    private IReadOnlyList<ModuleDto>? _Items;
+
+    /// <summary>Installed with the application, and could not be linked by themselves.</summary>
+    private IReadOnlyList<string> _Refused = [];
+
+    private ErrorDetail? _Error;
+    private ErrorDetail? _Failure;
+
+    /// <summary>Module whose button was pressed: one at a time.</summary>
+    private string? _Working;
+
+    private bool _Busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!RendererInfo.IsInteractive)
+            return;
+        await LoadAsync();
+        _ = FollowAsync(_Life.Token);
+    }
+
+    private async Task LoadAsync()
+    {
+        var answer = await _Api.GetLinkedModulesAsync(_Life.Token);
+        _Error = answer.Error;
+        _Items = answer.Data?.Items ?? _Items;
+        _Refused = answer.Data?.FirstLinksRefused ?? _Refused;
+    }
+
+    private async Task FollowAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(_Reread, ct);
+                if (_Busy)
+                    continue;
+                await LoadAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static IEnumerable<(string Label, IReadOnlyList<ModuleDto> Items)> Groups(IReadOnlyList<ModuleDto> items) =>
+        new[] { (T("De base, installés avec {app}"), items.Where(ModuleProducts.IsBase).ToList()), (T("Ajoutés"), items.Where(m => !ModuleProducts.IsBase(m)).ToList()) }
+            .Where(g => g.Item2.Count > 0).Select(g => (g.Item1, (IReadOnlyList<ModuleDto>)g.Item2));
+
+    private static string Href(ModuleDto module) => $"/modules/{Uri.EscapeDataString(module.Id)}";
+
+    private RenderFragment Gesture(ModuleDto module, ModuleGesture gesture) => __builder =>
+    {
+        switch (gesture)
+        {
+            case ModuleGesture.Accept:
+                <a class="btn btn-sm btn-primary" href="@(Href(module))/accept" aria-label="@T("Accepter {0}", module.Name)"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Accepter")</a>
+                break;
+            case ModuleGesture.See:
+                <a class="btn btn-sm btn-secondary" href="@Href(module)" aria-label="@T("Voir {0}", module.Name)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir")</a>
+                break;
+            case ModuleGesture.Recheck:
+                @Press(module, "bi-arrow-clockwise", T("Revérifier"), T("Revérifier {0}", module.Name), () => RecheckAsync(module))
+                break;
+            case ModuleGesture.Restart:
+                @Press(module, "bi-arrow-clockwise", T("Redémarrer"), T("Redémarrer {0}", module.Name), () => RestartAsync(module))
+                break;
+            case ModuleGesture.Cancel:
+                @Press(module, "bi-x-lg", T("Annuler"), T("Annuler la liaison de {0}", module.Name), () => CancelAsync(module))
+                break;
+        }
+    };
+
+    private RenderFragment Press(ModuleDto module, string icon, string label, string name, Func<Task> action) => __builder =>
+    {
+        <button type="button" class="btn btn-sm btn-secondary" disabled="@_Busy" aria-label="@name" @onclick="action">
+            @if (_Working == module.Id)
+            {
+                <LoadingSpinner Inline="true"/>
+            }
+            else
+            {
+                <i class="bi @icon" aria-hidden="true"></i>
+            }
+            @label
+        </button>
+    };
+
+    /// <summary>Asks the services of the module: 10 s at most.</summary>
+    private Task RecheckAsync(ModuleDto module) => RunAsync(module, async () =>
+    {
+        var answer = await _Api.GetLinkedModuleHealthAsync(module.Id);
+        if (answer.Data is { } fresh)
+            _Items = [.. (_Items ?? []).Select(m => m.Id == fresh.Id ? fresh : m)];
+        return answer.Error;
+    });
+
+    private Task CancelAsync(ModuleDto module) => RunAsync(module, async () =>
+    {
+        var answer = await ModuleSigning.SendAsync(_Api, _Js, () => _Api.RemoveModuleAsync(module.Id, deleteSchedules: false));
+        if (answer.Success)
+            _Toasts.ShowSuccess(T("Liaison de {0} annulée : sa commande ne sert plus.", module.Name));
+        return answer.Error;
+    });
+
+    private Task RestartAsync(ModuleDto module) => RunAsync(module, async () =>
+    {
+        var answer = await ModuleSigning.CallAsync(_Api, _Js, ModuleInstall.RestartCall(module));
+        if (answer.Data is { } said && ModuleRules.Refusal(said) is { } refusal)
+            return new ErrorDetail { Code = ModuleErrorCodes.Failed, Message = refusal };
+        if (answer.Success)
+            _Toasts.ShowSuccess(T("{0} redémarre.", module.Name));
+        return answer.Error;
+    });
+
+    private async Task RunAsync(ModuleDto module, Func<Task<ErrorDetail?>> action)
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Working, _Failure) = (true, module.Id, null);
+        _Failure = await action();
+        await LoadAsync();
+        (_Busy, _Working) = (false, null);
+        StateHasChanged();
+    }
+
+    public void Dispose() => _Life.Dispose();
+}

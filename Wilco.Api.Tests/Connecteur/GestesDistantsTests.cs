@@ -45,6 +45,21 @@ public sealed class GestesDistantsTests
     }
 
     [Test]
+    public void Alleger_WhenLinesNeverEnd_ShouldKeepTheEndAndStillSayItWasCut()
+    {
+        var lignes = Enumerable.Range(0, 100_000).Select(i => $"ligne {i}").ToList();
+        var attendu = SortiesGestes.Commande(new NodeShellResult(0, "", ""), lignes).GetRawText();
+
+        var reste = SortiesGestes.Alleger(lignes);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reste, Is.EqualTo(lignes.Sum(l => (long)l.Length + 1)).And.LessThan(3L * SortiesGestes.MaxCaracteres));
+            Assert.That(SortiesGestes.Commande(new NodeShellResult(0, "", ""), lignes).GetRawText(), Is.EqualTo(attendu), "même résultat rendu au cœur");
+        });
+    }
+
+    [Test]
     public void LireCommande_WhenDataMissing_ShouldThrow() =>
         Assert.Throws<InvalidOperationException>(() => SortiesGestes.LireCommande(null));
 
@@ -81,6 +96,33 @@ public sealed class GestesDistantsTests
             Assert.That(cible?.ToString(), Does.Not.Contain("CLE-PRIVEE"), "la clé ne sort jamais dans un texte");
             Assert.That(lus, Does.Contain("/etc/wilco-connecteur/ssh.pem"));
         });
+    }
+
+    [Test]
+    public void Ssh_WhenNoFingerprintIsConfigured_ShouldRememberTheFirstKeyAcrossRestartsThenRequireIt()
+    {
+        var dossier = Directory.CreateTempSubdirectory("wilco-ssh-").FullName;
+        try
+        {
+            CibleSshZone Cible() => new CiblesHote([Datacenter()], _ => "CLE-PRIVEE",
+                new ClesHotesFichier(Path.Combine(dossier, "cles-hotes.json"), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)).Ssh("dc1", "pve2")!;
+
+            var avant = Cible().Cible;
+            var premiere = avant.PremiereCle!("SHA256:premiere");
+            var pendant = avant.PremiereCle!("SHA256:autre");
+            var apres = Cible().Cible;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(avant.ExpectedHostKey, Is.Null);
+                Assert.That((premiere, pendant), Is.EqualTo((true, false)), "deux premières connexions à la fois : une seule clé retenue");
+                Assert.That(apres.ExpectedHostKey, Is.EqualTo("SHA256:premiere"));
+            });
+        }
+        finally
+        {
+            Directory.Delete(dossier, true);
+        }
     }
 
     [Test]

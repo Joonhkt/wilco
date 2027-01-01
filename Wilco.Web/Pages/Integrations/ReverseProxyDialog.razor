@@ -1,98 +1,124 @@
 @inject IProxmoxApiClient _Api
 @inject IToastService _Toasts
+@inject IDialogService _Dialogs
 
 @*
     Proxy of the Reverse proxy page (Integrations): Traefik (URL of its API, optional account) or HAProxy (SSH host, read-only
     account, file read with the Wilco key). The password is never sent back by the API: if empty, the saved one is kept.
     "Save" reads the proxy right away and says whether it is readable, without changing anything on it.
 *@
-<DetailDialog @ref="_Dialog" Form="true" OnClose="ForgetSecrets" TitleIcon="bi-signpost-split" Title="@(_Existing is null ? T("Nouveau proxy") : T("Proxy « {0} »", _Existing.Name))">
+<DetailDialog @ref="_Dialog" Form="true" OnClose="Closed" TitleIcon="bi-signpost-split" Title="@(_Existing is null ? T("Nouveau proxy") : T("Proxy « {0} »", _Existing.Name))">
     <ChildContent>
-        <div class="form-grid">
-            <div>
-                <span class="form-label">@T("Type")</span>
-                <SingleSelect TValue="ReverseProxyKind" AriaLabel="@T("Type de proxy")" Icon="bi-signpost-split" Value="_Kind" ValueChanged="KindChanged" Options="_Kinds"/>
-            </div>
-            <div>
-                <label class="form-label" for="rp-name">@T("Nom")</label>
-                <input id="rp-name" class="form-control" @bind="_Name" maxlength="@ReverseProxyValidator.NameMax" placeholder="@(_Kind == ReverseProxyKind.Traefik ? "Traefik" : "HAProxy")" autocomplete="off"/>
-            </div>
-            <div class="full-width">
-                <label class="form-label" for="rp-address">@(_Kind == ReverseProxyKind.Traefik ? T("Adresse de l'API") : T("Hôte SSH"))</label>
-                <input id="rp-address" class="form-control font-mono" @bind="_Address" maxlength="@ReverseProxyValidator.AddressMax" autocomplete="off"
-                       placeholder="@(_Kind == ReverseProxyKind.Traefik ? "http://192.0.2.10:8080" : "172.21.0.201")"/>
-            </div>
-            @if (_Kind == ReverseProxyKind.HaProxy)
-            {
+        @if (_Place.Step == PlaceStep.Form)
+        {
+            <div class="form-grid">
                 <div>
-                    <label class="form-label" for="rp-user">@T("Compte SSH (lecture seule)")</label>
-                    <input id="rp-user" class="form-control font-mono" @bind="_Username" maxlength="@ReverseProxyValidator.UsernameMax" placeholder="@ReverseProxySites.DefaultUser" autocomplete="off"/>
+                    <span class="form-label">@T("Type")</span>
+                    <SingleSelect TValue="ReverseProxyKind" AriaLabel="@T("Type de proxy")" Icon="bi-signpost-split" Value="_Kind" ValueChanged="KindChanged" Options="_Kinds"/>
                 </div>
                 <div>
-                    <label class="form-label" for="rp-port">@T("Port SSH")</label>
-                    <input id="rp-port" type="number" min="1" max="65535" class="form-control" @bind="_Port" placeholder="22"/>
+                    <label class="form-label" for="rp-name">@T("Nom")</label>
+                    <input id="rp-name" class="form-control" @bind="_Name" maxlength="@ReverseProxyValidator.NameMax" placeholder="@(_Kind == ReverseProxyKind.Traefik ? "Traefik" : "HAProxy")" autocomplete="off"/>
                 </div>
                 <div class="full-width">
-                    <label class="form-label" for="rp-path">@T("Fichier lu")</label>
-                    <input id="rp-path" class="form-control font-mono" @bind="_ConfigPath" maxlength="@ReverseProxyValidator.PathMax" placeholder="@ReverseProxySites.DefaultConfigPath" autocomplete="off"/>
+                    <label class="form-label" for="rp-address">@(_Kind == ReverseProxyKind.Traefik ? T("Adresse de l'API") : T("Hôte SSH"))</label>
+                    <input id="rp-address" class="form-control font-mono" @bind="_Address" maxlength="@ReverseProxyValidator.AddressMax" autocomplete="off"
+                           placeholder="@(_Kind == ReverseProxyKind.Traefik ? "http://192.0.2.10:8080" : "172.21.0.201")"/>
                 </div>
-            }
-            else
-            {
-                <div>
-                    <label class="form-label" for="rp-user">@T("Compte de l'API (facultatif)")</label>
-                    <input id="rp-user" class="form-control font-mono" @bind="_Username" maxlength="@ReverseProxyValidator.UsernameMax" autocomplete="off"/>
-                </div>
-                <div>
-                    <label class="form-label" for="rp-secret">@T("Mot de passe")</label>
-                    <input id="rp-secret" type="password" class="form-control" @bind="_Secret" maxlength="@ReverseProxyValidator.SecretMax" autocomplete="new-password"
-                           placeholder="@(_Existing is { HasSecret: true } ? T("enregistré : vide pour le garder") : "")"/>
-                </div>
+                @if (_Kind == ReverseProxyKind.HaProxy)
+                {
+                    <div>
+                        <label class="form-label" for="rp-user">@T("Compte SSH (lecture seule)")</label>
+                        <input id="rp-user" class="form-control font-mono" @bind="_Username" maxlength="@ReverseProxyValidator.UsernameMax" placeholder="@ReverseProxySites.DefaultUser" autocomplete="off"/>
+                    </div>
+                    <div>
+                        <label class="form-label" for="rp-port">@T("Port SSH")</label>
+                        <input id="rp-port" type="number" min="1" max="65535" class="form-control" @bind="_Port" placeholder="22"/>
+                    </div>
+                    <div class="full-width">
+                        <label class="form-label" for="rp-path">@T("Fichier lu")</label>
+                        <input id="rp-path" class="form-control font-mono" @bind="_ConfigPath" maxlength="@ReverseProxyValidator.PathMax" placeholder="@ReverseProxySites.DefaultConfigPath" autocomplete="off"/>
+                    </div>
+                }
+                else
+                {
+                    <div>
+                        <label class="form-label" for="rp-user">@T("Compte de l'API (facultatif)")</label>
+                        <input id="rp-user" class="form-control font-mono" @bind="_Username" maxlength="@ReverseProxyValidator.UsernameMax" autocomplete="off"/>
+                    </div>
+                    <div>
+                        <label class="form-label" for="rp-secret">@T("Mot de passe")</label>
+                        <input id="rp-secret" type="password" class="form-control" @bind="_Secret" maxlength="@ReverseProxyValidator.SecretMax" autocomplete="new-password"
+                               placeholder="@(_Existing is { HasSecret: true } ? T("enregistré : vide pour le garder") : "")"/>
+                    </div>
+                    <div class="full-width">
+                        <label class="form-check mb-0">
+                            <input type="checkbox" class="form-check-input" @bind="_SkipTls"/> @T("Ne pas vérifier le certificat (certificat interne)")
+                        </label>
+                    </div>
+                }
+                <PlaceModuleField Place="_Place"/>
+                <PlaceKeyRow Place="_Place"/>
                 <div class="full-width">
-                    <label class="form-check mb-0">
-                        <input type="checkbox" class="form-check-input" @bind="_SkipTls"/> @T("Ne pas vérifier le certificat (certificat interne)")
-                    </label>
+                    <label class="form-label" for="rp-note">@T("Mot affiché (facultatif)")</label>
+                    <input id="rp-note" class="form-control" @bind="_Note" maxlength="@ReverseProxyValidator.NoteMax" placeholder="@T("public, interne")" autocomplete="off"/>
+                </div>
+            </div>
+            <div class="form-text net-access-help">
+                @if (_Place.IsKept || _Place.IsThere)
+                {
+                    @* Read with the key of its module. *@
+                }
+                else if (_Kind == ReverseProxyKind.HaProxy)
+                {
+                    <text>
+                        @T("Lu par SSH avec la clé de {app} (Nœuds Proxmox › Clé SSH), sur un compte qui ne peut que lire le fichier, un fichier .cfg sous /etc/haproxy/ : « Connecter » de la page Reverse proxy pose ce compte. La clé d'hôte est retenue à la première lecture.")
+                    </text>
+                }
+                else
+                {
+                    <text>@T("Lu par son API (routeurs et services HTTP). Une API qui répond sans compte est signalée sur la page : à fermer.")</text>
+                }
+            </div>
+            @if (_Result is { } result)
+            {
+                var isFine = result.State == ReverseProxyReadState.Read && string.IsNullOrEmpty(result.Error);
+                <div class="net-access-result @(isFine ? "net-access-ok" : "net-access-ko")">
+                    <i class="bi @(isFine ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i>
+                    @(result.State == ReverseProxyReadState.Read ? T("{0} lu : {1}.", result.Proxy.Name, Words.N(result.Sites.Count, T("site"), T("sites"))) : "") @result.Error
                 </div>
             }
-            <div class="full-width">
-                <label class="form-label" for="rp-note">@T("Mot affiché (facultatif)")</label>
-                <input id="rp-note" class="form-control" @bind="_Note" maxlength="@ReverseProxyValidator.NoteMax" placeholder="@T("public, interne")" autocomplete="off"/>
-            </div>
-        </div>
-        <div class="form-text net-access-help">
-            @if (_Kind == ReverseProxyKind.HaProxy)
+            @if (_ConfirmDelete)
             {
-                <text>
-                    @T("Lu par SSH avec la clé de {app} (Nœuds Proxmox › Clé SSH), sur un compte qui ne peut que lire le fichier, un fichier .cfg sous /etc/haproxy/ : « Connecter » de la page Reverse proxy pose ce compte. La clé d'hôte est retenue à la première lecture.")
-                </text>
+                @* Deletion also excludes the address from detection, the window says so beforehand. *@
+                @if (_Leaving is { } leaving)
+                {
+                    <PlaceRemoval Leaving="leaving" Host="@(_Existing?.Address ?? "")"/>
+                }
+                <p class="text-muted small mb-0">@T("Supprimé, ce proxy ne sera plus détecté (adresse ajoutée aux adresses écartées des Paramètres).")</p>
             }
-            else
-            {
-                <text>@T("Lu par son API (routeurs et services HTTP). Une API qui répond sans compte est signalée sur la page : à fermer.")</text>
-            }
-        </div>
-        @if (_Result is { } result)
-        {
-            <div class="net-access-result @(result.State == ReverseProxyReadState.Read ? "net-access-ok" : "net-access-ko")">
-                <i class="bi @(result.State == ReverseProxyReadState.Read ? "bi-check-circle" : "bi-exclamation-triangle")" aria-hidden="true"></i>
-                @(result.State == ReverseProxyReadState.Read ? T("{0} lu : {1}.", result.Proxy.Name, Words.N(result.Sites.Count, T("site"), T("sites"))) : result.Error)
-            </div>
+            <FormError Message="@_FormError"/>
         }
-        @if (_ConfirmDelete)
+        else
         {
-            @* Deletion also excludes the address from detection, the window says so beforehand. *@
-            <p class="text-muted small mb-0">@T("Supprimé, ce proxy ne sera plus détecté (adresse ajoutée aux adresses écartées des Paramètres).")</p>
+            <PlaceStepBody Place="_Place" Host="@_Address.Trim()"/>
         }
-        <FormError Message="@_FormError"/>
     </ChildContent>
     <FooterStart>
-        @if (_Existing is not null)
+        @if (_Existing is not null && _Place.Step == PlaceStep.Form)
         {
-            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") me-auto" @onclick="DeleteAsync" disabled="@_Busy"><i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))</button>
+            <button type="button" class="btn @(_ConfirmDelete ? "btn-danger" : "btn-outline-danger") me-auto" @onclick="DeleteAsync" disabled="@IsBusy"><i class="bi bi-trash" aria-hidden="true"></i> @(_ConfirmDelete ? T("Confirmer la suppression") : T("Supprimer"))</button>
         }
     </FooterStart>
     <Footer>
-        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+        @if (_Place.Step == PlaceStep.Form)
+        {
+            <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@IsBusy"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
+        }
+        else
+        {
+            <PlaceStepButtons Place="_Place" OnAgreed="AgreedAsync" OnEnd="CloseAsync"/>
+        }
     </Footer>
 </DetailDialog>
 
@@ -113,16 +139,28 @@
     private bool _SkipTls;
     private bool _Busy;
     private bool _ConfirmDelete;
+    private PlaceLeaving? _Leaving;
     private string? _FormError;
     private ReverseProxyReadingDto? _Result;
+
+    /// <summary>Of an HAProxy: the module that keeps it, if one does.</summary>
+    private PlaceSession _Place = null!;
+
+    private bool IsBusy => _Busy || _Place.IsBusy;
+
+    protected override void OnInitialized() => _Place = new PlaceSession(_Api, _Dialogs, () => _ = InvokeAsync(StateHasChanged));
 
     /// <summary>Proxy saved or removed: the card reads the list again.</summary>
     [Parameter]
     public EventCallback OnSaved { get; set; }
 
+    /// <summary>Changes at each opening and closing: an answer for a window closed since is not shown in the next one.</summary>
+    private int _Opening;
+
     /// <summary>Opens the form: a proxy to edit, or a new one.</summary>
     public async Task ShowAsync(ReverseProxyDto? existing)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Kind = existing?.Kind ?? ReverseProxyKind.Traefik;
@@ -137,12 +175,22 @@
         _FormError = null;
         _Result = null;
         _ConfirmDelete = false;
+        _Leaving = null;
         StateHasChanged();
         await _Dialog.ShowAsync();
+        await OpenPlaceAsync();
+    }
+
+    private Task OpenPlaceAsync()
+    {
+        if (_Kind == ReverseProxyKind.HaProxy)
+            return _Place.OpenAsync(new PlaceForm(PlaceFormKind.HaProxy), _Existing?.Id, _Existing?.Address ?? "");
+        _Place.Close();
+        return Task.CompletedTask;
     }
 
     /// <summary>HAProxy: the default account and file are filled in; when leaving it, those still equal to these defaults are cleared (an account without a password would get the save refused).</summary>
-    private void KindChanged(ReverseProxyKind kind)
+    private Task KindChanged(ReverseProxyKind kind)
     {
         _Kind = kind;
         _Result = null;
@@ -151,38 +199,67 @@
             _Username = _Username.Length == 0 ? ReverseProxySites.DefaultUser : _Username;
             _ConfigPath = _ConfigPath.Length == 0 ? ReverseProxySites.DefaultConfigPath : _ConfigPath;
             _Address = ReverseProxySites.Host(_Address);
-            return;
+            return OpenPlaceAsync();
         }
 
         if (_Username == ReverseProxySites.DefaultUser)
             _Username = "";
         if (_ConfigPath == ReverseProxySites.DefaultConfigPath)
             _ConfigPath = "";
+        return OpenPlaceAsync();
     }
 
-    private async Task SaveAsync()
+    private ReverseProxyRequest Request()
     {
-        if (_Busy)
-            return;
-
         var haProxy = _Kind == ReverseProxyKind.HaProxy;
-        var request = new ReverseProxyRequest
+        return new ReverseProxyRequest
         {
             Name = _Name.Trim(), Kind = _Kind, Address = _Address.Trim(), Port = haProxy ? _Port : null,
             Username = TextRules.NullIfBlank(_Username), Secret = !haProxy && _Secret.Length > 0 ? _Secret : null,
-            ConfigPath = haProxy ? _ConfigPath.Trim() : null, Note = TextRules.NullIfBlank(_Note), SkipTlsVerification = !haProxy && _SkipTls
+            ConfigPath = haProxy ? _ConfigPath.Trim() : null, Note = TextRules.NullIfBlank(_Note), SkipTlsVerification = !haProxy && _SkipTls,
+            Module = _Place.Module
         };
-        // Same rules as the API, which validates again.
-        _FormError = ReverseProxyValidator.Validate(request, _Existing);
-        if (_FormError is not null)
+    }
+
+    /// <summary>An HAProxy kept by its module: another machine is compared first.</summary>
+    private async Task SaveAsync()
+    {
+        if (IsBusy)
             return;
 
+        var request = Request();
+        // Same rules as the API, which validates again.
+        _FormError = ReverseProxyValidator.Validate(request, _Existing) ?? _Place.Refusal;
+        if (_FormError is not null)
+            return;
+        if (_Place.IsKept && !(_Existing is { HostKey: not null } saved && saved.Address == request.Address && saved.Port == request.Port))
+            await _Place.LookAsync(GuestServiceRules.Endpoint(request.Address, request.Port ?? 22), null);
+        else
+            await SendAsync(request);
+    }
+
+    private Task AgreedAsync(PlacePrintDto print) => SendAsync(Request() with { HostKey = print.HostKey, HostKeyConfirmed = true });
+
+    private async Task SendAsync(ReverseProxyRequest request)
+    {
+        if (_Busy)
+            return;
         _Busy = true;
         _Result = null;
-        var response = await _Api.SaveReverseProxyAsync(_Existing?.Id, request);
+        var (opening, id, isKept) = (_Opening, _Existing?.Id, _Place.IsKept);
+        var response = isKept
+            ? await PlaceChanges.SendAsync(_Api, _Dialogs, T("Enregistrer {0}", request.Name), () => _Api.SaveReverseProxyAsync(id, request))
+            : await _Api.SaveReverseProxyAsync(id, request);
+        if (opening != _Opening)
+        {
+            await AnsweredLateAsync(response.Success, response.Error, T("Enregistrement impossible."));
+            return;
+        }
+
         if (!response.Success || response.Data is null)
         {
             _Busy = false;
+            _Place.Back();
             _FormError = response.Error?.Message ?? T("Enregistrement impossible.");
             return;
         }
@@ -190,12 +267,33 @@
         _Secret = "";
         _Existing = response.Data;
         await OnSaved.InvokeAsync();
+        // Its module opens it only once the line of its key is there: read after that.
+        if (isKept && await _Place.SavedAsync(response.Data.Id))
+        {
+            _Busy = false;
+            _Toasts.ShowSuccess(T("Proxy « {0} » enregistré.", response.Data.Name));
+            return;
+        }
+
+        if (opening != _Opening)
+            return;
         // Read right away: the window says whether it is readable; otherwise the Reverse proxy page will say what to do.
         var read = await _Api.ReadReverseProxyAsync(response.Data.Id);
+        if (opening != _Opening)
+            return;
         _Busy = false;
         _Result = read.Data;
         _FormError = read.Error?.Message;
         _Toasts.ShowSuccess(T("Proxy « {0} » enregistré.", response.Data.Name));
+    }
+
+    /// <summary>Answer for a window replaced since: a refusal is said by a toast, a success reads the list again.</summary>
+    private async Task AnsweredLateAsync(bool success, ErrorDetail? error, string refused)
+    {
+        if (success)
+            await OnSaved.InvokeAsync();
+        else
+            _Toasts.ShowError(error, refused);
     }
 
     private async Task DeleteAsync()
@@ -206,14 +304,24 @@
         if (_Existing is not { } proxy)
             return;
         // A single window: the first click asks for confirmation right here, the second removes the proxy.
+        var opening = _Opening;
         if (!_ConfirmDelete)
         {
-            _ConfirmDelete = true;
+            _Busy = true;
+            var leaving = proxy.Kind == ReverseProxyKind.HaProxy ? await PlaceChanges.LeavingAsync(_Api, new PlaceForm(PlaceFormKind.HaProxy), proxy.Id) : null;
+            if (opening == _Opening)
+                (_Busy, _Leaving, _ConfirmDelete) = (false, leaving, true);
             return;
         }
 
         _Busy = true;
-        var response = await _Api.DeleteReverseProxyAsync(proxy.Id);
+        var response = await PlaceChanges.SendAsync(_Api, _Dialogs, T("Supprimer {0}", proxy.Name), () => _Api.DeleteReverseProxyAsync(proxy.Id));
+        if (opening != _Opening)
+        {
+            await AnsweredLateAsync(response.Success, response.Error, T("Suppression impossible."));
+            return;
+        }
+
         _Busy = false;
         if (!response.Success)
         {
@@ -229,5 +337,10 @@
     private Task CloseAsync() => _Dialog.CloseAsync();
 
     // Any closing, Esc included, forgets the entered secret.
-    private void ForgetSecrets() => _Secret = "";
+    private void Closed()
+    {
+        _Opening++;
+        _Secret = "";
+        _Place.Close();
+    }
 }

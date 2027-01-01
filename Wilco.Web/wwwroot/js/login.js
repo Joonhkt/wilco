@@ -12,7 +12,7 @@
             const show = input.type === 'password';
             input.type = show ? 'text' : 'password';
             if (icon) {
-                icon.className = 'bi ' + (show ? 'bi-eye-slash-fill' : 'bi-eye-fill');
+                icon.className = 'bi ' + (show ? 'bi-eye-slash' : 'bi-eye');
             }
             button.setAttribute('aria-pressed', show ? 'true' : 'false');
             // Labels set by the page in the person's language (data-label-*, data-title-*).

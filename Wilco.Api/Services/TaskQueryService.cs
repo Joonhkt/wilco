@@ -10,6 +10,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
@@ -67,6 +68,7 @@ internal sealed class TaskQueryService(
     IGuestOperationsService guests,
     TimeProvider time,
     ILogger<TaskQueryService> logger,
+    PbsModules pbsModules,
     IMemoryCache? cache = null) : ITaskQueryService
 {
     /// <summary>Archive slices read at most to fill a page when the scope hides part of them.</summary>
@@ -366,7 +368,7 @@ internal sealed class TaskQueryService(
     {
         var tracked = tracker.GetRecent().GroupBy(t => (t.DatacenterId, t.Upid)).ToDictionary(g => g.Key, g => g.First());
         tasks = [.. tasks.Select(t => tracked.TryGetValue((t.DatacenterId, t.Upid), out var ours) ? TaskDisplay.Merge(t, ours) : t)];
-        var launched = await WithLaunchesAsync(tasks, tracked.Values.GroupBy(t => t.Upid, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal), ct);
+        var launched = await TaskLaunches.ReadAsync(auditLog, tasks, logger, ct);
         return await scope.ScrubAsync(await jobs.LinkTasksAsync([.. launched], ct), ct);
     }
 
@@ -438,44 +440,15 @@ internal sealed class TaskQueryService(
         return [.. perServer.SelectMany(t => t)];
     }
 
-    /// <summary>Tasks launched by wilco but no longer followed: the person who launched them (not "wilco@pve"), their number and their target.</summary>
-    private async Task<IReadOnlyList<TaskDto>> WithLaunchesAsync(IReadOnlyList<TaskDto> tasks, IReadOnlyDictionary<string, TaskDto> tracked, CancellationToken ct)
-    {
-        var missing = tasks.Where(t => !tracked.ContainsKey(t.Upid) && t.RequestedBy is null).Select(t => t.Upid).ToList();
-        if (missing.Count == 0)
-            return tasks;
-        IReadOnlyDictionary<string, AuditEntryDto> launches;
-        try
-        {
-            launches = await auditLog.FindLaunchesByUpidsAsync(missing, ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogDebug(ex, "Auteurs des tâches non relus dans l'audit");
-            return tasks;
-        }
-
-        return
-        [
-            .. tasks.Select(t => launches.TryGetValue(t.Upid, out var e)
-                ? t with
-                {
-                    RequestedBy = e.UserEmail, RequestedById = e.UserId, OperationNumber = t.OperationNumber ?? e.OperationNumber,
-                    TargetName = t.TargetName ?? (string.IsNullOrEmpty(e.EntityName) ? null : e.EntityName)
-                }
-                : t)
-        ];
-    }
-
     /// <summary>Tracked tasks merged, then filtered by the person's scope.</summary>
     private async Task<IReadOnlyList<TaskDto>> VisibleAsync(IReadOnlyList<TaskDto> tasks, CancellationToken ct)
     {
         // The tasks launched here carry the author and a label: they take precedence over Proxmox's raw row.
-        var tracked = tracker.GetRecent().ToDictionary(t => t.Upid, StringComparer.Ordinal);
-        // wilco task no longer followed (API restart): author, number and name taken from the audit entry that launched it.
-        tasks = await WithLaunchesAsync(tasks, tracked, ct);
+        var tracked = tracker.GetRecent().GroupBy(t => (t.DatacenterId, t.Upid)).ToDictionary(g => g.Key, g => g.First());
         // Merge before the filter: the person who launched the task (known to the tracking only) keeps it, even out of their scope.
-        return await scope.FilterTasksAsync([.. tasks.Select(t => tracked.TryGetValue(t.Upid, out var ours) ? TaskDisplay.Merge(t, ours) : t)], ct);
+        tasks = [.. tasks.Select(t => tracked.TryGetValue((t.DatacenterId, t.Upid), out var ours) ? TaskDisplay.Merge(t, ours) : t)];
+        // wilco task no longer followed (API restart): author, number and name taken from the audit entry that launched it.
+        return await scope.FilterTasksAsync(await TaskLaunches.ReadAsync(auditLog, tasks, logger, ct), ct);
     }
 
     private async Task<IReadOnlyList<TaskDto>> LinkAsync(IReadOnlyList<TaskDto> visible, CancellationToken ct)
@@ -609,11 +582,12 @@ internal sealed class TaskQueryService(
             // Task already finished: Proxmox accepts the stop without doing anything, the person must know it ("already finished", not "done").
             if (await IsFinishedAsync(datacenter, node, upid, ct))
                 throw ApiException.InvalidState(Messages.Error_Task_AlreadyFinished);
-            await clients.CreateWriter(datacenter, user).DeleteAsync($"nodes/{node}/tasks/{Uri.EscapeDataString(upid)}", ct: ct);
+            await pbsModules.WriteAsync(user, datacenter, new PbsOrder.Asked("task.stop", new { task = upid }),
+                () => clients.CreateWriter(datacenter, user).DeleteAsync($"nodes/{node}/tasks/{Uri.EscapeDataString(upid)}", ct: ct), ct);
             var number = await audit.LogAsync(user, AuditActions.StopTask, AuditEntityTypes.Task, upid, new AuditContext { Datacenter = datacenter, Code = code });
             return new OperationResult { Upid = upid, OperationNumber = string.IsNullOrEmpty(number) ? null : number };
         }
-        catch (ApiException ex)
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
         {
             await audit.LogAsync(user, AuditActions.StopTask, AuditEntityTypes.Task, upid,
                 new AuditContext { Datacenter = datacenter, Success = false, Details = ex.Message, Code = code });

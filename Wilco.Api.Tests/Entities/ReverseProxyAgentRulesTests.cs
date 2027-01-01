@@ -90,7 +90,7 @@ public sealed class ReverseProxyAgentRulesTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(File.ReadAllLines(keys), Is.EqualTo(new[] { "ssh-rsa AAAAB3OTHER admin@poste", ReverseProxyAgentRules.InstanceKeyLine(Key, Tag) }),
+                Assert.That(File.ReadAllLines(keys), Is.EqualTo(new[] { "ssh-rsa AAAAB3OTHER admin@poste", $"restrict,command=\"/usr/local/lib/wilco/proxy-{Tag} gate\" {ReverseProxyAgentRules.InstanceKeyLine(Key, Tag)}" }),
                     "même corps retiré, une seule fois la clé (commentaire de l'instance) ; ancienne ligne au seul commentaire commun retirée (clé peut-être supprimée)");
                 Assert.That(File.GetUnixFileMode(keys), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
                 Assert.That(File.GetUnixFileMode(Path.Combine(home, ".ssh")), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
@@ -587,7 +587,7 @@ public sealed class ReverseProxyAgentRulesTests
         {
             Assert.That(proxy.Distinct(), Has.Exactly(4).Items, "une phrase par cas");
             Assert.That(docker.Distinct(), Has.Exactly(3).Items);
-            Assert.That(proxy[0], Does.Contain("rp").And.Contain("n'est pas une VM").And.Contain("pas d'agent QEMU invité possible"));
+            Assert.That(proxy[0], Does.Contain("rp").And.Contain("ne trouve aucune VM à cette adresse").And.Contain("pas d'agent QEMU invité possible"));
             Assert.That(proxy[1], Does.Contain("conteneur").And.Contain("sans agent QEMU invité"));
             Assert.That(proxy[2], Does.Contain("vm-proxy est arrêtée"));
             Assert.That(proxy[3], Does.Contain("vm-proxy n'a pas d'agent QEMU invité qui répond").And.Contain("qemu-guest-agent").And.Contain("tout seul"));

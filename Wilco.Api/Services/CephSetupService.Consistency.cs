@@ -162,7 +162,7 @@ internal sealed partial class CephSetupService
                 return [new JobStep(F(Messages.CephCheck_Step_Clean, issue.Service, node), async (context, token) =>
                 {
                     // Checked again: the monitor is still not in the monmap (otherwise its folder is in use).
-                    if ((await ceph.GetOverviewAsync(datacenter.Id, true, token)).Monitors.Any(m => m.Name == name))
+                    if ((await SureOverviewAsync(datacenter, token)).Monitors.Any(m => m.Name == name))
                         throw ApiException.InvalidState(Messages.CephCheck_Repair_Unknown);
                     await RunSshAsync(datacenter, user, node, NodeSshCommand.CephDirClean, issue.Service, null, context, token);
                     return null;
@@ -178,12 +178,23 @@ internal sealed partial class CephSetupService
         }
     }
 
+    /// <summary>
+    ///     Ceph read again in a repair step: unreadable, or without a single monitor, refused. An empty list never means "no longer in the monmap".
+    /// </summary>
+    private async Task<CephOverviewDto> SureOverviewAsync(DatacenterRecord datacenter, CancellationToken ct)
+    {
+        var overview = await ceph.GetOverviewAsync(datacenter.Id, true, ct);
+        return overview.Available && overview.Monitors.Count > 0
+            ? overview
+            : throw ApiException.InvalidState(overview.Error ?? Messages.CephCheck_Unavailable);
+    }
+
     /// <summary>ceph.conf rewritten without the leftovers of a removed monitor (read just before: the discrepancy may have changed), the old one
     /// kept on the node.</summary>
     private JobStep ConfStep(DatacenterRecord datacenter, AppUser user, string node) =>
         new(Messages.CephCheck_Step_Backup, async (context, token) =>
         {
-            var overview = await ceph.GetOverviewAsync(datacenter.Id, true, token);
+            var overview = await SureOverviewAsync(datacenter, token);
             var conf = await ReadConfAsync(datacenter, overview, [node], token) ?? throw ApiException.InvalidState(Messages.CephCheck_Unavailable);
             var (sections, hosts) = CephConsistencyRules.StaleInConf(conf, Monmap(overview));
             if (sections.Count + hosts.Count == 0)
@@ -212,7 +223,7 @@ internal sealed partial class CephSetupService
         {
             new JobStep(F(Messages.CephCheck_Step_Quorum, name), async (context, token) =>
             {
-                var overview = await ceph.GetOverviewAsync(datacenter.Id, true, token);
+                var overview = await SureOverviewAsync(datacenter, token);
                 var count = overview.Monitors.Count;
                 var inQuorum = overview.Monitors.Count(m => m.InQuorum);
                 if (overview.Monitors.Any(m => m.Name == name && m.InQuorum))
@@ -224,7 +235,7 @@ internal sealed partial class CephSetupService
             }) { Guard = true },
             new JobStep(F(Messages.CephCheck_Step_Remove, name), async token =>
             {
-                if ((await ceph.GetOverviewAsync(datacenter.Id, true, token)).Monitors.All(m => m.Name != name))
+                if ((await SureOverviewAsync(datacenter, token)).Monitors.All(m => m.Name != name))
                     return null;
                 return await WriteAsync(datacenter, user, AuditActions.CephSetup, node, F(Messages.CephCheck_Audit_Remove, name),
                     writer => writer.DeleteAsync($"nodes/{node}/ceph/mon/{Uri.EscapeDataString(name)}", null, token));

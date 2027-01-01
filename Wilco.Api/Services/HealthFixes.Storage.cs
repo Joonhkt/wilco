@@ -263,8 +263,11 @@ internal sealed class PbsStorageFingerprintFix(
         var cause = F(plan.Remove ? Messages.Sante_Fix_Pbs_CauseTrusted : Messages.Sante_Fix_Pbs_Cause, plan.Server, plan.Storage)
                     + (plan.Note is { } note ? " " + note : "");
         return new HealthFixDiagnosis(cause, plan.Remove ? Messages.Sante_Fix_Pbs_GestureRemove : Messages.Sante_Fix_Pbs_Gesture, "bi-shield-check",
-            plan.Storage, Comparisons: comparisons, Shown: plan.Presented);
+            plan.Storage, Comparisons: comparisons, Shown: Shown(plan));
     }
+
+    /// <summary>Fingerprint seen by the person, and whether it would be removed: a confirmed update never becomes a removal.</summary>
+    private static string Shown(Plan plan) => plan.Remove ? $"remove:{plan.Presented}" : plan.Presented;
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
     {
@@ -273,7 +276,7 @@ internal sealed class PbsStorageFingerprintFix(
         if (plan is null)
             throw ApiException.InvalidState(blocker ?? HealthFixService.CauseOf(context.Finding));
         // Only the fingerprint the person has seen is written: another one read since the dialog was opened is refused.
-        if (!StorageFixRules.SameFingerprint(context.Shown, plan.Presented))
+        if (!string.Equals(context.Shown?.Trim(), Shown(plan), StringComparison.OrdinalIgnoreCase))
             throw ApiException.Conflict(Messages.Sante_Fix_Changed);
         var datacenter = await inventory.GetDatacenterAsync(context.TargetId, ct);
         var started = time.GetUtcNow();
@@ -429,6 +432,8 @@ internal sealed class DiskReplacementFix(IInventoryService inventory, IProxmoxCl
         }
     }
 
+    private static string OsdShown(int osd) => $"osd.{osd.ToString(CultureInfo.InvariantCulture)}";
+
     /// <summary>"Prepare" possible: at least one step, none refused.</summary>
     private static bool CanPrepare(Plan plan) => plan.Wear is { Steps.Count: > 0 } wear && wear.Steps.All(s => s.Refusal is null);
 
@@ -437,7 +442,7 @@ internal sealed class DiskReplacementFix(IInventoryService inventory, IProxmoxCl
         ArgumentNullException.ThrowIfNull(context);
         var plan = await PlanAsync(context, ct);
         if (plan.Osd is { } osd)
-            return new HealthFixDiagnosis(plan.Cause, Messages.Sante_Fix_Disk_Gesture, "bi-box-arrow-right", $"osd.{osd.ToString(CultureInfo.InvariantCulture)}", plan.Blocker);
+            return new HealthFixDiagnosis(plan.Cause, Messages.Sante_Fix_Disk_Gesture, "bi-box-arrow-right", OsdShown(osd), plan.Blocker, Shown: OsdShown(osd));
         if (plan.Node is not { } node)
             return new HealthFixDiagnosis(plan.Cause, Blocker: plan.Blocker);
         var label = $"{StorageFixRules.SplitSubject(context.Subject).Name} ({node})";
@@ -455,6 +460,8 @@ internal sealed class DiskReplacementFix(IInventoryService inventory, IProxmoxCl
         {
             if (plan.Blocker is not null)
                 throw ApiException.InvalidState(plan.Blocker);
+            // The disk of a test became an OSD: never marked out without having been shown.
+            HealthFixShown.Ensure(context, new HealthFixDiagnosis(plan.Cause, Shown: OsdShown(osd)));
             var job = await setup.TakeOutOsdAsync(context.TargetId, osd, context.User, ct);
             return new OperationResult { Job = job, OperationNumber = job.OperationNumber };
         }
@@ -473,6 +480,7 @@ internal sealed class DiskReplacementFix(IInventoryService inventory, IProxmoxCl
 
         if (plan.Blocker is not null || plan.SmartArgument is not { } argument)
             throw ApiException.InvalidState(plan.Blocker ?? plan.Cause);
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(plan.Cause, Shown: DiskFixRules.Smart));
         await HealthFixScript.RunAsync(ssh, datacenter, node, NodeSshCommand.SmartTest, context.User, ct, argument);
         return new OperationResult();
     }
@@ -631,7 +639,7 @@ internal sealed class LvmThinMetadataFix(IInventoryService inventory, IProxmoxCl
                 return (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Lvm_Full, vg)), null);
             var line = string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Lvm_Cause, vg, node, DisplayFormat.Bytes(free!.Value), DisplayFormat.Bytes(growth));
             return NodeSshRules.LvThinMetaArgument(vg, lv, growth) is { } argument
-                ? (new HealthFixDiagnosis(line, Messages.Sante_Fix_Lvm_Gesture, "bi-arrows-angle-expand", $"{vg}/{lv} ({node})"), argument)
+                ? (new HealthFixDiagnosis(line, Messages.Sante_Fix_Lvm_Gesture, "bi-arrows-angle-expand", $"{vg}/{lv} ({node})", Shown: argument), argument)
                 : (new HealthFixDiagnosis(line, Blocker: Messages.Sante_Fix_Lvm_Blocked), null);
         }
         catch (ApiException ex)
@@ -646,6 +654,7 @@ internal sealed class LvmThinMetadataFix(IInventoryService inventory, IProxmoxCl
         var (node, _) = StorageFixRules.SplitSubject(context.Subject);
         if (argument is null || node is null)
             throw ApiException.InvalidState(diagnosis.Blocker ?? Messages.Sante_Fix_Lvm_Blocked);
+        HealthFixShown.Ensure(context, diagnosis);
         var datacenter = await inventory.GetDatacenterAsync(context.TargetId, ct);
         await HealthFixScript.RunAsync(ssh, datacenter, node, NodeSshCommand.LvThinMeta, context.User, ct, argument);
         return new OperationResult();
@@ -658,10 +667,10 @@ internal sealed class LvmThinMetadataFix(IInventoryService inventory, IProxmoxCl
 ///     (the oldest ones, just enough). Action: the ticked list (<c>Shown</c>) is checked again against a list read again at the time of the
 ///     action (409 refusal if a ticked backup has disappeared, has become the most recent or protected), then a job deletes only those volumes
 ///     (one step each, DELETE …/content/{volid} under the arming veto), audited under 3337 on success as well as failure. Never done on its own
-///     (deletion).
+///     (deletion), refused on a storage that another datacenter writes on, or may write on.
 /// </summary>
 internal sealed class StorageFullFix(IInventoryService inventory, IProxmoxClientFactory clients, ISettingsService settings, IJobRunner jobs, IAuditService audit,
-    BackupListCache? backupLists = null)
+    IPbsWriterService writers, BackupListCache? backupLists = null)
     : IHealthFix
 {
     public IReadOnlyCollection<string> Checks { get; } = [HealthCheckIds.StorageFull];
@@ -684,6 +693,8 @@ internal sealed class StorageFullFix(IInventoryService inventory, IProxmoxClient
             var reclaim = plan.Reclaim;
             if (reclaim.Items.Count == 0)
                 return new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Full_Nothing, plan.Storage), Reclaim: reclaim);
+            if (await SharedAsync(plan, ct) is { } shared)
+                return new HealthFixDiagnosis(cause, Blocker: shared);
             var line = string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Full_Cause, plan.Storage, reclaim.Items.Count, DisplayFormat.Bytes(reclaim.Items.Sum(b => b.Size)));
             return new HealthFixDiagnosis(line, Messages.Sante_Fix_Full_Gesture, "bi-trash",
                 string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Full_Target, plan.Storage, plan.Node),
@@ -703,6 +714,8 @@ internal sealed class StorageFullFix(IInventoryService inventory, IProxmoxClient
             throw ApiException.Validation(Messages.Sante_Fix_Full_NoneChecked);
         // List read again at the time of the action: only the backups ticked AND still deletable go; otherwise nothing goes.
         var plan = await ReadAsync(context, ct) ?? throw ApiException.Conflict(Messages.Sante_Fix_Full_Changed);
+        if (await SharedAsync(plan, ct) is { } shared)
+            throw ApiException.InvalidState(shared);
         if (!StorageReclaimRules.StillValid(chosen, plan.Reclaim.Items))
             throw ApiException.Conflict(Messages.Sante_Fix_Full_Changed);
         var picked = chosen.ToHashSet(StringComparer.Ordinal);
@@ -713,6 +726,9 @@ internal sealed class StorageFullFix(IInventoryService inventory, IProxmoxClient
         return new OperationResult { Job = await jobs.StartAsync(ToolIds.StorageReclaim, title, plan.Datacenter, context.User, steps, 1, "/health") };
     }
 
+    private async Task<string?> SharedAsync(Plan plan, CancellationToken ct) =>
+        (await writers.BackupStorageSharingAsync(plan.Datacenter, plan.Storage, ct)).Refusal(plan.Storage);
+
     /// <summary>Deletes a backup (write under the arming veto), audited under 3337 on success as well as failure.</summary>
     private async Task<string?> DeleteAsync(Plan plan, ReclaimBackupDto backup, AppUser user, CancellationToken ct)
     {
@@ -721,6 +737,8 @@ internal sealed class StorageFullFix(IInventoryService inventory, IProxmoxClient
         var details = new AuditContext { EntityName = backup.Name ?? plan.Storage, Datacenter = plan.Datacenter, Detail = backup.VolId };
         try
         {
+            if (await SharedAsync(plan, ct) is { } shared)
+                throw ApiException.InvalidState(shared);
             var upid = await clients.CreateWriter(plan.Datacenter, user).DeleteAsync(
                 $"nodes/{Uri.EscapeDataString(plan.Node)}/storage/{Uri.EscapeDataString(plan.Storage)}/content/{Uri.EscapeDataString(backup.VolId)}", ct: ct);
             backupLists?.Invalidate(plan.Datacenter.Id);

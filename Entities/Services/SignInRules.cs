@@ -280,6 +280,30 @@ public static partial class SignInRules
     }
 
     /// <summary>
+    ///     Account name carried by a typed login, to compare it with the local accounts: "DOMAIN\name", "name@domain", case, accents, compatibility
+    ///     and invisible characters all come down to the same name (a directory finds the person under each of these forms). Empty if nothing is left.
+    /// </summary>
+    public static string LocalNameOf(string? login)
+    {
+        string text;
+        try
+        {
+            text = (login ?? "").Normalize(NormalizationForm.FormKD);
+        }
+        catch (ArgumentException)
+        {
+            text = login!; // invalid Unicode: compared as is
+        }
+
+        text = string.Concat(text.Where(c => char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format
+            or UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark))).Trim();
+        text = text[(text.LastIndexOf('\\') + 1)..];
+        if (text.IndexOf('@', StringComparison.Ordinal) is > 0 and var at)
+            text = text[..at];
+        return text.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
     ///     Identifier for the presence re-check: in "mail address" mode, the address kept at sign-in (the kept identifier is the user
     ///     name, which the filter by address would never find); null without an address: unknown, the person is kept.
     /// </summary>
@@ -366,6 +390,14 @@ public static partial class SignInRules
 
     /// <summary>Entra ID error code ("AADSTS7000215") taken from an error message, otherwise null.</summary>
     public static string? EntraErrorCode(string? text) => text is null ? null : AadstsRegex().Match(text) is { Success: true } m ? m.Value : null;
+
+    /// <summary>
+    ///     The provider gives no token to an application: its secret is only verified at the first sign-in. A 401 is a wrong secret, except the one of
+    ///     Keycloak for a client without a service account: it answers so once the secret is accepted.
+    /// </summary>
+    public static bool SecretSeenAtSignIn(string error, string? description, bool isUnauthorized) =>
+        error is "unauthorized_client" or "unsupported_grant_type" or "invalid_scope" or "invalid_grant" or "access_denied" or "no_token"
+        && (!isUnauthorized || (error == "unauthorized_client" && description == "Client not enabled to retrieve service account"));
 
     [GeneratedRegex(@"^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9]([A-Za-z0-9\-\.]*[A-Za-z0-9])?)\z")]
     private static partial Regex HostRegex();

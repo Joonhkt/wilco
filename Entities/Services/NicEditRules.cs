@@ -64,6 +64,9 @@ public static class NicEditRules
             : config.Where(p => p.Key != exceptKey && IsKey(p.Key) && p.Value.Contains(mac, StringComparison.OrdinalIgnoreCase)).Select(p => p.Key).FirstOrDefault();
     }
 
+    /// <summary>The card of this line is the one the window showed, by its MAC address (null: nothing shown).</summary>
+    public static bool IsShown(string line, string? shownMac) => string.IsNullOrEmpty(shownMac) || !ChangesMac(line, shownMac);
+
     /// <summary>The request changes the MAC of the NIC: an entered MAC that is not already that of the current line (case-insensitive).</summary>
     public static bool ChangesMac(string currentLine, string? requestedMac) =>
         !string.IsNullOrEmpty(requestedMac) && !(currentLine ?? "").Contains(requestedMac, StringComparison.OrdinalIgnoreCase);

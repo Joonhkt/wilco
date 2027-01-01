@@ -62,10 +62,11 @@ The VMs and LXC containers offered are those where the [services](rapports.md) r
 
 - **The address** must be an **IP of this VM**, and of it alone. A host name or the IP of another VM is refused, and the error lists the possible IPs.
 - **The host fingerprint** is remembered at the first connection. A different fingerprint is then refused. If the VM was reinstalled, click **Forget**, then connect it again.
+- **Tick the fingerprint** once you have compared it on the VM (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), once per server. Until then, {app} reads the stacks but refuses any action.
 
 ### Depositing the key {#deposer-la-cle}
 
-{app} has a single key for the whole application. The installation creates the account and the `docker` group if they are missing, adds the public key to the account, then puts this account in the `docker` group.
+{app} has a single key for the whole application. The installation creates the account and the `docker` group if they are missing, adds the public key to the account, then puts this account in the `docker` group. In **Read and write**, it also creates the stacks folder if it is missing, and gives it to this account if root owns it and it holds only stacks.
 
 - **Automatic** does everything as root through the QEMU agent: the installation, the test and the saving. Arming is asked for in production.
 - **Manual** gives the same command, to paste as root on the VM. {app} writes nothing itself, so no arming is asked for. The command contains no secret and is safe to run again.
@@ -153,9 +154,10 @@ The **⋯** menu of a stack or a container holds these actions. The table gives 
 | Start, Stop, Restart | `up -d`, `stop`, `restart` | `docker start`, `stop`, `restart` | VM lifecycle |
 | Force stop, Force restart | `kill`, `restart -t 0` | `docker kill`, `restart -t 0` | VM lifecycle |
 | Update | `pull` then `up -d` | same, its service only | VM configuration |
-| Delete (name to type again) | `down` (files kept; empty stack: its folder is deleted) | `docker rm -f` | VM configuration |
+| Delete (name to type again) | `down` (files kept; empty stack: its whole folder is deleted, data included) | `docker rm -f` | VM configuration |
 
 - The window shows the VM and its datacenter, and asks for **arming** in production.
+- The stack of {app} itself can only be restarted here: stop, update or delete it from its server.
 - The Compose output can be read in **Operations**. The action is audited, whether it succeeds or not.
 - Force stop and Force restart can also be scheduled for each stack of a host, in Tools › Scheduler.
 
@@ -174,6 +176,7 @@ Tick containers: the **bulk actions** bar offers to start, stop, restart, update
 
 **Roll back to the previous version**, on a stack's page, puts back the images that were running before the last successful update, then restarts the services.
 
+- If the images in use cannot be read, the update does not start.
 - Only one way back is kept, and it disappears once used. An update that fails or brings no new image does not erase it.
 - The `compose.yaml` file is not modified: the next update takes the new image again.
 - If the old image was removed from the host, by **Clean up** for example, it is downloaded again from the registry.
@@ -191,7 +194,7 @@ The name of a stack opens its page, where you can control it, read its resources
 
 - **Save** checks the file with `docker compose config` before writing it. If it is refused, nothing changes and the error shows under the editor.
 - **Save and apply** also pulls the images and restarts the services. After a simple **Save**, **Update** is what applies the file.
-- The rights and the owner of the files are kept. A new `.env` is 0600. The maximum size is a [setting](parametres.md).
+- The rights and the owner of the files are kept. If that is not possible, nothing is written and {app} says it. A new `.env` is 0600. The maximum size is a [setting](parametres.md).
 - A stack made of several compose files (`-f a.yml -f b.yml`) has no editor.
 - The **compose changed** badge says that the host's file is no longer the applied one. You can **Show the difference**, **Restore the applied one** or **Apply the host's one**.
 
@@ -209,4 +212,7 @@ Here are the two tools to understand a failure without leaving {app}. They need 
   - **Pause** freezes the screen without losing anything, and **Download** saves the lines received.
   - **Explain** has the AI read the last lines.
 - **Terminal** opens bash, or else sh, in a running container. It never gives a shell on the host. `exit` closes it.
+  - Closing the window also stops what runs in the terminal, except what `nohup` started.
+  - The containers of {app} (core, interface, database, connector, portal) have no terminal and no command here: on their server, use `docker exec`.
+  - In production, it asks for arming, in the same window. The logs do not.
   - It is audited like the console of a VM. Input that is too long ([setting](parametres.md)) closes the session.

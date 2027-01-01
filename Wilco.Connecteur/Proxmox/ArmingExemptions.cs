@@ -8,7 +8,8 @@ namespace Wilco.Connecteur.Proxmox;
 ///     and are used daily. The veto of <c>ProxmoxClientFactory.CreateWriter</c> consults it, still within
 ///     <c>ProxmoxClient</c>.SendAsync: the mandatory passage stays the same, rights (roles) are checked by the controllers, and these
 ///     operations go through GuestOperationsService.ExecuteAsync, so are audited (success and failure). A read-only client still refuses
-///     them. Any other write requires arming, including the shell of a node (node termproxy).
+///     them. Any other write requires arming, including the shell of a node (node termproxy). On a production armed by passkey, the
+///     two console exemptions fall (<c>Veto.Dispense</c>): the console is signed.
 /// </summary>
 public static partial class ArmingExemptions
 {
@@ -24,7 +25,8 @@ public static partial class ArmingExemptions
 
     /// <summary>
     ///     Backup of a single VM (vzdump with a single number): a copy, the VM is not modified. The "stop" mode (the VM is stopped during
-    ///     the copy) always requires arming, like a request without mode (the node default may be "stop").
+    ///     the copy) always requires arming, like a request without mode (the node default may be "stop") or without <c>remove=0</c> (the
+    ///     retention of the storage would then erase older backups).
     /// </summary>
     public const string GuestBackup = "sauvegarde d'une VM";
 
@@ -59,9 +61,9 @@ public static partial class ArmingExemptions
 
     /// <summary>
     ///     Only fields admitted in an exempt backup (those GuestOperationsService.BackupAsync sends): closed list, not a
-    ///     blocklist. Any other vzdump field (all, pool, exclude, prune-backups, remove, script, mailto, dumpdir, etc.) requires arming.
+    ///     blocklist. Any other vzdump field (all, pool, exclude, prune-backups, script, mailto, dumpdir, etc.) requires arming.
     /// </summary>
-    private static readonly string[] _BackupFields = ["vmid", "storage", "mode", "notes-template", "protected", "compress"];
+    private static readonly string[] _BackupFields = ["vmid", "storage", "mode", "notes-template", "protected", "compress", "remove"];
 
     /// <summary>Backup modes that do not modify the VM ("stop" stops it: arming).</summary>
     private static readonly string[] _BackupModes = ["snapshot", "suspend"];
@@ -94,6 +96,9 @@ public static partial class ArmingExemptions
 
         // The mode is required: without it Proxmox takes the node default (/etc/vzdump.conf), which may be "stop".
         if (fields.Count(kv => kv.Key == "mode") != 1)
+            return null;
+        // Same for the removal of older backups, which Proxmox does unless told otherwise.
+        if (fields.Where(kv => kv.Key == "remove").ToList() is not [{ Value: "0" }])
             return null;
         var vmIds = fields.Where(kv => kv.Key == "vmid").ToList();
         return vmIds.Count == 1 && VmId().IsMatch(vmIds[0].Value!) ? GuestBackup : null;

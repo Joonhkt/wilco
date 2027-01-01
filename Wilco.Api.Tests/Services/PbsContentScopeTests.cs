@@ -1,6 +1,7 @@
 using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
+using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Services;
@@ -24,4 +25,10 @@ public sealed class PbsContentScopeTests
 
         Assert.That(shown, Is.EqualTo(new[] { ("vm101", false, "running"), ("vm213", true, (string?)null) }));
     }
+
+    [TestCase(0L, null)]
+    [TestCase(null, null)]
+    [TestCase(1_793_700_000L, 1_793_700_000L)]
+    public void Group_WhenEmpty_ShouldHaveNoLastBackup(long? sent, long? shown) =>
+        Assert.That(PbsService.GroupDto(new PbsGroup { BackupType = "vm", BackupId = "100", LastBackup = sent }, "").LastBackup?.ToUnixTimeSeconds(), Is.EqualTo(shown));
 }

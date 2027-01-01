@@ -210,6 +210,7 @@ public sealed class NodeSshScriptRulesTests
                 Assert.That(NodeSshScriptRules.Button(0, 0, anyWork: false), Is.EqualTo(Messages.NodeSshScript_Button_AllCurrent), "tout est à jour");
                 Assert.That(NodeSshScriptRules.Button(4, 0, anyWork: true), Is.EqualTo(F(Messages.NodeSshScript_Button_NagMany, 4)), "scripts à jour : seul le bandeau");
                 Assert.That(NodeSshScriptRules.Button(4, 2, anyWork: true), Is.EqualTo(F(Messages.NodeSshScript_Button_Many, 4)));
+                Assert.That(NodeSshScriptRules.Button(4, 4, anyWork: true, nagHosts: 4), Is.EqualTo(F(Messages.NodeSshScript_Button_WithNag, F(Messages.NodeSshScript_Button_Many, 4))), "script and banner: both are said");
                 Assert.That(NodeSshScriptRules.Button(0, 0, anyWork: true), Is.EqualTo(Messages.NodeSshScript_Button_None));
                 Assert.That(NodeSshScriptRules.Button(3, 3, anyWork: true, pbs: 1), Is.EqualTo(F(Messages.NodeSshScript_Button_Mixed, F(Messages.NodeSshScript_Nodes_Many, 2), 1)), "un PBS n'est pas un nœud");
                 Assert.That(NodeSshScriptRules.Button(1, 1, anyWork: true, pbs: 1), Is.EqualTo(Messages.NodeSshScript_Button_PbsOne));

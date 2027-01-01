@@ -39,7 +39,7 @@
     @if (toCheck.Count > 0)
     {
         <button type="button" class="btn btn-secondary btn-sm" @onclick="() => CheckAsync(toCheck)">
-            <i class="bi bi-check2-square" aria-hidden="true"></i> @(Exclude ? T("Exclure les {0}", toCheck.Count) : T("Cocher les {0}", toCheck.Count))
+            <i class="bi bi-check2-square" aria-hidden="true"></i> @(Exclude ? toCheck.Count == 1 ? T("Exclure la VM") : T("Exclure les {0}", toCheck.Count) : toCheck.Count == 1 ? T("Cocher la VM") : T("Cocher les {0}", toCheck.Count))
         </button>
     }
 </div>

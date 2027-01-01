@@ -42,6 +42,8 @@
 .svr-svc-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; font-size: 0.8125rem; }
 ::deep .svr-svc-role { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 ::deep .svr-svc-link { color: var(--pill-active-text, var(--primary)); font-weight: 600; text-decoration: none; }
+/* Address of the VM unknown: plain text, nothing to open. */
+::deep span.svr-svc-link, ::deep span.svr-svc-link:hover { color: inherit; font-weight: 400; }
 ::deep .svr-svc-link:hover { color: var(--primary-hover); text-decoration: none; }
 .svr-svc-plain { flex: none; color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
 .svr-svc-row .svr-svc-gone { height: 26px; }

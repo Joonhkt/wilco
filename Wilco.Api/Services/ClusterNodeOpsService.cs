@@ -300,7 +300,10 @@ internal sealed class ClusterNodeOpsService(
             Nodes = plans.Select(p => new ClusterNodeOpDto { Node = p.Node, Plan = p.Run ? p.Text : null, Skip = p.Run ? null : p.Text }).ToList(),
             Blocked = !hasKey ? Messages.NodeSsh_NoKey
                 : !script && !banner ? Messages.ClusterOps_NoFunction
-                : plans.Any(p => p.Run) ? null : Messages.ClusterOps_NothingToDo
+                : plans.Any(p => p.Run) ? null
+                // Asked for one node: what prevents it, "nothing to do" only when it is up to date.
+                : request is { Nodes.Count: 1 } && plans is [{ UpToDate: false } only] ? only.Text
+                : Messages.ClusterOps_NothingToDo
         };
         return (WithRunning(preview), plans);
     }
@@ -347,7 +350,7 @@ internal sealed class ClusterNodeOpsService(
         var mayInstall = endpoints.Values.Any(e => e.Kind == EndpointKind.Pbs ? operatePbs : maintain.CoversDatacenter(e.Id));
         return new NodeSshScriptHostsDto
         {
-            HasKey = status.HasKey, ScriptVersion = status.ScriptVersion,
+            HasKey = status.HasKey || status.RemoteKeyEndpoints is not null, ScriptVersion = status.ScriptVersion,
             // The install command (long) only if there is a script to paste again, or if the requested datacenter has no reached host.
             InstallCommand = mayInstall && NodeSshScriptRules.ShowInstallCommand(
                 hosts.Any(h => h.ScriptState == NodeSshScriptState.Reinstall || (endpoints[h.DatacenterId].Kind == EndpointKind.Pve && shells.PtyRefused(h.DatacenterId, h.Node))),
@@ -435,7 +438,7 @@ internal sealed class ClusterNodeOpsService(
             var (preview, phases, nodes) = await plan();
             if (preview.Blocked is { } blocked)
                 throw ApiException.InvalidState(blocked);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(tool, datacenter.Kind), ct);
             var job = await jobs.StartPhasesAsync(tool, title, datacenter, user, phases(), Origin(datacenter));
             logger.LogInformation("{Title} lancé par {User} : {Nodes}", title, user.Email, nodes);
             return job;

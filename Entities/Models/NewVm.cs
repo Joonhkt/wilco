@@ -48,6 +48,12 @@ public sealed record NewVmUnusableVnetDto
     public bool NotApplied { get; init; }
 }
 
+/// <summary>
+///     Bridge of an online node (vmbr0…) that "New VM…" offers after the VNets, and alone without SDN: no network known, hence DHCP or a
+///     typed address, next free VM number.
+/// </summary>
+public sealed record NewVmBridgeDto(string Node, string Name, bool VlanAware = false, string? Comment = null);
+
 /// <summary>Node on which to create the VM: state, maintenance (reason, null outside maintenance) and RAM.</summary>
 public sealed record NewVmNodeDto
 {
@@ -216,6 +222,9 @@ public sealed record NewVmOptionsDto
     /// </summary>
     public IReadOnlyList<NewVmUnusableVnetDto> UnusableVnets { get; init; } = [];
 
+    /// <summary>Bridges of each online node (VNets excluded), by name.</summary>
+    public IReadOnlyList<NewVmBridgeDto> Bridges { get; init; } = [];
+
     public IReadOnlyList<NewVmNodeDto> Nodes { get; init; } = [];
     public IReadOnlyList<NewVmStorageDto> Storages { get; init; } = [];
     public IReadOnlyList<NewVmIsoDto> Isos { get; init; } = [];
@@ -273,7 +282,7 @@ public sealed record NewLxcRequest
     public int Octet { get; init; }
 
     /// <summary>
-    ///     Bridge of the node (vmbr0…) instead of a VNet (MCP tool create_container): <see cref="Vnet" /> and <see cref="Octet" /> ignored,
+    ///     Bridge of the node (vmbr0…) instead of a VNet: <see cref="Vnet" /> and <see cref="Octet" /> ignored,
     ///     free number of the cluster, card on this bridge with <see cref="VlanTag" />, <see cref="Ip" /> (CIDR or dhcp) and <see cref="Gateway" />.
     /// </summary>
     public string? Bridge { get; init; }
@@ -339,6 +348,21 @@ public sealed record NewVmRequest
     public string Name { get; init; } = "";
     public string Vnet { get; init; } = "";
     public int Octet { get; init; }
+
+    /// <summary>
+    ///     Bridge of the node (vmbr0…) instead of a VNet: <see cref="Vnet" />, <see cref="Octet" /> and <see cref="Dhcp" /> ignored, next free
+    ///     number of the cluster, card on this bridge with <see cref="VlanTag" />.
+    /// </summary>
+    public string? Bridge { get; init; }
+
+    /// <summary>VLAN tag 1 to 4094 of the card on <see cref="Bridge" />; null: none.</summary>
+    public int? VlanTag { get; init; }
+
+    /// <summary>Address on <see cref="Bridge" />: "dhcp" or null, or IPv4 in CIDR (ready template only, never for a series).</summary>
+    public string? Ip { get; init; }
+
+    /// <summary>IPv4 gateway on <see cref="Bridge" /> (fixed address only); null: none.</summary>
+    public string? Gateway { get; init; }
 
     /// <summary>Node; empty: "Automatic: the most free" among those that carry the storage.</summary>
     public string Node { get; init; } = "";

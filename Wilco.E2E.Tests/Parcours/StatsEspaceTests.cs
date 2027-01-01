@@ -10,7 +10,7 @@ public sealed class StatsEspaceTests : ParcoursTest
     [TestCase("/datacenters/{0}/stats", "article.stats-card")]
     public async Task StatsBlock_WhenSpaceIsPressedOnIt_ShouldNotScrollThePage(string path, string block)
     {
-        var dc = await DatacenterIdAsync("qprod1");
+        var dc = (await Support.StackApi.MainAsync()).Id;
         await GotoAsync(string.Format(System.Globalization.CultureInfo.InvariantCulture, path, dc));
         var first = Page.Locator(block).First;
         await Expect(first).ToBeVisibleAsync(new() { Timeout = 30_000 });

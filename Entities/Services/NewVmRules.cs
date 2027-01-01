@@ -243,6 +243,18 @@ public static partial class NewVmRules
             })
     ];
 
+    /// <summary>Bridges of each online node, by name, as the network card of a VM lists them (<see cref="GuestNetworkChoices" />); VNets excluded.</summary>
+    public static IReadOnlyList<NewVmBridgeDto> Bridges(NetworkDatacenterFacts facts)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        return
+        [
+            .. facts.Nodes.Where(n => n.Online).SelectMany(n => GuestNetworkChoices.Build([], [], n.Interfaces)
+                .Where(c => facts.Vnets.All(v => v.Name != c.Name))
+                .Select(c => new NewVmBridgeDto(n.Name, c.Name, c.VlanAware, TextRules.NullIfBlank(c.Comment))))
+        ];
+    }
+
     /// <summary>VNet proposed by default: the one with the most VMs among those that still have a free IP (the first of the list on a tie).</summary>
     public static NewVmVnetDto? DefaultVnet(IReadOnlyList<NewVmVnetDto> vnets) =>
         vnets.Where(v => v.SuggestedOctet is not null).OrderByDescending(v => v.Guests).FirstOrDefault();
@@ -493,7 +505,7 @@ public static partial class NewVmRules
     {
         ArgumentNullException.ThrowIfNull(storage);
         ArgumentNullException.ThrowIfNull(disks);
-        var total = disks.Sum(d => Math.Max(0, d.SizeGb)) * Math.Max(1, count);
+        var total = Capped(disks.Sum(d => (long)Math.Max(0, d.SizeGb)) * Math.Max(1, count));
         return Free(storage) < DiskBytes(total) ? string.Format(CultureInfo.CurrentCulture, Messages.NewVm_Refusal_StorageCumulative, total) : null;
     }
 
@@ -506,18 +518,22 @@ public static partial class NewVmRules
         ArgumentNullException.ThrowIfNull(extra);
         var sums = new Dictionary<string, int>(StringComparer.Ordinal) { [firstStorage] = firstGb };
         foreach (var disk in extra)
-            sums[disk.Storage] = sums.GetValueOrDefault(disk.Storage) + disk.SizeGb;
+            sums[disk.Storage] = Capped((long)sums.GetValueOrDefault(disk.Storage) + disk.SizeGb);
         return sums;
     }
 
+    /// <summary>Total in GB, at most the largest integer (more than any storage): never a negative one.</summary>
+    private static int Capped(long gb) => (int)Math.Min(gb, int.MaxValue);
+
     /// <summary>
     ///     Parameters of POST /nodes/{node}/qemu: empty VM, new disk of <paramref name="diskGb" /> GB on the storage, ISO as CD (ide2),
-    ///     drivers as second CD (ide0), NIC on the VNet (without a VLAN: the VNet carries it), chosen CPU type (x86-64-v2-AES by default), agent,
+    ///     drivers as second CD (ide0), NIC on the VNet (without a VLAN: the VNet carries it) or on a bridge with its VLAN, chosen CPU type (x86-64-v2-AES by default), agent,
     ///     boot from the disk then the CD (an empty disk hands over to the installation). Disk with its options
     ///     (<see cref="DiskAddRules.Options" />).
     /// </summary>
     public static Dictionary<string, string?> CreateValues(int vmId, string name, int cores, int memoryGb, string storage, int diskGb, string iso,
-        string vnet, NewVmHardware hardware, DiskOptions diskOptions, string cpuType = CpuType, string? pool = null, IReadOnlyList<string>? tags = null)
+        string vnet, NewVmHardware hardware, DiskOptions diskOptions, string cpuType = CpuType, string? pool = null, IReadOnlyList<string>? tags = null,
+        int? vlanTag = null)
     {
         ArgumentNullException.ThrowIfNull(hardware);
         var values = new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -531,7 +547,7 @@ public static partial class NewVmRules
             ["scsihw"] = DiskAddRules.SingleScsiController,
             [hardware.DiskKey] = DiskAddRules.Value(storage, diskGb, hardware.DiskKey, DiskAddRules.SingleScsiController, diskOptions),
             ["ide2"] = $"{iso},media=cdrom",
-            ["net0"] = $"{hardware.NetModel},bridge={vnet}",
+            ["net0"] = Card(hardware.NetModel, vnet, vlanTag),
             ["agent"] = hardware.Agent ? "1" : "0",
             ["boot"] = $"order={hardware.DiskKey};ide2"
         };
@@ -546,6 +562,10 @@ public static partial class NewVmRules
         AddPoolAndTags(values, pool, tags);
         return values;
     }
+
+    /// <summary>Network card of a VM: "virtio,bridge=vmbr0,tag=20" (Proxmox draws the MAC address).</summary>
+    public static string Card(string model, string bridge, int? vlanTag) =>
+        $"{model},bridge={bridge}" + (vlanTag is { } tag ? string.Create(CultureInfo.InvariantCulture, $",tag={tag}") : "");
 
     /// <summary>Pool and tags at creation: <c>pool</c> and <c>tags</c> (separated by ";") only if there are any.</summary>
     public static void AddPoolAndTags(IDictionary<string, string?> values, string? pool, IReadOnlyList<string>? tags)
@@ -580,7 +600,7 @@ public static partial class NewVmRules
     /// </summary>
     /// <param name="vmId">VM number.</param>
     /// <param name="storage">Disk storage.</param>
-    /// <param name="vnet">VNet (or bridge) of the NIC.</param>
+    /// <param name="vnet">VNet of the NIC, or bridge with its VLAN ("vmbr0/20").</param>
     /// <param name="zone">SDN zone of the VNet; null: bridge outside SDN.</param>
     /// <param name="fromTemplate">Clone of a cloud-init template.</param>
     /// <param name="isos">Volumes of the inserted ISOs ("local:iso/debian.iso", VirtIO drivers); none from a template.</param>

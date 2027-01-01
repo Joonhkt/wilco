@@ -212,6 +212,13 @@
                         <i class="bi bi-shield-check" aria-hidden="true"></i> @T("Vérifier les droits")
                     </button>
                 }
+                @if (selected.AutomaticWaiting)
+                {
+                    <button type="button" class="btn btn-cmd act-blue" data-rf-keep @onclick="() => OnAllow.InvokeAsync(selected)"
+                            title="@T("Tant que vous n'avez pas cliqué, {app} n'y fait rien seul : ni comptes des personnes, ni sauvegarde de la configuration des nœuds, ni corrections sûres")">
+                        <i class="bi bi-play-circle" aria-hidden="true"></i> @T("Autoriser les tâches automatiques")
+                    </button>
+                }
             </div>
             @if (!isPbs)
             {
@@ -258,6 +265,10 @@
 
     [Parameter]
     public EventCallback<DatacenterDto> OnDelete { get; set; }
+
+    /// <summary>"Allow the automatic tasks" on an access just added.</summary>
+    [Parameter]
+    public EventCallback<DatacenterDto> OnAllow { get; set; }
 
     /// <summary>Key of an infrastructure in <see cref="Statuses" />: a datacenter and a PBS may have the same identifier.</summary>
     public static string Key(EndpointKind kind, string id) => $"{kind}:{id}";

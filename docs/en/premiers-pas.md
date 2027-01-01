@@ -157,7 +157,7 @@ A wizard asks for the address, the token, the certificate and the protection, th
 
    ![Certificate](../images/premiers-pas-4-en.png)
 
-5. **Protection** step: choose **Production** (read-only until armed) or **Test** (armed by default), then **Save**.
+5. **Protection** step: choose **Production** (read-only until armed) or **Test** (armed by default), then **Save**. If another {app} already seems to manage this Proxmox, the step says so; if it acted there less than 24 h ago (`proxmox.ajout.autre-wilco`), adding it asks for a confirmation: the passkey of an administrator if arming by passkey is on; otherwise arm a production datacenter, or copy a code while there is none.
 
    ![Protection](../images/premiers-pas-5-en.png)
 
@@ -165,7 +165,9 @@ A wizard asks for the address, the token, the certificate and the protection, th
 
    ![Test the connection](../images/premiers-pas-6-en.png)
 
-The secret is encrypted and never shown again. When editing, leave it empty to keep it. You must enter it again if a URL or the TLS policy changes.
+The secret is encrypted and never shown again. When editing, leave it empty to keep it. You must enter it again if a URL or the TLS policy changes. A URL that leads to another cluster is refused: declare a new datacenter.
+
+The warning about another {app} is not a protection: an account with a name chosen by hand is not recognised. It concerns neither a change of address nor a configuration import.
 
 ### When {app} creates the token {#jeton-cree-pour-vous}
 
@@ -248,6 +250,8 @@ The datacenter now appears in the [Dashboard](dashboard.md), and [Health](sante.
 
 - The **⋯** menu lets you edit the datacenter, open its web interface, see the token commands or delete it.
 - Deletion is refused for the lab's datacenter, and for a datacenter that holds environments or has a job running.
+- A new address or a new token is refused if it leads to another cluster, or if it no longer sees any VM: rights, groups and schedules are kept by VM number. For another cluster, add a datacenter.
+- **Allow the automatic tasks**: on a datacenter or a PBS just added, {app} does nothing by itself (accounts for people, nightly node backup, safe fixes of Health, templates and scripts) until you click this button, once for each. What you ask for or plan there works. Those that were there before the update go on as before.
 
 ## 5. A production with its own connector {#connecteur-d-une-prod}
 
@@ -262,7 +266,7 @@ A production installed on another site is linked to {app} through a connector, o
 | Folder | `sudo install -d -o 1654 -g 1654 -m 750 /etc/wilco-connecteur` (the image's `app` user) |
 
 1. On the *Administration* page, click *Add a production*. Give a name and the datacenters concerned, then **copy the command** and run it on the VM.
-2. Compare the **6-digit code** shown on the VM and on screen, then link with your passkey. If the passkey is turned off, arm the datacenters.
+2. Compare the **12-character code** shown on the VM and on screen, then link with your passkey. If one side shows 6 digits, it is older: cancel and update it first. If the VM refuses the number it receives, update {app} then start again. If the passkey is turned off, arm the datacenters.
 3. Start the connector. Its key, its certificate and the CA are in `/etc/wilco-connecteur`.
    - With the [connector stack](installation.md#connecteur-compose): `docker compose --profile connecteur up -d connecteur`.
    - With Docker alone: `docker run -d --name wilco-connecteur --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp -v /etc/wilco-connecteur:/etc/wilco-connecteur:ro -v wilco-connecteur-coffre:/var/lib/wilco-connecteur <image>`.

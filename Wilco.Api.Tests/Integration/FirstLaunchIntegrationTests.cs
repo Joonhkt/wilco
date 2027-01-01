@@ -32,6 +32,21 @@ public sealed partial class FirstLaunchIntegrationTests
     private static readonly byte[] _Key = RandomNumberGenerator.GetBytes(48);
 
     [Test]
+    public async Task CheckCode_WhenItIsWrong_ShouldBeAuditedAsAFailure()
+    {
+        await using var factory = LocalFactory();
+        var logs = new LogCapture();
+        var api = Started(factory, logs);
+        using var web = Web(api);
+
+        await web.PostAsJsonAsync("/api/premier-lancement/code", new FirstLaunchCodeRequest { Code = "0000-0000" });
+
+        await using var db = await api.Services.GetRequiredService<IDbContextFactory<AuditDbContext>>().CreateDbContextAsync();
+        var refused = await db.AuditLog.AsNoTracking().SingleAsync(a => a.Action == AuditActions.AccessDenied);
+        Assert.That(refused.Success, Is.False);
+    }
+
+    [Test]
     public async Task FirstLaunch_WhenBaseIsEmpty_ShouldTakeTheLoggedCodeOnceAndCreateTheOnlyAdmin()
     {
         await using var factory = LocalFactory();

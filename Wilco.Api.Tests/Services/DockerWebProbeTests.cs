@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Entities.Models;
+using Entities.Settings;
 using Microsoft.Extensions.Options;
 using Wilco.Api.Configuration;
 using Wilco.Api.Services;
@@ -37,7 +38,10 @@ public sealed class DockerWebProbeTests
         }, cts.Token);
         var closed = FreePort();
 
-        var probe = new DockerWebProbe(Substitute.For<ISettingsService>(), TimeProvider.System, Options.Create(new WilcoOptions()));
+        // Every port answers or refuses at once: the delay of a trial, as long as the test itself, decides nothing.
+        var settings = Substitute.For<ISettingsService>();
+        settings.GetInteger(DockerSettings.WebProbeSeconds).Returns(30);
+        var probe = new DockerWebProbe(settings, TimeProvider.System, Options.Create(new WilcoOptions()));
         var container = new DockerContainerDto
         {
             Id = "c1", Name = "app", Image = "app", State = "running", Status = "Up",
@@ -60,12 +64,14 @@ public sealed class DockerWebProbeTests
         cts.Cancel();
     }
 
+    /// <summary>First byte of a TLS handshake record.</summary>
+    private const byte TlsHandshake = 0x16;
+
     private static DockerPortDto Port(int port) => new() { HostPort = port, ContainerPort = port };
 
-    /// <summary>TCP server on the loopback: each connection receives the given response, then is closed.</summary>
     /// <summary>
     ///     Reads the request up to the blank line before answering: closing a socket whose request has not been read cuts it dead on Windows
-    ///     (the client does not see the response).
+    ///     (the client does not see the response). A TLS handshake has no blank line: the http server answers it at once, as a real one does.
     /// </summary>
     private static async Task ReadRequestAsync(Stream stream, CancellationToken ct)
     {
@@ -74,12 +80,13 @@ public sealed class DockerWebProbeTests
         while (!seen.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
         {
             var read = await stream.ReadAsync(buffer, ct);
-            if (read == 0)
+            if (read == 0 || (seen.Length == 0 && buffer[0] == TlsHandshake))
                 return;
             seen.Append(System.Text.Encoding.ASCII.GetString(buffer, 0, read));
         }
     }
 
+    /// <summary>TCP server on the loopback: each connection receives the given response, then is closed.</summary>
     private static (int Port, Task Loop) Serve(Func<NetworkStream, CancellationToken, Task> answer, CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

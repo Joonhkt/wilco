@@ -134,10 +134,15 @@ public sealed class AuditDetail
     /// <summary>Value of a template: the text as is, or the nested detail rendered in the language.</summary>
     internal static string ArgText(JsonElement arg, string? language) => arg.ValueKind switch
     {
+        JsonValueKind.String when Moment(arg.GetString()) is { } at => Entities.Services.DisplayFormat.DateMinutes(at),
         JsonValueKind.String => arg.GetString() ?? "",
         JsonValueKind.Array => string.Concat((arg.Deserialize<List<AuditDetailPart>>(_Json) ?? []).Select(p => p.Render(language))),
         _ => arg.ToString()
     };
+
+    /// <summary>A moment written in full ("O" format, in UTC): read in the time of this server, like every other time shown; null for any other text.</summary>
+    private static DateTimeOffset? Moment(string? text) =>
+        DateTimeOffset.TryParseExact(text, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at) ? at : null;
 
     /// <summary>The catalog word in the given language, or in the current one if no language is given.</summary>
     internal static string Translate(string french, string? language) =>
@@ -171,6 +176,9 @@ public sealed partial record AuditDetailPart(
         try
         {
             var values = (Args ?? []).Select(a => AuditDetail.ArgText(a, language)).ToArray();
+            // Refusal of a signed run or of an access key: rows written with the bare code are read in words too.
+            if (Key is nameof(Messages.AuditText_Passkey_RunRefused) or nameof(Messages.AuditText_Passkey_TokenRefused))
+                values = [.. values.Select(v => PasskeyRefusalTexts.Key(v) is { } reason ? AuditDetail.Format(reason, culture) ?? v : v)];
             return string.Format(culture, SpaceAfterColon(format, values), values.Cast<object?>().ToArray());
         }
         catch (FormatException)

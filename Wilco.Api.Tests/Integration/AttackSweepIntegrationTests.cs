@@ -43,7 +43,8 @@ public sealed partial class AttackSweepIntegrationTests
         {
             ["Authentication:Mode"] = "Local",
             ["Authentication:LocalSigningKey"] = Convert.ToBase64String(_Key),
-            ["Authentication:ReservedLogins"] = "admin"
+            ["Authentication:ReservedLogins"] = "admin",
+            ["Wilco:ModulesOpen"] = "true"
         });
         await _Factory.InitializeFakePveAsync(o => o with { Seed = FakePveState.MetzSeed });
         _Admin = _Factory.CreateClient();
@@ -295,7 +296,7 @@ public sealed partial class AttackSweepIntegrationTests
             Assert.That(audited, Does.Contain($"POST {url}/{created.Id}/refuse").And.Contain($"POST {url}/{created.Id}/grant"), "refus tracés dans l'audit");
             Assert.That(agentView is { State: TokenArmingState.Pending, CanDecide: false }, Is.True, "le jeton relit sa demande, toujours en attente");
             Assert.That(allowed is { State: TokenArmingState.Pending, CanDecide: true }, Is.True, "l'armement du pool acme couvre la VM");
-            Assert.That(granted.State, Is.EqualTo(TokenArmingState.Granted));
+            Assert.That(granted.State, Is.EqualTo(TokenArmingState.Granted), "il peut l'accorder");
         });
     }
 
@@ -328,7 +329,7 @@ public sealed partial class AttackSweepIntegrationTests
             Assert.That(new[] { evacuated.StatusCode, silence.StatusCode }, Is.All.EqualTo(HttpStatusCode.Forbidden), "évacuées et coupure : datacenter entier");
             Assert.That(Source("Vms", "VmDetail.razor.cs"), Does.Contain("if (!_Access.ReadsWholeDatacenter(DatacenterId))"), "la fiche VM ne les lit pas");
             Assert.That(Source("Vms", "VmInventory.Loading.razor.cs"), Does.Contain("var evacuated = _Access.ReadsWholeDatacenter(id)"), "ni l'Inventaire");
-            Assert.That(Source("Datacenters", "DatacenterHeader.razor"), Does.Contain("_Access.ReadsWholeDatacenter(_SilenceDc) ? (await _Api.GetNotificationSilenceAsync"),
+            Assert.That(Source("Datacenters", "DatacenterHeader.razor"), Does.Contain("_Access.ReadsWholeDatacenter(id) ? (await _Api.GetNotificationSilenceAsync"),
                 "ni la fiche du datacenter");
             Assert.That(Source("Datacenters", "NodeActions.razor"), Does.Contain("_Access.ReadsWholeDatacenter(Detail.Datacenter.Id) ? await _Api.GetCapacityAsync"),
                 "ni la fiche du nœud");

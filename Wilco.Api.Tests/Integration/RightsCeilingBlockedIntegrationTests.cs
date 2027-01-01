@@ -123,7 +123,7 @@ public sealed class RightsCeilingBlockedIntegrationTests
         var temp = (await reset.Content.ReadFromJsonAsync<ApiResponse<TemporaryPasswordDto>>(ApiFactory.Json))?.Data?.Password ?? "";
         var unblock = await _Manager.Client.PutAsJsonAsync($"/api/rights/groups/{group.Id}/members", new GroupMembersRequest { UserIds = [] });
         using var web = _Factory.CreateClient();
-        web.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("local:wilcoweb", "web", [UserRoles.WilcoWeb]));
+        web.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("service:web", "web", [UserRoles.WilcoWeb]));
         var login = await web.PostAsJsonAsync("/api/auth/local/verify", new LocalLoginRequest { Login = "cd.vx", Password = temp });
         using var asVictim = _Factory.CreateClient();
         asVictim.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("user:" + victim.Id, "cd.vx", []));
@@ -308,6 +308,18 @@ public sealed class RightsCeilingBlockedIntegrationTests
             GroupId = "0b6a1c2e-4444-4a4a-9b9b-000000000004", GroupName = "Beta ops", Role = PortalRole.Exploitation, ScopeType = PortalScopeType.Client, ScopeCode = "betacd"
         });
         Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+    }
+
+    [TestCase("pf1bp")]
+    [TestCase("PF1BP")]
+    public async Task PartnerGroupLink_WhenManagerHasNoFunctionOnItsClients_ShouldBeForbiddenWhateverTheCase(string code)
+    {
+        await PortalPartnerAsync("pf1b.lier");
+        var response = await _Manager.Client.PostAsJsonAsync("/api/rights/client-groups", new ClientDirectoryLinkRequest
+        {
+            GroupId = "0b6a1c2e-5555-4a4a-9b9b-00000000000" + (code == "PF1BP" ? "1" : "2"), GroupName = "PF1B ops", Role = PortalRole.Exploitation, ScopeType = PortalScopeType.Partner, ScopeCode = code
+        });
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), await response.Content.ReadAsStringAsync());
     }
 
     /// <summary>Partner "pf1bp" (client pf1ba attached) linked to the portal by "pf1b.lier", which only holds the client functions on pf1ba.</summary>

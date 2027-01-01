@@ -70,12 +70,13 @@
                     </span>
                 </div>
             }
-            @if (!read)
+            @* A proxy that is read can still have something to check: an old file that its module could not put back. *@
+            @if (!read || Reading.Error is { Length: > 0 })
             {
                 <div class="rpf-alert rpf-alert-bad" role="status">
                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     <span>
-                        <strong>@T("configuration illisible")</strong>
+                        <strong>@(read ? T("À vérifier") : T("configuration illisible"))</strong>
                         @if (Reading.Error is { Length: > 0 } error)
                         {
                             <span class="rpf-alert-text">@error</span>

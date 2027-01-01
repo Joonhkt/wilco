@@ -72,8 +72,10 @@ Le coffre (volume du connecteur) garde les secrets de {app} et la clé qui signe
 
 - **Créer un code de secours** est réservé aux admins infra et demande l'armement de la production. Une copie chiffrée des secrets et de la clé est gardée dans la base de {app}. Elle se remet à jour toute seule tant que le coffre est là (*Code de secours du coffre : copie remise à jour*, [Paramètres](parametres.md)).
 - Le code (25 caractères, 5 groupes) n'est montré **qu'une fois**, et {app} ne le garde nulle part. Gardez-le hors de {app}, à deux personnes ([Secours](secours.md#qui-detient-quoi)).
-- Un nouveau code remplace l'ancien, qui n'ouvre plus rien.
+- Un nouveau code remplace l'ancien, qui n'ouvre plus rien. Un secret que le coffre a perdu reste dans la copie. Si le coffre ne peut plus ouvrir l'ancienne copie, le nouveau code est refusé et les secrets absents sont nommés : restaurez avec l'ancien code, ou cochez que vous acceptez de les perdre.
 - **Restaurer avec le code de secours** remet au coffre les secrets qui y manquent et la clé de la chaîne d'audit. Un secret ressaisi depuis la perte est gardé.
+- La copie retient l'adresse à laquelle chaque secret servait. Si elle a changé depuis, ce secret est laissé de côté et nommé : saisissez-le à nouveau.
+- Le jeton de création des identités n'est pas dans la copie : saisissez-le à nouveau après une restauration ([Architecture](architecture.md)).
 - Après la restauration, l'alerte **Clé de l'audit changée ou lignes modifiées** tombe pour les lignes d'avant la perte. Celles écrites entre la perte et la restauration restent signées par une autre clé.
 - Après 5 codes faux (*essais avant blocage*), la restauration est bloquée 15 min (*durée du blocage*). La création et la restauration sont auditées, jamais le code.
 
@@ -106,6 +108,12 @@ Chaque ligne du journal d'audit porte l'empreinte de la précédente. Une ligne 
 - La page liste chaque rupture avec sa table, sa ligne, sa date et sa nature. Elle en montre 200 au plus (*Journal d'audit : ruptures de la chaîne listées*, [Paramètres](parametres.md)). Ouvrez le [journal d'audit](taches-audit.md) à ces endroits.
 - **Clé de l'audit changée ou lignes modifiées** est une alerte à part, pour des lignes signées avant toute ligne vérifiée par la clé actuelle. La clé a été perdue ou remplacée au coffre, ou des lignes ont été modifiées : les deux causes ne se distinguent pas. {app} démarre quand même.
 - Un retour à une version sans chaîne d'audit laisse des lignes sans empreinte. La rupture reste jusqu'à ce qu'un admin demande la reprise par `POST api/audit/chaine/reprise`, ce qui est audité.
+- Des lignes effacées à la fin du journal comptent aussi, même si d'autres lignes ont été écrites depuis. La rupture reste jusqu'à la même demande de reprise.
+- Remplacer [toute la base](configuration.md#base-complete) depuis {app} n'est pas une rupture : la chaîne repart de la dernière ligne du fichier.
+
+### Ligne d'audit non écrite {#ligne-d-audit-non-ecrite}
+
+La base a refusé une ligne du journal d'audit : une action a été faite sans laisser de trace. L'alerte donne la date de la dernière. Voyez le journal technique (base, comptes de la base), puis demandez la reprise par `POST api/audit/chaine/reprise`. Un redémarrage efface aussi l'alerte.
 
 ## Routes les plus lentes
 

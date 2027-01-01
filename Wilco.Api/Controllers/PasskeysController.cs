@@ -1,9 +1,12 @@
 using Entities.Constants;
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
+using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Controllers;
@@ -52,6 +55,7 @@ public sealed class PasskeysController(IPasskeyService passkeys, ICurrentUserAcc
     [NotByToken]
     [AnyAuthenticated]
     [HttpDelete("me/passkeys/{id}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> RemoveAsync(string id, CancellationToken ct)
@@ -60,18 +64,33 @@ public sealed class PasskeysController(IPasskeyService passkeys, ICurrentUserAcc
         return Ok(ApiResponse<bool>.Ok(true));
     }
 
-    /// <summary>Removal by an admin of another person's passkey (key lost or stolen, person gone), even their last active one.</summary>
+    /// <summary>
+    ///     Removal by an admin of another person's passkey (key lost or stolen, person gone), even their last active one. That of an administrator is
+    ///     signed (<see cref="RemoveForChallengeAsync" />) while "Production arming by passkey" is on.
+    /// </summary>
     [NotByToken]
     [AnyAuthenticated]
     [HttpDelete("passkeys/{owner}/{id}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ManageSettings)]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<bool>>> RemoveForAsync(string owner, string id, CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<bool>>> RemoveForAsync(string owner, string id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PasskeyResponseRequest? signature, CancellationToken ct)
     {
-        await passkeys.RemoveForAsync(users.Current, owner, id, ct);
+        await passkeys.RemoveForAsync(users.Current, owner, id, ct, signature);
         return Ok(ApiResponse<bool>.Ok(true));
     }
+
+    /// <summary>Challenge to remove the passkey of another administrator: one of the caller's administrator passkeys signs this removal only.</summary>
+    [NotByToken]
+    [AnyAuthenticated]
+    [HttpPost("passkeys/{owner}/{id}/removal/challenge")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ManageSettings)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto>>> RemoveForChallengeAsync(string owner, string id, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyChallengeDto>.Ok(await passkeys.RemoveForChallengeAsync(users.Current, owner, id, ct)));
 
     [NotByToken]
     [AnyAuthenticated]
@@ -92,6 +111,20 @@ public sealed class PasskeysController(IPasskeyService passkeys, ICurrentUserAcc
         Ok(ApiResponse<PasskeyDto>.Ok(await passkeys.CountersignAsync(users.Current, request, ct)));
 
     /// <summary>
+    ///     Challenge to take a datacenter or a PBS server out of production while "Production arming by passkey" is on: a passkey of the caller
+    ///     signs this change only, once; the answer goes in the <c>signature</c> of the save.
+    /// </summary>
+    /// <response code="403">No active passkey for this person.</response>
+    [NotByToken]
+    [HttpPost("datacenters/{id}/protection/challenge")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ManageDatacenters)]
+    [Function(Capabilities.Datacenters)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto>>> ProtectionChallengeAsync(string id, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyChallengeDto>.Ok(await passkeys.ProtectionChallengeAsync(users.Current, id, ct)));
+
+    /// <summary>
     ///     Challenge of a job scope signed in advance (scheduling, scheduled maintenance): the passkey signs it in the window, the proof
     ///     is sent with the scheduling request; nothing is armed now.
     /// </summary>
@@ -105,7 +138,12 @@ public sealed class PasskeysController(IPasskeyService passkeys, ICurrentUserAcc
         CancellationToken ct) =>
         Ok(ApiResponse<PasskeyChallengeDto>.Ok(request.Kind == PasskeyTokenScopes.Kind
             ? await passkeys.TokenChallengeAsync(users.Current, id, request.TokenScope, request.TokenDays, ct)
-            : await passkeys.JobChallengeAsync(users.Current, id, request.Kind, request.Scope, null, ct)));
+            : await passkeys.JobChallengeAsync(users.Current, id, request.Kind, request.Scope, null, ct, NamedPbs(request.PbsId))));
+
+    /// <summary>Signing for a backup server is arming it: the same right on it.</summary>
+    private string? NamedPbs(string? id) => string.IsNullOrEmpty(id) || access.Scope(Capabilities.PbsOperate).CoversPbs(id)
+        ? id
+        : throw ApiException.Forbidden(Messages.Error_Passkey_Scope);
 
     [NotByToken]
     [HttpPost("datacenters/{id}/arming/passkey/challenge")]

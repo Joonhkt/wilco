@@ -68,6 +68,9 @@
     white-space: pre-line;
 }
 
+/* The box and its sentence: no line of its own for the box. */
+.nwz ::deep label.nw-msg { white-space: normal; }
+
 .nwz ::deep .nw-dot {
     flex: none;
     width: 9px;

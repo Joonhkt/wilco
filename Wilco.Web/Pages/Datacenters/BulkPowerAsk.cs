@@ -40,10 +40,17 @@ public static class BulkPowerAsk
         ArgumentNullException.ThrowIfNull(guests);
         var label = Label(action);
         var target = new OperationTarget(datacenter, Text.AgreeWithCount(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Bulk_Scope, guests.Count)),
-            Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower));
+            Passkey: Passkey(action, guests));
         return new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Bulk_Title, label), message ?? Sentence(action, guests), label,
             Danger: action != PowerAction.Start, Target: target, Icon: CommandIcons.Power(action), Tone: ActionTones.Of(action),
             ShutdownChoice: action == PowerAction.Shutdown);
+    }
+
+    /// <summary>What the passkey signs: each of these VMs. "Start" is a job that follows their order, the other actions leave without a job.</summary>
+    public static PasskeyPlan Passkey(PowerAction action, IReadOnlyList<GuestSummary> guests)
+    {
+        ArgumentNullException.ThrowIfNull(guests);
+        return PasskeyPlan.ForBulkPower([.. guests.Select(g => (g.Type, g.VmId))], asJob: action == PowerAction.Start);
     }
 
     /// <summary>The request sent; <paramref name="shutdown" />: the delay and forced power-off chosen in the "Shut down" confirmation.</summary>

@@ -1,3 +1,4 @@
+using Entities.Constants;
 using Entities.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Services;
@@ -52,10 +53,12 @@ public sealed class ProductionPasskeyGuardTests
     }
 
     [Test]
-    public async Task UpdateSetting_WhenProductionPasskeyTurnedOff_ShouldAlwaysSave()
+    public async Task SwitchOffRefusal_WhenItWasNotOnOrAnotherSetting_ShouldNotAskForASignature()
     {
-        Assert.That(await _Guard.RefusalAsync(ZoneSettings.ProductionPasskey, "false", "", CancellationToken.None), Is.Null);
-        Assert.That(await _Guard.RefusalAsync(ZoneSettings.ConsoleDailyPasskey, "true", "", CancellationToken.None), Is.Null, "autre réglage : non concerné");
+        var admin = new Wilco.Api.Auth.AppUser("admin", "admin@example.com", [UserRoles.DevOps], null, null);
+
+        Assert.That(await _Guard.SwitchOffRefusalAsync(ZoneSettings.ProductionPasskey, "false", false, null, admin, CancellationToken.None), Is.Null, "déjà éteint");
+        Assert.That(await _Guard.SwitchOffRefusalAsync(ZoneSettings.ConsolePasskey, "false", true, null, admin, CancellationToken.None), Is.Null, "autre réglage : non concerné");
     }
 
     private void AdminPasskey(EtatPasskey etat) =>

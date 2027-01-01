@@ -72,8 +72,10 @@ The vault (connector volume) keeps {app}'s secrets and the key that signs the au
 
 - **Create a rescue code** is reserved for infra admins and asks for the arming of production. An encrypted copy of the secrets and the key is kept in {app}'s database. It is refreshed on its own while the vault is there (*Vault rescue code: copy refreshed*, [Settings](parametres.md)).
 - The code (25 characters, 5 groups) is shown **only once**, and {app} does not keep it anywhere. Keep it outside {app}, held by two people ([Break-glass](secours.md#qui-detient-quoi)).
-- A new code replaces the old one, which no longer opens anything.
+- A new code replaces the old one, which no longer opens anything. A secret the vault has lost stays in the copy. If the vault can no longer open the previous copy, the new code is refused and the absent secrets are named: restore with the previous code, or tick that you accept to lose them.
 - **Restore with the rescue code** puts back into the vault the secrets it lacks and the audit chain key. A secret entered again since the loss is kept.
+- The copy remembers the address each secret was used for. If it has changed since, that secret is set aside and named: type it again.
+- The account creation token is not in the copy: enter it again after a restore ([Architecture](architecture.md)).
 - After the restore, the **Audit key changed or rows edited** alert clears for the lines from before the loss. Those written between the loss and the restore stay signed by another key.
 - After 5 wrong codes (*tries before lock-out*), the restore is blocked for 15 min (*lock-out duration*). Creating and restoring are audited, never the code.
 
@@ -106,6 +108,12 @@ Each audit log line carries the fingerprint of the previous one. A line modified
 - The page lists each break with its table, line, date and kind. It shows 200 at most (*Audit log: chain breaks listed*, [Settings](parametres.md)). Open the [audit log](taches-audit.md) at those places.
 - **Audit key changed or rows edited** is a separate alert, for lines signed before any line verified by the current key. The key was lost or replaced in the vault, or lines were edited: the two causes cannot be told apart. {app} starts anyway.
 - A rollback to a version without an audit chain leaves lines without a fingerprint. The break stays until an admin requests the resume with `POST api/audit/chaine/reprise`, which is audited.
+- Lines erased at the end of the log count too, even if other lines have been written since. The break stays until the same resume request.
+- Replacing [the whole database](configuration.md#base-complete) from {app} is not a break: the chain goes on from the last line of the file.
+
+### Audit line not written {#ligne-d-audit-non-ecrite}
+
+The database refused a line of the audit log: an action was done without leaving a trace. The alert gives the date of the last one. See the technical log (database, database accounts), then request the resume with `POST api/audit/chaine/reprise`. A restart also clears the alert.
 
 ## Slowest routes {#routes-les-plus-lentes}
 

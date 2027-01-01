@@ -17,20 +17,6 @@ public sealed class PorteeExecutionsTests
 
     // --- Action bound to the write ---
 
-    [TestCase("1113", "DELETE", "/nodes/pve1/qemu/104", false)]
-    [TestCase("1173", "DELETE", "/nodes/pve1/qemu/104", true)]
-    [TestCase("1120", "DELETE", "/nodes/pve1/lxc/201", true)]
-    [TestCase("1113", "POST", "/nodes/pve1/qemu/104/status/reboot", true)]
-    [TestCase("1113", "POST", "/nodes/pve1/qemu/104/status/stop", false)]
-    [TestCase("1113", "PUT", "/nodes/pve1/qemu/104/config", false)]
-    [TestCase("1211", "POST", "/nodes/pve1/lxc/201/status/start", true)]
-    [TestCase("1151", "PUT", "/nodes/pve1/qemu/104/config", true)]
-    [TestCase("2313", "DELETE", "/cluster/config/nodes/pve2", false)]
-    [TestCase("2373", "DELETE", "/cluster/config/nodes/pve2", true)]
-    [TestCase("1197", "POST", "/nodes/pve1/qemu/104/status/start", true)]
-    public void GesteCompatible_WhenWriteMatchesOrNotTheClaimedGesture_ShouldBindIt(string geste, string verbe, string chemin, bool attendu) =>
-        Assert.That(PorteePasskey.GesteCompatible(geste, new ProxmoxWrite(new HttpMethod(verbe), chemin, null)), Is.EqualTo(attendu));
-
     [Test]
     public void Consommer_WhenTargetedScopeAndAnotherVerbOnTheTarget_ShouldRefuse()
     {
@@ -92,9 +78,9 @@ public sealed class PorteeExecutionsTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(_Portees.Consommer(Ordre("11311.26A-1"), Ecriture("POST", "/nodes/pve1/vzdump")), Is.Null);
-            Assert.That(_Portees.Consommer(Ordre("11311.26A-1"), Ecriture("POST", "/nodes/pve2/vzdump")), Is.Null, "même n°, sans invité : une exécution");
-            Assert.That(_Portees.Consommer(Ordre("11311.26A-2"), Ecriture("POST", "/nodes/pve1/vzdump")), Is.EqualTo(CodesPasskey.PorteeDepassee));
+            Assert.That(_Portees.Consommer(Ordre("11311.26A-1"), Sauvegarde("pve1")), Is.Null);
+            Assert.That(_Portees.Consommer(Ordre("11311.26A-1"), Sauvegarde("pve2")), Is.Null, "même n°, sans invité : une exécution");
+            Assert.That(_Portees.Consommer(Ordre("11311.26A-2"), Sauvegarde("pve1")), Is.EqualTo(CodesPasskey.PorteeDepassee));
         });
     }
 
@@ -106,7 +92,7 @@ public sealed class PorteeExecutionsTests
         Assert.Multiple(() =>
         {
             Assert.That(_Portees.Consommer(Ordre("11721.26A-1"), Ecriture("POST", "/nodes/pve1/qemu/9000/clone")), Is.Null);
-            Assert.That(_Portees.Consommer(Ordre("11721.26A-1"), Ecriture("PUT", "/nodes/pve1/qemu/120/config")), Is.Null, "clone : la nouvelle VM fait partie de l'exécution");
+            Assert.That(_Portees.Consommer(Ordre("11721.26A-1"), Ecriture("PUT", "/nodes/pve1/qemu/120/config") with { Origine = OrigineInvite.Creee }), Is.Null, "clone : la nouvelle VM fait partie de l'exécution");
         });
     }
 
@@ -119,7 +105,7 @@ public sealed class PorteeExecutionsTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(_Portees.Consommer(Ordre("23131.26A-1"), Ecriture("POST", "/nodes/pve1/status")), Is.Null, "le nœud lui-même");
+            Assert.That(_Portees.Consommer(Ordre("23131.26A-1"), Ecriture("POST", "/nodes/pve1/status", ("command", "reboot"))), Is.Null, "le nœud lui-même");
             Assert.That(_Portees.Consommer(Ordre("11131.26A-2"), Reboot(104)), Is.EqualTo(CodesVeto.NonArme), "invité du nœud : pas signé");
         });
     }
@@ -144,7 +130,10 @@ public sealed class PorteeExecutionsTests
             new Emetteur(Alice, null, NatureEmetteur.Personne, job, numero), null, new Geste(GestesVeto.Armement, []));
     }
 
-    private static ProxmoxWrite Ecriture(string verbe, string chemin) => new(new HttpMethod(verbe), chemin, null);
+    private static ProxmoxWrite Ecriture(string verbe, string chemin, params (string Nom, string? Valeur)[] champs) =>
+        new(new HttpMethod(verbe), chemin, champs.Select(c => KeyValuePair.Create(c.Nom, c.Valeur)));
+
+    private static ProxmoxWrite Sauvegarde(string noeud) => Ecriture("POST", $"/nodes/{noeud}/vzdump", ("vmid", "104"));
 
     private static ProxmoxWrite Reboot(int vmid) => Ecriture("POST", $"/nodes/pve1/qemu/{vmid}/status/reboot");
 }

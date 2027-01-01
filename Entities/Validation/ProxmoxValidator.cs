@@ -280,7 +280,7 @@ public static partial class ProxmoxValidator
         string.IsNullOrWhiteSpace(value) || !RegexPatterns.DiskKey().IsMatch(value) ? Messages.Validation_DiskKey : null;
 
     /// <summary>
-    ///     Card of a new LXC on a bridge of the node (create_container): bridge name, VLAN tag 1 to 4094, "dhcp" address or IPv4
+    ///     Card of a new LXC or VM on a bridge of the node: bridge name, VLAN tag 1 to 4094, "dhcp" address or IPv4
     ///     in CIDR, IPv4 gateway with a fixed address only; null: accepted.
     /// </summary>
     public static string? NewLxcBridge(string? bridge, int? vlanTag, string? ip, string? gateway)
@@ -296,7 +296,7 @@ public static partial class ProxmoxValidator
             return null;
         if (address == "dhcp" || !CloudInitRules.IsIpv4(gateway.Trim()))
             return string.Format(CultureInfo.CurrentCulture, Messages.Validation_CloudInitGateway, "net0");
-        // Gateway on the network of the address, and never the address of the container itself (the container would have no route).
+        // Gateway on the network of the address, and never the address of the machine itself (it would have no route).
         if (CloudInitRules.SameAddress(address, gateway))
             return Messages.NewLxc_Refusal_GatewayIsAddress;
         return CloudInitRules.InNetwork(address, gateway) ? null : Messages.NewLxc_Refusal_GatewayOutside;
@@ -339,8 +339,14 @@ public static partial class ProxmoxValidator
             return Messages.Validation_Sockets;
         if (request.Cores is < 1 or > 256)
             return Messages.Validation_Cores;
+        if (CpuShare(request.CpuLimit, request.CpuUnits) is { } share)
+            return share;
         if (request.MemoryMb is < 128 or > 8 * 1024 * 1024)
             return Messages.Validation_Memory;
+        if (request.MemoryShares is < 0 or > BalloonRules.MaxShares)
+            return string.Format(CultureInfo.CurrentCulture, Messages.Balloon_SharesRange, BalloonRules.MaxShares);
+        if (request.BalloonMb is { } balloon and not 0 && !BalloonRules.IsValidMinimum(balloon, request.MemoryMb ?? 8 * 1024 * 1024))
+            return string.Format(CultureInfo.CurrentCulture, Messages.Balloon_MinimumRange, BalloonRules.MinimumFloorMb, request.MemoryMb ?? 8 * 1024 * 1024);
         if (request.Name is not null && GuestName(request.Name) is { } nameError)
             return nameError;
         foreach (var network in request.Networks)
@@ -372,10 +378,16 @@ public static partial class ProxmoxValidator
         return null;
     }
 
+    /// <summary>Datacenter or PBS saved with "do not verify": nothing says yet which certificate is its own.</summary>
+    public static bool IsUnverified(bool verifyTls, string? fingerprint, string? ca) =>
+        !verifyTls && string.IsNullOrWhiteSpace(fingerprint) && string.IsNullOrWhiteSpace(ca);
+
     /// <summary>
     ///     The saved secret only goes to the saved destination: same main URL, same fallback URLs (in the same
     ///     order) and same TLS policy (verification, fingerprint, pinned CA), compared once normalized as on saving.
     ///     Otherwise, a newly typed URL (or a relaxed verification) would receive the secret of another server: it must be typed again.
+    ///     A datacenter saved with "do not verify" keeps its secret when a check is chosen for the same URLs: accepting its fingerprint is
+    ///     enough, Proxmox never shows a secret twice.
     /// </summary>
     public static bool KeepsDestination(DatacenterDto saved, DatacenterUpsertRequest request)
     {
@@ -383,10 +395,11 @@ public static partial class ProxmoxValidator
         var savedCa = CaCertificatePem.Normalize(saved.TlsCaCertificate);
         return string.Equals(NormalizeUrl(request.ApiUrl), NormalizeUrl(saved.ApiUrl), StringComparison.Ordinal)
                && NormalizeFallbackUrls(request.FallbackUrls).SequenceEqual(NormalizeFallbackUrls(saved.FallbackUrls), StringComparer.Ordinal)
-               && string.Equals(ca, savedCa, StringComparison.Ordinal)
-               && (ca is not null || request.VerifyTls) == (savedCa is not null || saved.VerifyTls)
-               && string.Equals(ca is null ? NormalizeFingerprint(request.TlsFingerprint) : null,
-                   savedCa is null ? NormalizeFingerprint(saved.TlsFingerprint) : null, StringComparison.Ordinal);
+               && (IsUnverified(saved.VerifyTls, saved.TlsFingerprint, savedCa)
+                   || string.Equals(ca, savedCa, StringComparison.Ordinal)
+                   && (ca is not null || request.VerifyTls) == (savedCa is not null || saved.VerifyTls)
+                   && string.Equals(ca is null ? NormalizeFingerprint(request.TlsFingerprint) : null,
+                       savedCa is null ? NormalizeFingerprint(saved.TlsFingerprint) : null, StringComparison.Ordinal));
     }
 
     /// <summary>

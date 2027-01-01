@@ -23,6 +23,16 @@ public sealed class CephCreateParsersTests
     }
 
     [Test]
+    public void FileSystems_WhenACephFsHasSeveralDataPools_ShouldNameThemAll()
+    {
+        var data = JsonDocument.Parse("""
+            [{"name":"files","data_pool":"a","data_pools":["a","b"],"metadata_pool":"m"},{"name":"old","data_pool":"c","metadata_pool":"n"}]
+            """).RootElement;
+
+        Assert.That(CephCreateParsers.FileSystems(data).Select(f => $"{f.Name}: {string.Join(' ', f.Pools)}"), Is.EqualTo(new[] { "files: a b m", "old: c n" }));
+    }
+
+    [Test]
     public void Names_WhenProxmoxListsFileSystemsOrRules_ShouldReturnSortedDistinctNames()
     {
         var data = JsonDocument.Parse("""[{"name":"media","data_pool":"media_data"},{"name":"cephfs"},{"name":"cephfs"},{"name":""}]""").RootElement;

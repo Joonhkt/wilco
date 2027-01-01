@@ -18,7 +18,10 @@ public sealed record PoolChanges(
 /// <summary>Resource pools (Pools tab of the datacenter), pure core shared by front + API.</summary>
 public static class PoolRules
 {
-    /// <summary>Difference between the pool read (null: creation) and the wanted pool.</summary>
+    /// <summary>
+    ///     Difference between the pool read (null: creation) and the wanted pool. When the request says what the person saw, only what they
+    ///     changed applies: a VM or a storage that came in or left since the window was opened stays as it is.
+    /// </summary>
     public static PoolChanges Changes(ResourcePoolDto? current, PoolRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -26,9 +29,12 @@ public static class PoolRules
         var after = request.VmIds.ToHashSet();
         var storagesBefore = current?.Storages.ToHashSet(StringComparer.Ordinal) ?? [];
         var storagesAfter = request.Storages.ToHashSet(StringComparer.Ordinal);
+        var seen = request.SeenVmIds?.ToHashSet();
+        var storagesSeen = request.SeenStorages?.ToHashSet(StringComparer.Ordinal);
         return new PoolChanges(
-            [.. after.Except(before).Order()], [.. before.Except(after).Order()],
-            [.. storagesAfter.Except(storagesBefore).Order(StringComparer.Ordinal)], [.. storagesBefore.Except(storagesAfter).Order(StringComparer.Ordinal)],
+            [.. after.Except(before).Where(v => seen?.Contains(v) != true).Order()], [.. before.Except(after).Where(v => seen?.Contains(v) != false).Order()],
+            [.. storagesAfter.Except(storagesBefore).Where(s => storagesSeen?.Contains(s) != true).Order(StringComparer.Ordinal)],
+            [.. storagesBefore.Except(storagesAfter).Where(s => storagesSeen?.Contains(s) != false).Order(StringComparer.Ordinal)],
             (current?.Comment ?? "").Trim() != (request.Comment ?? "").Trim());
     }
 

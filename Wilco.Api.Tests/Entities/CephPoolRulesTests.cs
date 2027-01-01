@@ -165,7 +165,7 @@ public sealed class CephPoolRulesTests
         void CephPoolQuotas_WhenCephCannotListThePools_ShouldFailInsteadOfAnsweringNoQuota()
         {
             // Without this error exit, a silent "ceph osd pool ls detail" would read as "no quota" everywhere.
-            Assert.That(NodeSshRules.CephPoolCommands, Does.Contain("cannot read pools"));
+            Assert.That(NodeScriptParts.Between("ceph-pool-quotas) no_arg", ";;"), Does.Contain("cannot read pools"));
         }
     }
 

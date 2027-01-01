@@ -75,12 +75,13 @@ public sealed class HelperScriptRulesTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(NodeSshRules.MinVersion(NodeSshCommand.HelperScript), Is.EqualTo(18), "reçue par self-update");
+                Assert.That(NodeSshRules.MinVersion(NodeSshCommand.HelperScript), Is.EqualTo(NodeScriptVersion.Parse("1.0.0-beta.5")),
+                    "un script plus ancien dit un conteneur créé sans l'avoir vérifié");
                 Assert.That(NodeSshRules.Modifies(NodeSshCommand.HelperScript), Is.True, "armement et audit");
                 Assert.That(NodeSshRules.Wire(NodeSshCommand.HelperScript, "a"), Is.EqualTo("helper-lxc a"));
                 Assert.That(script, Does.Contain("  helper-lxc) helper_arg"));
                 Assert.That(script, Does.Contain($"\"{HelperScriptRules.ScriptBase}$app.sh\""), "adresse fixée dans le script, jamais envoyée");
-                Assert.That(script, Does.Contain("--setenv=mode=default").And.Contain("--setenv=var_ctid=\"$ctid\"").And.Contain("--setenv=CONTAINER_STORAGE=\"$store\""),
+                Assert.That(script, Does.Contain("--setenv=mode=generated").And.Contain("--setenv=PHS_SILENT=1").And.Contain("--setenv=var_ctid=\"$ctid\"").And.Contain("--setenv=CONTAINER_STORAGE=\"$store\""),
                     "sans question : mode et valeurs en variables");
                 Assert.That(script, Does.Contain("echo \"script-sha="), "version notée");
                 Assert.That(script, Does.Contain("RuntimeMaxSec=\"${minutes}min\""));

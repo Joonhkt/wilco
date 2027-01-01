@@ -27,6 +27,7 @@ public sealed class ScriptsAutoIntegrationTests
         await factory.InitializeFakePveAsync(Old, Old);
         using var client = factory.CreateClient();
         var dc = await client.PostDataAsync<DatacenterDto>("/api/datacenters", ApiFactory.FakeDatacenter("DC " + Guid.NewGuid().ToString("N")[..6], DatacenterProtection.Test));
+        await ApiFactory.AllowAutomaticTasksAsync(client, dc.Id);
         Assert.That((await client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
         foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03", "pve-node-04" })
             Assert.That((await client.PostDataAsync<NodeSshTestDto>($"/api/node-ssh/test/{dc.Id}/{node}")).Success, Is.True);

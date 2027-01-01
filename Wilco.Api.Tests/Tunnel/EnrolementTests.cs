@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Entities.Models;
+using Entities.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
 using Wilco.Api.Controllers;
@@ -74,7 +75,7 @@ public sealed class EnrolementTests
         var (cle, csr) = Demande();
         Assert.That(_Service.Demander(jeton, csr), Is.Not.Null);
         var lie = _Service.Lier(e.Id, "admin@x")!;
-        return (e.Id, cle, X509Certificate2.CreateFromPem(lie.Certificat!));
+        return (lie.Id, cle, X509Certificate2.CreateFromPem(lie.Certificat!));
     }
 
     // Removing a bound connector cuts a production: without arming on its datacenter, refusal (production locked) and nothing is revoked.
@@ -138,7 +139,7 @@ public sealed class EnrolementTests
         var controleur = new ConnecteursController(_Service, null!, null!, null!, null!, datacenters, Substitute.For<IArmingService>(),
             Substitute.For<ISettingsService>(), audit, null!, users);
 
-        var erreur = await Assert.ThrowsAsync<ApiException>(() => controleur.AddAsync(new AjouterProdRequest { Nom = "X", Datacenters = ["dc1"] }, null, CancellationToken.None));
+        var erreur = await Assert.ThrowsAsync<ApiException>(() => controleur.AddAsync(new AjouterProdRequest { Nom = "X", Datacenters = ["dc1"] }, "https://wilco.example", CancellationToken.None));
         await controleur.RemoveAsync(attente.Id, CancellationToken.None);
 
         Assert.Multiple(() =>
@@ -210,7 +211,7 @@ public sealed class EnrolementTests
         using var acRecue = X509Certificate2.CreateFromPem(reponse.Ac);
 
         Assert.That(Liaison.MemeEmpreinte(_Ac.Empreinte.ToLowerInvariant().Replace(":", "", StringComparison.Ordinal), acRecue), Is.True);
-        Assert.That(_Service.Trouver(e.Id)!.Code, Is.EqualTo(Liaison.Code(cle.ExportSubjectPublicKeyInfo(), acRecue.RawData)).And.Match("^[0-9]{6}$"));
+        Assert.That(_Service.Trouver(e.Id)!.Code, Is.EqualTo(Liaison.Code(cle.ExportSubjectPublicKeyInfo(), acRecue.RawData)).And.Match("^([A-HJ-NP-Z2-9]{4}-){2}[A-HJ-NP-Z2-9]{4}$"));
     }
 
     [Test]
@@ -239,12 +240,123 @@ public sealed class EnrolementTests
         Assert.That(certificat.PublicKey.ExportSubjectPublicKeyInfo(), Is.EqualTo(cle.ExportSubjectPublicKeyInfo()));
     }
 
+    // Values given by "own_id" of the Rust version (crates/contract/src/tunnel/link_code.rs), with the inputs of its tests.
+    [TestCase("prod-3-a1b2c3", "key", "prod-3-a1b2c3-958d6b3229552c28")]
+    [TestCase("prod-3", "key of the connector before", "prod-3-32c69f9b715a36c5")]
+    [TestCase("ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", "key", "pppppppppppppppppppppppppppppppppppppppppppppp-958d6b3229552c28")]
+    public void Numero_WhenSameKeyAsTheRustVersion_ShouldGiveTheSameNumber(string debut, string cle, string attendu)
+    {
+        var numero = Liaison.Numero(debut, System.Text.Encoding.ASCII.GetBytes(cle));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(numero, Is.EqualTo(attendu));
+            Assert.That(CertificatsTunnel.IdValide(numero), Is.True);
+            Assert.That(Liaison.PorteLaMarque(numero, System.Text.Encoding.ASCII.GetBytes(cle)), Is.True);
+            Assert.That(Liaison.PorteLaMarque(numero, "another"u8), Is.False);
+            Assert.That(Liaison.PorteLaMarque(debut, System.Text.Encoding.ASCII.GetBytes(cle)), Is.False);
+        });
+    }
+
+    [Test]
+    public void Code_WhenSameKeyAsTheRustVersion_ShouldGiveTheSameCode() =>
+        Assert.That(Liaison.Code("key"u8, "ca"u8), Is.EqualTo("ZKEZ-YBT6-UHFX"));
+
+    // The longest name too: the window follows its enrollment by the start of the number.
+    [TestCase("Prod 3")]
+    [TestCase("Production de la filiale du nord-ouest, second site")]
+    public void Lier_WhenRequestReceived_ShouldReplaceTheNumberByTheOneOfTheKey(string nom)
+    {
+        var (e, jeton) = _Service.Creer(nom, ["dc1"], "admin@x")!.Value;
+        var (cle, csr) = Demande();
+        using var _ = cle;
+        _Service.Demander(jeton, csr);
+
+        var lie = _Service.Lier(e.Id, "admin@x")!;
+        var relu = Nouveau();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lie.Id, Is.EqualTo(Liaison.Numero(e.Id, cle.ExportSubjectPublicKeyInfo())).And.StartsWith(e.Id + "-"));
+            Assert.That(Liaison.PorteLaMarque(lie.Id, cle.ExportSubjectPublicKeyInfo()), Is.True);
+            Assert.That(_Service.Trouver(e.Id), Is.Null, "l'ancien numéro ne désigne plus rien");
+            Assert.That(relu.Tous.Select(x => x.Id), Is.EqualTo(new[] { lie.Id }), "le fichier dit la même chose");
+            Assert.That(relu.ConnecteurDe("dc1"), Is.EqualTo(lie.Id));
+        });
+    }
+
+    // Linked by an older core: its number has no mark, it is kept at each renewal.
+    [Test]
+    public void Renouveler_WhenLinkedBeforeTheMark_ShouldKeepItsNumber()
+    {
+        const string id = "prod-3-a1b2c3";
+        var (cle, csr) = Demande();
+        using var _ = cle;
+        using var certificat = _Ac.Emettre(csr, id, _Horloge.GetUtcNow())!;
+        var ancien = new EnrolementConnecteur(id, "Prod 3", ["dc1"], EtatEnrolement.Lie, _Horloge.GetUtcNow(), _Horloge.GetUtcNow(), "admin@x",
+            Certificat: certificat.ExportCertificatePem(), Serie: certificat.SerialNumber, FinCertificat: certificat.NotAfter.ToUniversalTime());
+        File.WriteAllText(Path.Combine(_Dossier, "connecteurs.json"),
+            System.Text.Json.JsonSerializer.Serialize(new[] { ancien }, System.Text.Json.JsonSerializerOptions.Web));
+        var service = Nouveau();
+
+        Assert.That(service.Admis(CertificatsTunnel.Identite(certificat)!, certificat), Is.True);
+        _Horloge.Maintenant += TimeSpan.FromDays(25);
+        using var nouveau = X509Certificate2.CreateFromPem(service.Renouveler(id, certificat.SerialNumber, Demande().Csr)!);
+
+        Assert.That(CertificatsTunnel.Identite(nouveau)!.Id, Is.EqualTo(id));
+        Assert.That(service.Admis(CertificatsTunnel.Identite(nouveau)!, nouveau), Is.True);
+    }
+
+    // The old number of a connector, given again by the core to a VM installed again: refused by the VM, which writes nothing.
+    [Test]
+    public async Task ExecuterAsync_WhenTheNumberWasNotMadeForItsKey_ShouldStopAndWriteNothing()
+    {
+        using var cleCoeur = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string? csr = null;
+        var relais = new RelaisEnrolement(chemin => System.Text.Json.JsonSerializer.Serialize(chemin.EndsWith("demande", StringComparison.Ordinal)
+            ? new { data = (object)new { retrait = "r", ac = _Ac.Certificat.ExportCertificatePem() } }
+            : new
+            {
+                data = (object)new
+                {
+                    etat = "pret", certificat = _Ac.Emettre(csr, Liaison.Numero("prod-3", "key of the connector before"u8), _Horloge.GetUtcNow())!.ExportCertificatePem(),
+                    tunnel = "wss://127.0.0.1:1/tunnel", kidCoeur = "k1", cleCoeur = Convert.ToBase64String(cleCoeur.ExportSubjectPublicKeyInfo())
+                }
+            }), corps => csr ??= System.Text.Json.JsonDocument.Parse(corps).RootElement.GetProperty("demande").GetString());
+        using var sortie = new StringWriter();
+        using var erreurs = new StringWriter();
+        var dossier = Path.Combine(_Dossier, "vm");
+
+        var code = await Enroleur.ExecuterAsync(["--coeur", "https://wilco.exemple", "--jeton", "j", "--empreinte-ac", _Ac.Empreinte, "--dossier", dossier],
+            sortie, erreurs, CancellationToken.None, relais, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(code, Is.EqualTo(4), erreurs.ToString());
+            Assert.That(erreurs.ToString(), Does.Contain("Mettez Wilco à jour"));
+            Assert.That(Directory.Exists(dossier), Is.False);
+        });
+    }
+
     [Test]
     public void Lier_WhenNoRequestYet_ShouldRefuse()
     {
         var (e, _) = _Service.Creer("Prod", ["dc1"], "admin@x")!.Value;
 
         Assert.That(_Service.Lier(e.Id, "admin@x"), Is.Null);
+    }
+
+    // Kept by a core from before the long code: six digits are guessed in minutes, this enrollment is made again.
+    [Test]
+    public void Lier_WhenTheWaitingCodeHasSixDigits_ShouldRefuse()
+    {
+        var (e, jeton) = _Service.Creer("Prod", ["dc1"], "admin@x")!.Value;
+        _Service.Demander(jeton, Demande().Csr);
+        var fichier = Path.Combine(_Dossier, "connecteurs.json");
+        File.WriteAllText(fichier, File.ReadAllText(fichier).Replace(_Service.Trouver(e.Id)!.Code!, "123456", StringComparison.Ordinal));
+        var relu = Nouveau();
+
+        Assert.That((relu.Trouver(e.Id)!.Code, relu.Lier(e.Id, "admin@x")), Is.EqualTo(("123456", (EnrolementConnecteur?)null)));
     }
 
     [Test]
@@ -357,8 +469,9 @@ public sealed class EnrolementTests
         });
     }
 
-    [Test]
-    public async Task ExecuterAsync_WhenTlsRefused_ShouldStopWithClearMessage()
+    [TestCase(false, "relancez la commande avec --empreinte-tls <empreinte SHA-256>")]
+    [TestCase(true, "Certificat de wilco différent de l'empreinte de la commande (--empreinte-tls)")]
+    public async Task ExecuterAsync_WhenTlsRefused_ShouldStopAndSayWhatToDo(bool pinned, string message)
     {
         var appels = 0;
         var relais = new RelaisEnrolement(_ =>
@@ -369,14 +482,15 @@ public sealed class EnrolementTests
         using var sortie = new StringWriter();
         using var erreurs = new StringWriter();
 
-        var code = await Enroleur.ExecuterAsync(["--coeur", "https://wilco.exemple", "--jeton", "j", "--empreinte-ac", _Ac.Empreinte], sortie, erreurs,
+        string[] tls = pinned ? ["--empreinte-tls", _Ac.Empreinte] : [];
+        var code = await Enroleur.ExecuterAsync(["--coeur", "https://wilco.exemple", "--jeton", "j", "--empreinte-ac", _Ac.Empreinte, .. tls], sortie, erreurs,
             CancellationToken.None, relais, TimeSpan.Zero, TimeSpan.FromMinutes(1));
 
         Assert.Multiple(() =>
         {
             Assert.That(code, Is.EqualTo(4));
             Assert.That(appels, Is.EqualTo(1), "aucun nouvel essai");
-            Assert.That(erreurs.ToString(), Does.Contain("Certificat du cœur différent de l'empreinte de la commande : enrôlement arrêté."));
+            Assert.That(erreurs.ToString(), Does.Contain(message));
         });
     }
 
@@ -414,20 +528,21 @@ public sealed class EnrolementTests
         public System.Net.HttpStatusCode Statut { get; } = statut;
     }
 
-    private sealed class RelaisEnrolement(Func<string, string> reponse) : HttpMessageHandler
+    private sealed class RelaisEnrolement(Func<string, string> reponse, Action<string>? recu = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            recu?.Invoke(await request.Content!.ReadAsStringAsync(cancellationToken));
             try
             {
-                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
                 {
                     Content = new StringContent(reponse(request.RequestUri!.AbsolutePath), System.Text.Encoding.UTF8, "application/json")
-                });
+                };
             }
             catch (StatutEnrolement statut)
             {
-                return Task.FromResult(new HttpResponseMessage(statut.Statut) { Content = new StringContent("{}") });
+                return new HttpResponseMessage(statut.Statut) { Content = new StringContent("{}") };
             }
         }
     }
@@ -526,6 +641,164 @@ public sealed class EnrolementTests
             Assert.That(_Service.Admis(CertificatsTunnel.Identite(nouveau)!, nouveau), Is.True);
             Assert.That(_Service.Admis(CertificatsTunnel.Identite(certificat)!, certificat), Is.False);
         });
+    }
+
+    // A certificate is issued and a serial kept for each renewal: a connector that asks in a loop gets three an hour.
+    [Test]
+    public void Renouveler_WhenAskedInALoop_ShouldGiveThreeAnHour()
+    {
+        var (id, cle, certificat) = Lie();
+        using var _ = cle;
+        using var __ = certificat;
+        _Horloge.Maintenant += TimeSpan.FromDays(25);
+
+        var donnes = Enumerable.Range(0, 5).Count(_ => _Service.Renouveler(id, certificat.SerialNumber, Demande().Csr) is not null);
+        _Horloge.Maintenant += TimeSpan.FromMinutes(61);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(donnes, Is.EqualTo(3));
+            Assert.That(_Service.Renouveler(id, certificat.SerialNumber, Demande().Csr), Is.Not.Null, "une heure plus tard");
+        });
+    }
+
+    // Checked as an enrollment to cancel, linked in the meantime: the removal of a production needs its own check.
+    [Test]
+    public void Revoquer_WhenLinkedMeanwhileWithoutTheCheckOfALink_ShouldChangeNothing()
+    {
+        var (id, cle, certificat) = Lie();
+        using var _ = cle;
+        using var __ = certificat;
+
+        Assert.That(_Service.Revoquer(id, lieAdmis: false), Is.Null);
+        Assert.That(_Service.Trouver(id)!.Etat, Is.EqualTo(EtatEnrolement.Lie));
+        Assert.That(_Service.Revoquer(id)!.Etat, Is.EqualTo(EtatEnrolement.Revoque));
+    }
+
+    // Folder in the place of the temporary file: nothing can be written any more.
+    private void BloquerEcriture() => Directory.CreateDirectory(Path.Combine(_Dossier, "connecteurs.json.tmp"));
+
+    [Test]
+    public void Revoquer_WhenTheFileCannotBeWritten_ShouldSayItAndChangeNothing()
+    {
+        var (id, cle, certificat) = Lie();
+        using var _ = cle;
+        using var __ = certificat;
+        BloquerEcriture();
+
+        var erreur = Assert.Throws<ApiException>(() => _Service.Revoquer(id));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(erreur!.StatusCode, Is.EqualTo(500));
+            Assert.That(_Service.Trouver(id)!.Etat, Is.EqualTo(EtatEnrolement.Lie), "la mémoire ne dit rien de plus que le fichier");
+            Assert.That(Nouveau().Trouver(id)!.Etat, Is.EqualTo(EtatEnrolement.Lie));
+        });
+    }
+
+    // Through the tunnel nobody reads an error: the renewal is refused, asked again later, and the tunnel stays open.
+    [Test]
+    public void Renouveler_WhenTheFileCannotBeWritten_ShouldRefuseAndKeepTheCertificate()
+    {
+        var (id, cle, certificat) = Lie();
+        using var _ = cle;
+        using var __ = certificat;
+        _Horloge.Maintenant += TimeSpan.FromDays(25);
+        BloquerEcriture();
+
+        Assert.That(_Service.Renouveler(id, certificat.SerialNumber, Demande().Csr), Is.Null);
+        Assert.That(_Service.Trouver(id)!.Serie, Is.EqualTo(certificat.SerialNumber));
+    }
+
+    [Test]
+    public void Admis_WhenTheFileCannotBeWritten_ShouldStillAdmitTheNewCertificate()
+    {
+        var (id, cle, certificat) = Lie();
+        using var _ = cle;
+        using var __ = certificat;
+        _Horloge.Maintenant += TimeSpan.FromDays(25);
+        using var nouveau = X509Certificate2.CreateFromPem(_Service.Renouveler(id, certificat.SerialNumber, Demande().Csr)!);
+        BloquerEcriture();
+
+        Assert.That(_Service.Admis(CertificatsTunnel.Identite(nouveau)!, nouveau), Is.True);
+    }
+
+    [Test]
+    public void Service_WhenItWritesItsFile_ShouldKeepItToItsOwner()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("droits Unix");
+            return;
+        }
+
+        _Service.Creer("Prod", ["dc2"], "admin@x");
+
+        Assert.That(File.GetUnixFileMode(Path.Combine(_Dossier, "connecteurs.json")), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
+    }
+
+    // The address goes into a line to paste as root: host and port only.
+    [TestCase("https://x;reboot;@wilco.example:8443/page?a=b", "--coeur https://wilco.example:8443 ")]
+    [TestCase("https://wilco.example/page", "--coeur https://wilco.example ")]
+    [TestCase("https://[2001:db8::1]:8443", "--coeur https://[2001:db8::1]:8443 ")]
+    [TestCase("http://x$(reboot)", "--coeur https://api.example ")]
+    public async Task AddAsync_WhenThePageGivesItsAddress_ShouldOnlyPutTheHostAndPortInTheCommands(string page, string attendu)
+    {
+        var commandes = await AjouterAsync(page, Substitute.For<ISettingsService>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(commandes.Commande, Does.Contain(attendu).And.Not.Contain("reboot"));
+            Assert.That(commandes.CommandeLxc, Does.Contain(attendu).And.Not.Contain("reboot"));
+        });
+    }
+
+    // Without it, a connector that knows the option waits for passkeys that nobody has, and refuses every change in production.
+    [TestCase(false, null, true, true)]
+    [TestCase(true, null, false, false)]
+    // The install script refuses an option that it does not know.
+    [TestCase(false, "https://example.com/wilco-connecteur-lxc.sh", true, false)]
+    public async Task AddAsync_WhenProductionIsArmedWithoutPasskey_ShouldAskTheConnectorToTakeTheWordOfTheCore(bool passkey, string? script, bool docker, bool lxc)
+    {
+        var settings = Substitute.For<ISettingsService>();
+        settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(passkey);
+        settings.GetText(ZoneSettings.ConnecteurLxcScript).Returns(script ?? "");
+
+        var commandes = await AjouterAsync("https://wilco.example", settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(commandes.Commande.EndsWith(" --proof core", StringComparison.Ordinal), Is.EqualTo(docker), commandes.Commande);
+            Assert.That(commandes.CommandeLxc.EndsWith(" --proof core", StringComparison.Ordinal), Is.EqualTo(lxc), commandes.CommandeLxc);
+        });
+    }
+
+    // Our own connector never knew the option: the same line enrols it as before.
+    [Test]
+    public void Lire_WhenAnOptionIsUnknown_ShouldIgnoreIt()
+    {
+        string[] args = ["--coeur", "https://wilco.exemple", "--jeton", "j", "--empreinte-ac", "AA"];
+
+        Assert.That(Enroleur.Lire([.. args, "--proof", "core"]), Is.EqualTo(Enroleur.Lire(args)));
+    }
+
+    private async Task<AjouterProdDto> AjouterAsync(string page, ISettingsService settings)
+    {
+        var datacenters = Substitute.For<IDatacenterRepository>();
+        datacenters.GetAllAsync(Arg.Any<CancellationToken>()).Returns([TestData.Datacenter("dc1")]);
+        var users = Substitute.For<ICurrentUserAccessor>();
+        users.Current.Returns(new AppUser("oid-admin", "admin@x", [], null, null));
+        var contexte = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        contexte.Request.Host = new Microsoft.AspNetCore.Http.HostString("api.example");
+        var controleur = new ConnecteursController(_Service, null!, null!, null!, null!, datacenters, Substitute.For<IArmingService>(),
+            settings, Substitute.For<IAuditService>(), Microsoft.Extensions.Options.Options.Create(new Wilco.Api.Configuration.WilcoOptions()), users)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = contexte }
+        };
+
+        var reponse = await controleur.AddAsync(new AjouterProdRequest { Nom = "X", Datacenters = ["dc1"] }, page, CancellationToken.None);
+
+        return ((reponse.Result as Microsoft.AspNetCore.Mvc.OkObjectResult)!.Value as ApiResponse<AjouterProdDto>)!.Data!;
     }
 
     [Test]

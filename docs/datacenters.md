@@ -119,13 +119,16 @@ Ces gestes touchent tous les nœuds. Ils sont en bas du menu **Administration �
 
 **Arrêt complet** prépare une coupure électrique :
 
-1. Les VM s'arrêtent dans l'ordre inverse du démarrage de Proxmox, HA et VM en pause comprises. Un arrêt forcé est signalé.
+1. Les VM s'arrêtent dans l'ordre inverse du démarrage de Proxmox, HA et VM en pause comprises. Un arrêt forcé est signalé. Une VM dont la configuration était illisible au lancement reste en marche, et le job le dit.
 2. Ceph passe en maintenance : rien ne bouge ni ne s'écrit pendant la coupure.
 3. Les nœuds s'éteignent l'un après l'autre. Celui par lequel {app} joint Proxmox s'éteint en dernier.
+
+Si une VM tourne encore après l'étape 1, {app} la nomme et demande avant d'aller plus loin : **Éteindre quand même** ou **Arrêter là**. Sans réponse, les nœuds s'éteignent au bout du délai affiché.
 
 Pour repartir, rallumez les nœuds, puis cliquez **Arrêt complet** › **Remettre en route**. {app} attend le quorum, termine la maintenance Ceph et relance les VM dans l'ordre de démarrage.
 
 - Si l'arrêt n'est pas allé au bout, vous pouvez choisir **Reprendre l'arrêt**, **Remettre en route** ou **Oublier l'arrêt**. Ce dernier retire les flags Ceph que l'arrêt avait posés.
+- Une VM qui n'a pas pu redémarrer (nœud encore éteint, démarrage refusé) reste gardée et nommée à la fin. Relancez **Remettre en route** quand son nœud est revenu, ou choisissez **Oublier l'arrêt**. Si une autre VM porte maintenant son numéro, même sous le même nom, elle n'est ni arrêtée ni démarrée.
 - Avec Proxmox 9.1 ou plus, l'arrêt désarme aussi la HA avant d'éteindre les nœuds, seulement si tous sont en ligne. Sinon, il le dit et attend les agents HA. **Remettre en route** et **Oublier l'arrêt** la réarment.
 
 ### Script de la clé SSH {#script-de-la-cle-ssh}
@@ -169,7 +172,7 @@ Si la clé ne joint aucun nœud du datacenter, la fenêtre donne la commande d'i
 | Ceph | La [page Ceph](ceph.md), si Ceph est installé. |
 | SDN | Zones, VNets et sous-réseaux ([détail](#sdn)). |
 | Stockage | Stockages, avec leur type, leur contenu, leur utilisation et leur état ([détail](#stockages)). |
-| Pools | Pools de ressources, par exemple un par client ou par projet. Une VM ajoutée à un pool sort de l'ancien. Un pool qui a des membres ne se supprime pas. |
+| Pools | Pools de ressources, par exemple un par client ou par projet. Une VM ajoutée à un pool sort de l'ancien. Seul ce que vous changez est enregistré : une VM arrivée dans le pool pendant que la fenêtre était ouverte y reste. Un pool qui a des membres ne se supprime pas. |
 | Mappings | Mappings **PCI** et **USB**. **Nouveau mapping** demande un matériel par nœud. Il est grisé tant que le jeton n'a pas `Mapping.Modify`. |
 | HA | Gestionnaire, groupes, règles et ressources ([détail](#ha)). |
 | Réplication | Jobs de réplication ZFS ([détail](#replication)). |
@@ -192,7 +195,11 @@ L'adresse suit l'onglet, par exemple `?tab=nodes`, `sdn` ou `backups` : vous pou
 - Le menu **⋯** d'un VNet propose **Adresses** : les adresses réservées, celles des VM et les passerelles. Vous pouvez y réserver une adresse, et libérer seulement celles réservées à la main. Un IPAM externe (NetBox, phpIPAM) se gère dans son outil.
 - Il propose aussi **Pare-feu**, pour les règles de transfert (Proxmox 8.3 ou plus).
 - Une zone se limite à certains **Nœuds** : si aucun n'est coché, elle existe sur tous. Elle peut utiliser un serveur DNS déclaré dans Proxmox, et la **zone DNS** est alors obligatoire.
-- Supprimer un VNet indique d'abord combien de VM et de conteneurs y sont branchés.
+- **Appliquer** et **Nouveau VNet** rechargent le réseau de tous les nœuds. Ils sont refusés, avec le nom du nœud, tant qu'un nœud a des changements réseau en attente ou attend « Garder », et pendant un alignement des noms ou une maintenance.
+- Un VNet où des VM ou des conteneurs sont branchés ne se supprime pas : la liste s'affiche, branchez-les d'abord ailleurs.
+- **Appliquer** recompte ces VM : il est refusé, avec leur nom, si l'une d'elles perdrait son VNet (supprimé, ou absent de son nœud), ou si ses cartes sont illisibles.
+- **Nouveau VNet** est refusé tant que d'autres changements SDN attendent : ils partiraient avec lui. **Annuler les changements** est refusé si la liste n'est plus celle affichée.
+- Dans une zone Simple ou EVPN, un sous-réseau qui chevauche un réseau des nœuds est refusé : les nœuds portent la passerelle de ces zones et perdraient leur route.
 - Sans `SDN.Audit`, le jeton ne lit pas le SDN. Sans `SDN.Allocate`, il ne peut rien y créer. L'onglet dit quel droit manque.
 
 ### Stockages {#stockages}
@@ -211,13 +218,15 @@ Un clic droit sur une ligne propose les autres gestes :
 - **Retirer de Proxmox** n'enlève que la déclaration : les données restent. C'est refusé tant qu'une VM y a un disque ou une ISO.
 - Désactiver un stockage, ou lui enlever un contenu ou un nœud, est refusé si des VM en dépendent. La liste des VM est donnée.
 - Si des sauvegardes programmées visent ce stockage, un avertissement les nomme : elles échoueront à chaque passage.
-- **Purger selon la règle de rétention** montre d'abord ce qui sera supprimé, puis demande le nom du stockage. Les sauvegardes protégées et la dernière de chaque VM restent. La purge est refusée sans règle, sans rien à supprimer, ou si une VM perdait toutes ses sauvegardes.
+- **Purger selon la règle de rétention** montre d'abord ce qui sera supprimé, puis demande le nom du stockage. Les sauvegardes protégées et la dernière de chaque VM restent. La purge est refusée sans règle, sans rien à supprimer, ou si une VM perdait toutes ses sauvegardes. Elle l'est aussi quand un autre datacenter écrit sur ce stockage, ou peut y écrire sans être lisible.
 
 #### PBS chiffré {#pbs-chiffre}
 
 En ajoutant un PBS, vous pouvez chiffrer ses sauvegardes : **Générer une clé** ou **Envoyer une clé**. Le défaut est **Aucun**. Une clé maître est possible sous **Réglages avancés**.
 
-**Une clé générée n'est montrée qu'une fois, et {app} ne la garde jamais.** Téléchargez-la ou copiez-la avant de cocher « J'ai enregistré cette clé ». Les sauvegardes chiffrées portent ensuite un cadenas violet.
+**Une clé générée n'est montrée qu'une fois.** Téléchargez-la ou copiez-la avant de cocher « J'ai enregistré cette clé ». Les sauvegardes chiffrées portent ensuite un cadenas violet.
+
+Si la réponse s'est perdue (connexion coupée), {app} garde la clé 30 minutes, pour vous seul (`stockage.ajout.cle`). Relancez le même ajout pour la recevoir ; elle est ensuite effacée.
 
 ### HA {#ha}
 
@@ -258,6 +267,7 @@ En ajoutant un PBS, vous pouvez chiffrer ses sauvegardes : **Générer une clé*
 
 - Une sauvegarde programmée prend **Toutes** les VM sauf celles que vous excluez, des VM **Choisies**, ou **Un pool**. Une VM supprimée depuis reste listée « introuvable ».
 - Sans choix de votre part, le mode et la compression sont ceux de `vzdump.conf` sur le nœud.
+- Si la sauvegarde a changé depuis l'ouverture de la fenêtre, l'enregistrement est refusé : rouvrez-la.
 - **Plus d'options** règle la rétention, le débit maximal, la notification et le rattrapage d'un passage manqué.
 - Si Proxmox envoie déjà un mail pour ce job, **Ne plus envoyer le mail de Proxmox** évite de le recevoir en double.
 - **Sans sauvegarde depuis plus de 24 h** liste les VM en retard et propose **Sauvegarder maintenant**.
@@ -326,7 +336,7 @@ La fiche d'un nœud (`/datacenters/<datacenter>/nodes/<nœud>`) sert à le surve
 
 ### Shell {#shell}
 
-**Shell** ouvre un terminal root du nœud dans {app}. Il demande l'armement et le droit « Maintenance des nœuds ». L'ouverture et la fermeture sont tracées.
+**Shell** ouvre un terminal root du nœud dans {app}. Il demande l'armement et le droit « Maintenance des nœuds ». L'ouverture et la fermeture sont tracées. Tant que l'[empreinte SSH](integrations.md) du nœud n'est pas cochée, il passe par Proxmox.
 
 - **Enregistrer** garde le texte de la session dans un fichier .log. Un pager comme `less` n'y laisse que l'écran affiché : ajoutez `--no-pager`, par exemple `journalctl --no-pager -u pveproxy`.
 - Le shell est refusé si le jeton n'est pas dans le realm pam. Si Proxmox affiche seulement « login: », connectez-vous à la main.
@@ -356,7 +366,7 @@ La console web de l'[IPMI](#materiel-de-lhote) (iDRAC, iLO) joint le nœud quand
 | Services | Services de Proxmox d'abord ; commandes de diagnostic. |
 | Mises à jour | Redémarrage requis, nouveau noyau, paquets (installé → disponible). |
 | Certificats | Expiration, empreinte, **abonnement** (clé jamais affichée). |
-| Failles | Failles des paquets du nœud, comme l'onglet Logiciels d'une VM (pour qui voit tout le datacenter). |
+| Failles | Failles des paquets du nœud, comme l'onglet Logiciels d'une VM, et leur [mise à jour](rapports.md#failles-hote) (pour qui voit tout le datacenter). |
 | Tâches | Tâches récentes (50). |
 
 ### Réseau du nœud {#reseau-du-noeud}
@@ -367,11 +377,15 @@ Dans l'onglet **Réseau**, **Créer** ajoute un pont, un bond ou un VLAN. Le cra
 2. Cliquez **Appliquer**. Le bandeau compte les secondes.
 3. Cliquez **Garder** si tout va bien, ou **Revenir maintenant**.
 
-- Sans **Garder** dans les 90 s (`noeuds.reseau.retour`), le nœud remet seul l'ancienne configuration, même si {app} ne le joint plus. **Garder** est refusé si {app} ne joint plus le nœud.
-- Si le réseau ne se recharge pas, l'ancienne configuration revient aussitôt.
+- Sans **Garder** dans les 90 s (`noeuds.reseau.retour`), le nœud remet seul l'ancienne configuration, même si {app} ne le joint plus. **Garder** est refusé si {app} ne joint plus le nœud, ou si le nœud a perdu son cluster ou le quorum.
+- Si le réseau ne se recharge pas, l'ancienne configuration revient aussitôt. Si la réponse du nœud se perd, le retour automatique reste en place et l'heure est indiquée.
+- **Garder** et **Revenir maintenant** attendent la fin du rechargement du réseau. **Garder** est refusé tant que le changement attend encore sur le nœud.
+- **Appliquer** et **Annuler les changements** sont refusés si les changements en attente ne sont plus ceux affichés, ou pendant une opération SDN.
+- Si les adresses du cluster ou les cartes d'une VM sont illisibles, la modification ou le retrait est refusé, avec ce qui manque.
 - L'interface de gestion, ses ports, les cartes de son bond et l'interface de son VLAN ne se retirent jamais. Les modifier demande de confirmer que vous avez accès à la console du nœud. L'adresse de gestion ne peut pas être vidée.
 - Un changement impossible est refusé avec la raison : port déjà pris, interface encore utilisée, pont où des VM sont branchées ou deuxième passerelle, par exemple.
-- **Appliquer** est grisé sans clé de maintenance, avec un script trop ancien, ou si un autre nœud du datacenter attend « Garder ».
+- **Appliquer** est grisé sans clé de maintenance, avec un script trop ancien, ou si un autre nœud du datacenter attend « Garder ». Il l'est aussi tant que des VM sous HA sont actives sur le nœud, car Proxmox le redémarrerait avant le retour automatique : cliquez **Évacuer**, puis attendez environ 10 minutes. **Aligner les noms** et la correction du MTU suivent la même règle.
+- Un changement laissé en attente serait appliqué par Proxmox au démarrage du nœud, sans retour automatique. {app} refuse donc de redémarrer ou d'éteindre ce nœud (maintenance, firmwares, arrêt complet, retrait du cluster, **Arrêter** par l'IPMI) tant qu'il n'est pas appliqué ou annulé, ou si le réseau du nœud est illisible.
 
 ### Disques {#disques}
 
@@ -411,9 +425,9 @@ Le nouveau nœud est lu et réglé par la [clé SSH](integrations.md#cle-ssh-de-
 
 | Étape | Ce qu'elle fait |
 |---|---|
-| Accès | Donnez le nom et l'adresse du nœud, celle du second lien Corosync si le cluster en a deux, et l'IPMI si vous voulez. **Vérifier** contrôle la clé SSH, le nom, la version, le nœud vide, le quorum et le réseau Corosync. Si la clé manque, la commande à coller est donnée. |
+| Accès | Donnez le nom et l'adresse du nœud, celle du second lien Corosync si le cluster en a deux, et l'IPMI si vous voulez. **Vérifier** contrôle la clé SSH, le nom, la version, le nœud vide, le quorum et le réseau Corosync. Si la clé manque, la commande à coller est donnée. Comparez l'**empreinte SSH** du nœud et cochez-la pour continuer. |
 | Vérifications | Les [points de santé du nœud](sante.md#hotes) sont comptés. **Corriger** montre ce qui change, puis le fait. **Tout corriger** les enchaîne après une liste, sauf les paquets, confirmés à part. Renommer les cartes redémarre le nœud. |
-| Réseau | Le réseau du nœud modèle est recopié : bond, VLAN et MTU. L'adresse et la passerelle du nœud ne changent pas. Après **Appliquer**, le nœud revient seul à l'ancienne configuration au bout de **2 min** (`hotes.nouveau.reseau.retour`), sauf si vous cliquez **Garder**. **Passer le réseau** saute l'étape. |
+| Réseau | Le réseau du nœud modèle est recopié : bond, VLAN et MTU. L'adresse et la passerelle du nœud ne changent pas, son adresse IPv6 fixe non plus ; une interface à modifier dont l'IPv6 est automatique est refusée. Après **Appliquer**, le nœud revient seul à l'ancienne configuration au bout de **2 min** (`hotes.nouveau.reseau.retour`), sauf si vous cliquez **Garder**. **Passer le réseau** saute l'étape. |
 | Cluster | **Rejoindre** demande le mot de passe root d'un membre, jamais gardé. Viennent ensuite les réglages [après l'entrée](#apres-l-entree). |
 | Matériel | IPMI (iDRAC, iLO, Redfish) et firmwares : [Matériel de l'hôte](#materiel-de-lhote). |
 
@@ -425,9 +439,9 @@ Le nouveau nœud est lu et réglé par la [clé SSH](integrations.md#cle-ssh-de-
 
 - Vous pouvez créer les OSD Ceph sur les disques NVMe et SSD libres, et reprendre du modèle le site Ceph, les stockages PBS et le pare-feu.
 - Vous pouvez aussi régler le NTP, les comptes Linux des utilisateurs `@pam`, l'exporteur Prometheus et le governor CPU.
-- **2FA root** montre son QR code **une seule fois**. Le code de votre téléphone le confirme.
+- **2FA root** montre son QR code **une seule fois**. Le code de votre téléphone le confirme. C'est réservé à l'Admin infra.
 - **Test HA** migre une VM en marche vers le nœud, puis la ramène.
-- Chaque geste fait a son **Annuler**, dans l'ordre inverse.
+- Chaque geste fait a son **Annuler**, dans l'ordre inverse. Celui du pare-feu est refusé si les règles copiées ont changé depuis sur le nœud.
 - Si l'ajout s'arrête après l'entrée dans le cluster, **Reprendre**, sur la page de l'opération, continue sans refaire `pvecm add`.
 
 ### Configurer l'hôte {#configurer-lhote}
@@ -467,13 +481,13 @@ La fenêtre **IPMI** montre l'hôte vu par sa carte de gestion, hors de Proxmox.
 - La fenêtre compare les versions installées aux dernières du **catalogue des firmwares** des [Paramètres](parametres.md). Elle couvre le BIOS, la carte, le RAID, les disques et le réseau.
 - **Mettre à jour** agit sur un nœud vide, un firmware à la fois. Le nœud redémarre ensuite si un firmware le demande.
 - **Vider puis mettre à jour** sert quand des VM tournent. C'est une [maintenance du nœud](#maintenance-dun-noeud) complète, retour des VM compris. Elle est refusée si une autre maintenance est en cours sur le cluster.
-- Tout demande l'armement. La mise à jour est refusée si le redémarrage faisait perdre le quorum.
+- Tout demande l'armement. La mise à jour est refusée si le redémarrage faisait perdre le quorum ou si Ceph ne supporterait pas l'arrêt, et pendant une autre opération du cluster (maintenance, arrêt complet, retrait d'un nœud, autres firmwares).
 
 #### Démarrer, arrêter, redémarrer de force {#alimentation}
 
 - **Démarrer** allume un nœud éteint.
-- **Arrêter** l'éteint proprement. Le nœud doit être vide et le cluster garder son quorum.
-- **Redémarrer de force** coupe et relance un hôte figé : allumé selon sa carte, mais hors ligne pour Proxmox. Il faut taper son nom. C'est refusé s'il répond encore à Proxmox, s'il manque à la liste des nœuds ou si des VM y tournent encore.
+- **Arrêter** l'éteint proprement. Le nœud doit être vide, le cluster garder son quorum et Ceph accepter l'arrêt. C'est refusé si le quorum ne peut pas être vérifié, si {app} installe encore des paquets sur le nœud, et pendant une autre opération du cluster. Un nœud qui s'éteint compte déjà comme éteint, même si Proxmox le voit encore en ligne.
+- **Redémarrer de force** coupe et relance un hôte figé : allumé selon sa carte, mais hors ligne pour Proxmox. Il faut taper son nom. C'est refusé s'il répond encore à Proxmox, s'il manque à la liste des nœuds, si des VM y tournent encore, ou pendant sa maintenance ou sa mise à jour de firmwares.
 - Ces trois gestes demandent l'armement et sont tracés, refus compris.
 
 #### Lire le matériel {#lire-le-materiel}
@@ -507,8 +521,8 @@ Quand un nœud est évacué :
 
 - **C'est définitif** : pour revenir, le nœud doit être réinstallé. Pour une absence de quelques heures, utilisez **Maintenance**.
 - {app} fait tout, que le nœud soit en ligne ou mort : HA, VM, Ceph, stockages, arrêt et `pvecm delnode`.
-- C'est refusé si le quorum serait perdu, si Ceph serait trop petit sans ses OSD, si une sauvegarde programmée est limitée à ce nœud, ou si une autre opération est en cours sur le datacenter.
-- Si le nœud est mort, une VM sur ZFS local répliquée sur un nœud en ligne repart sur sa copie.
+- C'est refusé si le quorum serait perdu ou illisible, avec le nœud seulement arrêté comme une fois retiré, si Ceph serait trop petit sans ses OSD, si une sauvegarde programmée est limitée à ce nœud, ou si une autre opération est en cours sur le datacenter.
+- Si le nœud est mort et qu'une VM a une copie répliquée sur un autre nœud, le retrait attend : {app} dit où est la copie et les commandes à taper, sans rien effacer. Vérifiez d'abord que le nœud mort est éteint et ne redémarrera pas : sinon la VM tournerait deux fois.
 - Pendant le retrait, toute migration de VM est refusée.
 
 ## Liens et équivalent CLI {#liens-et-equivalent-cli}

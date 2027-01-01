@@ -90,7 +90,7 @@ internal sealed partial class ReadyTemplateService(
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var baseTask = templates.GetOptionsAsync(datacenterId, ct);
         var versions = await index.VersionsAsync(ct);
-        var published = await Task.WhenAll(versions.Select(v => feed.PublishedAsync(new CloudImage(v.Id, v.Label, v.ImageUrl, v.Source.Agent, v.Source.User), ct)));
+        var published = await BoundedParallel.MapAsync(versions, 8, v => feed.PublishedAsync(new CloudImage(v.Id, v.Label, v.ImageUrl, v.Source.Agent, v.Source.User), ct), ct);
         var guestsList = await inventory.GetGuestsAsync(datacenter, ct);
         var storages = await inventory.GetStoragesAsync(datacenter, ct);
         var options = await baseTask;
@@ -180,7 +180,16 @@ internal sealed partial class ReadyTemplateService(
                 throw ApiException.Validation(Messages.NewVm_Error_StorageUnavailable);
             await VmIds.EnsureFreeAsync(clients.CreateReader(target.Datacenter), newId, ct);
         }
-        var steps = target.Plan.Select(kind => Step(kind, target, request, user)).ToList();
+        // The VM itself, or the copy or new VM once created: confirmed once, checked again before each step (its number may be reused in between).
+        var machine = new Machine();
+        if (request.Source == ReadyTemplateSource.Vm && !request.Copy)
+        {
+            machine.Identity = await guests.CaptureIdentityAsync(datacenterId, newId, ct);
+            if (!string.Equals(machine.Identity.Name, target.Source!.Guest.Name, StringComparison.Ordinal))
+                throw ApiException.Validation(Messages.Ready_Error_ConfirmName);
+        }
+
+        var steps = target.Plan.Select(kind => Step(kind, target, request, user, machine)).ToList();
         return await jobs.StartAsync(ToolIds.ReadyTemplate, F(Messages.Ready_Job_Title, target.Review.Name, newId), target.Datacenter, user, steps, 1,
             $"/isos?dc={Uri.EscapeDataString(target.Datacenter.Id)}&view=templates");
     }
@@ -192,12 +201,29 @@ internal sealed partial class ReadyTemplateService(
         var raw = PveJson.TextMap(await clients.CreateReader(context.Datacenter).GetAsync<JsonElement>($"{context.Path}/config", ct: ct));
         if (ReadyTemplateRules.UndoRefusal(context.Guest.Name, raw.GetValueOrDefault("description"), context.Guest.IsTemplate, request.ConfirmName) is { } refusal)
             throw ApiException.Validation(refusal);
+        // At its turn: still this copy, and still marked (turned into a template or used otherwise in the meantime: nothing is stopped nor deleted).
+        var machine = new Machine { Identity = await guests.CaptureIdentityAsync(datacenterId, request.VmId, ct) };
+        async Task StillTheCopyAsync(CancellationToken token)
+        {
+            await EnsureMachineAsync(machine, context.Datacenter, request.VmId, token);
+            var now = await inventory.FindFreshGuestAsync(datacenterId, request.VmId, token);
+            var config = PveJson.TextMap(await clients.CreateReader(now.Datacenter).GetAsync<JsonElement>($"{now.Path}/config", ct: token));
+            if (ReadyTemplateRules.UndoRefusal(now.Guest.Name, config.GetValueOrDefault("description"), now.Guest.IsTemplate, request.ConfirmName) is { } changed)
+                throw ApiException.InvalidState(changed);
+        }
+
         var steps = new List<JobStep>();
         if ((await guests.LiveStateAsync(datacenterId, request.VmId, ct)).Running)
-            steps.Add(new JobStep(F(Messages.Ready_Step_Stop, context.Guest.Name),
-                async token => (await guests.PowerAsync(datacenterId, request.VmId, PowerAction.Stop, user, token)).Upid) { Guard = true });
-        steps.Add(new JobStep(F(Messages.Ready_Step_Destroy, context.Guest.Name, request.VmId),
-            async token => (await guests.DestroyAsync(datacenterId, request.VmId, user, token)).Upid) { Guard = true });
+            steps.Add(new JobStep(F(Messages.Ready_Step_Stop, context.Guest.Name), async token =>
+            {
+                await StillTheCopyAsync(token);
+                return (await guests.PowerAsync(datacenterId, request.VmId, PowerAction.Stop, user, token)).Upid;
+            }) { Guard = true });
+        steps.Add(new JobStep(F(Messages.Ready_Step_Destroy, context.Guest.Name, request.VmId), async token =>
+        {
+            await StillTheCopyAsync(token);
+            return (await guests.DestroyAsync(datacenterId, request.VmId, user, token)).Upid;
+        }) { Guard = true });
         return await jobs.StartAsync(ToolIds.ReadyTemplate, F(Messages.Ready_Job_Undo, context.Guest.Name, request.VmId), context.Datacenter, user, steps, 1,
             $"/isos?dc={Uri.EscapeDataString(context.Datacenter.Id)}&view=templates", _UndoCode);
     }
@@ -225,7 +251,9 @@ internal sealed partial class ReadyTemplateService(
                     ?? throw ApiException.Validation(F(Messages.Ready_Error_UnknownImage, request.Image ?? ""));
         var import = storages.Where(s => s.Node == request.Node && s.Active && s.Accepts("import")).OrderByDescending(s => s.Shared).FirstOrDefault()
                      ?? throw ApiException.InvalidState(F(Messages.CloudTemplate_NoImportStorage, request.Node));
-        var file = string.Create(CultureInfo.InvariantCulture, $"{image.Id}-{time.GetLocalNow():yyyyMMdd}.qcow2");
+        // Own name: only this job writes it, with the checksum. The files of the cloud models ("debian-13-20261013.qcow2") are downloaded
+        // without one and are never taken for a verified image.
+        var file = string.Create(CultureInfo.InvariantCulture, $"{image.Id}-{time.GetLocalNow():yyyyMMdd}-verified.qcow2");
         var present = await HasVolumeAsync(datacenter, request.Node, import.Storage, "import", $"{import.Storage}:import/{file}", ct);
         var snippet = SnippetStorage();
         var agent = ReadyTemplateRules.ImageAgent(image.Source.Agent, snippet is not null && AgentSnippetRules.Accepts(snippet, request.Node, storages), request.NoAgent);
@@ -361,13 +389,16 @@ internal sealed partial class ReadyTemplateService(
     private async Task<bool> HasVolumeAsync(DatacenterRecord datacenter, string node, string storage, string content, string volume, CancellationToken ct) =>
         (await ContentAsync(datacenter, node, storage, content, ct)).Contains(volume, StringComparer.Ordinal);
 
+    // Content of the storage; unreadable: the error of Proxmox (ContentAsync gives an empty list instead).
+    private async Task<IReadOnlyList<string>> ReadContentAsync(DatacenterRecord datacenter, string node, string storage, string content, CancellationToken ct) =>
+        [.. (await clients.CreateReader(datacenter).GetAsync<List<PveStorageContent>>(
+            $"nodes/{Uri.EscapeDataString(node)}/storage/{Uri.EscapeDataString(storage)}/content", new Dictionary<string, string?> { ["content"] = content }, ct)).Select(c => c.VolId)];
+
     private async Task<IReadOnlyList<string>> ContentAsync(DatacenterRecord datacenter, string node, string storage, string content, CancellationToken ct)
     {
         try
         {
-            var list = await clients.CreateReader(datacenter).GetAsync<List<PveStorageContent>>(
-                $"nodes/{Uri.EscapeDataString(node)}/storage/{Uri.EscapeDataString(storage)}/content", new Dictionary<string, string?> { ["content"] = content }, ct);
-            return [.. list.Select(c => c.VolId)];
+            return await ReadContentAsync(datacenter, node, storage, content, ct);
         }
         catch (ApiException ex)
         {
@@ -377,13 +408,13 @@ internal sealed partial class ReadyTemplateService(
     }
 
     private async Task<IReadOnlyList<string>> NodeIsosAsync(DatacenterRecord datacenter, string node, IEnumerable<StorageSummary> isoStorages, CancellationToken ct) =>
-        [.. (await Task.WhenAll(isoStorages.Select(s => ContentAsync(datacenter, node, s.Storage, "iso", ct)))).SelectMany(v => v).Distinct(StringComparer.Ordinal)];
+        [.. (await BoundedParallel.MapAsync(isoStorages, 8, s => ContentAsync(datacenter, node, s.Storage, "iso", ct), ct)).SelectMany(v => v).Distinct(StringComparer.Ordinal)];
 
     // Windows ISOs seen from the nodes: installation media first, never wilco's answer ISO nor the VirtIO drivers.
     private async Task<IReadOnlyList<string>> WindowsIsosAsync(DatacenterRecord datacenter, IReadOnlyList<StorageSummary> storages, CancellationToken ct)
     {
-        var reads = await Task.WhenAll(storages.Where(s => s.Active && s.Accepts("iso")).GroupBy(s => s.Storage).Select(g => g.First())
-            .Select(s => ContentAsync(datacenter, s.Node, s.Storage, "iso", ct)));
+        var reads = await BoundedParallel.MapAsync(storages.Where(s => s.Active && s.Accepts("iso")).GroupBy(s => s.Storage).Select(g => g.First()), 8,
+            s => ContentAsync(datacenter, s.Node, s.Storage, "iso", ct), ct);
         return IsoNames.WindowsInstallIsos(reads.SelectMany(v => v));
     }
 

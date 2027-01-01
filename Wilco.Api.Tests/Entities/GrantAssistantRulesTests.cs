@@ -25,13 +25,14 @@ public sealed class GrantAssistantRulesTests
         var people = new[]
         {
             new ExternalPersonDto { Id = "u1", DisplayName = "Doublon" },
-            new ExternalPersonDto { Id = "o9", DisplayName = "Léa Roy", SourceLabel = "Entra ID" }
+            new ExternalPersonDto { Id = "o9", DisplayName = "Léa Roy", Login = "lea@example.com", SourceLabel = "Entra ID" }
         };
         var groups = new[] { new GroupDto { Id = "g1", Name = "Équipe Dev", MemberIds = ["u1", "u2"], PeopleCount = 4 } };
 
         var who = GrantAssistantRules.Who(users, people, groups);
 
         Assert.That(who.Select(w => w.Key), Is.EqualTo(new[] { "u:u1", "u:o9", "g:g1" }));
+        Assert.That(who.Take(2).Select(w => w.Name), Is.EqualTo(new[] { "Zoé Imbert (zoe)", "Léa Roy (lea@example.com)" }), "two people may choose the same name");
         Assert.That(who[1].Hint, Is.EqualTo("Entra ID"));
         Assert.That(who[2].Type, Is.EqualTo(PrincipalType.Group));
         Assert.That(who[2].Hint, Does.Contain("6"));

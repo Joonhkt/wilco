@@ -21,12 +21,7 @@ public sealed class LibererRamTests : Support.E2EPageTest
     public async Task FindProductionAsync()
     {
         _Http = new HttpClient { BaseAddress = _Api, Timeout = TimeSpan.FromSeconds(60) };
-        using var doc = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-        var dc = doc.RootElement.GetProperty("data").EnumerateArray()
-            .FirstOrDefault(d => d.GetProperty("protection").GetString() == "Production" && d.GetProperty("kind").GetString() == "Pve");
-        if (dc.ValueKind != JsonValueKind.Object)
-            Assert.Ignore("Aucun datacenter Proxmox de production sur la pile.");
-        _DcId = dc.GetProperty("id").GetString()!;
+        _DcId = (await Support.StackApi.MainAsync()).Id;
         (await _Http.DeleteAsync($"datacenters/{_DcId}/arming")).EnsureSuccessStatusCode();
     }
 
@@ -62,7 +57,7 @@ public sealed class LibererRamTests : Support.E2EPageTest
 
         await Expect(Page.GetByRole(AriaRole.Link, new() { Name = "Voir dans Tâches" })).ToBeVisibleAsync(new() { Timeout = 30000 });
         await Expect(Page.GetByText("0 en échec")).ToBeVisibleAsync(new() { Timeout = 90000 });
-        await Expect(Page.GetByText("VM faites")).ToBeVisibleAsync();
+        await Expect(Page.GetByText(new System.Text.RegularExpressions.Regex(@"\d+ VM faites?"))).ToBeVisibleAsync();
     }
 
     [Test]

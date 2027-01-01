@@ -1,5 +1,4 @@
 ﻿using System.Globalization;
-using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace Wilco.FakePve;
@@ -11,8 +10,6 @@ namespace Wilco.FakePve;
 /// </summary>
 public static partial class FakePveApp
 {
-    private static readonly JsonSerializerOptions _Json = new() { PropertyNamingPolicy = null };
-
     /// <summary>Named HTTP client to the other fake clusters (FAKEPVE_PEERS): the tests plug it into their in-memory servers.</summary>
     public const string PeersHttpClient = FakeRemoteMigration.ClientName;
 
@@ -109,6 +106,15 @@ public static partial class FakePveApp
                 return;
             }
 
+            // Tests: a write refused, or done without its answer coming back.
+            if (state?.OnWrite is { } onWrite && !HttpMethods.IsGet(context.Request.Method) && onWrite(context.Request.Method, path) is var fault and not WriteFault.None)
+            {
+                if (fault == WriteFault.AnswerLost)
+                    await WithoutAnswerAsync(context, next);
+                await ErrorAsync(context, 500, fault == WriteFault.Locked ? "VM is locked (backup)" : "got timeout");
+                return;
+            }
+
             if (state?.UnreadableAfter is { } trigger && HttpMethods.IsGet(context.Request.Method) && path.EndsWith(trigger, StringComparison.Ordinal))
             {
                 state.UnreadableAfter = null;
@@ -148,6 +154,24 @@ public static partial class FakePveApp
         }
     }
 
+    /// <summary>Runs the request and throws its answer away.</summary>
+    private static async Task WithoutAnswerAsync(HttpContext context, RequestDelegate next)
+    {
+        var body = context.Response.Body;
+        await using var lost = new MemoryStream();
+        context.Response.Body = lost;
+        try
+        {
+            await next(context);
+        }
+        finally
+        {
+            context.Response.Body = body;
+        }
+
+        context.Response.Headers.Clear();
+    }
+
     /// <summary>Type, message and first stack line of an exception of the fake Proxmox, to read it in the message of an error or of a task.</summary>
     internal static string Describe(Exception ex) => $"{ex.GetType().Name}: {ex.Message} @ {ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}";
 
@@ -160,14 +184,14 @@ public static partial class FakePveApp
         var body = new Dictionary<string, object?> { ["data"] = null, ["message"] = message + "\n" };
         if (errors is { Count: > 0 })
             body["errors"] = errors;
-        await context.Response.WriteAsJsonAsync(body, _Json);
+        await context.Response.WriteAsJsonAsync(body, FakeJson.Proxmox);
     }
 
-    internal static IResult Data(object? data) => Results.Json(new Dictionary<string, object?> { ["data"] = data }, _Json);
+    internal static IResult Data(object? data) => Results.Json(new Dictionary<string, object?> { ["data"] = data }, FakeJson.Proxmox);
 
     /// <summary>Response with an attribute next to "data" (e.g. "changes" of a node's network), omitted if it is null.</summary>
     internal static IResult Data(object? data, string attribute, object? value) =>
-        Results.Json(value is null ? new Dictionary<string, object?> { ["data"] = data } : new Dictionary<string, object?> { ["data"] = data, [attribute] = value }, _Json);
+        Results.Json(value is null ? new Dictionary<string, object?> { ["data"] = data } : new Dictionary<string, object?> { ["data"] = data, [attribute] = value }, FakeJson.Proxmox);
 
     /// <summary>
     ///     Page of a task log, like Proxmox (PVE and PBS): <paramref name="limit" /> lines from line
@@ -212,12 +236,12 @@ public static partial class FakePveApp
         api.MapGet("/nodes", () => Data(state.NodeList()));
         // type=vm (console of a VM): VMs and containers only, like Proxmox.
         // type=node (trials of the return from a maintenance): nodes only.
-        api.MapGet("/cluster/resources", (string? type) => Data(type switch
+        api.MapGet("/cluster/resources", (string? type) => Data((type switch
         {
             "vm" => state.Resources().Where(r => r.GetValueOrDefault("type") is "qemu" or "lxc").ToList(),
             "node" => state.Resources().Where(r => r.GetValueOrDefault("type") is "node").ToList(),
             _ => state.Resources()
-        }));
+        }).Where(r => r.GetValueOrDefault("vmid") is not int vmId || !state.HiddenGuests.ContainsKey(vmId)).ToList()));
         api.MapGet("/cluster/tasks", () => Data(state.Tasks(null, null, 200)));
         api.MapGet("/cluster/ha/resources", () => Data(state.HaResources()));
         api.MapGet("/cluster/nextid", (int? vmid) => Data(state.NextId(vmid)));
@@ -308,7 +332,12 @@ public static partial class FakePveApp
         {
             if (state.UnreadableConfigs.Contains(vmid))
                 throw new FakePveException(500, "got timeout");
-            return Data(state.Config(state.Guest(node, type, vmid), current is "1" or "true"));
+            var read = state.Guest(node, type, vmid);
+            var config = state.Config(read, current is "1" or "true").ToDictionary(c => c.Key, object (c) => c.Value);
+            config["digest"] = state.ConfigDigest(read);
+            if (read.RawLxc.Count > 0)
+                config["lxc"] = read.RawLxc;
+            return Data(config);
         });
         guest.MapGet("/pending", (string node, string type, int vmid) => Data(state.PendingConfig(state.Guest(node, type, vmid))));
         guest.MapPut("/config", async (string node, string type, int vmid, HttpRequest request) =>
@@ -387,15 +416,13 @@ public static partial class FakePveApp
             Data(state.DeleteSnapshot(state.Guest(node, type, vmid), name)));
 
         guest.MapGet("/migrate", (string node, string type, int vmid) =>
-            type == "qemu"
-                ? Data(state.MigratePrecondition(state.Guest(node, type, vmid)))
-                : throw new FakePveException(501, $"Method 'GET /nodes/{node}/lxc/{vmid}/migrate' not implemented"));
+            Data(type == "qemu" ? state.MigratePrecondition(state.Guest(node, type, vmid)) : state.ContainerMigratePrecondition(state.Guest(node, type, vmid))));
         guest.MapPost("/migrate", async (string node, string type, int vmid, HttpRequest request) =>
         {
             var form = await FormAsync(request);
             var target = form.GetValueOrDefault("target") ?? throw new FakePveException(400, "target: property is missing");
             return Data(state.Migrate(state.Guest(node, type, vmid), target, Flag(form, "online"), Flag(form, "restart"), Flag(form, "with-local-disks"),
-                form.GetValueOrDefault("targetstorage")));
+                form.GetValueOrDefault(type == "lxc" ? "target-storage" : "targetstorage")));
         });
         // Move: to another cluster (POST remote_migrate at departure, mtunnel on arrival).
         guest.MapPost("/remote_migrate", async (string node, string type, int vmid, HttpRequest request, IHttpClientFactory http) =>
@@ -472,6 +499,7 @@ public static partial class FakePveApp
         {
             var form = await FormAsync(request);
             // vmid: a list (pve-vmid-list, "100,101" or "100 101"), like Proxmox; "Run now" sends the VMs of a node.
+            state.VzdumpForms.Enqueue(form);
             var ids = (form.GetValueOrDefault("vmid") ?? "").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (ids.Length == 0 || ids.Any(i => !int.TryParse(i, CultureInfo.InvariantCulture, out _)))
                 throw new FakePveException(400, "vmid: invalid format");
@@ -505,9 +533,9 @@ public static partial class FakePveApp
             return Data(state.Restore(node, type, vmid, archive, form.GetValueOrDefault("storage"), Flag(form, "force"), Flag(form, "start"),
                 form.GetValueOrDefault(type == "lxc" ? "hostname" : "name"), remote, !form.ContainsKey("unique") && remote is not null, form));
         });
-        api.MapGet("/nodes/{node}/tasks", (string node, int? vmid, int? limit, string? typefilter, long? since, long? until, int? start, string? source) =>
+        api.MapGet("/nodes/{node}/tasks", (string node, int? vmid, int? limit, string? typefilter, long? since, long? until, int? start, string? source, string? userfilter) =>
             source is null or "archive" or "active" or "all"
-                ? Data(state.Tasks(node, vmid, limit ?? 50, typefilter, since, start ?? 0, until, source ?? "archive"))
+                ? Data(state.Tasks(node, vmid, limit ?? 50, typefilter, since, start ?? 0, until, source ?? "archive", userfilter))
                 : throw new FakePveException(400, $"source: value '{source}' does not have a value in the enumeration 'archive, active, all'"));
         api.MapGet("/nodes/{node}/version", (string node) => Data(state.NodeVersion(node)));
         api.MapGet("/nodes/{node}/status", async (string node) =>

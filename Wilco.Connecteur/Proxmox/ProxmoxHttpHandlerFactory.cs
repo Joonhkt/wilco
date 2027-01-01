@@ -50,8 +50,8 @@ public interface IProxmoxHttpHandlerFactory
 ///     1. pinned CA (cluster CA) → every certificate it signed is accepted: any node, renewed certificate
 ///        (see <see cref="TlsTrust" /> for the host name);
 ///     2. otherwise pinned SHA-256 fingerprint → only this certificate is accepted (case of a node's self-signed certificate);
-///     3. otherwise standard verification (system authorities);
-///     4. otherwise (VerifyTls = false) every certificate is accepted — to avoid, flagged in the interface.
+///     3. otherwise standard verification (system authorities), also for a datacenter saved with "do not verify" (VerifyTls = false):
+///        the token never goes to a server that nothing recognises.
 /// </summary>
 /// <param name="settings">Connector settings.</param>
 /// <param name="defaultConnect">
@@ -153,7 +153,7 @@ internal sealed class ProxmoxHttpHandlerFactory(IConnecteurSettings settings, Fu
             return fingerprint is not null && string.Equals(fingerprint, expected, StringComparison.OrdinalIgnoreCase);
         }
 
-        return !connection.VerifyTls || errors == SslPolicyErrors.None;
+        return errors == SslPolicyErrors.None;
     }
 
     /// <summary>SHA-256 of the certificate, in the format of the Proxmox interface ("AA:BB:…").</summary>

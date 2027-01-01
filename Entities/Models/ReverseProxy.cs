@@ -79,6 +79,15 @@ public sealed record ReverseProxyRequest
     public string? Note { get; init; }
     public bool SkipTlsVerification { get; init; }
 
+    /// <summary>New HAProxy: the module that keeps it, see <see cref="PlaceOfferDto" />.</summary>
+    public string? Module { get; init; }
+
+    /// <summary>HAProxy kept by a module: the host key that it showed (<see cref="PlacePrintDto" />). Without a module, the first read gives it.</summary>
+    public string? HostKey { get; init; }
+
+    /// <summary>The person compared <see cref="HostKey" /> with the machine. Never taken from an API key.</summary>
+    public bool HostKeyConfirmed { get; init; }
+
     /// <summary>The password is never displayed, not even in a log: only its presence.</summary>
     public override string ToString() =>
         $"{nameof(ReverseProxyRequest)} {{ Name = {Name}, Kind = {Kind}, Address = {Address}, Port = {Port}, Username = {Username}, " +
@@ -144,7 +153,7 @@ public sealed record ReverseProxyReadingDto
     public required ReverseProxyDto Proxy { get; init; }
     public ReverseProxyReadState State { get; init; }
 
-    /// <summary>Reason of a failure, readable (null: read).</summary>
+    /// <summary>Reason of a failure, readable; on a proxy that is read, what is left to check there (null: nothing).</summary>
     public string? Error { get => ResourceTexts.InViewerLanguage(field); init; }
 
     public IReadOnlyList<ReverseProxySiteDto> Sites { get; init; } = [];

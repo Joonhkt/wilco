@@ -223,24 +223,35 @@ public static partial class ClientDeployPlanner
         var ids = new HashSet<int>();
         foreach (var environment in environments.Where(e => !string.Equals(e.Name.Trim(), code.Trim(), StringComparison.OrdinalIgnoreCase)))
         {
-            JsonNode? root;
             try
             {
-                root = string.IsNullOrWhiteSpace(environment.ExtraVarsJson) ? null : JsonNode.Parse(environment.ExtraVarsJson);
+                ids.UnionWith(VmIds(environment));
             }
             catch (JsonException)
             {
-                continue;
+                // Unreadable variables reserve nothing.
             }
-
-            if (root is not JsonObject { } vars || vars["vms"] is not JsonArray vms)
-                continue;
-            foreach (var vm in vms.OfType<JsonObject>())
-                if (Number(vm, "vmid") is { } id)
-                    ids.Add(id);
         }
 
         return ids;
+    }
+
+    /// <summary>
+    ///     VMIDs that the environment of a client sends to its template, and that a machine outside its pool uses now: chosen at the first
+    ///     deployment, they may have been taken since. Unreadable variables: <see cref="JsonException" />, nobody can tell.
+    /// </summary>
+    public static IReadOnlyList<int> TakenVmIds(SemaphoreEnvironmentDto environment, string pool, IEnumerable<GuestSummary> guests)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(pool);
+        var others = guests.Where(g => !string.Equals((g.Pool ?? "").Trim(), pool.Trim(), StringComparison.OrdinalIgnoreCase)).Select(g => g.VmId).ToHashSet();
+        return [.. VmIds(environment).Where(others.Contains)];
+    }
+
+    private static List<int> VmIds(SemaphoreEnvironmentDto environment)
+    {
+        var root = string.IsNullOrWhiteSpace(environment.ExtraVarsJson) ? null : JsonNode.Parse(environment.ExtraVarsJson);
+        return root is JsonObject vars && vars["vms"] is JsonArray vms ? [.. vms.OfType<JsonObject>().Select(vm => Number(vm, "vmid")).OfType<int>()] : [];
     }
 
     private static int VmId(ClientDeployRules rules, int slot, int index) => rules.VmIdBase + slot * rules.VmIdStep + index;

@@ -1,0 +1,36 @@
+@* A line of a card: its icon in a square, its text, then what can be done. *@
+<div class="mdl-line">
+    <i class="bi @Icon mdl-line-icon mdl-line-@Look" aria-hidden="true"></i>
+    <div class="mdl-line-text">
+        <strong>@Title@TitleContent</strong>
+        @if (!string.IsNullOrEmpty(Detail))
+        {
+            <small>@Detail</small>
+        }
+    </div>
+    @if (ChildContent is not null)
+    {
+        <div class="mdl-line-actions">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = "";
+
+    /// <summary>Colours of the square: <c>good</c>, <c>bad</c>, <c>wait</c>, <c>accent</c>, or <c>plain</c>.</summary>
+    [Parameter]
+    public string Look { get; set; } = "good";
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public RenderFragment? TitleContent { get; set; }
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

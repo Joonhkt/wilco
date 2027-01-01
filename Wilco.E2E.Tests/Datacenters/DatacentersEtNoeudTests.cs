@@ -21,7 +21,7 @@ public sealed class DatacentersEtNoeudTests : Support.E2EPageTest
     [Test]
     public async Task Infrastructure_WhenNewDatacenterOpenedThenEscaped_ShouldShowTheFormAndCloseWithoutSaving()
     {
-        var (_, name) = await FirstDatacenterAsync();
+        var (_, name) = await MainDatacenterAsync();
         await GotoAsync("/infrastructure");
         await Expect(Page.GetByRole(AriaRole.Link, new() { Name = name, Exact = true })).ToBeVisibleAsync();
         var dialog = Page.GetByRole(AriaRole.Dialog);
@@ -36,7 +36,7 @@ public sealed class DatacentersEtNoeudTests : Support.E2EPageTest
     [Test]
     public async Task NodeSheet_WhenHardwareTabClicked_ShouldShowTheNodeAndOpenTheTab()
     {
-        var (id, _) = await FirstDatacenterAsync();
+        var (id, _) = await MainDatacenterAsync();
         await GotoAsync($"/datacenters/{id}/nodes/pve-node-01");
         await Expect(Page.GetByRole(AriaRole.Heading, new() { Name = "pve-node-01" })).ToBeVisibleAsync();
         await Page.GetByRole(AriaRole.Link, new() { Name = "Matériel", Exact = true }).ClickAsync();
@@ -60,10 +60,9 @@ public sealed class DatacentersEtNoeudTests : Support.E2EPageTest
         Assert.That(ConsoleErrors, Is.Empty, "erreurs de la console : " + string.Join(" | ", ConsoleErrors));
     }
 
-    private async Task<(string Id, string Name)> FirstDatacenterAsync()
+    private static async Task<(string Id, string Name)> MainDatacenterAsync()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var first = body.GetProperty("data")[0];
-        return (first.GetProperty("id").GetString()!, first.GetProperty("name").GetString()!);
+        var main = await Support.StackApi.MainAsync();
+        return (main.Id, main.Name);
     }
 }

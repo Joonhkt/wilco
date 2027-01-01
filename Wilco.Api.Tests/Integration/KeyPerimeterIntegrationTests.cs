@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
+using Entities.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -188,6 +189,72 @@ public sealed class KeyPerimeterIntegrationTests
             Assert.That(refusal, Does.Contain(prod.Id), "groupe nommé par ce qui a été demandé");
             Assert.That(allowed.Info.Perimeter, Is.EqualTo(new[] { _Dev.Id }));
         });
+    }
+
+    /// <summary>An action queued behind the lock of a VM may start long after: what was allowed when it was asked no longer counts.</summary>
+    [TestCase("moved", false)]
+    [TestCase("withdrawn", false)]
+    [TestCase("revoked", false)]
+    [TestCase("kept", true)]
+    public async Task Power_WhenItWaitedForTheVm_ShouldBeJudgedAgainWhenItsTurnComes(string meanwhile, bool done)
+    {
+        var poll = await _Admin.PutAsJsonAsync($"/api/settings/{OperationsSettings.LockWaitPollSeconds.Key}", new SettingUpdateRequest { Value = "1" });
+        Assert.That(poll.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        ObjectGroupUpsertRequest Holding(string name, GuestSummary guest) => new()
+        {
+            Name = name, Members = [new ObjectGroupMemberDto { Type = ObjectMemberType.Vm, Id = AccessRules.VmScopeId(_Dc.Id, guest.VmId), Label = guest.Name }]
+        };
+        var name = Unique("turn");
+        var group = await SendAsync<ObjectGroupDto>(HttpMethod.Post, "/api/rights/objects/groups", Holding(name, _Inside));
+        var user = (await SendAsync<TemporaryPasswordDto>(HttpMethod.Post, "/api/rights/users",
+            new UserUpsertRequest { Login = "u" + Guid.NewGuid().ToString("N")[..10], DisplayName = Unique("ida") })).User;
+        var right = await SendAsync<AssignmentDto>(HttpMethod.Post, "/api/rights/assignments", new AssignmentRequest
+        {
+            PrincipalType = PrincipalType.User, PrincipalId = user.Id, Profile = Profiles.OperateurInfra, ScopeType = ScopeType.Group, ScopeId = group.Id
+        });
+        await using (var db = await DbAsync())
+            await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(set => set.SetProperty(u => u.MustChangePassword, false));
+        _Factory.Services.GetRequiredService<IAccessResolver>().Invalidate();
+        var tokens = _Factory.Services.GetRequiredService<IApiTokenService>();
+        var created = await tokens.CreateAsync(new AccessInputs(RightsService.UserPrincipalPrefix + user.Id, user.DisplayName, [], []), user.DisplayName,
+            new ApiTokenCreateRequest { Name = Unique("turn") }, new HashSet<string>(StringComparer.Ordinal) { Capabilities.VmPower },
+            AppUser.System, CancellationToken.None);
+        await using (var db = await DbAsync())
+            await db.ApiTokens.Where(t => t.Id == created.Info.Id).ExecuteUpdateAsync(set => set.SetProperty(t => t.Scope, "vms:w"));
+        using var key = KeyClient(created.Token);
+        var running = (await _Admin.GetDataAsync<GuestDetailDto>($"/api/datacenters/{_Dc.Id}/guests/{_Inside.VmId}")).Summary.IsRunning;
+        _Factory.FakePveState.SetLock(_Inside.VmId, "backup");
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/datacenters/{_Dc.Id}/guests/{_Inside.VmId}/power")
+            {
+                Content = JsonContent.Create(new PowerRequest { Action = running ? PowerAction.Reset : PowerAction.Start }, options: ApiFactory.Json)
+            };
+            request.Headers.Add(ApiHeaders.QueueIfBusy, "1");
+            using var answer = await key.SendAsync(request);
+            var queued = (await answer.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!;
+            Assert.That(queued.Data?.Job, Is.Not.Null, $"{(int)answer.StatusCode} {queued.Error?.Message}");
+
+            if (meanwhile == "moved")
+                await SendAsync<ObjectGroupDto>(HttpMethod.Put, $"/api/rights/objects/groups/{group.Id}", Holding(name, _Outside));
+            else if (meanwhile == "withdrawn")
+                Assert.That((await _Admin.DeleteAsync($"/api/rights/assignments/{right.Id}")).IsSuccessStatusCode, Is.True);
+            else if (meanwhile == "revoked")
+                await tokens.RevokeAsync(created.Info.Id, new AppUser(RightsService.UserPrincipalPrefix + user.Id, user.DisplayName, [], null, null), CancellationToken.None);
+            _Factory.FakePveState.SetLock(_Inside.VmId, null);
+
+            JobDto job;
+            var left = 100;
+            while (!(job = await _Admin.GetDataAsync<JobDto>($"/api/jobs/{queued.Data!.Job!.Id}")).IsFinished && left-- > 0)
+                await Task.Delay(200);
+            var said = string.Join(" | ", job.Steps.Select(s => $"{s.Label} {s.State} {s.Message}"));
+            Assert.That(job.State == JobState.Ok, Is.EqualTo(done), said);
+            Assert.That(job.Steps[0].State, Is.EqualTo(JobState.Ok), said);
+        }
+        finally
+        {
+            _Factory.FakePveState.SetLock(_Inside.VmId, null);
+        }
     }
 
     [Test]

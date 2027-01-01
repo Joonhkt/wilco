@@ -224,7 +224,8 @@
             var count = EntraProvider?.PeopleCount ?? 0;
             var all = (await _Api.GetDatacentersAsync()).Data ?? [];
             var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
-            var target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("connexion à Entra ID"));
+            var target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("connexion à Entra ID"),
+                Passkey: PasskeyPlan.ForAudit(AuditActions.SignInMethod));
             var button = EntraProvider?.ButtonName is { Length: > 0 } named ? named : SignInRules.DefaultButtonName(SignInProviderKind.Entra);
             var message = T("{0} oublie la connexion et retire le bouton « Se connecter avec {2} ». L'application « {1} » reste dans Azure, à supprimer là-bas si besoin.", Product, name, button)
                           + (people ? " " + T(Words.Of(count, "{0} compte Entra sera retiré.", "{0} comptes Entra seront retirés."), count) : "");

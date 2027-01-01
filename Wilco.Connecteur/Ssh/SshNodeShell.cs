@@ -15,6 +15,12 @@ namespace Wilco.Connecteur.Ssh;
 /// </summary>
 public sealed record SshNodeTarget(string Address, string? ExpectedHostKey, string? Input = null)
 {
+    /// <summary>
+    ///     First connection without expected fingerprint: receives the one seen, keeps it and says whether it is accepted; null: accepted, the
+    ///     caller keeps it from the result (<see cref="NodeShellResult.HostKey" />).
+    /// </summary>
+    public Func<string, bool>? PremiereCle { get; init; }
+
     /// <summary>Never the private key or the standard input (root password of "join"), even in a log.</summary>
     public override string ToString() => $"{nameof(SshNodeTarget)} {{ Address = {Address}, Input = {(Input is null ? "(aucune)" : "***")} }}";
 }
@@ -116,7 +122,8 @@ internal sealed class SshNodeShell(IConnecteurSettings settings, ICoffreSecrets?
         };
         // Keepalive: a long silent update is not cut by a firewall or a NAT.
         var keepAlive = settings.GetInteger(MaintenanceSettings.SshKeepAliveSeconds) is > 0 and var seconds ? TimeSpan.FromSeconds(seconds) : (TimeSpan?)null;
-        var (connected, seen) = await PinnedSsh.ConnectAsync(info, target.ExpectedHostKey, ct, new PinnedSshOptions { KeepAlive = keepAlive });
+        var (connected, seen) = await PinnedSsh.ConnectAsync(info, target.ExpectedHostKey, ct,
+            new PinnedSshOptions { KeepAlive = keepAlive, FirstKey = target.PremiereCle });
         using var client = connected;
 
         using var run = client.CreateCommand(command);

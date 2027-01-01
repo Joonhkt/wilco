@@ -47,6 +47,9 @@ public interface INodeHardwareService
     /// </summary>
     Task<NodeHardwareDto> PowerOnAsync(string datacenterId, string node, AppUser user, CancellationToken ct);
 
+    /// <summary>Why <see cref="PowerOnAsync" /> would refuse this node whatever its card says: in maintenance, or being removed; null otherwise.</summary>
+    string? StartRefusal(string datacenterId, string node);
+
     /// <summary>
     ///     Cleanly shuts down the powered-on host through its card (Redfish Reset "GracefulShutdown", IPMI soft: ACPI shutdown); refused if VMs
     ///     are running on it. Arming, audit (refusals included); returns the hardware read again.
@@ -94,6 +97,7 @@ internal sealed class NodeHardwareService(
     IIpmiClient ipmi,
     NodeFirmwareSteps firmware,
     IMaintenanceService maintenance,
+    MaintenanceRegistry maintenances,
     IJobRunner jobs,
     IAuditService audit,
     ISettingsService settings,
@@ -157,7 +161,7 @@ internal sealed class NodeHardwareService(
     {
         var running = (await RunningAsync(datacenter, node, ct)).Count;
         if (row is null)
-            return new NodeHardwareDto { ActiveJobId = ActiveJob(datacenter.Id, node), RunningGuests = running };
+            return new NodeHardwareDto { ActiveJobId = ActiveJob(datacenter.Id, node), Maintenance = maintenances.Active(datacenter.Id, node)?.Title, RunningGuests = running };
         // Listed offline by Proxmox (not only absent, as during "Add a node"): the forced restart is offered.
         // Silent datacenter: the Proxmox list is unreadable, the card is read anyway (online by default).
         var online = true;
@@ -170,7 +174,11 @@ internal sealed class NodeHardwareService(
             logger.LogDebug("Nœuds de {Datacenter} illisibles pendant la lecture de la carte de {Node} : {Message}", datacenter.Name, node, ex.Message);
         }
 
-        var unread = new NodeHardwareDto { Card = ToDto(row), ActiveJobId = ActiveJob(datacenter.Id, node), RunningGuests = running, ProxmoxOnline = online };
+        var unread = new NodeHardwareDto
+        {
+            Card = ToDto(row), ActiveJobId = ActiveJob(datacenter.Id, node), Maintenance = maintenances.Active(datacenter.Id, node)?.Title, RunningGuests = running,
+            ProxmoxOnline = online
+        };
         try
         {
             if (row.Kind == ManagementCardKind.Ipmi)
@@ -218,19 +226,14 @@ internal sealed class NodeHardwareService(
     }
 
     /// <summary>
-    ///     Shutdown through the card of an online node in the cluster: refused if it would lose the quorum (the remaining nodes, frozen, would
-    ///     fence themselves with their HA VMs), like the maintenance guard; offline for the cluster, it no longer counts.
+    ///     Stop through the card of an online node in the cluster: one stop at a time, so refused while another operation stops or restarts nodes
+    ///     (<see cref="ClusterNodeOpsRules.Conflicts" />, <paramref name="ownJob" /> left aside), then if the guard of a maintenance refuses it: quorum lost
+    ///     (the remaining nodes, frozen, would fence themselves with their HA VMs), Ceph, network change waiting on the node.
     /// </summary>
-    private async Task<string?> QuorumRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
-    {
-        inventory.Invalidate(datacenter.Id);
-        var nodes = await inventory.GetNodesAsync(datacenter, ct);
-        if (!nodes.Any(n => n.Name == node && n.Online))
-            return null;
-        var quorum = await ClusterFacts.ReadQuorumAsync(clients.CreateReader(datacenter), nodes, ct);
-        var (status, message) = MaintenancePlanner.QuorumCheck(node, quorum, nodeGoesDown: true);
-        return status == MaintenanceCheckStatus.Blocking ? message : null;
-    }
+    private async Task<string?> StopRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct, string? ownJob = null) =>
+        jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenter.Id && !j.IsFinished && j.Id != ownJob && ClusterNodeOpsRules.Conflicts(j.Tool)) is { } running
+            ? F(Messages.ClusterPower_Busy, running.Title)
+            : await maintenance.NodeStopRefusalAsync(datacenter, node, ct);
 
     /// <summary>
     ///     Just before the restart that ends a firmware update launched alone: the node must still be empty (a VM may have been
@@ -239,16 +242,20 @@ internal sealed class NodeHardwareService(
     private async Task<string?> RestartRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct) =>
         await RunningAsync(datacenter, node, ct, fresh: true) is { Count: > 0 } running
             ? F(Messages.Hardware_RestartGuests, ObjectList.Block(running.Select(g => g.Name).Take(5)))
-            : await QuorumRefusalAsync(datacenter, node, ct);
+            : await StopRefusalAsync(datacenter, node, ct, ActiveJob(datacenter.Id, node));
 
     // --- Carte ---
+
+    /// <summary>One change at a time per card: the password of one save never goes to the vault with the address of another.</summary>
+    private static readonly KeyedLocks _CardLocks = new();
 
     public async Task<NodeHardwareDto> SaveCardAsync(string datacenterId, string node, ManagementCardRequest request, AppUser user, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        using var turn = await _CardLocks.EnterAsync($"{datacenterId}|{node}", ct);
         var (datacenter, saved) = await LoadAsync(datacenterId, node, ct);
         // The card address sets where its password goes at the next "Power on": armed like every write of a production datacenter.
-        await clients.EnsureArmedAsync(datacenter, user, ct);
+        await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.NodeManagementCard, null), ct);
         if (NodeHardwareValidator.Validate(request, saved is null ? null : ToDto(saved)) is { } error)
             throw ApiException.Validation(error);
         await EnsureCardAddressAllowedAsync(request, ct);
@@ -256,15 +263,12 @@ internal sealed class NodeHardwareService(
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             var row = await db.NodeManagementCards.FirstOrDefaultAsync(c => c.DatacenterId == datacenter.Id && c.Node == node, ct);
-            // Password entered: to the connector vault first (a vault that does not write saves nothing), column
-            // empty except in a rollback to a version without a vault (Wilco:VaultBackToDatabase). Not entered: the one kept (vault, or column not yet
-            // transferred).
-            var password = row?.Password ?? "";
-            if (!string.IsNullOrEmpty(request.Password))
-            {
-                coffre.Ecrire(CleSecret.DeLaCarte(datacenter.Id, node), request.Password);
-                password = options.Value.VaultBackToDatabase ? encryption.Encrypt(request.Password)! : "";
-            }
+            // Password entered: to the connector vault once the database has accepted the row, and before the commit (a refused row leaves the
+            // vault as it is, a vault that does not write saves nothing); column empty except in a rollback to a version without a vault
+            // (Wilco:VaultBackToDatabase). Not entered: the one kept (vault, or column not yet transferred).
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var typed = !string.IsNullOrEmpty(request.Password);
+            var password = typed ? options.Value.VaultBackToDatabase ? encryption.Encrypt(request.Password!)! : "" : row?.Password ?? "";
             if (row is null)
             {
                 row = new NodeManagementCardRow
@@ -283,6 +287,9 @@ internal sealed class NodeHardwareService(
             (row.Kind, row.Address, row.Username, row.Password, row.UpdatedAt, row.UpdatedBy) =
                 (request.Kind, request.Address.Trim(), request.Username.Trim(), password, time.GetUtcNow(), user.Email);
             await db.SaveChangesAsync(ct);
+            if (typed)
+                coffre.WriteCard(datacenter.Id, node, request.Kind, request.Address.Trim(), request.Password!);
+            await transaction.CommitAsync(ct);
             saved = row;
         }
 
@@ -338,12 +345,14 @@ internal sealed class NodeHardwareService(
 
     public async Task DeleteCardAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
     {
+        using var turn = await _CardLocks.EnterAsync($"{datacenterId}|{node}", ct);
         var (datacenter, row) = await LoadAsync(datacenterId, node, ct);
+        await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.NodeManagementCard, null), ct);
         if (row is null)
             throw ApiException.NotFound(F(Messages.Hardware_NoCard, node));
         await using (var db = await contexts.CreateDbContextAsync(ct))
             await db.NodeManagementCards.Where(c => c.DatacenterId == datacenter.Id && c.Node == node).ExecuteDeleteAsync(ct);
-        coffre.Effacer(CleSecret.DeLaCarte(datacenter.Id, node));
+        coffre.EraseCard(datacenter.Id, node);
         await audit.LogAsync(user, AuditActions.NodeManagementCard, AuditEntityTypes.Node, node, new AuditContext
         {
             EntityName = node, Datacenter = datacenter, Detail = AuditDetail.Of(nameof(Messages.AuditText_Hw_Removed), NodeHardwareRules.KindName(row.Kind), row.Address)
@@ -351,6 +360,8 @@ internal sealed class NodeHardwareService(
     }
 
     // --- Alimentation ---
+
+    public string? StartRefusal(string datacenterId, string node) => maintenances.StartRefusal(datacenterId, node);
 
     public Task<NodeHardwareDto> PowerOnAsync(string datacenterId, string node, AppUser user, CancellationToken ct) =>
         PowerAsync(datacenterId, node, on: true, user, ct);
@@ -412,6 +423,11 @@ internal sealed class NodeHardwareService(
         {
             if (row is null)
                 throw ApiException.InvalidState(F(Messages.Hardware_NoCard, node));
+            // Silent for Proxmox does not mean frozen while it is being updated: a cold restart would cut the packages or the firmware halfway.
+            if (maintenances.Active(datacenter.Id, node) is { } working)
+                throw ApiException.InvalidState(F(Messages.Hardware_PowerCycleMaintenance, node, working.Title));
+            if (ActiveJob(datacenter.Id, node) is not null)
+                throw ApiException.InvalidState(F(Messages.Hardware_UpdateRunning, node));
             inventory.Invalidate(datacenter.Id);
             if (NodeHardwareRules.PowerCycleRefusal(await inventory.GetNodesAsync(datacenter, ct), node, frozenByLinks) is { } refusal)
                 throw ApiException.InvalidState(refusal);
@@ -471,8 +487,15 @@ internal sealed class NodeHardwareService(
                 await EnsureShutdownScopeAsync(datacenter, ct);
             if (row is null)
                 throw ApiException.InvalidState(F(Messages.Hardware_NoCard, node));
-            if (!on && await QuorumRefusalAsync(datacenter, node, ct) is { } quorumLost)
-                throw ApiException.InvalidState(quorumLost);
+            // Off because somebody works on it: not started under their hands, whoever asks (person, schedule, fix of Health).
+            if (on && maintenances.StartRefusal(datacenter.Id, node) is { } held)
+                throw ApiException.InvalidState(held);
+            if (!on && ActiveJob(datacenter.Id, node) is not null)
+                throw ApiException.InvalidState(F(Messages.Hardware_UpdateRunning, node));
+            // Held until the order is noted: two stops asked together never check the cluster as if the other did not exist.
+            using var reserved = on ? null : maintenances.Reserve(datacenter);
+            if (!on && await StopRefusalAsync(datacenter, node, ct) is { } refused)
+                throw ApiException.InvalidState(refused);
             if (!on && await RunningAsync(datacenter, node, ct, fresh: true) is { Count: > 0 } running)
                 throw ApiException.InvalidState(F(Messages.Hardware_PowerOffGuests, node, RunningNames(running)));
             var wanted = on ? HostPowerState.Off : HostPowerState.On;
@@ -482,7 +505,7 @@ internal sealed class NodeHardwareService(
                 var target = firmware.IpmiTarget(datacenter, row);
                 if (await ipmi.PowerAsync(target, ct) != wanted)
                     throw ApiException.InvalidState(F(on ? Messages.Hardware_NotOff : Messages.Hardware_NotOn, node));
-                await ipmi.ControlAsync(target, on, user, ct);
+                await NoteStopAsync(datacenter, node, !on, () => ipmi.ControlAsync(target, on, user, ct));
                 details = AuditDetail.Of(nameof(Messages.AuditText_Hw_Chassis), on ? "power up" : "soft", target.Host, target.Port);
             }
             else
@@ -495,7 +518,8 @@ internal sealed class NodeHardwareService(
                 if (!allowed)
                     throw ApiException.InvalidState(F(on ? Messages.Hardware_NoPowerOn : Messages.Hardware_NoPowerOff, node));
                 var type = on ? "On" : "GracefulShutdown";
-                await redfish.PostAsync(target, reading.Reset!.Target, new Dictionary<string, string> { ["ResetType"] = type }, user, ct);
+                await NoteStopAsync(datacenter, node, !on,
+                    () => redfish.PostAsync(target, reading.Reset!.Target, new Dictionary<string, string> { ["ResetType"] = type }, user, ct));
                 details = AuditDetail.Of(nameof(Messages.AuditText_Hw_Reset), type, NodeHardwareRules.KindName(row.Kind), row.Address);
             }
 
@@ -516,6 +540,26 @@ internal sealed class NodeHardwareService(
         return await ReadDtoAsync(datacenter, node, row, ct);
     }
 
+    /// <summary>
+    ///     Order to the card, noted if it stops the node (<see cref="MaintenanceRegistry.CardStopSent" />): taken by the card, or left without an answer
+    ///     (it may have been taken), by the card or by the remote connector. A refusal, by the card or by the arming, is not an order.
+    /// </summary>
+    private async Task NoteStopAsync(DatacenterRecord datacenter, string node, bool stops, Func<Task> order)
+    {
+        try
+        {
+            await order();
+        }
+        catch (Exception ex) when (stops && ex is IpmiException or RedfishException { Status: null } or UnknownOutcomeException)
+        {
+            maintenances.CardStopSent(datacenter.Id, node);
+            throw;
+        }
+
+        if (stops)
+            maintenances.CardStopSent(datacenter.Id, node);
+    }
+
     // --- Firmware update ---
 
     public async Task<JobDto> UpdateFirmwareAsync(string datacenterId, string node, FirmwareUpdateRequest request, AppUser user, CancellationToken ct)
@@ -531,7 +575,7 @@ internal sealed class NodeHardwareService(
             if (ActiveJob(datacenter.Id, node) is not null)
                 throw ApiException.InvalidState(F(Messages.Hardware_UpdateRunning, node));
             // Refused outright (the job checks it again and audits it too): nothing is read on the card without arming.
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.FirmwareUpdate, ct);
             var plan = await firmware.PlanAsync(datacenter, node, request, ct);
             if (plan.Rows.Count == 0)
                 throw ApiException.InvalidState(F(Messages.Hardware_NothingToUpdate, node));
@@ -548,13 +592,15 @@ internal sealed class NodeHardwareService(
             }
             else
             {
-                // Restart through the card at the end (BIOS, controllers…): the quorum guard of the shutdown (Maintenance has its own).
-                if (NodeFirmwareSteps.MayNeedRestart(plan) && await QuorumRefusalAsync(datacenter, node, ct) is { } quorumLost)
-                    throw ApiException.InvalidState(quorumLost);
+                // Restart through the card at the end (BIOS, controllers…): the guard of the shutdown (Maintenance has its own).
+                using var reserved = maintenances.Reserve(datacenter);
+                if (NodeFirmwareSteps.MayNeedRestart(plan) && await StopRefusalAsync(datacenter, node, ct) is { } refused)
+                    throw ApiException.InvalidState(refused);
                 var pending = new ConcurrentQueue<string>();
                 List<JobStep> steps = [firmware.EmptyStep(datacenter, node), .. firmware.UpdateSteps(plan, user, pending)];
                 if (NodeFirmwareSteps.MayNeedRestart(plan))
-                    steps.Add(firmware.RestartStep(plan, user, pending, token => RestartRefusalAsync(datacenter, node, token)));
+                    steps.Add(firmware.RestartStep(plan, user, pending, token => RestartRefusalAsync(datacenter, node, token),
+                        () => maintenances.CardStopSent(datacenter.Id, node)));
                 job = await jobs.StartAsync(ToolIds.FirmwareUpdate, F(Messages.Hardware_Job_Title, node), datacenter, user, steps, 1, AppLinks.Datacenter(datacenter.Id),
                     OperationCodes.FirmwareUpdate);
             }

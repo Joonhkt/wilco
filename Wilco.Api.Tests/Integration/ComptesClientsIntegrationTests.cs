@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using Entities.Constants;
 using Entities.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,7 @@ public sealed class ComptesClientsIntegrationTests
     private IAuditService _Audit = null!;
     private IClientDirectoryToken _Jeton = null!;
     private ClientPortalAccounts _Comptes = null!;
+    private IRightsService _Droits = null!;
     private readonly AppUser _Admin = new("local:admin", "admin@example.com", [], null, null);
 
     [OneTimeSetUp]
@@ -52,7 +54,8 @@ public sealed class ComptesClientsIntegrationTests
         annuaire.StateAsync(Arg.Any<CancellationToken>()).Returns(new ClientDirectoryStateDto { Ready = true, Domain = Domaine });
         var http = Substitute.For<IHttpClientFactory>();
         http.CreateClient(Arg.Any<string>()).Returns(_ => new HttpClient(_Graph, disposeHandler: false));
-        _Comptes = new ClientPortalAccounts(Contexts, new ClientDirectoryGraph(http, _Jeton), annuaire, _Audit, TimeProvider.System, NullLogger<ClientPortalAccounts>.Instance);
+        _Droits = Substitute.For<IRightsService>();
+        _Comptes = new ClientPortalAccounts(Contexts, new ClientDirectoryGraph(http, _Jeton), annuaire, _Audit, TimeProvider.System, NullLogger<ClientPortalAccounts>.Instance, _Droits);
         await using var db = await Contexts.CreateDbContextAsync();
         await db.ClientDirectoryAccounts.ExecuteDeleteAsync();
         await db.Clients.Where(c => c.Code == "acme" || c.Code == "orval").ExecuteDeleteAsync();
@@ -204,6 +207,52 @@ public sealed class ComptesClientsIntegrationTests
         Assert.That(await RowAsync("acme"), Is.Null);
     }
 
+    [Test]
+    public async Task SetAndRemove_WhenCallerDoesNotHoldTheRoleOnTheClient_ShouldRefuseWithoutTouchingTheDirectory()
+    {
+        await _Comptes.SetAsync("acme", new ClientPortalAccountRequest { Email = "it@acme.example.com", Role = PortalRole.Exploitation }, _Admin, CancellationToken.None);
+        var appels = _Graph.Calls;
+        // Holds the view of the client only: neither gives nor takes away the operation of its servers.
+        _Droits.EnsureCallerHoldsAsync(Arg.Any<AppUser>(), Arg.Is<IEnumerable<AccessGrant>>(g => g.Any(x => x.Capability == Capabilities.ClientsOperate || x.ScopeId == "orval")),
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>()).Returns(_ => throw ApiException.Forbidden("plafond"));
+
+        var ailleurs = await RefusAsync(() => _Comptes.SetAsync("orval", new ClientPortalAccountRequest { Email = "it@orval.example.com" }, _Admin, CancellationToken.None));
+        var baisse = await RefusAsync(() => _Comptes.SetAsync("acme", new ClientPortalAccountRequest { Email = "it@acme.example.com" }, _Admin, CancellationToken.None));
+        var retrait = await RefusAsync(() => _Comptes.RemoveAsync("acme", _Admin, CancellationToken.None));
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(new[] { ailleurs?.StatusCode, baisse?.StatusCode, retrait?.StatusCode }, Is.All.EqualTo(StatusCodes.Status403Forbidden));
+            Assert.That(_Graph.Calls, Is.EqualTo(appels));
+            Assert.That((await RowAsync("acme"))!.Role, Is.EqualTo((int)PortalRole.Exploitation));
+        });
+    }
+
+    [Test]
+    public async Task SetAsync_WhenGraphDoesNotShowTheMembershipYet_ShouldStillRefuseTheAccountOfAnotherClient()
+    {
+        await _Comptes.SetAsync("acme", new ClientPortalAccountRequest { Email = "it@acme.example.com" }, _Admin, CancellationToken.None);
+        _Graph.LateMemberships = true;
+
+        var refus = await RefusAsync(() => _Comptes.SetAsync("orval", new ClientPortalAccountRequest { Email = "it@acme.example.com" }, _Admin, CancellationToken.None));
+
+        Assert.That(refus?.StatusCode, Is.EqualTo(StatusCodes.Status409Conflict));
+        Assert.That(await RowAsync("orval"), Is.Null);
+    }
+
+    [Test]
+    public async Task RemoveAsync_WhenAccountHasADirectoryRole_ShouldTakeItOutWithoutDeletingIt()
+    {
+        await _Comptes.SetAsync("acme", new ClientPortalAccountRequest { Email = "it@acme.example.com" }, _Admin, CancellationToken.None);
+        var compte = (await RowAsync("acme"))!.AccountId!;
+        _Graph.WithRole.Add(compte);
+
+        await _Comptes.RemoveAsync("acme", _Admin, CancellationToken.None);
+
+        Assert.That(_Graph.Users.ContainsKey(compte), Is.True);
+        Assert.That(_Graph.Groups[(await RowAsync("acme"))!.GroupId].Members, Is.Empty);
+    }
+
     private sealed record FakeGroup(string Name, List<string> Members);
 
     private sealed record FakeUser(string Email, string Issuer);
@@ -214,6 +263,12 @@ public sealed class ComptesClientsIntegrationTests
         public Dictionary<string, FakeGroup> Groups { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, FakeUser> Users { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int Calls { get; private set; }
+
+        /// <summary>Accounts that hold a role of the directory itself.</summary>
+        public HashSet<string> WithRole { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Graph tells the new members late.</summary>
+        public bool LateMemberships { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -266,8 +321,10 @@ public sealed class ComptesClientsIntegrationTests
                         return NotFound();
                     return Json(HttpStatusCode.OK, new JsonObject
                     {
-                        ["value"] = new JsonArray([.. Groups.Where(p => p.Value.Members.Contains(u))
-                            .Select(p => (JsonNode)new JsonObject { ["@odata.type"] = "#microsoft.graph.group", ["id"] = p.Key })]),
+                        ["value"] = new JsonArray([.. Groups.Where(p => !LateMemberships && p.Value.Members.Contains(u))
+                            .Select(p => (JsonNode)new JsonObject { ["@odata.type"] = "#microsoft.graph.group", ["id"] = p.Key }),
+                            .. WithRole.Where(r => string.Equals(r, u, StringComparison.OrdinalIgnoreCase))
+                                .Select(_ => (JsonNode)new JsonObject { ["@odata.type"] = "#microsoft.graph.directoryRole", ["id"] = "dddddddd-0000-4000-8000-000000000001" })]),
                     });
                 case ["users", var u] when m == "DELETE":
                     return Users.Remove(u) ? new HttpResponseMessage(HttpStatusCode.NoContent) : NotFound();

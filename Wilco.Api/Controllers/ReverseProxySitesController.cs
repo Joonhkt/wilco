@@ -30,7 +30,7 @@ public sealed class ReverseProxySitesController(IReverseProxyWriteService sites,
     [EnableRateLimiting("standard")]
     [ProducesResponseType(typeof(ApiResponse<ReverseProxyEditOptionsDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ReverseProxyEditOptionsDto>>> OptionsAsync(string id, [FromQuery] string? site, CancellationToken ct) =>
-        Ok(ApiResponse<ReverseProxyEditOptionsDto>.Ok(await sites.OptionsAsync(id, site, ct)));
+        Ok(ApiResponse<ReverseProxyEditOptionsDto>.Ok(await sites.OptionsAsync(id, site, users.Current, ct)));
 
     /// <summary>Preview of an addition, a change or a removal: the lines of the file that change, nothing is written.</summary>
     /// <param name="id">Proxy.</param>

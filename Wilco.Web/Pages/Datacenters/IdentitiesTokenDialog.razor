@@ -1,5 +1,6 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
+@inject IToastService _Toasts
 
 @*
     "Paste the creation token": the secret goes to the vault of the stack's connector after the groups are read with this
@@ -37,8 +38,12 @@
     [Parameter]
     public EventCallback OnDone { get; set; }
 
+    /// <summary>Changes at each opening: the end of a send never closes the window opened since.</summary>
+    private int _Opening;
+
     public async Task ShowAsync()
     {
+        _Opening++;
         _Busy = false;
         (_Secret, _Ready, _Busy, _Error) = ("", false, false, null);
         StateHasChanged();
@@ -49,19 +54,30 @@
 
     private async Task SaveAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready)
             return;
 
         _Busy = true;
         var request = new IdentityTokenRequest { Secret = _Secret };
-        var saved = await _Runner.RunClientInFormAsync(() => Pbs ? _Api.SetPbsIdentitiesTokenAsync(Datacenter.Id, request) : _Api.SetIdentitiesTokenAsync(Datacenter.Id, request),
-            Pbs ? T("Identités PBS") : T("Identités Proxmox"),
-            T("Identités activées : premier passage en cours"), error => _Error = error);
-        _Busy = false;
-        if (saved is null)
-            return;
-        await _Dialog.CloseAsync();
-        await OnDone.InvokeAsync();
+        var (opening, id, pbs, label) = (_Opening, Datacenter.Id, Pbs, Pbs ? T("Identités PBS") : T("Identités Proxmox"));
+        var saved = await _Runner.RunClientInFormAsync(() => pbs ? _Api.SetPbsIdentitiesTokenAsync(id, request) : _Api.SetIdentitiesTokenAsync(id, request),
+            label, T("Identités activées : premier passage en cours"), error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, label);
+            });
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (saved is null)
+                return;
+            await _Dialog.CloseAsync();
+        }
+
+        if (saved is not null)
+            await OnDone.InvokeAsync();
     }
 
     // The secret does not stay in the page's memory once the window is closed.

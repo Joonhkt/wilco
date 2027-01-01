@@ -52,6 +52,7 @@ internal static class LaboMcpExtensions
             .WithRequestFilters(filters =>
             {
                 filters.AddCallToolFilter(McpArgumentFilter.Filter);
+                filters.AddCallToolFilter(McpAuditFilter.Filter);
                 filters.AddCallToolFilter(McpArmingCodeFilter.Filter);
                 filters.AddListToolsFilter(McpToolVisibility.Filter);
             })

@@ -71,6 +71,7 @@ Le tableau suit à peu près les pages de {app} : connexion à Proxmox, services
 | « Réponse illisible de Proxmox « … » » | Réponse inattendue (version, proxy). | `docker compose logs api` ; à signaler avec la version. |
 | Datacenter « injoignable » | Réseau, DNS ou port 8006 fermé depuis `api`. | `docker compose exec api curl -k https://<nœud>:8006/api2/json/version` (401 = le réseau passe). |
 | Datacenter « lent, non lu » (accueil, Inventaire, rapports, MCP) | Pas de réponse dans le [délai réglé](parametres.md#connexion-a-proxmox) (10 s) ; les autres datacenters s'affichent sans l'attendre. | Recharger plus tard : la lecture continue en fond. Si ce Proxmox est toujours lent, monter « Délai d'un datacenter avant de le dire lent ». |
+| L'API redémarre en boucle, son journal dit « Un autre cœur utilise cette base » | Un autre {app} tourne sur la même base : deux à la fois est refusé. | Arrêter l'autre (`docker compose down` dans son dossier) ; celui-ci démarre alors seul. Un {app} plus ancien, sans ce contrôle, n'est pas arrêté s'il démarre après. |
 | Santé : « Vérifications non faites » | Droit ou point d'API manquant. | Lire la raison affichée. |
 
 ## NFS dans un conteneur {#nfs-conteneur}

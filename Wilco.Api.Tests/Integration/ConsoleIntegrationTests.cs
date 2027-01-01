@@ -130,6 +130,62 @@ public sealed class ConsoleIntegrationTests
     }
 
     [Test]
+    public async Task Console_WhenTextIsPasted_ShouldReachTheVmWithItsShiftAndAltGr()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        var vm = await RunningGuestAsync(dc.Id, GuestType.Qemu);
+        var fake = _Factory.FakePveState.Guest(vm.Node, "qemu", vm.VmId);
+        (fake.Config["keyboard"], fake.Config["ostype"]) = ("fr", "l26");
+        var ticket = await OpenAsync(dc.Id, vm.VmId);
+        Assert.That(ticket.Keyboard, Is.EqualTo(new ConsoleKeyboard { Layout = "fr", Windows = false }));
+
+        using var socket = await ConnectAsync(ticket.SessionId);
+        await SendAsync("RFB 003.008\n"u8.ToArray());
+        await SendAsync([1]);
+        await SendAsync([1]);
+        // A character sent alone, as before: like QEMU, the fake screen loses its Shift.
+        await SendAsync([4, 1, 0, 0, 0, 0, 0, (byte)'A']);
+        // The same keys as js/vnc-console.js: "A" is on KeyQ of a French keyboard (0x10), "@" on Digit0 (0x0b) with AltGr.
+        foreach (var key in ConsoleTypingRules.Plan("A@", ticket.Keyboard).Keys)
+        {
+            var (modifier, place) = key.Shift ? (0xffe1, 0x2a) : (0xfe03, 0xb8);
+            await PressAsync(modifier, place, true);
+            await PressAsync(key.Keysym, key.Code == "KeyQ" ? 0x10 : 0x0b, true);
+            await PressAsync(key.Keysym, key.Code == "KeyQ" ? 0x10 : 0x0b, false);
+            await PressAsync(modifier, place, false);
+        }
+
+        await ApiCalls.WaitUntilAsync(() => Task.FromResult(_Factory.FakePveState.ConsoleKeys.Count(k => k.VmId == vm.VmId) == 3));
+        Assert.That(_Factory.FakePveState.ConsoleKeys.Where(k => k.VmId == vm.VmId).Select(k => k.Key), Is.EqualTo(new[] { "1e", "Shift+10", "AltGr+0b" }));
+
+        Task SendAsync(byte[] message) => socket.SendAsync(message, WebSocketMessageType.Binary, true, CancellationToken.None);
+
+        Task PressAsync(int keysym, int place, bool down) =>
+            SendAsync([255, 0, 0, (byte)(down ? 1 : 0), .. BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(keysym)), .. BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(place))]);
+    }
+
+    [Test]
+    public async Task Console_WhenTheTokenDoesNotSeeTheKeyboardOfTheDatacenter_ShouldNotSupposeOne()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        var vm = await RunningGuestAsync(dc.Id, GuestType.Qemu);
+        var config = _Factory.FakePveState.Guest(vm.Node, "qemu", vm.VmId).Config;
+        config.Remove("keyboard");
+        var seen = await OpenAsync(dc.Id, vm.VmId);
+        _Factory.FakePveState.DeniedNow.Add("Sys.Audit");
+        try
+        {
+            var hidden = await OpenAsync(dc.Id, vm.VmId);
+
+            Assert.That((seen.Keyboard?.Layout, hidden.Keyboard?.Layout), Is.EqualTo(("fr", (string?)null)));
+        }
+        finally
+        {
+            _Factory.FakePveState.DeniedNow.Remove("Sys.Audit");
+        }
+    }
+
+    [Test]
     public async Task Console_WhenTheVmHasNoSerialPort_ShouldRefuseItsTerminalAndStillOpenVnc()
     {
         var dc = await ApiFactory.CreateDatacenterAsync(_Client);

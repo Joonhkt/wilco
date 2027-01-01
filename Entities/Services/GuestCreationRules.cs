@@ -154,6 +154,8 @@ public static partial class GuestCreationRules
             return pbs.BackupId == id ? (pbs.Time, pbs.Time) : null;
         return VzdumpRegex().Match(volume) is { Success: true } file && file.Groups["id"].Value == id
                && DateTime.TryParseExact(file.Groups["at"].Value, "yyyy_MM_dd-HH_mm_ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local)
+               // First or last year of the calendar: no date of a backup, and no margin around it.
+               && local.Year is > 1 and < 9999
             ? (new DateTimeOffset(local, TimeSpan.Zero) - _FileArchiveClock, new DateTimeOffset(local, TimeSpan.Zero) + _FileArchiveClock)
             : null;
     }

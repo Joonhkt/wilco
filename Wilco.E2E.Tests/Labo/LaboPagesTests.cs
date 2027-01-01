@@ -41,7 +41,8 @@ public sealed class LaboPagesTests : Support.E2EPageTest
         if (env.ValueKind == JsonValueKind.Undefined) Assert.Ignore("aucun environnement de labo en base");
         var vm = env.GetProperty("vms").EnumerateArray().First().GetProperty("name").GetString()!;
         await GotoAsync("/lab/environments/" + env.GetProperty("id").GetString());
-        await Expect(Page.GetByText(vm).First).ToBeVisibleAsync();
+        // The page starts with what the person does (connect, go back); its machines are behind this button.
+        await ClickUntilVisibleAsync(Page.GetByRole(Microsoft.Playwright.AriaRole.Button, new() { Name = "Détails des machines" }), Page.GetByText(vm).First);
         Assert.That(ConsoleErrors, Is.Empty, string.Join("\n", ConsoleErrors));
     }
 }

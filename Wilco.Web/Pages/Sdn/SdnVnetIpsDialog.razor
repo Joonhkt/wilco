@@ -1,5 +1,6 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
+@inject IToastService _Toasts
 
 @*
     Addresses of a VNet: the IPAM of its zone, reserved and used addresses; "Reserve an address" (the
@@ -123,7 +124,7 @@
         else
         {
             <button type="button" class="btn btn-outline-secondary" @onclick="BackToList"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
-            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_Mode == Mode.Reserve ? IpError is not null : _Release is null && ReleaseTypedError is not null)" Tone="@(_Mode == Mode.Release ? ActionTone.Red : ActionTone.Green)" OnClick="SaveAsync">
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@Refused" Tone="@(_Mode == Mode.Release ? ActionTone.Red : ActionTone.Green)" OnClick="SaveAsync">
                 <i class="bi @(_Mode == Mode.Release ? "bi-x-lg" : "bi-check-lg")" aria-hidden="true"></i> @(_Mode == Mode.Release ? T("Libérer") : T("Réserver"))
             </ArmedSubmit>
         }
@@ -177,9 +178,13 @@
 
     private int _Loads;
 
+    /// <summary>Changes at each opening: the answer for the VNet shown before does not touch the one opened since.</summary>
+    private int _Opening;
+
     public async Task ShowAsync(string vnet)
     {
-        (_Vnet, _Mode, _Open, _Ips, _LoadError, _Error, _Release, _Busy) = (vnet, Mode.List, true, null, null, null, null, false);
+        _Opening++;
+        (_Vnet, _Mode, _Open, _Ips, _LoadError, _Error, _Release, _Busy, _Ready) = (vnet, Mode.List, true, null, null, null, null, false, false);
         StateHasChanged();
         await _Dialog.ShowAsync();
         await LoadAsync();
@@ -198,19 +203,19 @@
 
     private async Task SwitchToReserve()
     {
-        (_Mode, _Ip, _Mac, _Error) = (Mode.Reserve, _Ips?.FirstFree ?? "", "", null);
+        (_Mode, _Ip, _Mac, _Error, _Ready) = (Mode.Reserve, _Ips?.FirstFree ?? "", "", null, false);
         await ResetTargetAsync();
     }
 
     private async Task SwitchToReleaseTyped()
     {
-        (_Mode, _Release, _Ip, _Mac, _Error) = (Mode.Release, null, "", "", null);
+        (_Mode, _Release, _Ip, _Mac, _Error, _Ready) = (Mode.Release, null, "", "", null, false);
         await ResetTargetAsync();
     }
 
     private async Task SwitchToRelease(SdnIpDto ip)
     {
-        (_Mode, _Release, _Error) = (Mode.Release, ip, null);
+        (_Mode, _Release, _Error, _Ready) = (Mode.Release, ip, null, false);
         await ResetTargetAsync();
     }
 
@@ -222,20 +227,34 @@
             await _TargetCard.ResetAsync();
     }
 
-    private void BackToList() => (_Mode, _Error) = (Mode.List, null);
+    // The target card goes away with the form: what it said does not hold for the next address.
+    private void BackToList() => (_Mode, _Error, _Ready) = (Mode.List, null, false);
+
+    /// <summary>The same rule for the button and for the click, which may come from an earlier display.</summary>
+    private bool Refused => _Mode == Mode.Reserve ? IpError is not null : _Release is null && ReleaseTypedError is not null;
 
     private async Task SaveAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready || Refused)
             return;
 
         (_Busy, _Error) = (true, null);
-        var request = _Mode == Mode.Release
+        // Taken before arming: "Back" stays clickable, and what was confirmed is what is sent.
+        var (opening, title, id, vnet, releasing) = (_Opening, Title, Datacenter.Id, _Vnet, _Mode == Mode.Release);
+        var request = releasing
             ? _Release is { } release ? new SdnIpRequest { Ip = release.Ip, Mac = release.Mac } : new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) }
             : new SdnIpRequest { Ip = _Ip.Trim(), Mac = TextRules.NullIfBlank(_Mac) };
         var done = await _Runner.RunClientInFormAsync(
-            () => _Mode == Mode.Release ? _Api.ReleaseSdnIpAsync(Datacenter.Id, _Vnet, request) : _Api.ReserveSdnIpAsync(Datacenter.Id, _Vnet, request),
-            Title, _Mode == Mode.Release ? T("Adresse {0} libérée", request.Ip) : T("Adresse {0} réservée", request.Ip), error => _Error = error);
+            () => releasing ? _Api.ReleaseSdnIpAsync(id, vnet, request) : _Api.ReserveSdnIpAsync(id, vnet, request),
+            title, releasing ? T("Adresse {0} libérée", request.Ip) : T("Adresse {0} réservée", request.Ip), error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, title);
+            });
+        if (opening != _Opening)
+            return;
         _Busy = false;
         if (done is null)
             return;

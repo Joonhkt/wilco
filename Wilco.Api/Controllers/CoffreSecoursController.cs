@@ -34,15 +34,18 @@ public sealed class CoffreSecoursController(ICoffreSecours secours, IArmingServi
         Ok(ApiResponse<CoffreSecoursEtatDto>.Ok(await secours.EtatAsync(ct)));
 
     /// <summary>New recovery code (the old one no longer opens anything), returned this time only; audited without the code.</summary>
+    /// <param name="giveUp">Context of the refusal shown to the person, when they accept to lose the previous copy.</param>
+    /// <param name="ct">Cancellation.</param>
     /// <response code="200">Code created.</response>
+    /// <response code="409">The vault can no longer open the previous copy: a new code would erase what it alone holds.</response>
     /// <response code="423">Not armed on production.</response>
     [HttpPost]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<CoffreSecoursCreeDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<CoffreSecoursCreeDto>>> CreateAsync(CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<CoffreSecoursCreeDto>>> CreateAsync([FromQuery] string? giveUp, CancellationToken ct)
     {
         await RequireArmedAsync(ct);
-        return Ok(ApiResponse<CoffreSecoursCreeDto>.Ok(await secours.CreerAsync(users.Current, ct)));
+        return Ok(ApiResponse<CoffreSecoursCreeDto>.Ok(await secours.CreerAsync(users.Current, ct, giveUp)));
     }
 
     /// <summary>Restore the vault with the code: missing secrets and audit chain key put back; a wrong code is counted, then blocked.</summary>

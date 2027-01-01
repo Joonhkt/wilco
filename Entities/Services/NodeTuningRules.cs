@@ -48,7 +48,17 @@ public static class NodeTuningRules
                 "removed" => SubscriptionNagState.Removed,
                 "present" => SubscriptionNagState.Present,
                 _ => SubscriptionNagState.Unknown
-            }
+            },
+            NetworkReturn = Value("net-back")?.Split(' ') switch
+            {
+                ["held", .., "timer"] => NodeNetworkReturn.Waiting,
+                ["held", .., "alone"] => NodeNetworkReturn.Alone,
+                ["held", .., "trying"] => NodeNetworkReturn.Trying,
+                ["held", .., "stuck"] => NodeNetworkReturn.Stuck,
+                ["back", ..] => NodeNetworkReturn.Back,
+                _ => NodeNetworkReturn.None
+            },
+            ReposPending = Value("repos") == "pending"
         };
     }
 

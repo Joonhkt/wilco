@@ -80,7 +80,12 @@ internal static class Principal
         // VM vault (provisioning and personal tokens): its folder writable, never copied to the core.
         var coffre = new CoffreFichier(options.Coffre, journaux.CreateLogger("Wilco.Connecteur.Coffre"));
         if (args.Length > 1 && args[0] == "jeton-provisionnement")
+        {
+            // Typed for the address of the configuration: tied to it first, otherwise the next start would take it for that of a former address.
+            if (options.Datacenters.FirstOrDefault(d => d.Id == args[1]) is { } servi)
+                AdressesJetons.Lier(coffre, servi.Id, servi.Connexion("").EnteredUrls, 0, marquer: false);
             return CoffreHote.JetonProvisionnement(coffre, args[1], [.. options.Datacenters.Select(d => d.Id)], Console.In, Console.Out, Console.Error);
+        }
 
         // Renewal cut between the certificate and its key: completed here, before the pair is read.
         if (Path.GetDirectoryName(Path.GetFullPath(options.Cle!)) == dossier
@@ -89,11 +94,14 @@ internal static class Principal
         // Renewed pair (state folder) read first, that of the enrollment (/etc, read-only) as fallback.
         var paire = PaireTls.Choisir(options.Certificat!, options.Cle!, PaireTls.Dossier(options), journaux.CreateLogger("Wilco.Connecteur.Tunnel"));
         var certificat = X509Certificate2.CreateFromPemFile(paire.Certificat, paire.Cle);
-        var ac = X509Certificate2.CreateFromPemFile(options.Ac!);
+        var ac = X509Certificate2.CreateFromPem(File.ReadAllText(options.Ac!));
         // Core keys kept on the VM: rotation through the tunnel, revocation by revoquer-coeur.
         var cles = TrousseauHote.Charger(dossier, dossierCles, options.KidCoeur!, options.CleCoeur!, TimeProvider.System, journaux.CreateLogger("Wilco.Connecteur.Cles"));
         var trousseau = cles.Trousseau;
         var reglages = new ReglagesHote(builder.Configuration.GetSection("Reglages").GetChildren().ToDictionary(c => c.Key, c => c.Value));
+
+        // SSH keys of the nodes seen at the first connection, required afterwards; next to the vault, kept across restarts.
+        var clesHotes = new ClesHotesFichier(Path.Combine(options.Coffre, "cles-hotes.json"), journaux.CreateLogger("Wilco.Connecteur.Ssh"));
 
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(sp => new DossierMiseAJour(options.MiseAJour.Dossier, options.MiseAJour.Fenetre,
@@ -117,8 +125,9 @@ internal static class Principal
         {
             var connecteur = new ConnecteurLocal(options.Id!, trousseau, new ProxmoxHttpHandlerFactory(reglages),
                 armement, reglages, TimeProvider.System,
-                sp.GetRequiredService<ILoggerFactory>().CreateLogger<ConnecteurLocal>(), coffre: coffre, cibles: new CiblesHote(options.Datacenters),
-                distant: true, miseAJour: sp.GetRequiredService<DossierMiseAJour>());
+                sp.GetRequiredService<ILoggerFactory>().CreateLogger<ConnecteurLocal>(), coffre: coffre, cibles: new CiblesHote(options.Datacenters, cles: clesHotes),
+                distant: true, miseAJour: sp.GetRequiredService<DossierMiseAJour>(),
+                poolsClients: id => options.Datacenters.FirstOrDefault(d => d.Id == id)?.PoolsClients ?? []);
             foreach (var datacenter in options.Datacenters)
                 connecteur.Ouvrir(datacenter.Connexion(File.ReadAllText(datacenter.FichierSecret).Trim(),
                     datacenter.FichierAc is { } ac ? File.ReadAllText(ac) : null));
@@ -132,7 +141,7 @@ internal static class Principal
         builder.Services.AddHostedService(_ => new SurveillanceRevocations(cles, TimeProvider.System));
         builder.Services.AddHostedService(sp => new ClientTunnel(options, certificat, ac, sp.GetRequiredService<ServiceOrdres>(),
             sp.GetRequiredService<JournalOrdres>(), TimeProvider.System, sp.GetRequiredService<ILogger<ClientTunnel>>(),
-            sp.GetRequiredService<DossierMiseAJour>()));
+            sp.GetRequiredService<DossierMiseAJour>(), cles.SansCle));
 
         await builder.Build().RunAsync();
         return 0;

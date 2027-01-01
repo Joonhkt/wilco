@@ -296,6 +296,25 @@ public static class PbsRestoreRules
     /// </summary>
     public static bool IsHalfRestored(bool wasFree, bool restoreFailed, string? configLock) => wasFree && restoreFailed && configLock == "create";
 
+    /// <summary>
+    ///     Is the machine under the number the one started by this restore? No without a Proxmox task (<paramref name="restoreUpid" />: refused
+    ///     before anything was created), nor when another task created, restored or deleted this number after it, whatever its outcome: Proxmox
+    ///     then gave the number to another machine. Null: task list unreadable (<paramref name="tasks" /> null), nothing is proven.
+    /// </summary>
+    public static bool? IsOwnRestore(string? restoreUpid, IEnumerable<(string? Type, string? Id, string? Upid)>? tasks, int vmId)
+    {
+        if (StartOf(restoreUpid) is not { } started)
+            return false;
+        if (tasks is null)
+            return null;
+        var id = vmId.ToString(CultureInfo.InvariantCulture);
+        return !tasks.Any(t => t.Id == id && t.Upid != restoreUpid && GuestIdentityRules.IsReplacingTask(t.Type) && !(StartOf(t.Upid) < started));
+    }
+
+    /// <summary>Start of a Proxmox task, read in its UPID ("UPID:node:pid:pstart:starttime:type:id:user:", hexadecimal seconds); null if malformed.</summary>
+    private static long? StartOf(string? upid) =>
+        upid?.Split(':') is { Length: > 6 } parts && long.TryParse(parts[4], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var start) ? start : null;
+
     /// <summary>Proxmox tag of the restored copy: it replaces those of the original ("client acme wilco").</summary>
     public const string CopyTag = "restauration";
 

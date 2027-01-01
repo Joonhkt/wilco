@@ -148,8 +148,10 @@ La Santé affiche « Réseau aux noms différents » quand un pont relie les mê
 
 - Les nœuds sont traités un à la fois : le pont est recréé, le réseau rechargé, puis les cartes des VM rebranchées. Une carte qui n'a pas pu l'être est listée au bilan.
 - Une VM branchée sur ce pont perd le réseau quelques secondes. Si le pont porte une adresse (Ceph, stockage, migration), ce réseau est coupé un instant, et la fenêtre le signale.
-- Un échec remet l'ancien pont et arrête l'opération.
-- Certains cas sont grisés et jamais touchés : l'interface de gestion ou corosync, le pont d'un VLAN ou du SDN, un bond ambigu, un nom déjà pris, et un nœud avec des changements réseau en attente.
+- Un échec remet l'ancien pont et arrête l'opération. Le nœud le remet aussi seul s'il ne répond plus à {app} (`noeuds.reseau.retour`). Sans clé de maintenance, ou avec un script trop ancien, rien n'est donc renommé.
+- **Arrêter** annule ce qui n'est pas encore appliqué. Si le pont est déjà renommé, les cartes sont quand même rebranchées.
+- Certains cas sont grisés et jamais touchés : l'interface de gestion ou corosync, le pont qui porte la VM de {app}, celui d'un VLAN ou du SDN, un bond ambigu, un nom déjà pris, et un nœud avec des changements réseau en attente.
+- Si les cartes d'une VM, le SDN ou les adresses du cluster sont illisibles, rien n'est renommé et la raison est donnée.
 
 ## Épingler les noms des cartes {#epingler-les-cartes}
 

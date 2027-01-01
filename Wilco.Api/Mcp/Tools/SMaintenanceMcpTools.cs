@@ -219,9 +219,9 @@ internal sealed class SMaintenanceMcpTools(
             // The armed action says "zone by zone": the person who arms knows that servers will restart together.
             var target = request.ByZone ? F(Messages.Zone_ArmingTarget, dc.Name) : dc.Name;
             return await ArmedAsync(gate, inventory, GetType(), nameof(StartMaintenanceClusterAsync), dc, TokenArmingRules.MaintenanceCluster, target, async () =>
-                // The verdict of the groups of the accepted plan goes with the request: different at launch, nothing is launched.
+                // The verdict of the groups and the fate of the VMs on local disk of the accepted plan go with the request: different at launch, nothing is launched.
                 InfraMcpRules.EcrJob(F(Messages.Mcp_SMaint_ClusterUpdate, dc.Name),
-                    await maintenance.StartClusterAsync(dc.Id, request.ByZone ? request with { ZonesSeen = plan.Zones } : request, gate.User, ct)), ct);
+                    await maintenance.StartClusterAsync(dc.Id, request with { ZonesSeen = request.ByZone ? plan.Zones : null, LocalDisksSeen = plan.LocalDiskGuests }, gate.User, ct)), ct);
         });
 
     [McpServerTool(Name = "set_maintenance_ha_migrate_policy", Title = "Set the HA shutdown policy to migrate", Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -238,7 +238,7 @@ internal sealed class SMaintenanceMcpTools(
 
     [McpServerTool(Name = "cancel_maintenance_schedule", Title = "Cancel a scheduled maintenance", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Cancel a scheduled maintenance (or clear a refused one), see list_maintenance_schedule. Only on a datacenter or node where I have " +
-                 "the node maintenance. Nothing is written to Proxmox.")]
+                 "the node maintenance. Nothing is written to Proxmox." + Arming)]
     [McpMirror(typeof(MaintenanceSchedulesController), nameof(MaintenanceSchedulesController.CancelAsync))]
     public Task<string> CancelMaintenanceScheduleAsync([Description("Schedule id (see list_maintenance_schedule).")] [Range(1, int.MaxValue)] int id,
         CancellationToken ct = default) =>
@@ -246,11 +246,18 @@ internal sealed class SMaintenanceMcpTools(
         {
             var tool = McpMirrors.ToolName(GetType(), nameof(CancelMaintenanceScheduleAsync));
             await gate.CheckAsync(McpMirrors.Of(GetType(), nameof(CancelMaintenanceScheduleAsync)), new McpTarget(""), tool, true, ct);
-            return await RefusingAsync(gate, GetType(), nameof(CancelMaintenanceScheduleAsync), async () =>
+            Task<string> Cancel() => RefusingAsync(gate, GetType(), nameof(CancelMaintenanceScheduleAsync), async () =>
             {
                 await schedules.CancelAsync(id, gate.User, ct);
                 return F(Messages.Mcp_SMaint_Unscheduled, id);
             });
+
+            // Unknown, or outside the scope: refused by the service.
+            if ((await schedules.ListAsync(ct)).FirstOrDefault(s => s.Id == id) is not { } schedule)
+                return await Cancel();
+            var record = await inventory.GetDatacenterAsync(schedule.DatacenterId, ct);
+            return await gate.RunArmedAsync([new McpGesture(record, TokenArmingRules.MaintenanceUnschedule, null, InfraMcpRules.ArmingName($"{schedule.Node} (id {id})"))],
+                Cancel, ct);
         });
 
     /// <summary>

@@ -82,11 +82,11 @@ public static class ClusterNodeOpsRules
 
     /// <summary>
     ///     Job that prevents launching an action on all the nodes (and vice versa): full shutdown or power-up, maintenance (a
-    ///     node or the cluster), adding or removing a node, the other "All nodes" action.
+    ///     node or the cluster), adding or removing a node, firmwares of a node (its host restarts at the end), the other "All nodes" action.
     /// </summary>
     public static bool Conflicts(string tool) =>
         tool is ToolIds.ClusterPower or ToolIds.Maintenance or ToolIds.NodeAdd or ToolIds.NodeRemove or ToolIds.ClusterCertificates or ToolIds.ClusterNodeScripts
-            or ToolIds.CorosyncLinkEdit or ToolIds.CorosyncLinkRemove;
+            or ToolIds.CorosyncLinkEdit or ToolIds.CorosyncLinkRemove or ToolIds.QDeviceAdd or ToolIds.FirmwareUpdate;
 
     /// <summary>"Back to the origin" of a node job: the PBS server's page ("/pbs/{id}") or that of the datacenter.</summary>
     public static string Origin(string id, EndpointKind kind) => kind == EndpointKind.Pbs ? AppLinks.Pbs(id) : AppLinks.Datacenter(id);

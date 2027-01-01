@@ -132,7 +132,8 @@
 
     /// <summary>Target of a client's operation (bottom of the form): the client and its datacenter, arming according to the level set in the catalogue.</summary>
     public static OperationTarget TargetOf(ClientOperationDto operation, string code, string clientName, DatacenterRef datacenter) =>
-        new(datacenter, $"{clientName} ({code})", Client: code, ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation));
+        new(datacenter, $"{clientName} ({code})", Client: code, ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation),
+            Passkey: PasskeyPlan.ForAudit(AuditActions.ClientRun));
 
     /// <summary>What the confirmation will ask, in one sentence (form, catalogue preview).</summary>
     public static string ConfirmationHint(ClientOperationConfirmation confirmation, DatacenterRef? datacenter) => confirmation switch

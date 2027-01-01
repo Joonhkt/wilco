@@ -366,7 +366,8 @@
 
     // Name still empty: "new environment" alone, never "new environment "" ".
     private OperationTarget TargetOf(DatacenterRef datacenter) =>
-        new(datacenter, string.IsNullOrWhiteSpace(_Name) ? T("nouvel environnement") : T("nouvel environnement « {0} »", _Name.Trim()), Labo: true);
+        new(datacenter, string.IsNullOrWhiteSpace(_Name) ? T("nouvel environnement") : T("nouvel environnement « {0} »", _Name.Trim()), Labo: true,
+            Passkey: PasskeyPlan.ForCode(OperationCodes.LaboGestures.Create));
 
     private static string TemplateHint(LaboTemplateDto t) => LaboRules.IsLinux(t.OsType) ? "Linux · SSH" : DisplayFormat.OsType(t.OsType) ?? "Windows · RDP";
 

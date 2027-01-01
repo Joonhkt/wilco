@@ -180,6 +180,9 @@ public sealed record NodeClusterStateDto
     /// <summary>root@pam has a TOTP; null: unreadable.</summary>
     public bool? RootTotp { get; init; }
 
+    /// <summary>The person may set or remove the second factor of root (infra administrator).</summary>
+    public bool TotpAllowed { get; init; } = true;
+
     /// <summary>Running VMs offered for the HA test (migrated to the new host, then back).</summary>
     public IReadOnlyList<NodeHaCandidateDto> HaCandidates { get; init; } = [];
 
@@ -217,6 +220,10 @@ public sealed record NodePbsUndoRequest
 public sealed record NodeFirewallResultDto
 {
     public int Rules { get; init; }
+
+    /// <summary>The rules added, one line each, from the top: "Undo" removes them only if they are still the first ones.</summary>
+    public IReadOnlyList<string> Copied { get; init; } = [];
+
     public bool WasEnabled { get; init; }
 
     /// <summary>Options copied and their previous value on the host (null: absent), restored by "Undo".</summary>
@@ -228,6 +235,10 @@ public sealed record NodeFirewallUndoRequest
 {
     public string Name { get; init; } = "";
     public int Rules { get; init; }
+
+    /// <summary>The rules added, as given by the copy (<see cref="NodeFirewallResultDto.Copied" />).</summary>
+    public IReadOnlyList<string> Copied { get; init; } = [];
+
     public bool WasEnabled { get; init; }
 
     /// <summary>Options copied and their previous value (<see cref="NodeFirewallResultDto.Previous" />).</summary>

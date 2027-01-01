@@ -373,10 +373,13 @@ public sealed partial class FakePveState
     ///     SDN of the scenario: VLAN zone "vlans" on vmbr0; VNets vnet20 ("dmz") and vnet30 ("back"), each with a subnet
     ///     SiteNet(graine, vlan).0/24 with gateway .1; clients: one VNet per client VLAN (v200…, alias = client code), without
     ///     a subnet; with FAKEPVE_SDN_VLANS, as many extra empty VNets (VLAN 1000 and up, alias "client-NNN").
+    ///     Nothing with FAKEPVE_NO_SDN.
     /// </summary>
     private FakeSdn SeedSdn()
     {
         var sdn = new FakeSdn();
+        if (Options.NoSdn)
+            return sdn;
         sdn.Zones["vlans"] = new Dictionary<string, object?> { ["zone"] = "vlans", ["type"] = "vlan", ["bridge"] = "vmbr0", ["ipam"] = "pve", ["digest"] = "f00d" };
         var vnets = new List<(string Name, int Tag, string Alias)> { ("vnet20", 20, "dmz"), ("vnet30", 30, "back") };
         vnets.AddRange((Options.Seed == MetzSeed ? MetzClients : []).Select((client, i) => (string.Create(CultureInfo.InvariantCulture, $"v{200 + i}"), 200 + i, client.Code)));

@@ -262,8 +262,8 @@ Un pool reçoit des disques de VM ou des objets, un CephFS reçoit des fichiers.
 - **Modifier le pool** (crayon) change les copies, le minimum pour écrire, le ratio cible, l'autoscaler et la règle. Le nom ne change pas. La fenêtre alerte si les copies baissent et dit le volume qui se déplace.
 - Le minimum pour écrire ne peut pas être monté au nombre de copies dès 2 copies : la moindre panne figerait les écritures.
 - Une nouvelle règle est refusée tant que Ceph n'est pas sain, si elle n'est pas du type du pool ou si elle ne peut pas placer toutes les copies.
-- **Détruire** (corbeille) demande le nom. C'est refusé pour un pool interne, un pool d'un CephFS, un pool qui porte des disques de VM et un CephFS encore déclaré comme stockage.
-- Pour un pool vide, vous pouvez **Supprimer aussi le stockage associé**. Proxmox exige que la destruction soit autorisée : {app} l'autorise par la clé SSH le temps du geste.
+- **Détruire** (corbeille) demande le nom. C'est refusé pour un pool interne, un pool d'un CephFS, un pool qui porte des disques de VM et un CephFS encore déclaré comme stockage. C'est aussi refusé si un autre datacenter s'en sert, ou si ses stockages sont illisibles.
+- Pour un pool vide, vous pouvez **Supprimer aussi le stockage associé**. Proxmox exige que la destruction soit autorisée : {app} l'autorise par la clé SSH le temps du geste. Si un redémarrage coupe le geste, la [Santé](sante.md) dit que la destruction est restée permise et propose **Interdire à nouveau**.
 
 ## Règles CRUSH {#regles-crush}
 
@@ -462,7 +462,16 @@ Cherchez ici le code affiché au survol d'une alerte. Chaque message est expliqu
 
 ### POOL_NO_REDUNDANCY
 
-**Un pool n'a qu'une seule copie.** Passez-le à 3 avec **Modifier le pool**, ou `ceph osd pool set <pool> size 3`.
+**Un pool n'a qu'une seule copie.** **Passer à 3 copies**, dans la [Santé](sante.md), le fait dans l'ordre sûr : 3 copies avec un minimum de 1, attente des copies, puis minimum de 2. À la main :
+
+```sh
+ceph osd pool set <pool> size 3
+ceph osd pool set <pool> min_size 1
+# une fois Ceph de nouveau en HEALTH_OK
+ceph osd pool set <pool> min_size 2
+```
+
+Un minimum de 2 posé trop tôt bloque les VM du pool jusqu'à la fin de la copie. {app} refuse s'il n'y a pas 3 nœuds avec un OSD en service, ou pas assez de place.
 
 ## Droits nécessaires {#droits}
 

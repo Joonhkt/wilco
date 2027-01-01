@@ -233,7 +233,9 @@ Les opérations du support sont des **templates Semaphore** choisis dans le [cat
 
 **Tâches** montre les 20 dernières, celles en cours d'abord. Un clic ouvre le **suivi en direct** du journal Ansible, relu toutes les 2 secondes.
 
-**Arrêter** arrête la tâche dans Semaphore, et c'est tracé. Arrêter une destruction ou un déploiement laisse le client à moitié fait : le datacenter doit alors être armé.
+Si Semaphore ne répond pas au lancement, la tâche tourne peut-être : {app} la recherche dans Semaphore, et le client reste verrouillé en attendant. Introuvable après dix minutes, elle passe en « inconnu » : vérifiez dans Semaphore avant de relancer.
+
+**Arrêter** arrête la tâche dans Semaphore, et c'est tracé. Déjà finie là-bas, elle n'est pas touchée : sa vraie fin est notée. Arrêter une destruction ou un déploiement laisse le client à moitié fait : le datacenter doit alors être armé.
 
 ### Détruire l'environnement d'un client {#detruire-lenvironnement-dun-client}
 

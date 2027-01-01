@@ -1,6 +1,7 @@
 using Entities.Constants;
 using Entities.Services;
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -70,6 +71,7 @@ public sealed class BellController(IBellService bell, IAccessContext access, ICu
     /// <response code="200">My updated destinations.</response>
     /// <response code="400">Address or format refused.</response>
     [HttpPut("destinations/webhook")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoDestinations))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<NotificationDestinationsDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<NotificationDestinationsDto>>> SetWebhookAsync([FromBody] PersonalWebhookRequest request, CancellationToken ct) =>
@@ -80,6 +82,7 @@ public sealed class BellController(IBellService bell, IAccessContext access, ICu
     /// <response code="200">My updated destinations.</response>
     /// <response code="400">No address, Entra ID not connected, person not found or missing permission.</response>
     [HttpPut("destinations/teams")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoDestinations))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<NotificationDestinationsDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<NotificationDestinationsDto>>> LinkTeamsAsync(CancellationToken ct) =>
@@ -90,6 +93,7 @@ public sealed class BellController(IBellService bell, IAccessContext access, ICu
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">My updated destinations.</response>
     [HttpDelete("destinations/{route}")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoDestinations))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<NotificationDestinationsDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<NotificationDestinationsDto>>> RemoveDestinationAsync(NotificationRoute route, CancellationToken ct) =>
@@ -101,6 +105,7 @@ public sealed class BellController(IBellService bell, IAccessContext access, ICu
     /// <response code="200">Result of the test.</response>
     /// <response code="400">Destination not set.</response>
     [HttpPost("destinations/{route}/test")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoDestinations))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<IntegrationTestResult>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<IntegrationTestResult>>> TestDestinationAsync(NotificationRoute route, CancellationToken ct) =>

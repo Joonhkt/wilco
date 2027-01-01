@@ -27,10 +27,20 @@ public interface INodeNetworkEditService
     Task<NodeNetworkStateDto> DeleteAsync(string datacenterId, string node, string iface, AppUser user, CancellationToken ct);
 
     /// <summary>Pending changes cancelled (DELETE /nodes/{n}/network); armed, audited.</summary>
-    Task<NodeNetworkStateDto> CancelAsync(string datacenterId, string node, AppUser user, CancellationToken ct);
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="node">Node.</param>
+    /// <param name="user">Person.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <param name="shown">Pending changes shown in the window (<see cref="NodeNetworkStateDto.Changes" />): refused if they changed; null: nothing shown.</param>
+    Task<NodeNetworkStateDto> CancelAsync(string datacenterId, string node, AppUser user, CancellationToken ct, string? shown = null);
 
     /// <summary>Changes applied with automatic revert ("net-guard" key command set first); one node at a time; armed, audited.</summary>
-    Task<NodeNetworkStateDto> ApplyAsync(string datacenterId, string node, AppUser user, CancellationToken ct);
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="node">Node.</param>
+    /// <param name="user">Person.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <param name="shown">Pending changes shown in the window (<see cref="NodeNetworkStateDto.Changes" />): refused if they changed; null: nothing shown.</param>
+    Task<NodeNetworkStateDto> ApplyAsync(string datacenterId, string node, AppUser user, CancellationToken ct, string? shown = null);
 
     /// <summary>
     ///     Nodes of the datacenter where an applied change is still waiting for "Keep" (revert timer running): "Align names" does not
@@ -39,8 +49,15 @@ public interface INodeNetworkEditService
     IReadOnlyList<string> GuardedNodes(string datacenterId);
 
     /// <summary>
-    ///     "Keep": only if the application still reaches the node through the API and through the key; otherwise the automatic revert takes its
-    ///     course.
+    ///     Network of a node changed elsewhere with its own revert timer (MTU fix of Health): never at the same time as an "Apply", another
+    ///     change waiting for "Keep", an alignment, an SDN job or a maintenance; the timer counts as running until <paramref name="change" />
+    ///     ends or calls the action it receives (network kept or put back). Left in place when the change fails without saying so.
+    /// </summary>
+    Task AloneAsync(string datacenterId, string node, AppUser user, int seconds, string summary, Func<Action, Task> change, CancellationToken ct);
+
+    /// <summary>
+    ///     "Keep": only if the reload is over and the application still reaches the node through the API and through the key, in a cluster that
+    ///     still has its quorum; otherwise the automatic revert takes its course.
     /// </summary>
     Task<NodeNetworkStateDto> KeepAsync(string datacenterId, string node, AppUser user, CancellationToken ct);
 
@@ -52,6 +69,12 @@ public interface INodeNetworkEditService
     ///     other VMs are running on this node; null: allowed.
     /// </summary>
     Task<string?> MemberApplyRefusalAsync(string datacenterId, string node, AccessScope maintain, AccessScope guests, CancellationToken ct);
+
+    /// <summary>
+    ///     Why the network of the node does not change now: a node that loses the cluster while its HA watchdog is held restarts after about 60 s,
+    ///     before the return of its old network, with every VM on it. Null: no node would restart. "Evacuate": the maintenance of the node ends it.
+    /// </summary>
+    Task<(string? Reason, bool Evacuate)> HaRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct);
 }
 
 /// <summary>
@@ -76,8 +99,16 @@ internal sealed class NodeNetworkEditService(
     /// <summary>Running reverts (key "datacenter/node"); a past revert stays shown for 10 minutes.</summary>
     private readonly ConcurrentDictionary<string, NodeNetworkGuardDto> _Guards = new(StringComparer.Ordinal);
 
-    /// <summary>One "Apply" at a time.</summary>
-    private static readonly SemaphoreSlim _Apply = new(1, 1);
+    /// <summary>Reload tasks not over when "Apply" returned (key "datacenter/node"): "Keep" and "Revert" wait for their end.</summary>
+    private readonly ConcurrentDictionary<string, string> _Reloads = new(StringComparer.Ordinal);
+
+    /// <summary>Nodes ("datacenter/node") whose "Apply" lost its answer: the change may still be pending there.</summary>
+    private readonly ConcurrentDictionary<string, bool> _Unsure = new(StringComparer.Ordinal);
+
+    /// <summary>One "Apply", "Keep" or "Revert" at a time per datacenter.</summary>
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _Apply = new(StringComparer.Ordinal);
+
+    private SemaphoreSlim Gate(DatacenterRecord datacenter) => _Apply.GetOrAdd(datacenter.Id, _ => new SemaphoreSlim(1, 1));
 
     /// <summary>Wait for the reload task (ifreload) before returning; beyond that, the countdown is enough.</summary>
     private static readonly TimeSpan _ReloadWait = TimeSpan.FromSeconds(30);
@@ -108,15 +139,17 @@ internal sealed class NodeNetworkEditService(
         ArgumentNullException.ThrowIfNull(request);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var name = NodeNetworkEditRules.NameOf(request);
-        var (state, _) = await ReadAsync(datacenter, node, ct);
+        var (state, _, unread) = await ReadAsync(datacenter, node, ct);
         var reasons = new List<string>(NodeNetworkEditRules.EditRefusals(request, state.Interfaces, state.Management, state.ManagementChain));
+        if (unread is not null)
+            reasons.Add(unread);
         if (state.Guard is { Expired: false })
             reasons.Add(F(Messages.NodeNet_GuardRunning, node));
         if (AlignmentRunning(datacenter.Id) is { } aligning)
             reasons.Add(aligning);
         if (reasons.Count > 0)
             throw await RefuseAsync(user, datacenter, node, name, reasons);
-        var form = NodeNetworkEditRules.Form(request);
+        var form = NodeNetworkEditRules.Form(request, state.Interfaces.FirstOrDefault(i => i.Name == name));
         var path = request.Create ? $"nodes/{E(node)}/network" : $"nodes/{E(node)}/network/{E(name)}";
         var details = $"{(request.Create ? "POST" : "PUT")} {path} {string.Join(' ', form.Select(kv => $"{kv.Key}={kv.Value}"))}";
         await WriteAsync(datacenter, user, node, name, AuditActions.NodeNetworkEdit, details,
@@ -127,9 +160,13 @@ internal sealed class NodeNetworkEditService(
     public async Task<NodeNetworkStateDto> DeleteAsync(string datacenterId, string node, string iface, AppUser user, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var (state, _) = await ReadAsync(datacenter, node, ct);
-        var guests = state.Interfaces.Any(i => i.Name == iface && i.Type == "bridge") ? await GuestsOnBridgeAsync(datacenter, node, iface, ct) : [];
+        var (state, _, unread) = await ReadAsync(datacenter, node, ct);
+        var (guests, unreadGuests) = state.Interfaces.Any(i => i.Name == iface && i.Type == "bridge") ? await GuestsOnBridgeAsync(datacenter, node, iface, ct) : ([], []);
         var reasons = new List<string>(NodeNetworkEditRules.DeleteRefusals(iface, state.Interfaces, state.ManagementChain, guests));
+        if (unread is not null)
+            reasons.Add(unread);
+        if (GuestCards.Refusal(unreadGuests) is { } unreadCards)
+            reasons.Add(unreadCards);
         if (state.Guard is { Expired: false })
             reasons.Add(F(Messages.NodeNet_GuardRunning, node));
         if (AlignmentRunning(datacenter.Id) is { } aligning)
@@ -141,24 +178,31 @@ internal sealed class NodeNetworkEditService(
         return (await ReadAsync(datacenter, node, ct)).State;
     }
 
-    public async Task<NodeNetworkStateDto> CancelAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
+    public async Task<NodeNetworkStateDto> CancelAsync(string datacenterId, string node, AppUser user, CancellationToken ct, string? shown = null)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         // "Align names" writes the same pending file: cancelling during its writing step would make them cross.
         if (AlignmentRunning(datacenter.Id) is { } aligning)
             throw await RefuseAsync(user, datacenter, node, node, [aligning]);
+        // Saved by somebody else since the window was shown: never thrown away unseen.
+        if (shown is not null && shown != (await ReadAsync(datacenter, node, ct)).State.Changes)
+        {
+            await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, Messages.NodeNet_Changed, false);
+            throw ApiException.Conflict(Messages.NodeNet_Changed);
+        }
+
         var path = $"nodes/{E(node)}/network";
         await WriteAsync(datacenter, user, node, node, AuditActions.NodeNetworkApply, $"DELETE {path} ({Messages.NodeNet_AuditCancel})",
             w => w.DeleteAsync(path, ct: ct));
         return (await ReadAsync(datacenter, node, ct)).State;
     }
 
-    public async Task<NodeNetworkStateDto> ApplyAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
+    public async Task<NodeNetworkStateDto> ApplyAsync(string datacenterId, string node, AppUser user, CancellationToken ct, string? shown = null)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.NodeNetworkApply, null), ct);
         }
         catch (ApiException ex)
         {
@@ -166,10 +210,10 @@ internal sealed class NodeNetworkEditService(
             throw;
         }
 
-        await _Apply.WaitAsync(ct);
+        await Gate(datacenter).WaitAsync(ct);
         try
         {
-            var (state, changes) = await ReadAsync(datacenter, node, ct);
+            var (state, changes, _) = await ReadAsync(datacenter, node, ct);
             var version = (await ssh.JoinedAsync(datacenter.Id, ct)).GetValueOrDefault(node);
             var reasons = new List<string>(NodeNetworkEditRules.ApplyRefusals(node, state.Pending, await ssh.IsReadyAsync(ct), version, state.Guard,
                 state.OtherNodeGuarded));
@@ -178,8 +222,16 @@ internal sealed class NodeNetworkEditService(
                 reasons.Add(F(Messages.NetworkAlign_MaintenanceRunning, running.Title));
             if (AlignmentRunning(datacenter.Id) is { } aligning)
                 reasons.Add(aligning);
+            if (state.HaBlocked is { } ha)
+                reasons.Add(ha);
             if (reasons.Count > 0)
                 throw await RefuseAsync(user, datacenter, node, node, reasons);
+            // Saved by somebody else since the window was shown: never applied unseen.
+            if (shown is not null && shown != state.Changes)
+            {
+                await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, Messages.NodeNet_Changed, false);
+                throw ApiException.Conflict(Messages.NodeNet_Changed);
+            }
 
             var seconds = (int)settings.GetInteger(NoeudsSettings.NetworkRevertSeconds);
             var argument = NodeSshRules.NetApplyArgument(seconds) ?? throw ApiException.InvalidState(F(Messages.NodeNet_GuardFailed, node, seconds));
@@ -189,6 +241,8 @@ internal sealed class NodeNetworkEditService(
             if (!guard.Success)
                 throw ApiException.InvalidState(F(Messages.NodeNet_GuardFailed, node, guard.ErrorAndTail()));
             var now = time.GetUtcNow();
+            _Reloads.TryRemove(Key(datacenter.Id, node), out _);
+            _Unsure.TryRemove(Key(datacenter.Id, node), out _);
             _Guards[Key(datacenter.Id, node)] = new NodeNetworkGuardDto
             {
                 AppliedAt = now, RevertAt = now.AddSeconds(seconds), Seconds = seconds, User = user.Email, Summary = changes
@@ -203,7 +257,7 @@ internal sealed class NodeNetworkEditService(
             }
             catch (ApiException ex)
             {
-                throw ApiException.InvalidState(await UndoAfterFailureAsync(datacenter, node, user, ex.Message));
+                throw ApiException.InvalidState(await UndoAfterFailureAsync(datacenter, node, user, ex));
             }
 
             // 3. Reload task followed; a clear failure puts the old configuration back right away. No answer: the timer takes its course.
@@ -214,50 +268,165 @@ internal sealed class NodeNetworkEditService(
         }
         finally
         {
-            _Apply.Release();
+            Gate(datacenter).Release();
+        }
+    }
+
+    public async Task AloneAsync(string datacenterId, string node, AppUser user, int seconds, string summary, Func<Action, Task> change, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
+        if (!await Gate(datacenter).WaitAsync(0, ct))
+            throw ApiException.InvalidState(F(Messages.NodeNet_Refused, F(Messages.NodeNet_ReloadRunning, node)));
+        try
+        {
+            if (GuardedNodes(datacenter.Id) is { Count: > 0 } guarded)
+                throw ApiException.InvalidState(F(Messages.NodeNet_OneNode, ObjectList.Block(guarded)));
+            if (jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenter.Id && j.Tool == ToolIds.Maintenance && !j.IsFinished) is { } running)
+                throw ApiException.InvalidState(F(Messages.NetworkAlign_MaintenanceRunning, running.Title));
+            if (AlignmentRunning(datacenter.Id) is { } aligning)
+                throw ApiException.InvalidState(aligning);
+            if ((await HaRefusalAsync(datacenter, node, ct)).Reason is { } ha)
+                throw ApiException.InvalidState(ha);
+            var now = time.GetUtcNow();
+            var key = Key(datacenter.Id, node);
+            _Reloads.TryRemove(key, out _);
+            _Unsure.TryRemove(key, out _);
+            _Guards[key] = new NodeNetworkGuardDto { AppliedAt = now, RevertAt = now.AddSeconds(seconds), Seconds = seconds, User = user.Email, Summary = summary };
+            await change(() => _Guards.TryRemove(key, out _));
+            _Guards.TryRemove(key, out _);
+        }
+        finally
+        {
+            Gate(datacenter).Release();
         }
     }
 
     public async Task<NodeNetworkStateDto> KeepAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var guard = RunningGuard(datacenter, node);
-        // the application must reach the node through the API and through the key: otherwise, keeping would freeze a configuration that cuts it off.
-        try
+        return await SettleAsync(datacenter, node, user, async guard =>
         {
-            await clients.CreateReader(datacenter).GetAsync<JsonElement>($"nodes/{E(node)}/status", ct: ct);
-        }
-        catch (ApiException ex)
-        {
-            await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, ex.Message, false);
-            throw ApiException.InvalidState(F(Messages.NodeNet_KeepUnreachable, node, ClockText.Seconds(guard.RevertAt)));
-        }
+            // Answer lost at "Apply" and change still pending: nothing new to keep yet, and stopping the timer would let it apply later without a rollback.
+            if (_Unsure.ContainsKey(Key(datacenter.Id, node)) && await StillPendingAsync(datacenter, node, ct))
+            {
+                var waiting = F(Messages.NodeNet_KeepPending, node, ClockText.Seconds(guard.RevertAt));
+                await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, waiting, false);
+                throw ApiException.InvalidState(waiting);
+            }
 
-        var keep = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetKeep, user, _ => Task.CompletedTask, ct,
-            auditDetails: F(Messages.NodeNet_AuditKeep, node), auditAction: AuditActions.NodeNetworkApply);
-        if (!keep.Success)
-            throw ApiException.InvalidState(F(Messages.NodeNet_KeepFailed, node, keep.ErrorAndTail(), ClockText.Seconds(guard.RevertAt)));
-        _Guards.TryRemove(Key(datacenter.Id, node), out _);
-        inventory.Invalidate(datacenter.Id);
-        return (await ReadAsync(datacenter, node, ct)).State;
+            // the application must reach the node through the API and through the key, and the node its cluster: otherwise, keeping would freeze a
+            // configuration that cuts one of them off.
+            var reader = clients.CreateReader(datacenter);
+            JsonElement cluster;
+            try
+            {
+                await reader.GetAsync<JsonElement>($"nodes/{E(node)}/status", ct: ct);
+                cluster = await reader.GetAsync<JsonElement>("cluster/status", ct: ct);
+            }
+            catch (ApiException ex)
+            {
+                await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, ex.Message, false);
+                throw ApiException.InvalidState(F(Messages.NodeNet_KeepUnreachable, node, ClockText.Seconds(guard.RevertAt)));
+            }
+
+            if (!InCluster(cluster, node))
+            {
+                var refusal = F(Messages.NodeNet_KeepNoQuorum, node, ClockText.Seconds(guard.RevertAt));
+                await LogAsync(user, datacenter, node, AuditActions.NodeNetworkApply, refusal, false);
+                throw ApiException.InvalidState(refusal);
+            }
+
+            var keep = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetKeep, user, _ => Task.CompletedTask, ct,
+                auditDetails: F(Messages.NodeNet_AuditKeep, node), auditAction: AuditActions.NodeNetworkApply);
+            if (!keep.Success)
+                throw ApiException.InvalidState(F(Messages.NodeNet_KeepFailed, node, keep.ErrorAndTail(), ClockText.Seconds(guard.RevertAt)));
+        }, ct);
     }
 
     public async Task<NodeNetworkStateDto> RevertAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var guard = RunningGuard(datacenter, node);
-        var revert = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetRevert, user, _ => Task.CompletedTask, ct,
-            auditDetails: F(Messages.NodeNet_AuditRevert, node), auditAction: AuditActions.NodeNetworkApply);
-        if (!revert.Success)
-            throw ApiException.InvalidState(F(Messages.NodeNet_RevertFailed, node, revert.ErrorAndTail(), ClockText.Seconds(guard.RevertAt)));
-        _Guards.TryRemove(Key(datacenter.Id, node), out _);
+        return await SettleAsync(datacenter, node, user, async guard =>
+        {
+            var revert = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetRevert, user, _ => Task.CompletedTask, ct,
+                auditDetails: F(Messages.NodeNet_AuditRevert, node), auditAction: AuditActions.NodeNetworkApply);
+            if (revert.ExitCode == NodeSshRules.NetNotInServiceExit)
+                throw ApiException.InvalidState(F(Messages.NodeNet_NotInService, node));
+            if (!revert.Success)
+                throw ApiException.InvalidState(F(Messages.NodeNet_RevertFailed, node, revert.ErrorAndTail(), ClockText.Seconds(guard.RevertAt)));
+        }, ct);
+    }
+
+    /// <summary>
+    ///     "Keep" or "Revert", never during the reload ("Apply" still running, or its task not over: the network read would not be the final one)
+    ///     nor during an alignment or an SDN job (the timer on the node may be theirs). Refused: the timer of the node goes on.
+    /// </summary>
+    private async Task<NodeNetworkStateDto> SettleAsync(DatacenterRecord datacenter, string node, AppUser user, Func<NodeNetworkGuardDto, Task> settle, CancellationToken ct)
+    {
+        await RunningGuardAsync(datacenter, node, user, ct);
+        if (!await Gate(datacenter).WaitAsync(0, ct))
+            throw await RefuseAsync(user, datacenter, node, node, [F(Messages.NodeNet_ReloadRunning, node)]);
+        try
+        {
+            // Read again under the lock: the "Apply" that just ended may have put the old configuration back itself.
+            var guard = await RunningGuardAsync(datacenter, node, user, ct);
+            if (AlignmentRunning(datacenter.Id) is { } aligning)
+                throw await RefuseAsync(user, datacenter, node, node, [aligning]);
+            if (await ReloadRunningAsync(datacenter, node, ct))
+                throw await RefuseAsync(user, datacenter, node, node, [F(Messages.NodeNet_ReloadRunning, node)]);
+            await settle(guard);
+            _Guards.TryRemove(Key(datacenter.Id, node), out _);
+            _Unsure.TryRemove(Key(datacenter.Id, node), out _);
+        }
+        finally
+        {
+            Gate(datacenter).Release();
+        }
+
         inventory.Invalidate(datacenter.Id);
         return (await ReadAsync(datacenter, node, ct)).State;
     }
 
+    /// <summary>The reload task that "Apply" did not see end still runs; unreadable: not known, the checks of "Keep" decide.</summary>
+    private async Task<bool> ReloadRunningAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        if (!_Reloads.TryGetValue(Key(datacenter.Id, node), out var upid))
+            return false;
+        var task = await OptionalAsync(clients.CreateReader(datacenter), $"nodes/{E(node)}/tasks/{E(upid)}/status", ct);
+        if (task.ValueKind != JsonValueKind.Object)
+            return false;
+        if (NodeParsers.Text(task, "status") == "running")
+            return true;
+        _Reloads.TryRemove(Key(datacenter.Id, node), out _);
+        return false;
+    }
+
+    /// <summary>Changes still waiting on the node; unreadable: they may be.</summary>
+    private async Task<bool> StillPendingAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        try
+        {
+            return NetworkAlignmentService.HasPendingChanges(await clients.CreateReader(datacenter).GetEnvelopeAsync($"nodes/{E(node)}/network", ct));
+        }
+        catch (ApiException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>GET cluster/status: the node online, and the cluster quorate (a node alone has no cluster line).</summary>
+    private static bool InCluster(JsonElement status, string node)
+    {
+        var lines = PveJson.Objects(status).ToList();
+        return lines.Any(l => NodeParsers.Text(l, "type") == "node" && NodeParsers.Text(l, "name") == node && NodeParsers.Flag(l, "online"))
+               && lines.Where(l => NodeParsers.Text(l, "type") == "cluster").All(l => NodeParsers.Flag(l, "quorate"));
+    }
+
     // ------------------------------------------------------------------ lecture
 
-    private async Task<(NodeNetworkStateDto State, string Changes)> ReadAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    /// <summary>State of the network of a node; "Unread": the addresses of the cluster could not be read, the management chain may miss a link.</summary>
+    private async Task<(NodeNetworkStateDto State, string Changes, string? Unread)> ReadAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
     {
         var reader = clients.CreateReader(datacenter);
         var envelope = await reader.GetEnvelopeAsync($"nodes/{E(node)}/network", ct);
@@ -265,7 +434,8 @@ internal sealed class NodeNetworkEditService(
         var interfaces = NodeParsers.Network(data);
         var pending = NetworkAlignmentService.HasPendingChanges(envelope);
         var changes = pending && envelope.TryGetProperty("changes", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : "";
-        var addresses = new HashSet<string>(NetworkAlignmentRules.AccessAddresses(node, await OptionalAsync(reader, "cluster/status", ct),
+        var (status, statusError) = await TryAsync(() => reader.GetAsync<JsonElement>("cluster/status", ct: ct));
+        var addresses = new HashSet<string>(NetworkAlignmentRules.AccessAddresses(node, status,
             await OptionalAsync(reader, "cluster/config/nodes", ct)), StringComparer.Ordinal);
         foreach (var url in datacenter.FallbackUrls.Prepend(datacenter.ApiUrl))
         {
@@ -278,6 +448,7 @@ internal sealed class NodeNetworkEditService(
         var keyReady = await ssh.IsReadyAsync(ct);
         var blocked = !keyReady ? F(Messages.NodeNet_NoKey, node)
             : version is null || version < NodeSshRules.NetGuardSince ? F(Messages.NodeNet_OldScript, node, NodeSshRules.NetGuardSince) : null;
+        var (haBlocked, evacuate) = pending ? await HaRefusalAsync(datacenter, node, ct) : (null, false);
         var state = new NodeNetworkStateDto
         {
             Interfaces = interfaces,
@@ -290,9 +461,52 @@ internal sealed class NodeNetworkEditService(
                                                   && !NodeNetworkEditRules.Expired(g.Value, time.GetUtcNow()))
                 .Select(g => g.Key[(datacenter.Id.Length + 1)..]).FirstOrDefault(),
             RevertSeconds = (int)settings.GetInteger(NoeudsSettings.NetworkRevertSeconds),
-            ApplyBlocked = blocked
+            ApplyBlocked = blocked,
+            HaBlocked = haBlocked,
+            EvacuateFirst = evacuate
         };
-        return (state, changes.Length > 0 ? changes.Replace('\n', ' ') : "");
+        return (state, changes.Length > 0 ? changes.Replace('\n', ' ') : "", statusError is null ? null : F(Messages.NodeNet_AddressesUnread, node, statusError));
+    }
+
+    public async Task<(string? Reason, bool Evacuate)> HaRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(datacenter);
+        var reader = clients.CreateReader(datacenter);
+        try
+        {
+            JsonElement status;
+            try
+            {
+                status = await reader.GetAsync<JsonElement>("cluster/ha/status/manager_status", ct: ct);
+            }
+            catch (ProxmoxApiException ex) when (ex.ProxmoxStatus is 404 or 501)
+            {
+                // This Proxmox has no HA.
+                return (null, false);
+            }
+
+            if (HaFencingRules.Watched(status, node) is { } resources)
+                return resources.Count == 0
+                    ? (F(Messages.NodeNet_HaResting, node), false)
+                    : (F(Messages.NodeNet_HaActive, node, ObjectList.Block(resources)), true);
+            // Its vote goes with its network: without a quorum, the others lose the lock of their agent and restart.
+            var nodes = await inventory.GetNodesAsync(datacenter, ct);
+            var others = nodes.Where(n => n.Name != node && n.Online && HaFencingRules.Watched(status, n.Name) is not null).Select(n => n.Name).ToList();
+            if (others.Count == 0)
+                return (null, false);
+            var (quorum, votes) = await ClusterFacts.ReadQuorumVotesAsync(reader, nodes, ct);
+            var reason = QuorumRules.GroupLossBreaksQuorum(votes, [node], quorum.QDevice) switch
+            {
+                false => null,
+                true => F(Messages.NodeNet_HaQuorum, node, ObjectList.Block(others)),
+                null => F(Messages.NodeNet_HaUnread, node, quorum.QDeviceError ?? "QDevice")
+            };
+            return (reason, false);
+        }
+        catch (ApiException ex)
+        {
+            return (F(Messages.NodeNet_HaUnread, node, ex.Message), false);
+        }
     }
 
     public IReadOnlyList<string> GuardedNodes(string datacenterId)
@@ -303,9 +517,14 @@ internal sealed class NodeNetworkEditService(
             .Select(g => g.Key[prefix.Length..]).Order(StringComparer.Ordinal)];
     }
 
-    /// <summary>"Align names" running on the datacenter: both tools write the same pending file, never together.</summary>
+    /// <summary>"Align names" or an SDN job (it applies the pending file of every node) running on the datacenter: never together.</summary>
     private string? AlignmentRunning(string datacenterId) =>
-        jobs.GetRecent().Any(j => j.DatacenterId == datacenterId && j.Tool == ToolIds.NetworkAlign && !j.IsFinished) ? Messages.NetworkAlign_AlreadyRunning : null;
+        jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenterId && j.Tool is ToolIds.NetworkAlign or ToolIds.Sdn && !j.IsFinished) switch
+        {
+            null => null,
+            { Tool: ToolIds.Sdn } sdn => F(Messages.NetworkAlign_SdnRunning, sdn.Title),
+            _ => Messages.NetworkAlign_AlreadyRunning
+        };
 
     /// <summary>Running or past revert (marked "Expired"); a revert past for more than 10 minutes is forgotten.</summary>
     private NodeNetworkGuardDto? Guard(string datacenterId, string node)
@@ -322,40 +541,43 @@ internal sealed class NodeNetworkEditService(
         return guard with { Expired = NodeNetworkEditRules.Expired(guard, now) };
     }
 
-    private NodeNetworkGuardDto RunningGuard(DatacenterRecord datacenter, string node) =>
-        Guard(datacenter.Id, node) switch
-        {
-            null => throw ApiException.InvalidState(F(Messages.NodeNet_NoGuard, node)),
-            { Expired: true } => throw ApiException.InvalidState(F(Messages.NodeNet_GuardExpired, node)),
-            { } guard => guard
-        };
-
-    /// <summary>VMs and containers of the node with a card plugged into the bridge (removal refused).</summary>
-    private async Task<IReadOnlyList<string>> GuestsOnBridgeAsync(DatacenterRecord datacenter, string node, string bridge, CancellationToken ct)
+    private async Task<NodeNetworkGuardDto> RunningGuardAsync(DatacenterRecord datacenter, string node, AppUser user, CancellationToken ct)
     {
-        var reader = clients.CreateReader(datacenter);
-        var found = new List<string>();
-        foreach (var guest in (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g.Node == node))
+        if (Guard(datacenter.Id, node) is not { } guard)
+            throw ApiException.InvalidState(F(Messages.NodeNet_NoGuard, node));
+        if (!guard.Expired)
+            return guard;
+        // The delay is over: the node says what it did with its previous network (nothing said: an older script, which put it back).
+        var run = await ssh.RunAsync(datacenter, node, NodeSshCommand.Facts, user, _ => Task.CompletedTask, ct);
+        throw ApiException.InvalidState(F((run.Success ? NodeTuningRules.ParseFacts(run.Output)?.NetworkReturn : null) switch
         {
-            var kind = guest.Type == GuestType.Lxc ? "lxc" : "qemu";
-            var config = await OptionalAsync(reader, $"nodes/{E(node)}/{kind}/{guest.VmId}/config", ct);
-            if (config.ValueKind == JsonValueKind.Object && config.EnumerateObject().Any(p =>
-                    p.Name.StartsWith("net", StringComparison.Ordinal) && p.Name.Length > 3 && p.Name[3..].All(char.IsAsciiDigit)
-                    && p.Value.ValueKind == JsonValueKind.String && NetworkAlignmentRules.BridgeOf(p.Value.GetString()!) == bridge))
-                found.Add($"{guest.VmId} {guest.Name}".Trim());
-        }
+            NodeNetworkReturn.Waiting or NodeNetworkReturn.Alone => Messages.NodeNet_NotBackYet,
+            NodeNetworkReturn.Trying => Messages.NodeNet_NotInService,
+            NodeNetworkReturn.Stuck => Messages.NodeNet_Stuck,
+            _ => Messages.NodeNet_GuardExpired
+        }, node));
+    }
 
-        return found;
+    /// <summary>VMs and containers of the node with a card plugged into the bridge (removal refused), and the ones whose cards could not be read.</summary>
+    private async Task<(IReadOnlyList<string> Plugged, IReadOnlyList<string> Unread)> GuestsOnBridgeAsync(DatacenterRecord datacenter, string node, string bridge,
+        CancellationToken ct)
+    {
+        inventory.Invalidate(datacenter.Id);
+        var (read, unread) = await GuestCards.ReadAsync(clients.CreateReader(datacenter), (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g.Node == node),
+            settings.GetInteger(OperationsSettings.BulkParallelism), ct);
+        return ([.. read.Where(r => NetworkAlignmentRules.CardsOn(r.Config, bridge).Count > 0).Select(r => GuestCards.Name(r.Guest))], unread);
     }
 
     // ------------------------------------------------------------------ failures and reverts
 
     /// <summary>
-    ///     The "Apply" call failed: if the changes are still pending, nothing was replaced (timer stopped by "net-keep",
-    ///     the pending changes remain); otherwise the file was replaced: old configuration put back right away.
+    ///     The "Apply" call failed. Changes no longer pending: the file was replaced, old configuration put back right away. Still pending and
+    ///     clearly refused (4xx): nothing was replaced, timer stopped by "net-keep", the pending changes remain. Still pending without a clear
+    ///     refusal (answer lost): Proxmox may still apply them, the timer goes on.
     /// </summary>
-    private async Task<string> UndoAfterFailureAsync(DatacenterRecord datacenter, string node, AppUser user, string reason)
+    private async Task<string> UndoAfterFailureAsync(DatacenterRecord datacenter, string node, AppUser user, ApiException failure)
     {
+        var reason = failure.Message;
         bool stillPending;
         try
         {
@@ -369,12 +591,23 @@ internal sealed class NodeNetworkEditService(
 
         if (!stillPending)
             return await RevertNowAsync(datacenter, node, user, F(Messages.NodeNet_ApplyFailed, node, reason));
+        if (!ClearlyRefused(failure))
+        {
+            _Unsure[Key(datacenter.Id, node)] = true;
+            var at = _Guards.TryGetValue(Key(datacenter.Id, node), out var guard) ? ClockText.Seconds(guard.RevertAt) : "";
+            return F(Messages.NodeNet_ApplyUnsure, node, reason, at);
+        }
+
         var keep = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetKeep, user, _ => Task.CompletedTask, CancellationToken.None,
             auditDetails: F(Messages.NodeNet_AuditDisarm, node), auditAction: AuditActions.NodeNetworkApply);
         if (keep.Success)
             _Guards.TryRemove(Key(datacenter.Id, node), out _);
         return F(Messages.NodeNet_NothingApplied, node, reason);
     }
+
+    /// <summary>Refused before anything was done: a 4xx of Proxmox, or of the application (arming). No answer or a 5xx proves nothing.</summary>
+    internal static bool ClearlyRefused(ApiException failure) =>
+        (failure is ProxmoxApiException proxmox ? proxmox.ProxmoxStatus : failure.StatusCode) is >= 400 and < 500;
 
     /// <summary>Old configuration put back through the key; if the key does not answer, the node timer will do it at the set time.</summary>
     private async Task<string> RevertNowAsync(DatacenterRecord datacenter, string node, AppUser user, string reason)
@@ -388,6 +621,8 @@ internal sealed class NodeNetworkEditService(
             return F(Messages.NodeNet_Reverted, reason);
         }
 
+        if (revert.ExitCode == NodeSshRules.NetNotInServiceExit)
+            return $"{reason} {F(Messages.NodeNet_NotInService, node)}";
         logger.LogWarning("Réseau de {Node} : retour immédiat impossible ({Error}), la minuterie du nœud le fera", node, revert.Error);
         var at = _Guards.TryGetValue(Key(datacenter.Id, node), out var guard) ? ClockText.Seconds(guard.RevertAt) : "";
         return F(Messages.NodeNet_RevertLater, reason, at);
@@ -396,11 +631,13 @@ internal sealed class NodeNetworkEditService(
     /// <summary>Reason for the reload task failure, null if it succeeded or could not be read in time.</summary>
     private async Task<string?> ReloadFailedAsync(DatacenterRecord datacenter, string upid, string node, AppUser user)
     {
+        _Reloads[Key(datacenter.Id, node)] = upid;
         try
         {
             await tracker.TrackAsync(datacenter, upid, F(Messages.NodeNet_TaskApply, node), user);
             using var timeout = new CancellationTokenSource(_ReloadWait);
             var task = await tracker.WaitAsync(upid, timeout.Token);
+            _Reloads.TryRemove(Key(datacenter.Id, node), out _);
             return task.State == TaskState.Error ? task.ExitStatus ?? "error" : null;
         }
         catch (Exception ex) when (ex is OperationCanceledException or ApiException)

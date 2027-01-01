@@ -10,7 +10,7 @@
     <ChildContent>
         <div class="vmx-section">
             <label class="vmx-label" for="rename-name">@T("Nom")</label>
-            <input id="rename-name" type="text" class="form-control" maxlength="63" autocomplete="off" spellcheck="false" onfocus="this.select()" @ref="_Field" @bind="_Name" @bind:event="oninput" data-own-enter @onkeydown="OnKeyDownAsync"/>
+            <input id="rename-name" type="text" class="form-control" maxlength="63" autocomplete="off" spellcheck="false" data-select-on-focus @ref="_Field" @bind="_Name" @bind:event="oninput" data-own-enter @onkeydown="OnKeyDownAsync"/>
             @if (Problem is { } problem)
             {
                 <span class="text-muted small">@problem</span>
@@ -34,6 +34,9 @@
     private string _Name = "";
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -59,6 +62,7 @@
     /// </summary>
     public async Task ShowAsync(bool proposeFree = false, IReadOnlyList<string>? taken = null)
     {
+        _Openings.Next();
         _ActionError = null;
         _Busy = false;
         (_Name, _Busy) = (Guest.Summary.Name, false);
@@ -96,13 +100,15 @@
         var g = Guest.Summary;
         var name = _Name.Trim();
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, new GuestConfigUpdateRequest { Name = name }),
-            T("Renommer — {0} → {1}", g.Name, name), T("{0} renommée {1}", g.Name, name), error => _ActionError = error);
-        _Busy = false;
+            T("Renommer — {0} → {1}", g.Name, name), T("{0} renommée {1}", g.Name, name), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
         // Proxmox's list (cluster/resources) gives the old name for a few seconds: the page takes the new one right away.

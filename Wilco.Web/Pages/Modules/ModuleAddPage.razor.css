@@ -1,0 +1,101 @@
+.mdl-steps { margin-bottom: 1.25rem; }
+.mdl-progress { display: none; }
+
+.mdl-family { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0 1.5rem; align-items: start; padding: 1.1rem 0; border-top: 1px solid var(--border-color); }
+.mdl-family:first-child { padding-top: 0; border-top: 0; }
+.mdl-family h2 { margin: 0; padding-top: 1.3rem; font-size: 1.05rem; font-weight: 600; }
+.mdl-products, .mdl-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.8rem; }
+.mdl-modes { margin-bottom: 1.25rem; }
+
+.mdl-option {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    min-height: 4.8rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+}
+
+.mdl-option:hover { border-color: var(--primary-fill); }
+.mdl-option:focus-visible, .mdl-option:focus-within:has(:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.mdl-option > i {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.9rem;
+    height: 2.9rem;
+    border-radius: var(--radius-6);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 1.35rem;
+}
+
+.mdl-option span { min-width: 0; }
+.mdl-option strong { display: block; font-size: 1.05rem; font-weight: 600; overflow-wrap: anywhere; }
+.mdl-option small { display: block; color: var(--text-secondary); font-size: 0.9rem; }
+.mdl-option .mdl-linked { color: var(--success-text); font-weight: 600; }
+.mdl-chosen { border-color: var(--primary-fill); box-shadow: inset 0 0 0 1px var(--primary-fill); background: var(--primary-light); }
+.mdl-chosen > i { background: var(--primary-fill); color: var(--on-primary); }
+
+.mdl-form { min-width: 0; margin: 0; padding: 0; border: 0; }
+.mdl-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.5rem; }
+.mdl-field { min-width: 0; }
+.mdl-fault { margin: 0.35rem 0 0; color: var(--danger-text); font-size: 0.875rem; }
+.mdl-host { display: flex; align-items: center; gap: 0.9rem; padding: 0.8rem 0; border-bottom: 1px solid var(--border-color); cursor: pointer; }
+.mdl-host:last-child { padding-bottom: 0; border-bottom: 0; }
+.mdl-host .form-check-input { flex: none; margin: 0; }
+.mdl-host > span:not([title]) { flex: 1; min-width: 0; }
+.mdl-host small { display: block; color: var(--text-secondary); font-size: 0.9rem; }
+
+.mdl-place { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 13rem auto; gap: 0.5rem 0.8rem; align-items: start; }
+.mdl-place + .mdl-place { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-color); }
+.mdl-place > button { align-self: start; margin-top: 1.75rem; }
+.mdl-more { grid-column: 1 / -1; }
+.mdl-more summary { color: var(--text-secondary); font-size: 0.9rem; cursor: pointer; }
+.mdl-more p { margin: 0.4rem 0; color: var(--text-secondary); font-size: 0.9rem; }
+.mdl-more textarea { width: 100%; font-family: var(--font-mono); }
+
+.mdl-head-actions { display: flex; gap: 0.5rem; }
+.mdl-hint { margin: 0 0 0.75rem; color: var(--text-secondary); }
+.mdl-token { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.9rem 0 0; }
+.mdl-token code { overflow-wrap: anywhere; }
+
+.mdl-flows { width: 100%; border-collapse: collapse; }
+.mdl-flows th { padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.875rem; font-weight: 600; text-align: left; }
+.mdl-flows td { padding: 0.75rem 0.9rem; border-bottom: 1px solid var(--border-color); overflow-wrap: anywhere; }
+.mdl-flows strong { font-weight: 600; }
+.mdl-flows small { display: block; color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.875rem; }
+.mdl-closed { display: flex; align-items: center; gap: 0.7rem; margin: 1rem 0 0; font-weight: 600; }
+.mdl-closed i { color: var(--success-text); font-size: 1.3rem; }
+
+@media (max-width: 1199px) {
+    .mdl-family { grid-template-columns: 9rem minmax(0, 1fr); }
+    .mdl-products { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 767px) {
+    .mdl-steps { display: none; }
+    .mdl-progress { display: block; margin-bottom: 1.25rem; padding-bottom: 0.75rem; border-bottom: 4px solid; border-image: linear-gradient(to right, var(--primary-fill) var(--mdl-done), var(--border-color) var(--mdl-done)) 1; color: var(--text-secondary); }
+    .mdl-progress strong { color: var(--text-primary); }
+    .mdl-family, .mdl-modes, .mdl-fields, .mdl-place { grid-template-columns: minmax(0, 1fr); }
+    .mdl-family h2 { padding: 0 0 0.6rem; }
+    .mdl-products { gap: 0.6rem; }
+    .mdl-products .mdl-option small:not(.mdl-linked) { display: none; }
+    .mdl-products .mdl-other { grid-column: 1 / -1; }
+    .mdl-products .mdl-other small:not(.mdl-linked) { display: block; }
+    .mdl-products .mdl-option { gap: 0.6rem; min-height: 3.9rem; padding: 0.6rem 0.5rem; }
+    .mdl-products .mdl-option strong { font-size: 0.95rem; }
+    .mdl-products .mdl-option > i { width: 2.25rem; height: 2.25rem; font-size: 1.1rem; }
+    .mdl-place > button { justify-self: start; margin-top: 0; }
+    .mdl-flows thead { display: none; }
+    .mdl-flows, .mdl-flows tbody, .mdl-flows td { display: block; }
+    .mdl-flows tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 0.75rem; padding: 0.75rem 0; border-bottom: 1px solid var(--border-color); }
+    .mdl-flows td { padding: 0; border-bottom: 0; }
+    .mdl-flows td:nth-child(2) > *::before { content: "→ "; }
+}

@@ -19,8 +19,16 @@ public sealed partial class DatacenterFormDialog
     {
         Ca,
         Pin,
-        Verify,
-        None
+        Verify
+    }
+
+    /// <summary>What waits for the person to compare the certificate of a PBS kept by its module.</summary>
+    private enum Then
+    {
+        /// <summary>The last step of the wizard.</summary>
+        Next,
+        Test,
+        Save
     }
 
     private const string CaPlaceholder = "-----BEGIN CERTIFICATE-----\nMIIFazCCA1OgAwIBAgIUExemple\n-----END CERTIFICATE-----";
@@ -142,6 +150,33 @@ public sealed partial class DatacenterFormDialog
     private string? _ValidationError;
     private bool _Busy;
 
+    /// <summary>Of a PBS: the module that keeps it, if one does.</summary>
+    private PlaceSession _Place = null!;
+    private Then _Then;
+
+    private bool IsBusy => _Busy || _Place.IsBusy;
+
+    /// <summary>The name of its machine, as in its address.</summary>
+    private string PlaceHost => Uri.TryCreate(_ApiUrl.Trim(), UriKind.Absolute, out var uri) ? uri.Host : _ApiUrl.Trim();
+
+    protected override void OnInitialized() => _Place = new PlaceSession(_Api, _Dialogs, () => _ = InvokeAsync(StateHasChanged));
+
+    /// <summary>Production to arm, while the last addition was refused for it.</summary>
+    private OperationTarget? _ToArm;
+    private string _ConfirmName = "";
+
+    /// <summary>Code of the last refusal, to copy into <see cref="_ConfirmName" />.</summary>
+    private string? CodeToCopy => _SaveError is { Code: ApiErrorCodes.ArmingCodeRequired } error ? error.Context : null;
+
+    /// <summary>Refused for the other {app} of the warning already shown: the refusal takes its place, with what confirms.</summary>
+    private bool IsWarned => (CodeToCopy is not null || _ToArm is not null) && ShownTest is { Success: true };
+
+    /// <summary>The test, on its step; on the last one too when it warns of another {app}: the wizard leaves the step as soon as the test succeeds.</summary>
+    private ConnectionTestResult? ShownTest => Show(2) || (_Step == 3 && _Test is { Warnings.Count: > 0, PbsAccess: null }) ? _Test : null;
+
+    /// <summary>Changes at each opening and closing: an answer for a window closed since is not shown in the next one.</summary>
+    private int _Opening;
+
     [Parameter]
     public EventCallback OnSaved { get; set; }
 
@@ -165,7 +200,7 @@ public sealed partial class DatacenterFormDialog
 
     private string FeedbackId => IsPbs ? "pbs-form-feedback" : "dc-form-feedback";
 
-    private bool HasFeedback => _ValidationError is not null || _SaveError is not null || (_Test is not null && Show(2));
+    private bool HasFeedback => _ValidationError is not null || _SaveError is not null || ShownTest is not null;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -179,7 +214,8 @@ public sealed partial class DatacenterFormDialog
     {
         _ValidationError = null;
         _RevealFeedback = false;
-        _Step = Math.Max(0, _Step - 1);
+        // The certificate of a PBS kept by its module is compared on the way forward only.
+        _Step = Math.Max(0, _Step - (_Place.IsKept && _Step == 3 ? 2 : 1));
     }
 
     /// <summary>http URL only in demo mode (fake Proxmox), like the API which validates again: elsewhere the token would go in clear text.</summary>
@@ -200,6 +236,12 @@ public sealed partial class DatacenterFormDialog
         };
         if (_ValidationError is not null)
             return;
+        if (_Step == 1 && _Place.IsKept)
+        {
+            await LookAsync(Then.Next);
+            return;
+        }
+
         if (_Step == 2)
         {
             await TestAsync();
@@ -215,6 +257,8 @@ public sealed partial class DatacenterFormDialog
     /// <param name="testNow">Test started as soon as it opens (link from the Certificates page): the TLS box says what to do with the certificate presented.</param>
     public async Task OpenAsync(DatacenterDto? existing, string? addFallback = null, bool testNow = false)
     {
+        _Opening++;
+        _Busy = false;
         _Existing = existing;
         _Step = 0;
         _Name = existing?.Name ?? "";
@@ -236,7 +280,8 @@ public sealed partial class DatacenterFormDialog
             { TlsCaCertificate: not null } => TlsChoice.Ca,
             { TlsFingerprint: not null } => TlsChoice.Pin,
             { VerifyTls: true } => TlsChoice.Verify,
-            _ => TlsChoice.None
+            // Saved with "do not verify": the test shows its certificate, to compare then pin.
+            _ => TlsChoice.Pin
         };
         DescribeCa();
         _Protection = existing?.Protection ?? DatacenterProtection.Production;
@@ -256,16 +301,18 @@ public sealed partial class DatacenterFormDialog
         _BackupStorages = null;
         _BackupStoragesError = null;
         _Test = null;
-        _SaveError = null;
+        ForgetRefusal();
         _ValidationError = null;
         _RevealFeedback = false;
         StateHasChanged();
         await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        if (IsPbs)
+            await _Place.OpenAsync(new PlaceForm(PlaceFormKind.Pbs), existing?.Id, existing?.Name ?? "");
         if (existing is not null && !IsPbs)
             await LoadBackupStoragesAsync(existing.Id);
         if (testNow && existing is not null)
         {
-            await TestAsync();
+            await TestOrLookAsync();
             StateHasChanged();
         }
     }
@@ -322,13 +369,28 @@ public sealed partial class DatacenterFormDialog
         FallbackUrls = ProxmoxValidator.NormalizeFallbackUrls(_Fallbacks),
         TokenId = _TokenId.Trim(),
         TokenSecret = TextRules.NullIfBlank(_TokenSecret),
-        VerifyTls = _Tls != TlsChoice.None,
         TlsFingerprint = _Tls == TlsChoice.Pin && !string.IsNullOrWhiteSpace(_Fingerprint) ? _Fingerprint.Trim() : null,
         TlsCaCertificate = _Tls == TlsChoice.Ca && !string.IsNullOrWhiteSpace(_CaPem) ? _CaPem.Trim() : null,
         Protection = _Protection,
         BackupDefaults = BackupDefaults(),
-        HealthThresholds = IsPbs ? null : RamThresholds()
+        HealthThresholds = IsPbs ? null : RamThresholds(),
+        ConfirmName = TextRules.NullIfBlank(_ConfirmName),
+        Module = _Place.Module
     };
+
+    /// <summary>What confirms an addition goes with the address that was refused, never with the next one.</summary>
+    private void ForgetRefusal() => (_SaveError, _ToArm, _ConfirmName) = (null, null, "");
+
+    /// <summary>First production, when arming one lets this addition through.</summary>
+    private async Task<OperationTarget?> ProductionToArmAsync(string name, ErrorDetail? error)
+    {
+        if (_Existing is not null || error?.Code != ApiErrorCodes.DatacenterLocked)
+            return null;
+        var all = (await _Api.GetDatacentersAsync()).Data ?? [];
+        return ProductionArmingRules.ToArm(all, d => d.Protection) is [var dc, ..]
+            ? new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), name, Passkey: PasskeyPlan.ForAudit(AuditActions.Create))
+            : null;
+    }
 
     /// <summary>
     ///     Edit that changes the address (URL, fallback URL) or the TLS policy: the saved secret will not be sent to it, it
@@ -346,6 +408,52 @@ public sealed partial class DatacenterFormDialog
         _CaError = string.IsNullOrWhiteSpace(_CaPem) || _CaInfo.Count > 0 ? null : ProxmoxValidator.TlsCaCertificate(_CaPem);
     }
 
+    private Task TestOrLookAsync() => _Place.IsKept ? LookAsync(Then.Test) : TestAsync();
+
+    /// <summary>The certificate of a PBS, read by its module: goes on at once when it is recognised or already pinned, otherwise once the person has compared it.</summary>
+    private async Task LookAsync(Then then)
+    {
+        _RevealFeedback = true;
+        if (IsBusy)
+            return;
+        _Then = then;
+        var request = Request();
+        _ValidationError = _Place.Refusal ?? ProxmoxValidator.ApiUrl(request.ApiUrl, AllowsHttp);
+        if (_ValidationError is not null)
+            return;
+        switch (await _Place.LookAsync(request.ApiUrl, _Tls == TlsChoice.Pin ? _Fingerprint : null))
+        {
+            case PlaceLook.Trusted:
+                (_Tls, _Fingerprint) = (TlsChoice.Verify, "");
+                await GoOnAsync();
+                break;
+            case PlaceLook.Same:
+                await GoOnAsync();
+                break;
+        }
+    }
+
+    private Task AgreedAsync(PlacePrintDto print)
+    {
+        (_Tls, _Fingerprint) = (TlsChoice.Pin, print.Certificate ?? "");
+        _Place.Back();
+        return GoOnAsync();
+    }
+
+    private Task GoOnAsync()
+    {
+        switch (_Then)
+        {
+            case Then.Test:
+                return TestAsync();
+            case Then.Save:
+                return SendAsync();
+            default:
+                _Step = 3;
+                return Task.CompletedTask;
+        }
+    }
+
     private async Task TestAsync()
     {
         _RevealFeedback = true;
@@ -361,11 +469,15 @@ public sealed partial class DatacenterFormDialog
 
         _Busy = true;
         _Test = null;
+        ForgetRefusal();
         // Without an entered fingerprint, the test verifies the certificate: a self-signed one fails at the TLS handshake, BEFORE
         // the request is sent (so the secret never goes to an unauthenticated server), and the fingerprint
         // presented is still read so it can be compared then pinned. Each entry URL is tested.
         var testRequest = new ConnectionTestRequest { DatacenterId = _Existing?.Id, Settings = request };
+        var opening = _Opening;
         var response = IsPbs ? await _Api.TestPbsConnectionAsync(testRequest) : await _Api.TestConnectionAsync(testRequest);
+        if (opening != _Opening)
+            return;
         _Busy = false;
         _Test = response.Data ?? new ConnectionTestResult { Success = false, ErrorMessage = response.Error?.Message, TechnicalDetails = response.Error?.TechnicalDetails };
         _TestedFingerprint = request.TlsFingerprint;
@@ -387,7 +499,17 @@ public sealed partial class DatacenterFormDialog
         await TestAsync();
     }
 
+    /// <summary>A PBS kept by its module that moves shows its certificate first.</summary>
     private async Task SaveAsync()
+    {
+        _RevealFeedback = true;
+        if (_Place.IsKept && _Existing is { } existing && ProxmoxValidator.NormalizeUrl(existing.ApiUrl) != ProxmoxValidator.NormalizeUrl(_ApiUrl))
+            await LookAsync(Then.Save);
+        else
+            await SendAsync();
+    }
+
+    private async Task SendAsync()
     {
         _RevealFeedback = true;
         if (_Busy)
@@ -406,19 +528,47 @@ public sealed partial class DatacenterFormDialog
             return;
 
         _Busy = true;
-        _SaveError = null;
-        var response = (_Existing, IsPbs) switch
+        ForgetRefusal();
+        var opening = _Opening;
+        // Production armed by passkey: taking it out of production is signed at the moment of saving, for this change only.
+        if (_Existing is { Protection: DatacenterProtection.Production, Arming.Passkey: true } && request.Protection != DatacenterProtection.Production)
         {
-            (null, true) => await _Api.CreatePbsServerAsync(request),
-            (null, false) => await _Api.CreateDatacenterAsync(request),
-            (_, true) => await _Api.UpdatePbsServerAsync(_Existing!.Id, request),
-            _ => await _Api.UpdateDatacenterAsync(_Existing!.Id, request)
+            (var signature, _SaveError) = await PasskeyBrowser.SignLeavingProductionAsync(_Api, _Js, _Existing.Id);
+            if (opening != _Opening)
+                return;
+            if (signature is null)
+            {
+                _Busy = false;
+                return;
+            }
+
+            request = request with { Signature = signature };
+        }
+
+        var existing = _Existing;
+        var response = (existing, IsPbs) switch
+        {
+            (_, true) when _Place.IsKept => await PlaceChanges.SendAsync(_Api, _Dialogs, T("Enregistrer {0}", request.Name), SendPbsAsync),
+            (_, true) => await SendPbsAsync(),
+            (null, _) => await ModuleSigning.SendAsync(_Api, _Js, () => _Api.CreateDatacenterAsync(request)),
+            _ => await _Api.UpdateDatacenterAsync(existing.Id, request)
         };
+        var toArm = await ProductionToArmAsync(request.Name, response.Error);
+        if (opening != _Opening)
+        {
+            // Opened again meanwhile: the new window stays as it is; a refusal is said by a toast, a success reads the page again.
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, request.Name);
+            return;
+        }
+
         _Busy = false;
 
         if (!response.Success || response.Data is null)
         {
-            _SaveError = response.Error;
+            (_SaveError, _ToArm) = (response.Error, toArm);
             return;
         }
 
@@ -433,13 +583,25 @@ public sealed partial class DatacenterFormDialog
         _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, message, response.Data.Name));
         await CloseAsync();
         await OnSaved.InvokeAsync();
+        return;
+
+        Task<ApiResponse<DatacenterDto>> SendPbsAsync() => existing is null ? _Api.CreatePbsServerAsync(request) : _Api.UpdatePbsServerAsync(existing.Id, request);
     }
 
     /// <summary>Closing (Cancel, cross, after saving): the typed token secret and the root password do not stay in the page.</summary>
     private async Task CloseAsync()
     {
+        ForgetSecrets();
+        await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
+    }
+
+    /// <summary>Any closing, Escape included (native closing of the dialog).</summary>
+    private void ForgetSecrets()
+    {
+        // An answer still on its way (token just created) no longer fills the closed window.
+        _Opening++;
+        _Place.Close();
         ForgetRootSecrets();
         _TokenSecret = "";
-        await _Js.InvokeVoidAsync("dialogHelper.close", _DialogRef);
     }
 }

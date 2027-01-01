@@ -129,21 +129,21 @@ public sealed class EntryDoorRulesTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006", "https://pve2:8006"], members, true, false, true, none),
+            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006", "https://pve2:8006"], members, true, false, none),
                 Is.EqualTo(new[] { "https://10.0.0.3:8006" }), "CA épinglée : les membres pas déjà saisis");
-            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members, false, true, true, learned),
+            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members, false, true, learned),
                 Is.EqualTo(new[] { "https://10.0.0.3:8006" }), "empreinte épinglée : seul le membre à l'empreinte apprise");
-            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members, false, false, true, learned),
+            Assert.That(EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members, false, false, learned),
                 Is.Empty, "autorités du système : l'adresse IP n'est pas dans le certificat");
             Assert.That(EntryDoorRules.ExpectedFingerprint("10.0.0.3", "PIN", learned), Is.EqualTo("AA:BB"), "membre : sa propre empreinte");
             Assert.That(EntryDoorRules.ExpectedFingerprint("10.0.0.1", "PIN", learned), Is.EqualTo("PIN"), "entrée : l'empreinte épinglée");
             Assert.That(EntryDoorRules.ExpectedFingerprint(null, "PIN", learned), Is.EqualTo("PIN"), "hôte inconnu : l'empreinte épinglée");
             Assert.That(EntryDoorRules.ServedFingerprint(certs.RootElement), Is.EqualTo("33:44"), "pveproxy-ssl.pem d'abord");
-            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve1", "10.0.0.1"], ["10.0.0.2"], true, false, true),
+            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve1", "10.0.0.1"], ["10.0.0.2"], true, false),
                 Is.EqualTo("https://10.0.0.2:8006"), "nœud d'entrée redémarré : un autre membre");
-            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve2", "10.0.0.2"], ["10.0.0.1"], true, false, true),
+            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve2", "10.0.0.2"], ["10.0.0.1"], true, false),
                 Is.Null, "pas le nœud d'entrée : rien à dire");
-            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve1", "10.0.0.1"], ["10.0.0.2"], false, false, true),
+            Assert.That(EntryDoorRules.RerouteDoor("https://10.0.0.1:8006", [], ["pve1", "10.0.0.1"], ["10.0.0.2"], false, false),
                 Is.Null, "autorités du système sans URL de secours : seule porte");
         });
     }

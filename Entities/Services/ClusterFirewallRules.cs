@@ -465,12 +465,43 @@ public static class ClusterFirewallRules
         && (!string.IsNullOrWhiteSpace(rule.Macro) || !string.IsNullOrWhiteSpace(rule.Dport))
         && PortCovers(rule, SshPort);
 
+    /// <summary>
+    ///     Change that would close the application's own VM: none of its ports lets anyone in any more although one did before (or
+    ///     firewall off). A rule limited to some sources counts as open: only a port nobody can reach any more is refused.
+    /// </summary>
+    public static bool ClosesOwnPorts(FirewallState before, FirewallState after, IReadOnlyCollection<int> ports)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(ports);
+        return after.Enabled && !ports.Any(p => LetsSomeoneIn(after, p)) && (!before.Enabled || ports.Any(p => LetsSomeoneIn(before, p)));
+    }
+
+    /// <summary>First input rule that opens the port to someone, or blocks it for everyone; otherwise the input policy.</summary>
+    private static bool LetsSomeoneIn(FirewallState state, int port)
+    {
+        foreach (var rule in Expand(state))
+        {
+            if (rule.Type != "in" || !string.IsNullOrWhiteSpace(rule.Sport) || !PortCovers(rule, port))
+                continue;
+            if (rule.Action == "ACCEPT")
+                return true;
+            if (string.IsNullOrWhiteSpace(rule.Source) && string.IsNullOrWhiteSpace(rule.Dest) && string.IsNullOrWhiteSpace(rule.Iface))
+                return false;
+        }
+
+        return string.Equals(state.PolicyIn, "ACCEPT", StringComparison.Ordinal);
+    }
+
     private static bool PortCovers(FirewallRuleDto rule, int port, string flowProto = "tcp")
     {
         if (!string.IsNullOrWhiteSpace(rule.Macro))
             return flowProto == "tcp" && rule.Macro.Trim().ToUpperInvariant() switch
             {
                 "SSH" => port == SshPort,
+                "HTTP" => port == 80,
+                "HTTPS" => port == 443,
+                "WEB" => port is 80 or 443,
                 "CEPH" => port is 3300 or 6789 or >= 6800 and <= 7300,
                 _ => false
             };

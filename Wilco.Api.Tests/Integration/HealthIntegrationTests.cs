@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Constants;
 using Entities.Models;
+using Entities.Resources;
 using Entities.Settings;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -259,6 +261,66 @@ public sealed class HealthIntegrationTests
             Assert.That(section.Findings.Select(f => f.Category), Does.Contain("Tâches").And.Contain("Sauvegardes"), "les autres vérifications ont tourné");
             Assert.That(section.Error, Is.Null);
         });
+    }
+
+    /// <summary>
+    ///     The datacenter answers to the overview, then its connections are refused in the middle of the checks: still cut at the second reading,
+    ///     or already back.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Refresh_WhenTheDatacenterStopsAnsweringDuringItsChecks_ShouldSayItUnreachableOrGiveACompleteResult(bool back)
+    {
+        await using var factory = new ApiFactory();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var before = await SectionAsync();
+        int cuts = 0, down = 0;
+        // Empty fragment: every request to the fake Proxmox goes through here.
+        factory.Network.Tamper("", uri =>
+        {
+            if (uri.AbsolutePath.EndsWith("/certificates/info", StringComparison.Ordinal) && Interlocked.CompareExchange(ref cuts, 1, 0) == 0)
+                Volatile.Write(ref down, 1);
+            else if (back && uri.AbsolutePath.EndsWith("/cluster/resources", StringComparison.Ordinal))
+                Volatile.Write(ref down, 0);
+            return Volatile.Read(ref down) == 1 ? throw FakeNetwork.Refused(uri) : null;
+        });
+
+        var section = await SectionAsync();
+
+        var unreachable = section.Findings.Where(f => f.Check == HealthCheckIds.DatacenterUnreachable).ToList();
+        var kept = section.Findings.Except(unreachable).Where(f => f.DataAt is not null).Select(f => f.Key).ToList();
+        var saidAt = factory.Services.GetRequiredService<IHealthService>().UnreachableAt(dc.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cuts, Is.EqualTo(1), "cut during the checks");
+            Assert.That(before.Findings, Is.Not.Empty);
+            Assert.That(section.Error, Is.Null);
+            Assert.That(section.Skipped, Has.None.Contains(string.Format(CultureInfo.CurrentCulture, Messages.Error_Proxmox_Unreachable, dc.Name)));
+            if (back)
+            {
+                Assert.That(unreachable, Is.Empty);
+                Assert.That(kept, Is.Empty, "everything was read again");
+                Assert.That(section.Findings.Select(f => f.Key), Is.EquivalentTo(before.Findings.Select(f => f.Key)));
+                Assert.That(saidAt, Is.Null);
+            }
+            else
+            {
+                Assert.That(unreachable.Select(f => f.Severity), Is.EqualTo(new[] { HealthSeverity.Critical }));
+                Assert.That(kept, Is.Not.Empty, "the points already known are kept, with the time of their data");
+                Assert.That(before.Findings.Select(f => f.Key), Is.SupersetOf(kept));
+                Assert.That(saidAt, Is.EqualTo(section.FinishedAt), "what the connection checks read to run Health again");
+            }
+        });
+
+        async Task<HealthSectionDto> SectionAsync()
+        {
+            var response = await client.PostAsync("/api/health/refresh", null);
+            var body = await response.Content.ReadFromJsonAsync<ApiResponse<HealthReportDto>>(ApiFactory.Json);
+            Assert.That(body!.Success, Is.True, body.Error?.Message);
+            return body.Data!.Sections.Single(s => s.Id == dc.Id);
+        }
     }
 
     [Test]

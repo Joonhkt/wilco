@@ -126,6 +126,7 @@
     private bool _Busy;
     private bool _Touched;
     private string? _Key;
+    private int? _Version;
     private string _Name = "";
     private string? _Description;
     private string _PolicyIn = "";
@@ -137,6 +138,9 @@
     private IReadOnlyList<DatacenterRef> _Datacenters = [];
     private readonly HashSet<string> _Armed = new(StringComparer.Ordinal);
 
+    /// <summary>Changes at each opening: an answer of the profile opened before never lands in this one.</summary>
+    private int _Opening;
+
     /// <summary>Profile applied to targets whose reading (applications, datacenters) has not come back or has failed: saving without them would update nothing.</summary>
     private bool _TargetsPending;
 
@@ -147,8 +151,10 @@
     /// <summary>Opens the editor: <paramref name="profile" /> null for a new profile.</summary>
     public async Task ShowAsync(FirewallProfileDto? profile)
     {
+        var opening = ++_Opening;
         _Busy = false;
         _Key = profile?.Key;
+        _Version = profile?.Version;
         _Name = profile?.Name ?? "";
         _Description = profile?.Description;
         _PolicyIn = profile?.PolicyIn ?? "";
@@ -167,8 +173,10 @@
         if (profile is { TargetCount: > 0 })
         {
             var applications = await _Api.GetFirewallProfileApplicationsAsync(profile.Key, null);
-            _Applications = applications.Data ?? [];
             var datacenters = await _Api.GetDatacentersAsync();
+            if (opening != _Opening)
+                return;
+            _Applications = applications.Data ?? [];
             _Datacenters = [.. (datacenters.Data ?? []).Select(d => new DatacenterRef(d.Id, d.Name, d.Protection))];
             _TargetsPending = !(applications.Success && datacenters.Success);
             _Error = !applications.Success ? applications.Error : !datacenters.Success ? datacenters.Error : null;
@@ -191,7 +199,8 @@
 
     private string DatacenterName(string id) => _Datacenters.FirstOrDefault(d => d.Id == id)?.Name ?? id;
 
-    private bool AllArmed => TargetDatacenters.All(d => _Armed.Contains(d.Id));
+    /// <summary>Both readings done and each target datacenter ready: without the datacenters, no target card could be shown.</summary>
+    private bool AllArmed => !_TargetsPending && TargetDatacenters.All(d => _Armed.Contains(d.Id));
 
     private void SetReady(string datacenterId, bool ready)
     {
@@ -210,10 +219,22 @@
     private FirewallProfileRequest Request() => new()
     {
         Name = _Name.Trim(), Description = TextRules.NullIfBlank(_Description), PolicyIn = Blank(_PolicyIn),
-        PolicyOut = Blank(_PolicyOut), EnableFirewall = _Enable, Rules = [.. _Rules], Variables = [.. _Variables]
+        PolicyOut = Blank(_PolicyOut), EnableFirewall = _Enable, Rules = [.. _Rules], Variables = [.. _Variables], Version = _Version
     };
 
     private string? Invalid => FirewallProfileValidator.Profile(Request());
+
+    /// <summary>Refusal of a save: in its window, or a toast if another profile was opened meanwhile.</summary>
+    private void Refused(int opening, ErrorDetail? error)
+    {
+        if (opening == _Opening)
+            _Error = error;
+        else
+            _Toasts.ShowError(error, T("Profil de pare-feu"));
+    }
+
+    /// <summary>Save finished while another profile is open: the page reads its list again, the window stays as it is.</summary>
+    private Task SavedElsewhereAsync(bool saved) => saved ? OnSaved.InvokeAsync() : Task.CompletedTask;
 
     private async Task SaveAsync()
     {
@@ -226,11 +247,20 @@
             _Toasts.ShowWarning(why);
             return;
         }
+        if (!AllArmed)
+            return;
         _Busy = true;
+        // Taken before arming: another profile can be opened meanwhile.
+        var (opening, request) = (_Opening, Request());
         if (_Key is null)
         {
-            var created = await _Runner.RunValueInFormAsync(() => _Api.CreateFirewallProfileAsync(Request()), T("Profil de pare-feu"),
-                T("Profil {0} créé", _Name.Trim()), error => _Error = error);
+            var created = await _Runner.RunValueInFormAsync(() => _Api.CreateFirewallProfileAsync(request), T("Profil de pare-feu"),
+                T("Profil {0} créé", _Name.Trim()), error => Refused(opening, error));
+            if (opening != _Opening)
+            {
+                await SavedElsewhereAsync(created is not null);
+                return;
+            }
             _Busy = false;
             if (created is null)
                 return;
@@ -238,9 +268,14 @@
         else
         {
             var key = _Key;
-            var saved = await _Runner.RunValueInFormAsync(() => _Api.UpdateFirewallProfileAsync(key, Request()), T("Profil de pare-feu"),
+            var saved = await _Runner.RunValueInFormAsync(() => _Api.UpdateFirewallProfileAsync(key, request), T("Profil de pare-feu"),
                 _Applications.Count > 0 ? T("Profil {0} enregistré, mise à jour en tâche de fond : {1}", _Name.Trim(), Words.N(_Applications.Count, T("cible"), T("cibles"))) : T("Profil {0} enregistré", _Name.Trim()),
-                error => _Error = error);
+                error => Refused(opening, error));
+            if (opening != _Opening)
+            {
+                await SavedElsewhereAsync(saved is not null);
+                return;
+            }
             _Busy = false;
             if (saved is null)
                 return;

@@ -298,7 +298,7 @@ public sealed class ResilienceIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(report.Findings.Select(f => f.Check), Has.None.EqualTo("corosync-single-link"));
-            Assert.That(report.Skipped, Has.None.Contains("corosync"), "droit manquant : une ligne de journal, rien à l'écran");
+            Assert.That(report.Skipped.Any(s => s.Contains("corosync", StringComparison.Ordinal)), Is.EqualTo(denied.Length > 0), "droit manquant : dit dans les contrôles pas faits, sans point");
         });
     }
 

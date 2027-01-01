@@ -216,7 +216,7 @@ internal sealed class SReseau2McpTools(InfraMcpGate gate, IInventoryService inve
             if (!McpPreviewRules.Check(id, previewId) || InfraMcpRules.SdnPending(page).Count == 0)
                 return InfraMcpRules.SdnPreview(page, id, !string.IsNullOrWhiteSpace(previewId), InfraMcpRules.Limit(limit));
             return await ArmedAsync(gate, inventory, GetType(), nameof(ApplySdnAsync), dc, TokenArmingRules.SdnApply, InfraMcpRules.SdnPendingName(page, id),
-                async () => InfraMcpRules.EcrJob(F(Messages.Mcp_SReseau_Sdn, dc.Name), await sdn.ApplyAsync(dc.Id, gate.User, ct)), ct);
+                async () => InfraMcpRules.EcrJob(F(Messages.Mcp_SReseau_Sdn, dc.Name), await sdn.ApplyAsync(dc.Id, gate.User, ct, SdnRules.PendingFingerprint(page))), ct);
         });
 
     [McpServerTool(Name = "rollback_sdn", Title = "Cancel the SDN changes", Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -234,7 +234,7 @@ internal sealed class SReseau2McpTools(InfraMcpGate gate, IInventoryService inve
             var page = await sdn.GetPageAsync(dc.Id, ct);
             return await ArmedAsync(gate, inventory, GetType(), nameof(RollbackSdnAsync), dc, TokenArmingRules.SdnRollback,
                 InfraMcpRules.SdnPendingName(page, InfraMcpRules.SdnPreviewId("rollback_sdn", dc.Id, page)),
-                async () => Saved(Messages.Mcp_SReseau_Sdn, dc.Name, await sdn.RollbackAsync(dc.Id, gate.User, ct)), ct);
+                async () => Saved(Messages.Mcp_SReseau_Sdn, dc.Name, await sdn.RollbackAsync(dc.Id, gate.User, ct, SdnRules.PendingFingerprint(page))), ct);
         });
 
     [McpServerTool(Name = "create_sdn_vnet_job", Title = "New VNet, applied", Destructive = false, Idempotent = false, OpenWorld = false)]

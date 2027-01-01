@@ -4,11 +4,12 @@ namespace Wilco.Api.Proxmox;
 /// <summary>VM candidate for a rebalancing, on its current node.</summary>
 internal sealed record RebalanceCandidate(EvacuationCandidate Guest, string Node);
 
-/// <summary>Proposed migration: the VM leaves <see cref="From" /> for <see cref="To" />, and takes <see cref="Mem" /> bytes of used RAM there.</summary>
-internal sealed record RebalanceMove(int VmId, string From, string To, long Mem);
+/// <summary>Proposed migration: the VM leaves <see cref="From" /> for <see cref="To" />, and takes <see cref="Mem" /> bytes of used RAM there and
+///     frees <see cref="Freed" /> bytes on the node it leaves (what it uses there, at most its footprint).</summary>
+internal sealed record RebalanceMove(int VmId, string From, string To, long Mem, long Freed);
 
 /// <summary>Reason why a VM of the most loaded node does not move (<see cref="RebalanceBlocker" />).</summary>
-internal enum RebalanceBlockKind { LocalResources, Locked, Refused, NoRoom }
+internal enum RebalanceBlockKind { LocalResources, Locked, Refused, NoRoom, NoGain }
 
 /// <summary>VM of the most loaded node that cannot leave, and why; <paramref name="Detail" />: local resources or lock.</summary>
 internal sealed record RebalanceBlocker(int VmId, string Node, RebalanceBlockKind Kind, string Detail = "");
@@ -77,7 +78,7 @@ internal static class RebalancePlanner
                 break;
 
             var spread = RebalancePlan.Spread(ratios);
-            (RebalanceMove Move, double Gain, long Freed)? best = null;
+            (RebalanceMove Move, double Gain)? best = null;
             foreach (var (vmId, (guest, from)) in location.Where(l => !moved.Contains(l.Key) && ratios[l.Value.Node] > average))
             {
                 foreach (var to in total.Keys.Where(n => n != from && Allowed(guest, n)))
@@ -98,14 +99,14 @@ internal static class RebalancePlanner
 
                     // At equal gain, the smallest VM: shorter migration.
                     if (best is null || gain > best.Value.Gain + 1e-9 || (Math.Abs(gain - best.Value.Gain) < 1e-9 && mem < best.Value.Move.Mem))
-                        best = (new RebalanceMove(vmId, from, to, mem), gain, freed);
+                        best = (new RebalanceMove(vmId, from, to, mem, freed), gain);
                 }
             }
 
             if (best is not { Gain: >= MinGain } chosen)
                 break;
 
-            used[chosen.Move.From] = Math.Max(0, used[chosen.Move.From] - chosen.Freed);
+            used[chosen.Move.From] = Math.Max(0, used[chosen.Move.From] - chosen.Move.Freed);
             used[chosen.Move.To] += chosen.Move.Mem;
             moved.Add(chosen.Move.VmId);
             moves.Add(chosen.Move);
@@ -116,13 +117,14 @@ internal static class RebalancePlanner
         return new RebalancePlan(moves, before, after)
         {
             Reached = reached,
-            Blockers = moves.Count == 0 && !reached && online.Count > 1 ? Blocking(after, total, guests) : [],
+            Blockers = moves.Count == 0 && !reached && online.Count > 1 ? Blocking(after, used, total, guests, reservePercent) : [],
             UnknownNodes = all.Where(n => n is { Online: true, MemKnown: false }).Select(n => n.Name).ToList()
         };
     }
 
     /// <summary>Up to 3 running VMs of the most loaded node, biggest first, with the reason that holds them back.</summary>
-    private static List<RebalanceBlocker> Blocking(Dictionary<string, double> ratios, Dictionary<string, long> total, IEnumerable<RebalanceCandidate> guests)
+    private static List<RebalanceBlocker> Blocking(Dictionary<string, double> ratios, Dictionary<string, long> used, Dictionary<string, long> total,
+        IEnumerable<RebalanceCandidate> guests, int reservePercent)
     {
         var top = ratios.MaxBy(r => r.Value).Key;
         var result = new List<RebalanceBlocker>();
@@ -135,7 +137,11 @@ internal static class RebalancePlanner
             else
             {
                 var targets = total.Keys.Where(n => n != node).ToList();
-                var kind = targets.Count > 0 && targets.All(n => !Allowed(guest, n)) ? RebalanceBlockKind.Refused : RebalanceBlockKind.NoRoom;
+                var mem = GuestHostMemoryRules.Footprint(true, guest.MemUsed, guest.MemMax, container: guest.Container);
+                // Room on a node that accepts it: only the gain is missing (below MinGain).
+                var kind = targets.Count > 0 && targets.All(n => !Allowed(guest, n)) ? RebalanceBlockKind.Refused
+                    : targets.Any(n => Allowed(guest, n) && used[n] + mem <= MemoryBudget.Usable(total[n], reservePercent)) ? RebalanceBlockKind.NoGain
+                    : RebalanceBlockKind.NoRoom;
                 result.Add(new RebalanceBlocker(guest.VmId, node, kind));
             }
         }

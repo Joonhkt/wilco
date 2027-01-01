@@ -133,7 +133,7 @@ public sealed partial class AttackSweepIntegrationTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(result is { Pending: true, Request.GainerNames: "Gain Débloqué" }, Is.True, "Bloqué retiré : l'admin revient, un autre admin confirme");
+            Assert.That(result is { Pending: true, Request.GainerNames: "Gain Débloqué (gain.debloque)" }, Is.True, "Bloqué retiré : l'admin revient, un autre admin confirme");
             Assert.That(await BlockedAsync(target.Id), Is.True, "rien n'est fait à la demande");
         });
     }
@@ -168,6 +168,9 @@ public sealed partial class AttackSweepIntegrationTests
     private async Task AddDirectoryPersonAsync(string id, string name, string key)
     {
         await using var db = await Db();
+        // Their directory is in use: people of a disabled or removed source are nobody's other admin.
+        if (!await db.Directories.AnyAsync())
+            db.Directories.Add(new DirectoryRow { Server = "ldap.example.test" });
         db.ExternalPeople.Add(new ExternalPersonRow
         {
             Id = id, Source = SignInRules.DirectorySource, Login = id, DisplayName = name, GroupKeys = [key.ToUpperInvariant()], GroupNames = ["Admins"],

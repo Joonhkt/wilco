@@ -18,6 +18,8 @@ public abstract class E2EPageTest
     private IBrowser? _Browser;
     private IBrowserContext? _Context;
     private readonly List<string> _ConsoleErrors = [];
+    private readonly List<string> _OtherSites = [];
+    private readonly List<string> _RefusedByPolicy = [];
 
     protected string BaseUrl { get; private set; } = "";
 
@@ -50,6 +52,18 @@ public abstract class E2EPageTest
             Locale = "fr-FR",
             BaseURL = BaseUrl,
         });
+        // Every page of the browser, windows opened by a page included: it asks nothing of another site, and the content security policy
+        // never blocks what it needs.
+        _Context.Request += (_, request) =>
+        {
+            if (request.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase) && new Uri(request.Url).Authority != new Uri(BaseUrl).Authority)
+                _OtherSites.Add(request.Url);
+        };
+        _Context.Console += (_, message) =>
+        {
+            if (message.Text.Contains("Content Security Policy", StringComparison.OrdinalIgnoreCase))
+                _RefusedByPolicy.Add(message.Text);
+        };
     }
 
     [OneTimeTearDown]
@@ -64,6 +78,8 @@ public abstract class E2EPageTest
     public async Task OpenPageAsync()
     {
         _ConsoleErrors.Clear();
+        _OtherSites.Clear();
+        _RefusedByPolicy.Clear();
         Page = await _Context!.NewPageAsync();
         Page.Console += (_, message) =>
         {
@@ -84,7 +100,9 @@ public abstract class E2EPageTest
     public async Task CloseAndCaptureAsync()
     {
         if (Page is null) return;
-        if (TestContext.CurrentContext.Result.Outcome.Status == NUnit.Framework.Interfaces.TestStatus.Failed)
+        // Blazor's error bar: the page has crashed and no longer answers, even if what the test was looking for is still displayed.
+        var crashed = await Page.Locator("#blazor-error-ui").IsVisibleAsync();
+        if (crashed || TestContext.CurrentContext.Result.Outcome.Status == NUnit.Framework.Interfaces.TestStatus.Failed)
         {
             var folder = Path.Combine(TestContext.CurrentContext.WorkDirectory, "e2e-captures");
             Directory.CreateDirectory(folder);
@@ -94,7 +112,14 @@ public abstract class E2EPageTest
             TestContext.AddTestAttachment(file);
         }
 
+        var address = Page.Url;
         await Page.CloseAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(crashed, Is.False, $"page plantée (« Une erreur est survenue ») : {address}");
+            Assert.That(_OtherSites, Is.Empty, $"demandé à un autre site : {address}");
+            Assert.That(_RefusedByPolicy, Is.Empty, $"bloqué par la politique de sécurité : {address}");
+        });
     }
 
     /// <summary>

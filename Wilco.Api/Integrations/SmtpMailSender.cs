@@ -25,6 +25,9 @@ public interface IMailSender
 /// </summary>
 internal sealed class SmtpMailSender(TimeProvider time, ILogger<SmtpMailSender> logger) : IMailSender
 {
+    /// <summary>Time left to the server to answer QUIT, once the message is accepted.</summary>
+    private static readonly TimeSpan _Goodbye = TimeSpan.FromSeconds(2);
+
     public async Task SendAsync(IntegrationSettings smtp, OutgoingMail mail, CancellationToken ct)
     {
         var host = smtp.Url;
@@ -75,19 +78,40 @@ internal sealed class SmtpMailSender(TimeProvider time, ILogger<SmtpMailSender> 
                 await AuthenticateAsync(conversation, extensions, smtp.Username, smtp.Secret ?? "", endpoint, ct);
 
             await CommandAsync(conversation, $"MAIL FROM:<{from}>", F(Messages.Smtp_What_Sender, from), ct, 250);
+            var refused = new List<string>();
+            IntegrationException? refusal = null;
             foreach (var recipient in mail.To)
-                await CommandAsync(conversation, $"RCPT TO:<{recipient}>", F(Messages.Smtp_What_Recipient, recipient), ct, 250, 251);
+            {
+                try
+                {
+                    await CommandAsync(conversation, $"RCPT TO:<{recipient}>", F(Messages.Smtp_What_Recipient, recipient), ct, 250, 251);
+                }
+                catch (IntegrationException ex)
+                {
+                    // One address refused does not deprive the others of the message.
+                    refused.Add(recipient);
+                    refusal ??= ex;
+                }
+            }
+
+            if (refusal is not null && refused.Count == mail.To.Count)
+                throw refusal;
+            if (refusal is not null)
+                logger.LogWarning("Mail « {Subject} » : destinataire(s) refusé(s) par {Server} : {Recipients} ({Reason})", mail.Subject, endpoint,
+                    string.Join(", ", refused), refusal.Message);
             await CommandAsync(conversation, "DATA", "DATA", ct, 354);
             await conversation.WriteRawAsync(SmtpProtocol.DataBlock(message), ct);
             Expect(await conversation.ReadReplyAsync(ct), Messages.Smtp_What_Message, 250);
-            logger.LogInformation("Mail « {Subject} » remis à {Server} pour {Count} destinataire(s)", mail.Subject, endpoint, mail.To.Count);
+            logger.LogInformation("Mail « {Subject} » remis à {Server} pour {Count} destinataire(s)", mail.Subject, endpoint, mail.To.Count - refused.Count);
 
             try
             {
-                await conversation.WriteLineAsync("QUIT", ct);
-                await conversation.ReadReplyAsync(ct);
+                using var goodbye = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                goodbye.CancelAfter(_Goodbye);
+                await conversation.WriteLineAsync("QUIT", goodbye.Token);
+                await conversation.ReadReplyAsync(goodbye.Token);
             }
-            catch (Exception ex) when (ex is IOException or FormatException or SocketException)
+            catch (Exception ex) when (ex is IOException or FormatException or SocketException or OperationCanceledException)
             {
                 // The message is already accepted: a QUIT without a response changes nothing.
             }

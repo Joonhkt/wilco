@@ -36,9 +36,10 @@ else if (Simulation.Groups.Count > 0)
                             <small>@g.Group@(g.Namespace.Length > 0 ? " · " + g.Namespace : "")</small>
                         </span>
                         <span class="ppl-dates">
-                            @foreach (var t in g.Removed.Take(MaxDates))
+                            @* A time PBS gives out of range has no date: the group stays listed with its count. *@
+                            @foreach (var time in g.Removed.Take(MaxDates).Select(t => PbsUnixTime.FromSecondsOrNull(t)).OfType<DateTimeOffset>())
                             {
-                                <span class="ppl-date" title="@DisplayFormat.DateTime(DateTimeOffset.FromUnixTimeSeconds(t))">@DateTimeOffset.FromUnixTimeSeconds(t).ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture)</span>
+                                <span class="ppl-date" title="@DisplayFormat.DateTime(time)">@time.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture)</span>
                             }
                             @if (g.Removed.Count > MaxDates)
                             {

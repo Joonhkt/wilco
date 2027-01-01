@@ -184,7 +184,10 @@ public sealed partial class FakePveState
             lines.AddRange(node.OrderBy(p => p.Key, StringComparer.Ordinal).Where(p => p.Key != "node").Select(p => $"    {p.Key}: {p.Value}"));
             lines.Add("  }");
         }
-        lines.AddRange(["}", "", "quorum {", "  provider: corosync_votequorum", "}", "", "totem {", $"  cluster_name: fake{Options.Seed}",
+        lines.AddRange(["}", "", "quorum {"]);
+        if ((_QDeviceSet ?? Options.QDeviceHost) is { } qnetd)
+            lines.AddRange(["  device {", "    model: net", "    net {", "      algorithm: ffsplit", $"      host: {qnetd}", "      tls: on", "    }", "    votes: 1", "  }"]);
+        lines.AddRange(["  provider: corosync_votequorum", "}", "", "totem {", $"  cluster_name: fake{Options.Seed}",
             $"  config_version: {_CorosyncVersion}"]);
         for (var link = 0; link < CorosyncLinkCount; link++)
         {

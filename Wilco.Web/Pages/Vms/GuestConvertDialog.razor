@@ -64,7 +64,7 @@
             <div class="alert alert-danger" role="alert"><i class="bi bi-x-octagon" aria-hidden="true"></i> @refusal</div>
         }
         <ApiErrorAlert Error="_Error"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.ContainerConvert))"
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: PasskeyPlan.ForContainerConvert(Guest.Summary.VmId, Guest.Summary.Node))"
                              HeavyTargetName="@Guest.Summary.Name" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
@@ -83,6 +83,9 @@
     private IReadOnlyList<BackupStorageDto> _Storages = [];
     private string? _Storage;
     private bool _Loading, _Busy, _Ready, _StopFirst = true;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -122,6 +125,7 @@
 
     public async Task ShowAsync()
     {
+        var opening = _Openings.Next();
         (_Busy, _Error, _StopFirst, _RefusedFor) = (false, null, true, null);
         StateHasChanged();
         await _Dialog.ShowAsync();
@@ -130,6 +134,8 @@
         _Loading = true;
         StateHasChanged();
         var response = await _Api.GetBackupsAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (!_Openings.IsCurrent(opening))
+            return;
         // Reading failed: the error is said as is, never "no backup storage" (false).
         _Error = response.Success ? null : response.Error;
         _Storages = response.Success && response.Data is { } data ? data.Storages : [];
@@ -148,16 +154,21 @@
         var g = Guest.Summary;
         var request = new ConvertContainerRequest { ConfirmName = g.Name, BackupStorage = storage, StopFirst = _StopFirst };
         _Busy = true;
+        var opening = _Openings.Current;
         _Error = null;
         var result = await _Runner.RunInFormAsync(() => _Api.ConvertContainerAsync(Datacenter.Id, g.VmId, request), Title,
-            T("Conversion de {0} lancée", g.Name), error => _Error = error);
-        _Busy = false;
+            T("Conversion de {0} lancée", g.Name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        var shown = _Openings.IsCurrent(opening);
+        if (shown)
+            _Busy = false;
         if (result is null)
         {
-            _RefusedFor = _Error is null ? null : (storage, _StopFirst);
+            if (shown)
+                _RefusedFor = _Error is null ? null : (storage, _StopFirst);
             return;
         }
-        await _Dialog.CloseAsync();
+        if (shown)
+            await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }
 }

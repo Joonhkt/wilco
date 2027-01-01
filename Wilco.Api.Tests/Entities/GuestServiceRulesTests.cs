@@ -211,6 +211,11 @@ public sealed class GuestServiceRulesTests
             void Check(string[] ips, string? expected)
             {
                 Assert.That(GuestServiceRules.ServiceAddress(ips), Is.EqualTo(expected));
+                var (read, later) = (DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(1));
+                Assert.That(GuestServiceRules.AddressChanged("", read, ips, later), Is.EqualTo(expected is not null), "read without an address, known since");
+                Assert.That(GuestServiceRules.AddressChanged(expected ?? "", read, ips, later), Is.False, "still one of its addresses");
+                Assert.That(GuestServiceRules.AddressChanged("", later, ips, read), Is.False, "the VM was read after these addresses: they are the old ones");
+                Assert.That(GuestServiceRules.AddressChanged("", read, ips, null), Is.False, "Network report never read");
             }
         }
 

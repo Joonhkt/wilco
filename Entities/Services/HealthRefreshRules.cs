@@ -36,10 +36,28 @@ public static class HealthRefreshRules
         // Datacenter or PBS going down or coming back, its Health says so right away ("unreachable" critical).
         if ((previous.State == InfraState.Down) != (current.State == InfraState.Down))
             return true;
+        // Same after a single failed check, not yet "down": a Health run at that moment has already said "unreachable".
+        if (FailedOnce(previous) && !FailedOnce(current) && current.State != InfraState.Down)
+            return true;
         if (current.Kind != EndpointKind.Pve || current.State == InfraState.Down)
             return false;
         if (previous.Quorate == false && current.Quorate == true)
             return true;
         return previous.NodesOffline.Except(current.NodesOffline, StringComparer.Ordinal).Any();
     }
+
+    /// <summary>Reruns of a Health still at "unreachable" although the connection answers: beyond, only a new transition reruns it.</summary>
+    public const int MaxReturnRuns = 3;
+
+    /// <summary>
+    ///     Outage shorter than the interval of the connection checks: none of them saw it, but Health did and stays at "unreachable".
+    ///     The connection answers in a check started after that Health run (<paramref name="saidAt" />): it is rerun.
+    /// </summary>
+    public static bool ReturnedUnseen(InfraStatusDto current, DateTimeOffset? saidAt, DateTimeOffset checkStarted)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        return saidAt < checkStarted && current.State is not (InfraState.Down or InfraState.Unknown) && !FailedOnce(current);
+    }
+
+    private static bool FailedOnce(InfraStatusDto status) => status.Issues.Any(i => i.Kind == ConnectivityIssueKind.FailedOnce);
 }

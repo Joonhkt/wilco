@@ -785,13 +785,31 @@
             return;
         }
 
-        await ReplanAsync();
-        if (_Plan is { CanDeploy: true } && _FormError is null)
-            _Step = Math.Min(_Step + 1, StepLabels.Count);
+        // Double click: a single step forward.
+        if (_Moving)
+            return;
+        _Moving = true;
+        try
+        {
+            await ReplanAsync();
+        }
+        finally
+        {
+            _Moving = false;
+        }
+
+        if (_Plan is not { CanDeploy: true } || _FormError is not null)
+            return;
+        // The last step always starts with an empty code: "Deploy" waits for the one typed there.
+        _Ready = false;
+        _Step = Math.Min(_Step + 1, StepLabels.Count);
     }
 
-    private static OperationTarget Target(ClientNetworkDeployPlanDto plan) =>
-        new(plan.Datacenter, T("n° {0} · {1}", Cc(plan.Cc), plan.Name), Client: plan.Name);
+    private bool _Moving;
+
+    /// <summary>Armed by its datacenter: the client does not exist yet, and its name could be the code of another one.</summary>
+    private static OperationTarget Target(ClientNetworkDeployPlanDto plan) => new(plan.Datacenter, T("n° {0} · {1}", Cc(plan.Cc), plan.Name),
+        Passkey: PasskeyPlan.ForTool(ToolIds.ClientNetwork));
 
     private async Task ArmAsync()
     {
@@ -837,6 +855,9 @@
     {
         (_Job, _End) = (null, null);
         await ReplanAsync();
+        // No plan to show: the first step says why, and its fields can be corrected.
+        if (_Plan is null)
+            _Step = 1;
     }
 
     private string StateLabel() => _End switch

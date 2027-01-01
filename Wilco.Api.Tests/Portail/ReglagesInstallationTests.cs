@@ -100,8 +100,8 @@ public sealed class ReglagesInstallationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(fermees.Active, Is.False);
-            Assert.That(ouvertes.Active, Is.True);
+            Assert.That(fermees.Ports, Is.Empty);
+            Assert.That(ouvertes.Ports, Is.EqualTo(new[] { 7424 }));
             Assert.That(ouvertes.Noms(), Is.EqualTo(new[] { "wilco.example.com", "localhost" }));
         });
     }

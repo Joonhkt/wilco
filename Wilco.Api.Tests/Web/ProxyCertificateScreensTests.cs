@@ -45,11 +45,12 @@ public sealed class ProxyCertificateScreensTests
         private static ServiceProvider Build(IProxmoxApiClient api, ToastService toasts, WilcoCertificateStore? store)
         {
             api.GetMyAccessAsync(Arg.Any<CancellationToken>()).Returns(ApiResponse<EffectiveAccessDto>.Fail("UNAVAILABLE", "Droits illisibles."));
+            api.GetPlaceAsync(default!, default).ReturnsForAnyArgs(ApiResponse<PlaceOfferDto>.Ok(new PlaceOfferDto()));
             var access = new AccessState(api, new ViewAsState());
             var hub = new HubService(new ConfigurationBuilder().Build(), null!, api, new PublicSettingsState(api), NullLogger<HubService>.Instance);
             var gate = new ArmingGate();
             var services = new ServiceCollection()
-                .AddSingleton(api).AddSingleton(access).AddSingleton(Substitute.For<IJSRuntime>()).AddSingleton<IToastService>(toasts).AddSingleton(toasts).AddSingleton(gate)
+                .AddSingleton(api).AddSingleton(access).AddSingleton(Substitute.For<IJSRuntime>()).AddSingleton<IToastService>(toasts).AddSingleton(toasts).AddSingleton<IDialogService>(new DialogService()).AddSingleton(gate)
                 .AddSingleton(hub).AddSingleton(new PublicSettingsState(api)).AddSingleton(new GuestActionRunner(new DialogService(), toasts, hub, access, gate))
                 .AddSingleton<AuthenticationStateProvider>(new SignedIn()).AddSingleton<NavigationManager>(new TestNavigation());
             if (store is not null)
@@ -278,6 +279,44 @@ public sealed class ProxyCertificateScreensTests
 
         await api.Received(1).AuditWilcoCertificateAsync(Arg.Any<WilcoCertificateAuditRequest>(), Arg.Any<CancellationToken>());
     }
+
+    [Test]
+    public async Task ImportWilco_WhenTheAuditIsNotWritten_ShouldKeepTheCurrentCertificate()
+    {
+        var directory = TempDirectory();
+        var api = Substitute.For<IProxmoxApiClient>();
+        api.AuditWilcoCertificateAsync(Arg.Any<WilcoCertificateAuditRequest>(), Arg.Any<CancellationToken>()).Returns(ApiResponse<bool>.Fail("X", "injoignable"));
+        var screen = new Screen(api, new ToastService(), new WilcoCertificateStore(TlsMode.Auto, () => null, directory, null));
+        await using var dialog = await ComponentHarness<CertificateImportDialog>.CreateAsync(screen.Services);
+        await dialog.InvokeAsync("ShowWilcoAsync");
+        dialog.SetField("_Password", "secret");
+        await dialog.InvokeAsync("ReadAsync", Upload(Pfx("secret")), 0);
+
+        await dialog.InvokeAsync("ImportAsync");
+
+        await api.Received(1).AuditWilcoCertificateAsync(Arg.Any<WilcoCertificateAuditRequest>(), Arg.Any<CancellationToken>());
+        Assert.That(Directory.EnumerateFiles(directory), Is.Empty, "sans trace, rien n'est remplacé");
+    }
+
+    [Test]
+    public async Task CertificateImport_WhenTheWindowCloses_ShouldForgetTheFileAndItsPassword()
+    {
+        var screen = new Screen(Substitute.For<IProxmoxApiClient>(), new ToastService(), new WilcoCertificateStore(TlsMode.Auto, () => null, TempDirectory(), null));
+        await using var dialog = await ComponentHarness<CertificateImportDialog>.CreateAsync(screen.Services);
+        await dialog.InvokeAsync("ShowWilcoAsync");
+        dialog.SetField("_Password", "secret");
+        await dialog.InvokeAsync("ReadAsync", Upload(Pfx("secret")), 0);
+        Assert.That(dialog.Field<byte[]>("_PfxBytes"), Is.Not.Null, "montage du test");
+
+        await dialog.InvokeOnAsync(dialog.Field<object>("_Dialog")!, "HandleCloseAsync");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dialog.Field<byte[]>("_PfxBytes"), Is.Null);
+            Assert.That(dialog.Field<string>("_Password"), Is.Null);
+        });
+    }
+
 
     [Test]
     public async Task Regeneration_WhenVolumeReadOnly_ShouldShowRefusal()

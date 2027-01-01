@@ -80,8 +80,8 @@ internal sealed class CertificatesService(
             try
             {
                 var reader = clients.CreateReader(dc);
-                var nodes = await reader.GetAsync<JsonElement>("nodes", ct: ct);
-                foreach (var node in nodes.EnumerateArray().Where(n => NodeParsers.Text(n, "status") == "online").Select(n => NodeParsers.Text(n, "node")).OfType<string>().Order())
+                var nodes = await reader.GetAsync<List<JsonElement>>("nodes", ct: ct);
+                foreach (var node in nodes.Where(n => NodeParsers.Text(n, "status") == "online").Select(n => NodeParsers.Text(n, "node")).OfType<string>().Order())
                 {
                     // A node gone down between the list and its reading does not prevent reading the following ones.
                     try
@@ -331,8 +331,8 @@ internal sealed class CertificatesService(
         {
             // 1. Account: created if missing (task tracked), directory terms of service accepted.
             var directory = CertificateRules.AcmeDirectory(request.Staging);
-            var accounts = await reader.GetAsync<JsonElement>("cluster/acme/account", ct: ct);
-            if (accounts.EnumerateArray().Any(a => NodeParsers.Text(a, "name") == request.Account))
+            var accounts = await reader.GetAsync<List<JsonElement>>("cluster/acme/account", ct: ct);
+            if (accounts.Any(a => NodeParsers.Text(a, "name") == request.Account))
             {
                 // Existing account: its directory is fixed at creation, the "Test directory" box does not change it.
                 var existing = await reader.GetAsync<JsonElement>($"cluster/acme/account/{E(request.Account)}", ct: ct);
@@ -360,8 +360,8 @@ internal sealed class CertificatesService(
             if (plugin is not null)
             {
                 var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(CertificateRules.PluginData(request.DnsData)));
-                var plugins = await reader.GetAsync<JsonElement>("cluster/acme/plugins", ct: ct);
-                if (plugins.EnumerateArray().Any(p => NodeParsers.Text(p, "plugin") == plugin))
+                var plugins = await reader.GetAsync<List<JsonElement>>("cluster/acme/plugins", ct: ct);
+                if (plugins.Any(p => NodeParsers.Text(p, "plugin") == plugin))
                     await writer.PutAsync($"cluster/acme/plugins/{E(plugin)}", [new("api", request.DnsApi), new("data", data)], ct);
                 else
                     await writer.PostAsync("cluster/acme/plugins", [new("id", plugin), new("type", "dns"), new("api", request.DnsApi), new("data", data)], ct);
@@ -457,7 +457,7 @@ internal sealed class CertificatesService(
         };
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.DatacenterFingerprintAccept, null), ct);
             var observed = datacenter.TlsCaCertificate is null && next is not null ? (await PresentedAsync(datacenter, next, ct)).Fingerprint : null;
             if (!CertificateRules.CanAcceptFingerprint(datacenter.TlsFingerprint, request.OldFingerprint, next, observed))
                 throw ApiException.Conflict(Messages.Certificates_Accept_Changed);
@@ -480,7 +480,7 @@ internal sealed class CertificatesService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var details = string.Format(CultureInfo.InvariantCulture, "certificat de Wilco {0} : {1}, expire le {2:yyyy-MM-dd}, empreinte {3}",
-            request.Regenerated ? "régénéré" : "importé", request.Subject, request.NotAfter, request.Fingerprint);
+            request.Asked ? "à remplacer" : request.Regenerated ? "régénéré" : "importé", request.Subject, request.NotAfter, request.Fingerprint);
         var context = new AuditContext { EntityName = "Wilco", Details = details };
         await audit.LogAsync(user, request.Regenerated ? AuditActions.WilcoCertificateRegenerate : AuditActions.WilcoCertificateImport, AuditEntityTypes.Setting, "tls",
             request.Success ? context : context.Failed(request.Error ?? "", TimeSpan.Zero));

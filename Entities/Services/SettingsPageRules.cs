@@ -158,6 +158,29 @@ public static class SettingsPageRules
     private static bool Shipped(string? importedBy) => importedBy is { Length: > 0 }
         && Languages.All.Any(l => string.Equals(Messages.ResourceManager.GetString(nameof(Messages.Theme_Shipped_ImportedBy), new CultureInfo(l)), importedBy, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Names shown at most when "Production arming by passkey" is switched on.</summary>
+    private const int PasskeyScheduleNames = 10;
+
+    /// <summary>What "Production arming by passkey" changes for the schedules already approved, and for the servers that a module serves; null: nothing.</summary>
+    public static string? PasskeySchedules(PasskeySchedulesDto schedules)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        var parts = new List<string>();
+        if (schedules.Continuing > 0)
+            parts.Add(T("Programmations qui continuent sans rien redemander : {0}.", schedules.Continuing));
+        if (schedules.ToSign.Count > 0)
+        {
+            var names = string.Join(", ", schedules.ToSign.Take(PasskeyScheduleNames));
+            if (schedules.ToSign.Count > PasskeyScheduleNames)
+                names += T(" et {0} de plus", schedules.ToSign.Count - PasskeyScheduleNames);
+            parts.Add(T("À ouvrir et à signer, derrière un connecteur distant : {0}.", names));
+        }
+
+        if (schedules.ByModule)
+            parts.Add(T("Sur un serveur servi par un module PBS, Docker ou HAProxy, une action qui demande plusieurs signatures sera refusée."));
+        return parts.Count == 0 ? null : string.Join(" ", parts);
+    }
+
     /// <summary>"2 themes imported, 1 rejected, 3 files · read at 10:42", "No .zip in the folder".</summary>
     public static string ThemeFolderSummary(ThemeFolderStatusDto folder)
     {

@@ -36,7 +36,7 @@ internal sealed partial class LaboService
             EnsureConnectable(env);
             EnsureReady(env, allowExpired: true);
 
-            var live = await LiveGuestsAsync(datacenter, ct);
+            var live = await LiveGuestsAsync(datacenter, ct, strict: true);
             var status = Ours([vm], live).Count == 1 ? live[vm.VmId].Status : AbsentVm;
             var address = (await AddressesAsync(datacenter, [vm], live, ct)).GetValueOrDefault(vm.VmId);
             if (LaboGuacamole.Vm(status, address) is { } off)

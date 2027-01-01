@@ -151,6 +151,22 @@ public sealed class LinkedGroupSyncIntegrationTests
     }
 
     [Test]
+    public async Task Schedule_WhenItsAuthorLeftTheLinkedGroupSince_ShouldNoLongerHaveTheRightsOfTheGroup()
+    {
+        const string id = "aaaaaaaa-0000-0000-0000-0000000000a7";
+        await SeedPersonAsync(id, "planif", [InfraKey]);
+        // What a schedule keeps of a person who signed in with Entra ID: neither role nor group.
+        var kept = new AccessInputs(id, "planif@contoso.com", [], []);
+        var access = _Api.Services.GetRequiredService<IAccessResolver>();
+        access.Invalidate();
+        Assert.That((await access.ResolveScheduledAsync(kept, CancellationToken.None)).Grants, Is.Not.Empty, "avant : droits du groupe");
+
+        await Sync().SyncAsync(CancellationToken.None);
+
+        Assert.That((await access.ResolveScheduledAsync(kept, CancellationToken.None)).Grants, Is.Empty, "à l'heure dite : relu, plus dans le groupe");
+    }
+
+    [Test]
     public async Task Sync_WhenTheGraphPermissionIsMissing_ShouldChangeNothingAndWarnTheHealthPage()
     {
         await SeedPersonAsync("aaaaaaaa-0000-0000-0000-00000000000d", "garde", [InfraKey]);
@@ -186,6 +202,7 @@ public sealed class LinkedGroupSyncIntegrationTests
 
         Assert.Multiple(async () =>
         {
+            Assert.That(_Graph.Fresh, Is.True, "lu chez Microsoft, pas dans la mémoire courte");
             Assert.That(refresh.Arrived, Is.EqualTo(new[] { "rafraichi" }));
             Assert.That(refresh.NeverSignedIn, Is.EqualTo(new[] { "aaaaaaaa-0000-0000-0000-000000000011" }), "membre jamais venu");
             Assert.That((await AccessAsync("aaaaaaaa-0000-0000-0000-000000000010")).Grants, Is.Not.Empty, "droits du groupe sans reconnexion");
@@ -468,11 +485,13 @@ public sealed class LinkedGroupSyncIntegrationTests
     private sealed class FakeGraph : IEntraGroupMembers
     {
         public bool Denied { get; set; }
+        public bool Fresh { get; private set; }
         public List<string> Members { get; } = [];
         public List<string> Admins { get; } = [];
 
-        public Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct)
+        public Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct, bool fresh = false)
         {
+            Fresh = fresh;
             if (Denied)
                 throw new GraphPermissionException("Authorization_RequestDenied");
             var members = groupId == InfraKey ? Members : groupId == AdminKey ? Admins : [];

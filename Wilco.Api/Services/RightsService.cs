@@ -11,6 +11,7 @@ using Wilco.Api.Configuration;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
+using Wilco.Api.Services.Connexion;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -55,6 +56,33 @@ public interface IRightsService
     ///     other admins (email with a personal link), and only another admin confirms it.
     /// </summary>
     Task<RevokeResultDto> RevokeAsync(long id, AppUser user, CancellationToken ct);
+
+    /// <summary>
+    ///     The VMs of these numbers ended: what was given on them before <paramref name="before" />, by a role or in an object group, is suspended. It
+    ///     gives nothing any more, the next VM of the number included, and stays visible until somebody removes it.
+    /// </summary>
+    Task SuspendGuestsAsync(string datacenterId, IReadOnlyCollection<int> vmIds, DateTimeOffset before, CancellationToken ct);
+
+    /// <summary>The pool of this name was deleted, or a new one takes its name: same as <see cref="SuspendGuestsAsync" />.</summary>
+    Task SuspendPoolAsync(string datacenterId, string pool, CancellationToken ct);
+
+    /// <summary>Numbers of the VMs of a datacenter on which a right is given, by a role or in an object group.</summary>
+    Task<IReadOnlyCollection<int>> GuestsWithRightsAsync(string datacenterId, CancellationToken ct);
+
+    /// <summary>Accounts, memberships and permissions as they are, before a file replaces them all at once (<see cref="RevokeLostAsync" />).</summary>
+    Task<HeldRights> HeldAsync(CancellationToken ct);
+
+    /// <summary>
+    ///     File written but not committed yet (<paramref name="db" />): why it is refused, null if it may go. It would give the admin to someone, or take
+    ///     it from someone, which another admin must confirm on the Permissions page. A lone admin (new installation) imports freely.
+    /// </summary>
+    Task<string?> ImportRefusalAsync(HeldRights before, WilcoDbContext db, AppUser user, CancellationToken ct);
+
+    /// <summary>
+    ///     After a file has been written: what this page would have revoked, each time traced. Account removed or disabled since
+    ///     <paramref name="before" />: its API tokens and its passkey scopes; permission lost: the passkey scopes.
+    /// </summary>
+    Task RevokeLostAsync(HeldRights before, AppUser user, CancellationToken ct);
 
     /// <summary>Pending admin removal requests (overdue ones moved to "expired", traced).</summary>
     Task<IReadOnlyList<AdminRevocationDto>> GetAdminRevocationsAsync(AppUser user, CancellationToken ct);
@@ -136,6 +164,9 @@ public interface IAccessResolver
 
     /// <summary>The API/MCP key <paramref name="keyId" /> as it is now (read again from the database, never cached); null if it no longer exists.</summary>
     Task<KeyNow?> KeyNowAsync(long keyId, CancellationToken ct);
+
+    /// <summary>True if the source of the person (directory, OpenID) was cut, or no longer has them: no permission.</summary>
+    Task<bool> GoneAsync(string principalId, CancellationToken ct) => Task.FromResult(false);
 
     /// <summary>Object groups (saved and built-in), cached like the permissions: those of a key, their names (describe_key tool).</summary>
     Task<IReadOnlyDictionary<string, ObjectGroupDto>> ObjectGroupsAsync(CancellationToken ct);
@@ -225,7 +256,7 @@ internal sealed partial class RightsService(
         var found = await db.Users.FirstOrDefaultAsync(u => u.Login == login, ct);
         var row = found is not null && string.Equals(found.Login, login, StringComparison.OrdinalIgnoreCase) ? found : null;
         // Hash checked even without an account: the account cannot be guessed from the response time.
-        var valid = LocalPasswordHasher.Verify(request.Password, row?.PasswordHash ?? _DummyHash) && row is { Enabled: true, PasswordHash: not null };
+        var valid = await PasswordHashGate.VerifyAsync(request.Password, row?.PasswordHash ?? _DummyHash, ct) && row is { Enabled: true, PasswordHash: not null };
         if (!valid)
             return null;
 
@@ -292,9 +323,12 @@ internal sealed partial class RightsService(
 ///     password has no permission until it has changed it, except in a preview for an admin.
 /// </summary>
 internal sealed class AccessResolver(IDbContextFactory<WilcoDbContext> contexts, IMemoryCache cache, IRoleCatalog roles, ISettingsService settings,
-    IHubNotifier notifier, TimeProvider? clock = null)
+    IHubNotifier notifier, TimeProvider? clock = null, IServiceProvider? services = null)
     : IAccessResolver
 {
+    /// <summary>Between the names of a cache key: a character no role or group name holds (a comma would make two lists read the same).</summary>
+    private const char CacheSeparator = '\u001f';
+
     private int _Version;
 
     private TimeSpan CacheDuration => TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(RightsSettings.AccessCacheSeconds)));
@@ -343,8 +377,15 @@ internal sealed class AccessResolver(IDbContextFactory<WilcoDbContext> contexts,
         if (row is null)
             return null;
         var expiresAt = ApiTokenRules.EffectiveExpiry(row.OwnerId, row.CreatedAt, row.ExpiresAt, settings.GetInteger(ApiTokenSettings.MaxDaysFrozenRights));
-        return new KeyNow(ApiTokenRules.Status(expiresAt, row.RevokedAt, (clock ?? TimeProvider.System).GetUtcNow()) == ApiTokenStatus.Active, KeyLimit.Of(row.Scope, row.Perimeter), row.Name);
+        // Owner no longer found at their source, or source cut: the key is refused at a request, so it does not act at a set time either.
+        var active = ApiTokenRules.Status(expiresAt, row.RevokedAt, (clock ?? TimeProvider.System).GetUtcNow()) == ApiTokenStatus.Active
+                     && !await GoneAsync(row.OwnerId, ct);
+        return new KeyNow(active, KeyLimit.Of(row.Scope, row.Perimeter), row.Name);
     }
+
+    // Asked for on use: the presence service itself needs this one.
+    public async Task<bool> GoneAsync(string principalId, CancellationToken ct) =>
+        services?.GetService<IExternalPresence>() is { } presence && !await presence.StillPresentAsync(principalId, ct);
 
     public async Task<IReadOnlyDictionary<string, ObjectGroupDto>> ObjectGroupsAsync(CancellationToken ct) =>
         await cache.GetOrCreateAsync($"objectgroups:{Volatile.Read(ref _Version)}", async entry =>
@@ -361,7 +402,7 @@ internal sealed class AccessResolver(IDbContextFactory<WilcoDbContext> contexts,
         IReadOnlyCollection<string> entraGroups, GroupAssignmentsChange? change, CancellationToken ct, bool unblocked = false)
     {
         var key = change is null && !unblocked
-            ? $"access:{Volatile.Read(ref _Version)}:{principalId}:{string.Join(',', tokenRoles.Order())}:{string.Join(',', entraGroups.Order())}"
+            ? $"access:{Volatile.Read(ref _Version)}:{principalId}:{string.Join(CacheSeparator, tokenRoles.Order())}:{string.Join(CacheSeparator, entraGroups.Order())}"
             : null;
         if (key is not null && cache.TryGetValue(key, out EffectiveAccessDto? cached) && cached is not null)
             return cached;

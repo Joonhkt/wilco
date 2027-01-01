@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Services;
+using Wilco.Connecteur.Coffre;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -166,7 +169,7 @@ public sealed class StorageAddIntegrationTests
         // A key generated through the ordinary route would be lost: refused.
         var plain = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/storages", request, ApiFactory.Json);
         var added = await PostAsync<StorageAddResultDto>($"/api/datacenters/{dc.Id}/storages/encrypted", request);
-        var done = await WaitAsync(added.Job.Id);
+        var done = await WaitAsync(added.Job!.Id);
         var config = _Factory.FakePveState.StorageConfigText("pbs-crypt");
         var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.StorageAdd}&datacenterId={dc.Id}");
         var key = added.EncryptionKey ?? "";
@@ -180,6 +183,39 @@ public sealed class StorageAddIntegrationTests
             Assert.That(config, Does.Contain(added.Fingerprint!).And.Not.Contain(data), "Proxmox garde l'empreinte, la clé est à part");
             Assert.That(audit.Items.Single() is { Success: true, Details: { } details } && details.Contains("chiffré", StringComparison.Ordinal)
                         && !details.Contains(data, StringComparison.Ordinal), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task AddWithKey_WhenTheAnswerWasLost_ShouldGiveTheSameKeyBackForTheSamePlaceOnlyAndForAShortTime()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var url = $"/api/datacenters/{dc.Id}/storages/encrypted";
+        var request = new StorageAddRequest
+        {
+            Type = StorageAddType.Pbs, Id = "pbs-crypt", Server = "pbs.exemple.lan", Datastore = "backups", Username = "sauvegarde@pbs", Password = Password,
+            Fingerprint = Fingerprint, Encryption = PbsEncryptionMode.Generate
+        };
+
+        var first = await PostAsync<StorageAddResultDto>(url, request);
+        await WaitAsync(first.Job!.Id);
+        var elsewhere = await _Client.PostAsJsonAsync(url, request with { Datastore = "other" }, ApiFactory.Json);
+        var again = await PostAsync<StorageAddResultDto>(url, request);
+        await WaitAsync(again.Job!.Id);
+        // Its time is over: nothing stays in the vault.
+        var vault = _Factory.Services.GetRequiredService<ICoffreSecrets>();
+        var entry = vault.OfIntegration("Stockages.CleARendre").Single(key => key.Personne!.StartsWith(dc.Id, StringComparison.Ordinal));
+        vault.Ecrire(entry, vault.Lire(entry)!.Replace("\"until\":", "\"until\":-", StringComparison.Ordinal));
+        _Factory.Services.GetRequiredService<StorageKeptKeys>().ForgetExpired();
+        var late = await _Client.PostAsJsonAsync(url, request, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.EncryptionKey, Is.Not.Null.And.Not.Empty);
+            Assert.That(elsewhere.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "another datastore");
+            Assert.That(again.EncryptionKey, Is.EqualTo(first.EncryptionKey));
+            Assert.That(vault.Lire(entry), Is.Null, "nothing stays in the vault");
+            Assert.That(late.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
         });
     }
 

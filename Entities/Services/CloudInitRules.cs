@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
 using Entities.Models;
 using Entities.Resources;
@@ -239,6 +240,16 @@ public static partial class CloudInitRules
         return [.. text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(ParseKey).OfType<CloudInitKeyDto>()];
     }
 
+    /// <summary>Does this save decide who may come into the VM: account, password, SSH keys?</summary>
+    public static bool ChangesAccess(CloudInitDto current, CloudInitUpdateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Password is not null
+               || request.User.Trim() != current.User.Trim()
+               || (!current.Windows && EncodeKeys(request.Keys) != EncodeKeys(current.Keys.Select(k => k.Line)));
+    }
+
     /// <summary>Value of "sshkeys" for Proxmox: one key per line, the whole encoded like a URL (%20, %0A); empty without a key.</summary>
     public static string EncodeKeys(IEnumerable<string> lines) =>
         Uri.EscapeDataString(string.Join('\n', lines.Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.Ordinal)));
@@ -355,13 +366,74 @@ public static partial class CloudInitRules
 
     /// <summary>
     ///     Generated configuration (GET …/cloudinit/dump) without a password: "password:" (Linux hash, Windows plain text) and its variants in
-    ///     user-data, "admin_pass" in meta-data (Windows); the rest of the text is kept as is.
+    ///     user-data, "admin_pass" in meta-data (Windows); the rest of the text is kept as is. A value over several lines (block, list, quotes),
+    ///     the "chpasswd" block (except "expire") and a line that holds a password among other keys are hidden whole.
     /// </summary>
-    public static string MaskSecrets(string? text) =>
-        AdminPassRegex().Replace(PasswordLineRegex().Replace(text ?? "", m => m.Groups["key"].Value + Masked), m => m.Groups["key"].Value + "\"" + Masked + "\"");
+    public static string MaskSecrets(string? text)
+    {
+        var shown = new StringBuilder();
+        // Column of the key whose value goes on below: the deeper lines belong to it. Pending: nothing was written yet in place of the value.
+        var (column, pending, chpasswd) = (-1, false, false);
+        foreach (var raw in AdminPassRegex().Replace(text ?? "", m => m.Groups["key"].Value + "\"" + Masked + "\"").Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            var end = raw[line.Length..] + "\n";
+            var indent = line.Length - line.TrimStart(' ', '\t').Length;
+            if (column >= 0 && (indent == line.Length || indent > column))
+            {
+                if (chpasswd && ExpireLineRegex().IsMatch(line))
+                    shown.Append(line).Append(end);
+                else if (pending && indent < line.Length)
+                {
+                    shown.Append(line.AsSpan(0, indent)).Append(Masked).Append(end);
+                    pending = false;
+                }
+                else if (indent == line.Length)
+                    shown.Append(end);
 
-    [GeneratedRegex(@"^(?<key>[ \t-]*(?:password|passwd|plain_text_passwd|hashed_passwd)[ \t]*:[ \t]*)\S[^\r\n]*", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
-    private static partial Regex PasswordLineRegex();
+                continue;
+            }
+
+            column = -1;
+            if (SecretKeyRegex().Match(line) is { Success: true } key)
+            {
+                var value = key.Groups["value"].Value;
+                (column, chpasswd) = (key.Groups["name"].Index, key.Groups["name"].Value.Equals("chpasswd", StringComparison.OrdinalIgnoreCase));
+                pending = value.Length == 0 || value[0] == '#';
+                shown.Append(key.Groups["key"].Value).Append(pending ? value : Masked).Append(end);
+                if (!pending && IsOpen(value))
+                    break;
+            }
+            else if (SecretInsideRegex().IsMatch(line))
+            {
+                shown.Append(line.AsSpan(0, indent)).Append(Masked).Append(end);
+                column = indent;
+                if (IsOpen(line))
+                    break;
+            }
+            else
+                shown.Append(line).Append(end);
+        }
+
+        // The last line has no line break of its own.
+        if (shown.Length > 0)
+            shown.Length--;
+        return shown.ToString();
+    }
+
+    /// <summary>Quotes or brackets left open: the value goes on below, at any column, and everything that follows is hidden.</summary>
+    private static bool IsOpen(string text) =>
+        (text[0] is '"' or '\'' && text.Count(c => c == text[0]) % 2 == 1)
+        || text.Count(c => c is '{' or '[') > text.Count(c => c is '}' or ']');
+
+    [GeneratedRegex(@"^(?<key>[ \t-]*[""']?(?<name>password|passwd|plain_text_passwd|hashed_passwd|chpasswd)[""']?[ \t]*:[ \t]*)(?<value>.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretKeyRegex();
+
+    [GeneratedRegex(@"(?<![\w-])(?:(?:password|passwd|plain_text_passwd|hashed_passwd)[""']?[ \t]*[:=]|chpasswd(?![\w-]))", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretInsideRegex();
+
+    [GeneratedRegex(@"^[ \t]*[""']?expire[""']?[ \t]*:[ \t]*[A-Za-z]{2,5}[ \t]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex ExpireLineRegex();
 
     [GeneratedRegex(@"(?<key>""admin_pass""\s*:\s*)""(?:[^""\\]|\\.)*""", RegexOptions.IgnoreCase)]
     private static partial Regex AdminPassRegex();

@@ -29,6 +29,16 @@ public static partial class ResourceTexts
     /// <summary>Texts kept once rendered (same title, same step read again at each progress update); beyond that, the memory starts over from zero.</summary>
     private const int MaxCached = 20_000;
 
+    /// <summary>
+    ///     Templates that wrap the error of a step: the wrapped text is read as deep as if it were alone, and a label of step
+    ///     ("Arrêter") is rendered even though it is a single word.
+    /// </summary>
+    private static readonly HashSet<string> _StepTemplates = new(StringComparer.Ordinal)
+    {
+        nameof(Messages.ActionPlanner_Step_Failed), nameof(Messages.ActionPlanner_Step_Running), nameof(Messages.ActionPlanner_Step_Skipped),
+        nameof(Messages.ActionPlanner_Node_GuestFailed), nameof(Messages.ActionPlanner_Node_GuestFailedRest)
+    };
+
     private static readonly TimeSpan _MatchTimeout = TimeSpan.FromMilliseconds(200);
 
     private static Catalog? _Catalog;
@@ -139,8 +149,8 @@ public static partial class ResourceTexts
         /// <summary>Per language: text without values → key (the first one, in key order).</summary>
         private Dictionary<string, Dictionary<string, string>> Fixed { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Per language: templates with values, the most specific first.</summary>
-        private Dictionary<string, List<Template>> Formats { get; } = new(StringComparer.Ordinal);
+        /// <summary>Per language of the reader: templates with values of every language, the most specific first.</summary>
+        private Dictionary<string, List<(string Language, Template Template)>> Formats { get; } = new(StringComparer.Ordinal);
 
         public static Catalog Load(string appName)
         {
@@ -148,11 +158,9 @@ public static partial class ResourceTexts
             var manager = Messages.ResourceManager;
             var neutral = Entries(manager.GetResourceSet(CultureInfo.InvariantCulture, true, true));
             var english = Entries(manager.GetResourceSet(CultureInfo.GetCultureInfo(Languages.English), true, false));
+            var templates = new List<(string Language, Template Template)>();
             foreach (var language in Languages.All)
-            {
                 catalog.Fixed[language] = new Dictionary<string, string>(StringComparer.Ordinal);
-                catalog.Formats[language] = [];
-            }
 
             foreach (var (key, french) in neutral.OrderBy(e => e.Key, StringComparer.Ordinal))
             {
@@ -168,13 +176,21 @@ public static partial class ResourceTexts
                     if (parts is null || parts.All(p => p.Literal is not null))
                         catalog.Fixed[language].TryAdd(Unescape(text, parts), key);
                     else if (new Template(key, text, parts) is { Separable: true, Longest.Length: > 0 } template)
-                        catalog.Formats[language].Add(template);
+                        templates.Add((language, template));
                 }
             }
 
-            foreach (var list in catalog.Formats.Values)
-                list.Sort((a, b) => b.Letters != a.Letters ? b.Letters.CompareTo(a.Letters)
-                    : b.Length != a.Length ? b.Length.CompareTo(a.Length) : string.CompareOrdinal(a.Key, b.Key));
+            // The most specific template first, whatever its language: a text may be read first by a person of the other language, and what is
+            // found then is kept for everybody. Equal: the language of the person first.
+            foreach (var current in Languages.All)
+            {
+                catalog.Formats[current] =
+                [
+                    .. templates.OrderByDescending(f => f.Template.Letters).ThenByDescending(f => f.Template.Length).ThenBy(f => f.Language == current ? 0 : 1)
+                        .ThenBy(f => f.Template.Key, StringComparer.Ordinal)
+                ];
+            }
+
             return catalog;
         }
 
@@ -208,37 +224,37 @@ public static partial class ResourceTexts
 
             Dictionary<string, string>? same = null;
             Dictionary<string, string>? partial = null;
-            foreach (var language in order)
+            foreach (var (language, template) in Formats[order[0]])
             {
-                foreach (var template in Formats[language])
+                if (nested && template.Letters == 0)
+                    continue;
+                if (!text.Contains(template.Longest, StringComparison.Ordinal) || Values(template, text) is not { } values)
+                    continue;
+                // "{0}:{1}" (a name, then its list, which brings its own space): "11:53:33" is a time, never rendered "11 :53:33".
+                if (template is { Letters: 0, Longest: ":" } && !values.Values.Any(v => v.Length > 0 && char.IsWhiteSpace(v[0])))
+                    continue;
+                // A value read inside a word ("nœud" in the "{0}d" of days, rendered "nœuj") is not a number: a template of one letter
+                // or less ("{0}d", "{0}h") only recognizes digits in a value. Also at the first level for a
+                // "value + unit" template (one value, one letter): a datacenter name "DC 27220d", or a title that mentions it, is not a
+                // duration of 27220 days ("{0} : {1}", without letters, remains free to read names there).
+                // A value "12345d" next to a word in a template without letters ("{0} {1}" on "DC 12345d") is a piece of a name, not days.
+                if (nested && parentLetters < 2 && template.Letters == 1 && template.Indexes.Distinct().Count() == 1)
+                    continue;
+                if (template.Letters < 2 && (nested || template.Letters == 1 && template.Indexes.Distinct().Count() == 1) && values.Values.Any(v => v.Any(char.IsLetter)))
+                    continue;
+                if (Render(template, values, language, depth, out var incomplete) is not { } rendered)
+                    continue;
+                if (rendered.Values.Distinct(StringComparer.Ordinal).Skip(1).Any())
                 {
-                    if (nested && template.Letters == 0)
-                        continue;
-                    if (!text.Contains(template.Longest, StringComparison.Ordinal) || Values(template, text) is not { } values)
-                        continue;
-                    // A value read inside a word ("nœud" in the "{0}d" of days, rendered "nœuj") is not a number: a template of one letter
-                    // or less ("{0}d", "{0}h") only recognizes digits in a value. Also at the first level for a
-                    // "value + unit" template (one value, one letter): a datacenter name "DC 27220d", or a title that mentions it, is not a
-                    // duration of 27220 days ("{0} : {1}", without letters, remains free to read names there).
-                    // A value "12345d" next to a word in a template without letters ("{0} {1}" on "DC 12345d") is a piece of a name, not days.
-                    if (nested && parentLetters < 2 && template.Letters == 1 && template.Indexes.Distinct().Count() == 1)
-                        continue;
-                    if (template.Letters < 2 && (nested || template.Letters == 1 && template.Indexes.Distinct().Count() == 1) && values.Values.Any(v => v.Any(char.IsLetter)))
-                        continue;
-                    if (Render(template, values, language, depth, out var incomplete) is not { } rendered)
-                        continue;
-                    if (rendered.Values.Distinct(StringComparer.Ordinal).Skip(1).Any())
-                    {
-                        // A template that leaves a piece of several words unrecognized ("Redémarrer {0}" on "Redémarrer la pile web · vm") only
-                        // comes after the templates that recognize all their values.
-                        if (!incomplete)
-                            return rendered;
-                        partial ??= rendered;
-                        continue;
-                    }
-
-                    same ??= rendered;
+                    // A template that leaves a piece of several words unrecognized ("Redémarrer {0}" on "Redémarrer la pile web · vm") only
+                    // comes after the templates that recognize all their values.
+                    if (!incomplete)
+                        return rendered;
+                    partial ??= rendered;
+                    continue;
                 }
+
+                same ??= rendered;
             }
 
             return partial ?? same;
@@ -275,9 +291,14 @@ public static partial class ResourceTexts
         private Dictionary<string, string>? Render(Template source, Dictionary<int, string> values, string language, int depth, out bool incomplete)
         {
             var count = values.Keys.Max() + 1;
-            var nested = values.ToDictionary(v => v.Key, v => depth + 1 < MaxDepth ? Translate(v.Value, depth + 1, nested: true, source.Letters) : null);
-            incomplete = values.Any(v => nested[v.Key] is null && v.Value.Any(char.IsWhiteSpace));
-            if (source.Letters < StrongLetters && values.Any(v => nested[v.Key] is null && v.Value.Any(char.IsWhiteSpace)))
+            var step = _StepTemplates.Contains(source.Key);
+            var next = step ? depth : depth + 1;
+            var nested = values.ToDictionary(v => v.Key, v => step && StepLabel(v.Value, language) is { } label ? label
+                : next < MaxDepth ? Translate(v.Value, next, nested: true, source.Letters) ?? (step ? WithoutFinalDot(v.Value, next, source.Letters) : null) : null);
+            // The VM of a failed node ("web (101)") and the ones left as they were are names: nothing to translate, only the error is.
+            var names = source.Key is nameof(Messages.ActionPlanner_Node_GuestFailed) or nameof(Messages.ActionPlanner_Node_GuestFailedRest);
+            incomplete = values.Any(v => nested[v.Key] is null && v.Value.Any(char.IsWhiteSpace) && !(names && v.Key != 1));
+            if (source.Letters < StrongLetters && incomplete)
                 return null;
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var target in Languages.All)
@@ -300,6 +321,15 @@ public static partial class ResourceTexts
 
             return result;
         }
+
+        /// <summary>Label of a step of the planner in each language, or null.</summary>
+        private Dictionary<string, string>? StepLabel(string text, string language) =>
+            Fixed[language].TryGetValue(text, out var key) && Texts[key] is { } texts ? new Dictionary<string, string>(texts, StringComparer.Ordinal) : null;
+
+        /// <summary>An error whose final dot was removed to continue the sentence: recognized with it, rendered without it.</summary>
+        private Dictionary<string, string>? WithoutFinalDot(string text, int depth, int parentLetters) =>
+            text.Contains(' ', StringComparison.Ordinal) && Translate(text + ".", depth, nested: true, parentLetters) is { } texts
+                ? texts.ToDictionary(t => t.Key, t => t.Value.TrimEnd('.'), StringComparer.Ordinal) : null;
 
         /// <summary>Values read in the text (number → value) if the template reproduces it exactly.</summary>
         private static Dictionary<int, string>? Values(Template template, string text)

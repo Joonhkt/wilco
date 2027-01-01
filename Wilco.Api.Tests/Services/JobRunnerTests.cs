@@ -82,6 +82,7 @@ public sealed class JobRunnerTests
             ("RunReadAsync_WhenAReadFails_ShouldRunTheNextOneThenRethrowTheFailure", RunReadAsync_WhenAReadFails_ShouldRunTheNextOneThenRethrowTheFailure),
             ("RetryStepAsync_WhenTheFailureIsOrdinaryOrTheDatacenterIsLocked_ShouldRefuse", RetryStepAsync_WhenTheFailureIsOrdinaryOrTheDatacenterIsLocked_ShouldRefuse),
             ("RunAsync_WhenEveryStepFails_ShouldEndInErrorAndAuditTheEnd", RunAsync_WhenEveryStepFails_ShouldEndInErrorAndAuditTheEnd),
+            ("RunAsync_WhenAStepOnlyWarns_ShouldNotAuditPartialFailures", RunAsync_WhenAStepOnlyWarns_ShouldNotAuditPartialFailures),
             ("PurgeAsync_ShouldDeleteOldJobsFromDatabaseAndMemory", PurgeAsync_ShouldDeleteOldJobsFromDatabaseAndMemory),
             ("StartAsync_WhenDatabaseWritesFail_ShouldStillRunTheJobToTheEnd", StartAsync_WhenDatabaseWritesFail_ShouldStillRunTheJobToTheEnd),
             ("RunReadAsync_WhenFailuresAreNotThrown_ShouldReturnEachFailureInItsStep", RunReadAsync_WhenFailuresAreNotThrown_ShouldReturnEachFailureInItsStep),
@@ -247,6 +248,8 @@ public sealed class JobRunnerTests
                 Assert.That(finished[0].Steps[0].State, Is.EqualTo(JobState.Skipped), "passée, pas en échec : l'issue de la tâche arrêtée ne compte pas");
                 Assert.That(finished[0].Steps[0].Passed, Is.True, "marquée passée : comptée « passée », pas « non lancée »");
             });
+            await EventuallyAsync(() => EndAudits().Count == 1);
+            Assert.That(EndAudits().Single().Context.CurrentDetail?.ToString(), Does.Contain("fin du job, passée (0/1 étape(s), 0 en échec)"));
         }
 
         async Task RecoverAsync_ShouldInterruptJobsLeftRunningAndReloadRecentOnes()
@@ -501,6 +504,20 @@ public sealed class JobRunnerTests
                 Assert.That(locked!.Code, Is.EqualTo(ApiErrorCodes.DatacenterLocked), "armement exigé");
                 Assert.That(runner.Get(started.Id)!.Steps[1].State, Is.EqualTo(JobState.Error), "rien ne repart");
             });
+        }
+
+        async Task RunAsync_WhenAStepOnlyWarns_ShouldNotAuditPartialFailures()
+        {
+            var runner = Runner();
+
+            await runner.StartAsync(ToolIds.Onboot, "Aligner onboot", TestData.Datacenter(), _User, [new JobStep("a", (context, _) =>
+            {
+                context.Warn("à revoir");
+                return Task.FromResult<string?>(null);
+            })], 1);
+            await EventuallyAsync(() => EndAudits().Count == 1);
+
+            Assert.That(EndAudits().Single().Context.CurrentDetail?.ToString(), Does.Contain("fin du job, avec avertissements (1/1").And.Contain("0 en échec").And.Not.Contain("échecs partiels"));
         }
 
         async Task RunAsync_WhenEveryStepFails_ShouldEndInErrorAndAuditTheEnd()

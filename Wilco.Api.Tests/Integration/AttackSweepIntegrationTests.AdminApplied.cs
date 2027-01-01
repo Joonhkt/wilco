@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Entities.Constants;
 using Entities.Models;
+using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Data;
 
 namespace Wilco.Api.Tests.Integration;
@@ -70,6 +71,9 @@ public sealed partial class AttackSweepIntegrationTests
     {
         await using (var db = await Db())
         {
+            // Their provider is in use: people of a removed one are refused.
+            if (!await db.SignInProviders.AnyAsync(p => p.Id == "oidc"))
+                db.SignInProviders.Add(new SignInProviderRow { Id = "oidc", Kind = SignInProviderKind.Keycloak, ButtonName = "Seeded", ClientId = "seeded" });
             db.ExternalPeople.Add(new ExternalPersonRow
             {
                 Id = id, Source = "oidc", Login = id, DisplayName = name, GroupKeys = [], GroupNames = [],

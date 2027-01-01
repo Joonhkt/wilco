@@ -1,0 +1,61 @@
+.mdl-table { width: 100%; border-collapse: collapse; }
+
+.mdl-table thead th {
+    padding: 0.6rem 0.9rem;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-align: left;
+}
+
+.mdl-table tbody tr { border-bottom: 1px solid var(--border-color); }
+.mdl-table tbody:last-child tr:last-child { border-bottom: 0; }
+.mdl-table tbody :is(td, th) { padding: 0.9rem; vertical-align: middle; overflow-wrap: anywhere; }
+.mdl-table .mdl-group th { padding: 1.1rem 0.9rem 0.5rem; color: var(--text-secondary); font-size: 0.875rem; font-weight: 600; text-align: left; }
+.mdl-name { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; text-align: left; }
+
+.mdl-name > i {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: var(--radius-6);
+    background: var(--primary-light);
+    color: var(--primary-text);
+    font-size: 1.2rem;
+}
+
+.mdl-name a { color: var(--text-primary); text-decoration: none; }
+.mdl-name a:hover { color: var(--primary-text); }
+.mdl-name small { display: block; color: var(--text-secondary); font-size: 0.85rem; font-weight: 400; }
+.mdl-name .mdl-phone, .mdl-phone-version { display: none; }
+.mdl-table .mdl-act { width: 1%; text-align: right; white-space: nowrap; }
+
+@media (max-width: 1199px) {
+    .mdl-table .mdl-wide, .mdl-table thead th:nth-child(2) { display: none; }
+    .mdl-name .mdl-phone { display: block; }
+}
+
+/* Phone: one block per module, each value under its name. */
+@media (max-width: 767px) {
+    .mdl-table, .mdl-table tbody, .mdl-table tbody :is(tr, th, td) { display: block; }
+    .mdl-table thead { display: none; }
+    .mdl-table tbody tr { padding: 0.9rem 0; }
+    .mdl-table .mdl-group { padding: 0.9rem 0 0.4rem; }
+    .mdl-table tbody .mdl-group th { padding: 0; }
+    .mdl-table tbody th { padding: 0 0 0.35rem; }
+    .mdl-table tbody td { padding: 0.15rem 0 0.15rem 3.1rem; }
+    .mdl-table tbody td:empty { display: none; }
+    .mdl-table tbody :is(.mdl-wide, .mdl-version) { display: none; }
+    .mdl-phone-version { display: inline; }
+    .mdl-name a { display: block; }
+    .mdl-name small, .mdl-name .mdl-phone { display: inline; }
+    .mdl-name small + small::before { content: " · "; }
+    .mdl-manages ::deep .obj-line { display: inline; }
+    .mdl-manages ::deep .obj-line:not(:last-child)::after { content: ", "; }
+    .mdl-table td[data-label]::before { content: attr(data-label) " : "; color: var(--text-secondary); font-size: 0.875rem; }
+    .mdl-table .mdl-act { width: auto; padding-top: 0.5rem; text-align: left; }
+}

@@ -14,10 +14,14 @@ internal sealed class NodeStopWatch
     private readonly INodeReachability _Reach;
     private readonly string _Address;
     private readonly TimeSpan _Timeout;
+    private readonly TimeProvider _Time;
+    private readonly DateTimeOffset _StartedAt;
     private bool _Tcp;
 
-    private NodeStopWatch(INodeReachability reach, string address, TimeSpan timeout, int failuresToConfirm)
+    private NodeStopWatch(INodeReachability reach, TimeProvider time, string address, TimeSpan timeout, int failuresToConfirm)
     {
+        _Time = time;
+        _StartedAt = time.GetUtcNow();
         _Reach = reach;
         _Address = address;
         _Timeout = timeout;
@@ -40,14 +44,17 @@ internal sealed class NodeStopWatch
     public bool Reached { get; private set; }
 
     /// <summary>Initial try, to run before sending the shutdown or restart.</summary>
-    public static async Task<NodeStopWatch> StartAsync(INodeReachability reach, string address, TimeSpan timeout, int failuresToConfirm,
+    public static async Task<NodeStopWatch> StartAsync(INodeReachability reach, TimeProvider time, string address, TimeSpan timeout, int failuresToConfirm,
         CancellationToken ct)
     {
-        var watch = new NodeStopWatch(reach, address, timeout, failuresToConfirm);
+        var watch = new NodeStopWatch(reach, time, address, timeout, failuresToConfirm);
         watch.Usable = (await watch.ProbeAsync(ct)).Reached;
         watch.Reached = watch.Usable;
         return watch;
     }
+
+    /// <summary>Uptime below which the node has started since the request (<see cref="NodeRebootRules.Reference" />).</summary>
+    public long Reference(long uptimeBefore) => NodeRebootRules.Reference(uptimeBefore, _Time.GetUtcNow() - _StartedAt);
 
     /// <summary>
     ///     One reading: probes the node, counts the failures in a row, returns the verdict. <paramref name="node" />: the node as the cluster
@@ -61,7 +68,7 @@ internal sealed class NodeStopWatch
             Failures = probe.Reached ? 0 : Failures + 1;
         else
             Failures = node is { Online: false } ? Failures + 1 : 0;
-        Verdict = NodeRebootRules.Decide(uptimeBefore, NodeRebootRules.OnlineUptime(node?.Online, node?.UptimeSeconds ?? 0), Usable ? probe.Reached : Failures == 0,
+        Verdict = NodeRebootRules.Decide(Reference(uptimeBefore), NodeRebootRules.OnlineUptime(node?.Online, node?.UptimeSeconds ?? 0), Usable ? probe.Reached : Failures == 0,
             Failures, FailuresToConfirm);
         return Verdict;
     }

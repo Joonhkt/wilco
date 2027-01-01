@@ -41,6 +41,31 @@ public sealed class JobRunnerPhasesTests
         _Notifications = Substitute.For<INotificationService>();
     }
 
+    /// <summary>Answered "Done", then stopped while its check goes on: it was no longer waiting for the action.</summary>
+    [Test]
+    public async Task Cancel_WhenTheManualActionWasAlreadyAnswered_ShouldNotSayItWasStillWaiting()
+    {
+        var runner = Runner();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        JobPhase[] phases = [JobPhase.Of("Mettre à jour", [JobStep.ManualAction("Mettre à jour", new JobManualAction("Mettez à jour"), async _ =>
+        {
+            checking.SetResult();
+            await stopped.Task;
+            throw new OperationCanceledException();
+        })])];
+        var started = await runner.StartPhasesAsync(ToolIds.Maintenance, "Maintenance", TestData.Datacenter(), _User, phases);
+        await WaitAsync(runner, started.Id, j => j.IsWaiting);
+
+        await runner.ResolveManualAsync(started.Id, 0, JobManualResolution.Done, _User);
+        await checking.Task;
+        runner.Cancel(started.Id);
+        stopped.SetResult();
+        var done = await WaitAsync(runner, started.Id, j => j.IsFinished);
+
+        Assert.That((done.Steps[0].State, done.Steps[0].Message), Is.EqualTo((JobState.Cancelled, Messages.SousTaches_Manual_CancelledAfter)));
+    }
+
     [Test]
     public async Task ChoixManuelRefuseSiRoleSeulementSurAutreDatacenter()
     {
@@ -116,6 +141,7 @@ public sealed class JobRunnerPhasesTests
             ("ResolveManualAsync_WhenTheResponderIsNotArmed_ShouldRefuseAndAuditTheRefusal", ResolveManualAsync_WhenTheResponderIsNotArmed_ShouldRefuseAndAuditTheRefusal),
             ("ResolveManualAsync_WhenTheLauncherArmingExpiredButTheJobHoldsIt_ShouldAnswerWithoutArmingButNotForAnotherPerson", ResolveManualAsync_WhenTheLauncherArmingExpiredButTheJobHoldsIt_ShouldAnswerWithoutArmingButNotForAnotherPerson),
             ("ResumePhasesAsync_WhenInterruptedByARestart_ShouldResumeWithoutArmingAndHoldTheJob", ResumePhasesAsync_WhenInterruptedByARestart_ShouldResumeWithoutArmingAndHoldTheJob),
+            ("ResumePhasesAsync_WhenTheKeptArmingIsOver_ShouldAskForArming", ResumePhasesAsync_WhenTheKeptArmingIsOver_ShouldAskForArming),
             ("ResumePhasesAsync_WhenStoppedByThePerson_ShouldAskForArming", ResumePhasesAsync_WhenStoppedByThePerson_ShouldAskForArming),
             ("PlanFailure_ShouldFailThePhaseWithItsReason", PlanFailure_ShouldFailThePhaseWithItsReason),
             ("ManualAction_WhenSkipped_ShouldEndTheStepNotRunAndGoOn", ManualAction_WhenSkipped_ShouldEndTheStepNotRunAndGoOn),
@@ -344,11 +370,14 @@ public sealed class JobRunnerPhasesTests
         {
             var runner = Runner();
             var checkedAfter = false;
+            string? shownMeanwhile = null;
+            var jobId = "";
             JobPhase[] phases =
             [
                 JobPhase.Of("Mettre à jour", [JobStep.ManualAction("Mettre à jour pve-node-01", new JobManualAction("Mettez à jour", "apt full-upgrade"), _ =>
                 {
                     checkedAfter = true;
+                    shownMeanwhile = runner.Get(jobId)?.Steps[0].Message;
                     return Task.CompletedTask;
                 })]),
                 JobPhase.Of("Contrôler", [Immediate("contrôle")])
@@ -356,6 +385,7 @@ public sealed class JobRunnerPhasesTests
 
             var started = await runner.StartPhasesAsync(ToolIds.Maintenance, "Maintenance", TestData.Datacenter(), _User, phases);
             var waiting = await WaitAsync(runner, started.Id, j => j.IsWaiting);
+            jobId = started.Id;
             await runner.ResolveManualAsync(started.Id, 0, JobManualResolution.Done, _Admin);
             var done = await WaitAsync(runner, started.Id, j => j.IsFinished);
 
@@ -367,6 +397,7 @@ public sealed class JobRunnerPhasesTests
                 Assert.That(done.Steps[0].Manual!.Resolution, Is.EqualTo(JobManualResolution.Done));
                 Assert.That(done.Steps[0].Manual!.ResolvedBy, Is.EqualTo("bob@example.com"));
                 Assert.That(checkedAfter, Is.True, "vérification après « C'est fait »");
+                Assert.That(shownMeanwhile, Does.Contain("bob@example.com").And.Not.Contain("Mettez à jour"), "the instruction already followed is no longer shown");
                 Assert.That(Details(), Has.Some.Contains("action manuelle « Mettre à jour pve-node-01 » : c'est fait"), "réponse auditée");
             });
             _ = _Notifications.ReceivedWithAnyArgs().SendToUserAsync(default, default(Func<NotificationText>)!, default, default!);
@@ -790,10 +821,25 @@ public sealed class JobRunnerPhasesTests
             var (stored, phases) = await StoppedAsync();
             _Arming.IsArmed(Arg.Any<string>(), Arg.Any<DatacenterRecord>()).Returns(false);
 
-            var resumed = await Runner().ResumePhasesAsync(stored with { State = JobState.Interrupted }, TestData.Datacenter(), _User, phases);
+            var kept = DateTimeOffset.UtcNow.AddHours(1);
+            var resumed = await Runner().ResumePhasesAsync(stored with { State = JobState.Interrupted, ArmedUntil = kept },
+                TestData.Datacenter(), _User, phases);
 
             Assert.That(resumed.State, Is.EqualTo(JobState.Running));
-            _Arming.Received().HoldForResumedJob(stored.Id, _User.Id, Arg.Any<DatacenterRecord>(), stored.StartedAt + TimeSpan.FromHours(24));
+            _Arming.Received().HoldForResumedJob(stored.Id, _User.Id, Arg.Any<DatacenterRecord>(), kept);
+        }
+
+        async Task ResumePhasesAsync_WhenTheKeptArmingIsOver_ShouldAskForArming()
+        {
+            var (stored, phases) = await StoppedAsync();
+            _Arming.IsArmed(Arg.Any<string>(), Arg.Any<DatacenterRecord>()).Returns(false);
+
+            // Disarmed before the restart, or never armed (datacenter in test at the launch): nothing kept.
+            var error = await Assert.ThrowsAsync<ApiException>(() => Runner().ResumePhasesAsync(stored with { State = JobState.Interrupted, ArmedUntil = null },
+                TestData.Datacenter(), _User, phases));
+
+            Assert.That(error!.Code, Is.EqualTo(ApiErrorCodes.DatacenterLocked));
+            _Arming.DidNotReceive().HoldForResumedJob(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DatacenterRecord>(), Arg.Any<DateTimeOffset>());
         }
 
         async Task ResumePhasesAsync_WhenStoppedByThePerson_ShouldAskForArming()
@@ -858,7 +904,7 @@ public sealed class JobRunnerPhasesTests
         async Task ManualAction_WhenSkipped_ShouldEndTheStepNotRunAndGoOn()
         {
             var runner = Runner();
-            JobPhase[] phases = [JobPhase.Of("Préparer", [JobStep.ManualAction("Maintenance HA", new JobManualAction("ha-manager…")), Immediate("suite")])];
+            JobPhase[] phases = [JobPhase.Of("Préparer", [JobStep.ManualAction("Maintenance HA", new JobManualAction("ha-manager…"))]), JobPhase.Of("Suite", [Immediate("suite")])];
 
             var started = await runner.StartPhasesAsync(ToolIds.Maintenance, "Maintenance", TestData.Datacenter(), _User, phases);
             await WaitAsync(runner, started.Id, j => j.IsWaiting);
@@ -869,6 +915,9 @@ public sealed class JobRunnerPhasesTests
             {
                 Assert.That(done.Steps.Select(s => s.State), Is.EqualTo(new[] { JobState.Skipped, JobState.Ok }));
                 Assert.That(done.State, Is.EqualTo(JobState.Ok), "une étape passée n'est pas un échec");
+                Assert.That(Details(), Has.Some.Contains("Préparer › Maintenance HA : passée"));
+                Assert.That(Details(), Has.Some.Contains("sous-tâche « Préparer » : passée"));
+                Assert.That(Details(), Has.None.Contains("non lancée"));
             });
         }
 
@@ -959,5 +1008,32 @@ public sealed class JobRunnerPhasesTests
         }
 
         return runner.Get(id)!;
+    }
+
+
+    [Test]
+    public async Task ResolveManualAsync_WhenTheFollowedWorkStillRuns_ShouldRefuseDoneThenAcceptIt()
+    {
+        var runner = Runner();
+        string? running = "apt tourne encore";
+        var action = new JobManualAction("Attendez la fin d'apt", CanSkip: false) { NotYet = () => Volatile.Read(ref running) };
+        var started = await runner.StartPhasesAsync(ToolIds.Maintenance, "Maintenance", TestData.Datacenter(), _User,
+            [JobPhase.Of("Mettre à jour", [JobStep.ManualAction("Paquets", action)])]);
+        var waiting = await WaitAsync(runner, started.Id, j => j.IsWaiting);
+
+        var refused = await Assert.ThrowsAsync<ApiException>(() => runner.ResolveManualAsync(started.Id, 0, JobManualResolution.Done, _User));
+        Volatile.Write(ref running, null);
+        await Task.Delay(100);
+        var still = runner.Get(started.Id);
+        await runner.ResolveManualAsync(started.Id, 0, JobManualResolution.Done, _User);
+        var finished = await WaitAsync(runner, started.Id, j => j.IsFinished);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Message, Is.EqualTo("apt tourne encore"));
+            Assert.That(waiting.Steps[0].Manual!.Detects, Is.False);
+            Assert.That(still!.IsWaiting, Is.True, "la fin du travail ne répond jamais à la place de la personne");
+            Assert.That(finished.State, Is.EqualTo(JobState.Ok));
+        });
     }
 }

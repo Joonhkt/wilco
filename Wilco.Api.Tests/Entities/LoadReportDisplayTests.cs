@@ -35,7 +35,7 @@ public sealed class LoadReportDisplayTests
             using var _ = new CultureScope("fr-FR");
             var specs = new NodeHardwareSpecs
             {
-                Cpu = new NodeCpuSpecs { Model = "Intel(R) Xeon(R) Gold 6330 CPU @ 2.00GHz", Sockets = 2, Cores = 28, Threads = 112, NominalMhz = 2000, CurrentMhz = 2800 },
+                Cpu = new NodeCpuSpecs { Model = "Intel(R) Xeon(R) Gold 6330 CPU @ 2.00GHz", Sockets = 2, Cores = 56, Threads = 112, NominalMhz = 2000, CurrentMhz = 2800 },
                 Ram = new NodeRamSpecs { TotalBytes = 256L << 30, Type = "DDR4", SpeedMtPerSecond = 3200, Modules = 8 },
                 Disks =
                 [

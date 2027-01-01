@@ -27,13 +27,9 @@ public sealed class NouvelleVmClonageTests : Support.E2EPageTest
     {
         try
         {
-            using var list = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-            var dc = list.RootElement.GetProperty("data").EnumerateArray()
-                .FirstOrDefault(d => d.GetProperty("protection").GetString() == "Production" && d.GetProperty("kind").GetString() == "Pve");
-            if (dc.ValueKind != JsonValueKind.Object)
-                throw new IgnoreException("aucun datacenter Proxmox de production sur la pile locale.");
-            _Dc = dc.GetProperty("id").GetString()!;
-            _DcName = dc.GetProperty("name").GetString()!;
+            var main = await Support.StackApi.MainAsync();
+            _Dc = main.Id;
+            _DcName = main.Name;
             _VmId = 101;
             (await _Http.GetAsync($"datacenters/{_Dc}/guests/{_VmId}")).EnsureSuccessStatusCode();
             // The creation and migration windows require the datacenter to be armed: armed here, disarmed at the end.
@@ -67,7 +63,7 @@ public sealed class NouvelleVmClonageTests : Support.E2EPageTest
         return dialog;
     }
 
-    /// <summary>"New VM" window of a page: name, cloud-init model, VNet then the first proposed IP.</summary>
+    /// <summary>"New VM" window of a page: name, latest ready image and most used VNet (already chosen), then the first proposed IP.</summary>
     private async Task<ILocator> PrepareVmAsync(IPage page, string name)
     {
         await page.GotoAsync(BaseUrl + "/inventory");
@@ -77,10 +73,6 @@ public sealed class NouvelleVmClonageTests : Support.E2EPageTest
         await target.ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog);
         await dialog.GetByRole(AriaRole.Textbox).First.FillAsync(name);
-        await dialog.GetByLabel("Modèle").ClickAsync();
-        await page.GetByRole(AriaRole.Option, new() { NameRegex = new System.Text.RegularExpressions.Regex("tpl-debian13") }).First.ClickAsync();
-        await dialog.GetByLabel("VNet").ClickAsync();
-        await page.GetByRole(AriaRole.Option, new() { NameRegex = new System.Text.RegularExpressions.Regex("vnet30") }).First.ClickAsync();
         await dialog.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Prendre \\.") }).First.ClickAsync();
         await Expect(dialog.GetByText("libre · N°")).ToBeVisibleAsync();
         return dialog;

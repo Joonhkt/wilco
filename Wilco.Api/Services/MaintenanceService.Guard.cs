@@ -29,10 +29,28 @@ internal sealed partial class MaintenanceService
     ///     monitor); a refusal makes it wait like a degraded PG. False before a package update: the earlier guard.
     /// </param>
     private JobStep DownGuardStep(MaintenanceRun run, bool stops = false) =>
-        new(F(Messages.Maintenance_Step_Guard, run.Node), (context, token) => GuardAsync(run, stops, context, token))
+        new(F(run.Request.UpdateInPlace ? Messages.Maintenance_Step_GuardInPlace : Messages.Maintenance_Step_Guard, run.Node), (context, token) => GuardAsync(run, stops, context, token))
         {
             Guard = true
         };
+
+    /// <summary>
+    ///     Refuses to start when the script of the node, which a job signed with a passkey never replaces on the way, is too old for a later step: found out
+    ///     then, the node would stay emptied or in HA maintenance.
+    /// </summary>
+    private async Task EnsureScriptAsync(DatacenterRecord datacenter, string node, MaintenanceOperations operations, MaintenanceUpdateMode mode, bool major,
+        bool packages, CancellationToken ct)
+    {
+        List<NodeSshCommand> commands = [];
+        if (operations.HasFlag(MaintenanceOperations.HaMaintenance))
+            commands.AddRange([NodeSshCommand.HaEnable, NodeSshCommand.HaDisable]);
+        if (operations.HasFlag(MaintenanceOperations.BackupHost))
+            commands.Add(NodeSshCommand.HostBackup);
+        if (operations.HasFlag(MaintenanceOperations.Update) && mode == MaintenanceUpdateMode.Ssh)
+            commands.Add(major ? NodeSshCommand.PveUpgrade : packages ? NodeSshCommand.UpgradeOnly : NodeSshCommand.Upgrade);
+        if (commands.Count > 0 && await ssh.ScriptRefusalAsync(datacenter, node, commands, ct) is { } refusal)
+            throw ApiException.InvalidState(refusal);
+    }
 
     private Task<string?> GuardAsync(MaintenanceRun run, bool stops, JobStepContext context, CancellationToken stepToken) =>
         GuardLoopAsync(run, run.Node, token => ReadGuardAsync(run, stops, token), context, stepToken);
@@ -121,6 +139,36 @@ internal sealed partial class MaintenanceService
         }
     }
 
+    public async Task<string?> NodeStopRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(datacenter);
+        inventory.Invalidate(datacenter.Id);
+        var nodes = await inventory.GetNodesAsync(datacenter, ct);
+        if (!nodes.Any(n => n.Name == node && n.Online))
+            return null;
+        var reader = clients.CreateReader(datacenter);
+        var quorum = await ClusterFacts.ReadQuorumAsync(reader, maintenances.ForQuorum(datacenter.Id, nodes, node), ct);
+        if (MaintenancePlanner.QuorumStopCheck(node, quorum) is (MaintenanceCheckStatus.Blocking, var lost))
+            return lost;
+        var ceph = await CephReader.ReadAsync(reader, nodes, CephParts.Status, ct);
+        if (ceph.Installed)
+        {
+            if (MaintenancePlanner.CephPrecheck(CephStatusParser.Health(ceph.Status), CephStatusParser.Checks(ceph.Status), CephStatusParser.Pgs(ceph.Status),
+                    CephStatusParser.Osds(ceph.Status), nodeGoesDown: true) is (MaintenanceCheckStatus.Blocking, var degraded))
+                return degraded;
+            if (await CephStopAsync(datacenter, [node, .. maintenances.GoingDown(datacenter.Id, nodes, node)], ct) is { } stop
+                && MaintenancePlanner.CephStopCheck(node, stop) is (MaintenanceCheckStatus.Blocking, var refused))
+                return refused;
+        }
+        else if (ceph.Error is { } unread)
+        {
+            // Like the guard of a maintenance: never blind. "Shut down" of a maintenance can still go on without Ceph, on request.
+            return F(Messages.Maintenance_Check_CephUnreadable, unread);
+        }
+
+        return await PackagesRefusalAsync(datacenter, node, ct) ?? await PendingNetwork.RefusalAsync(reader, node, ct);
+    }
+
     /// <summary>Reading of the guard: verdict of <see cref="MaintenancePlanner.DownGuard" /> and measured severity; a failed reading does not
     /// pass.</summary>
     private async Task<GuardCheck> ReadGuardAsync(MaintenanceRun run, bool stops, CancellationToken ct)
@@ -131,7 +179,7 @@ internal sealed partial class MaintenanceService
             inventory.Invalidate(run.Datacenter.Id);
             var nodes = await inventory.GetNodesAsync(run.Datacenter, ct);
             var reader = clients.CreateReader(run.Datacenter);
-            var quorum = await ClusterFacts.ReadQuorumAsync(reader, nodes, ct);
+            var quorum = await ClusterFacts.ReadQuorumAsync(reader, maintenances.ForQuorum(run.Datacenter.Id, nodes, run.Node), ct);
             var quorumLost = quorum.NodeLossBreaksQuorum == true;
             (MaintenanceCheckStatus Status, string Message)? ceph = null;
             string? cephError = null;
@@ -149,7 +197,7 @@ internal sealed partial class MaintenanceService
                     severity = GuardWatch.Measure(quorumLost, health, osds, pgs);
                     // "ok-to-stop": only where the node stops, and when the rest passes (one more refusal would teach nothing).
                     if (stops && !quorumLost && ceph.Value.Status != MaintenanceCheckStatus.Blocking)
-                        run.CephStop = stop = await CephStopAsync(run.Datacenter, [run.Node], ct);
+                        run.CephStop = stop = await CephStopAsync(run.Datacenter, [run.Node, .. maintenances.GoingDown(run.Datacenter.Id, nodes, run.Node)], ct);
                 }
                 else
                     cephError = snapshot.Error;
@@ -158,7 +206,7 @@ internal sealed partial class MaintenanceService
             // Without Ceph (proven missing, or guards set aside on request), only quorum counts.
             if (!run.CephGuarded)
                 severity = GuardWatch.Measure(quorumLost, "HEALTH_OK", new CephOsdCountsDto(), new CephPgSummaryDto());
-            var (status, message) = MaintenancePlanner.DownGuard(run.Node, quorum, run.CephGuarded, ceph, cephError, stop);
+            var (status, message) = MaintenancePlanner.DownGuard(run.Node, quorum, run.CephGuarded, ceph, cephError, stop, stays: run.Request.UpdateInPlace);
             return new GuardCheck(status, message, new GuardReading(status != MaintenanceCheckStatus.Blocking, quorumLost, severity));
         }
         catch (ApiException ex)

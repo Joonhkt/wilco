@@ -21,6 +21,7 @@ using Wilco.Api.Exceptions;
 using Wilco.Api.Extensions;
 using Wilco.Api.HealthChecks;
 using Wilco.Api.Hubs;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Mcp;
 using Wilco.Api.Middleware;
 using Wilco.Api.Tunnel;
@@ -255,7 +256,17 @@ try
     _ = app.Services.GetRequiredService<IEncryptionService>();
     try
     {
+        // One core per database, before any write. Outside tests: their factories share a database.
+        if (!app.Environment.IsEnvironment("Testing"))
+            await app.Services.GetRequiredService<CoreLock>().TakeAsync(CancellationToken.None);
         await app.Services.GetRequiredService<DatabaseInitializer>().InitializeAsync(CancellationToken.None);
+    }
+    catch (InvalidOperationException e) when (args is ["modules", ..] && e.Message == CoreLock.Refusal)
+    {
+        // The person who types it reads what to do, in the name and the language of the wilco that runs. Nothing was written.
+        await app.Services.GetRequiredService<Wilco.Api.Services.ISettingsService>().ReloadAsync(CancellationToken.None);
+        Console.WriteLine(Messages.Module_Back_Running);
+        return 1;
     }
     catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.InvalidPassword)
     {
@@ -272,6 +283,20 @@ try
         await CleMaitreGarde.VerifierAsync(scope.ServiceProvider.GetRequiredService<WilcoDbContext>(), app.Configuration[ClesLecture.CleMaitre],
             app.Logger, CancellationToken.None);
     }
+
+    if (app.Services.GetRequiredService<DatabaseInitializer>().HasAddedScheduleArming)
+    {
+        try
+        {
+            await app.Services.GetRequiredService<Wilco.Api.Services.ScheduleUpgrade>().RunAsync(CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            // Without arming, they start nothing on production: wilco itself starts.
+            app.Logger.LogError(e, "Programmations d'avant la mise à jour non triées : celles en production attendent d'être enregistrées de nouveau");
+        }
+    }
+
     // Connector's vault: access point tokens taken out of the database (single transfer, idempotent), or copied back into the database for a
     // rollback to a version without a vault (Wilco:VaultBackToDatabase).
     var coffreTransfert = app.Services.GetRequiredService<CoffreTransfert>();
@@ -279,6 +304,16 @@ try
         await coffreTransfert.RetourBaseAsync(CancellationToken.None);
     else
         await coffreTransfert.TransfererAsync(CancellationToken.None);
+
+    // "modules take-back <kind> <record>", wilco stopped: the core reaches this server by itself again. Mistyped, it never starts a wilco.
+    if (args is ["modules", .. var typed])
+    {
+        // Its name and its language.
+        await app.Services.GetRequiredService<Wilco.Api.Services.ISettingsService>().ReloadAsync(CancellationToken.None);
+        var (exit, said) = await app.Services.GetRequiredService<Wilco.Api.LinkedModules.TakeBackCommand>().RunAsync(typed, CancellationToken.None);
+        Console.WriteLine(said);
+        return exit;
+    }
 
     if (authMode.IsDev)
         app.Logger.LogWarning("Authentification en mode Dev : toutes les requêtes sont authentifiées comme {User} ({Roles})", authMode.DevUser,
@@ -308,6 +343,11 @@ try
         app.UseHsts();
     app.UseMiddleware<SecurityHeadersMiddleware>();
     app.UseMiddleware<CorrelationIdMiddleware>();
+    app.Use(static (_, next) =>
+    {
+        Wilco.Api.Services.OperationScope.Direct = new Wilco.Api.Services.DirectNumbers();
+        return next();
+    });
     // Language of the calling UI (Accept-Language header): messages and errors in the person's language; otherwise French.
     app.UseRequestLocalization(new RequestLocalizationOptions
     {
@@ -329,6 +369,7 @@ try
     app.UseWebSockets(Wilco.Api.Tunnel.OptionsWebSockets.Creer());
     // Tunnel port: handled here entirely, nothing of the API is reachable there.
     app.UtiliserTunnel();
+    app.UseClosedModules();
     // /mcp is published (UI's relay): rate limit per IP address before authentication, which reads the token from the database.
     app.UseMiddleware<McpIpLimiterMiddleware>();
     app.UseMiddleware<Wilco.Api.Diagnostics.RequestTimingMiddleware>();
@@ -379,7 +420,7 @@ try
     }).AllowAnonymous();
 
     await app.RunAsync();
-    return 0;
+    return Environment.ExitCode;
 }
 catch (Exception ex) when (ex is not HostAbortedException)
 {

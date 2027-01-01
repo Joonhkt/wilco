@@ -5,8 +5,19 @@
 @*
     Live logs (stack or container, read-only) or terminal of a container: single-use session requested from the API, then
     xterm.js connected to /docker/ws/{session}. Used by the window of the Docker and host pages, and by the tabs of a stack page.
-    Stopping (or leaving the page) cuts the session.
+    Stopping (or leaving the page) cuts the session. A terminal is armed here, in the same window: already armed or test datacenter, it opens by
+    itself; otherwise "Arm", then "Confirm: open".
 *@
+@if (_Target is not null)
+{
+    <OperationTargetCard @key="_Epoch" @ref="_TargetCard" Target="_Target" ReadyChanged="@(ready => _Ready = ready)" PhaseChanged="OnPhaseAsync"/>
+    @if (_Phase == ArmingPhase.Code)
+    {
+        <DialogFooterContent InlineClass="dks-foot">
+            <ArmedSubmit Ready="_Ready" OnClick="ArmAsync"><i class="bi @DockerRules.TerminalIcon" aria-hidden="true"></i> @(Slot is null ? T("Confirmer : ouvrir") : T("Ouvrir"))</ArmedSubmit>
+        </DialogFooterContent>
+    }
+}
 @* Logs: search (line filter), pause, download and "Explain", above the stream. *@
 @if (_Started && !_Interactive && _Error is null)
 {
@@ -19,7 +30,7 @@
         <AiExplainButton @key="_Name" Load="ExplainAsync"/>
     </div>
 }
-<div class="dk-term" @ref="_Element"></div>
+<div class="dk-term" @ref="_Element" hidden="@(_Target is not null)"></div>
 <p class="dk-term-status text-muted small mb-0">
     @if (_Error is not null)
     {
@@ -42,11 +53,22 @@
 @code {
     private ElementReference _Element;
     private IJSObjectReference? _Module;
+    /// <summary>In a window, whose footer already writes "Confirm:" before its buttons; null on the page of a stack.</summary>
+    [CascadingParameter]
+    public DetailDialog.FooterSlot? Slot { get; set; }
+
     private DotNetObjectReference<DockerTerminalView>? _Self;
     private string? _Status;
     private string? _Error;
     private bool _Interactive;
     private bool _Started;
+
+    /// <summary>Terminal waiting for the arming of its datacenter; null once it opens, and for the logs.</summary>
+    private OperationTarget? _Target;
+
+    private OperationTargetCard? _TargetCard;
+    private ArmingPhase _Phase;
+    private bool _Ready;
 
     /// <summary>Changes at each stop: a start in progress that sees another marker gives up.</summary>
     private int _Epoch;
@@ -57,13 +79,41 @@
         return null;
     }
 
-    /// <summary>Opens the logs (stack or container) or the terminal of a container of the host; returns the session title, null if
-    /// refused.</summary>
+    /// <summary>
+    ///     Opens the logs (stack or container) or the terminal of a container of the host; returns the session title, null if refused or for a
+    ///     terminal, which opens once its target is armed.
+    /// </summary>
     public async Task<string?> StartAsync(DockerHostDto host, DockerTargetKind kind, string name, bool terminal)
     {
         await StopAsync();
+        (_Status, _Error, _Started, _Interactive, _Host, _Name, _Search, _Paused) = (null, null, !terminal, terminal, host, name, "", false);
+        if (terminal)
+            (_Target, _Phase, _Ready) = (new OperationTarget(new DatacenterRef(host.DatacenterId, host.DatacenterName, host.Protection), $"{host.VmName} · {name}",
+                Passkey: PasskeyPlan.ForAudit(AuditActions.DockerTerminal)), ArmingPhase.Loading, false);
+        StateHasChanged();
+        return terminal ? null : await OpenAsync(host, kind, name, false);
+    }
+
+    /// <summary>"Confirm: open": arms with the entered code or the passkey (refusal said by the card); the terminal follows.</summary>
+    private async Task ArmAsync()
+    {
+        if (_TargetCard is not null)
+            await _TargetCard.ArmAsync();
+    }
+
+    /// <summary>Step of the target: nothing (more) to arm, the terminal opens.</summary>
+    private async Task OnPhaseAsync(ArmingPhase phase)
+    {
+        _Phase = phase;
+        if (_Target is null || _Host is not { } host || !(phase is ArmingPhase.None or ArmingPhase.Armed))
+            return;
+        (_Target, _Started) = (null, true);
+        await OpenAsync(host, DockerTargetKind.Container, _Name, true);
+    }
+
+    private async Task<string?> OpenAsync(DockerHostDto host, DockerTargetKind kind, string name, bool terminal)
+    {
         var epoch = _Epoch;
-        (_Status, _Error, _Started, _Interactive, _Host, _Name, _Search, _Paused) = (null, null, true, terminal, host, name, "", false);
         StateHasChanged();
         var response = await _Api.OpenDockerSessionAsync(host.DatacenterId, host.VmId, new DockerSessionRequest { Kind = kind, Name = name }, terminal);
         if (!response.Success || response.Data is not { } session)
@@ -154,6 +204,12 @@
     public async Task StopAsync()
     {
         _Epoch++;
+        if (_Target is not null)
+        {
+            _Target = null;
+            StateHasChanged();
+        }
+
         if (_Module is null)
             return;
         try

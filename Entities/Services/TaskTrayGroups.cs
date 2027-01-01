@@ -147,7 +147,17 @@ public static class TaskTrayGroups
     public static List<JobDto> ReloadJobs(IReadOnlyDictionary<string, JobDto> shown, IEnumerable<JobDto> read)
     {
         ArgumentNullException.ThrowIfNull(shown);
-        return [.. read.Where(job => shown.TryGetValue(job.Id, out var known) ? !(known.IsFinished && !job.IsFinished) : !job.IsFinished)];
+        return [.. read.Where(job => shown.ContainsKey(job.Id) ? !Outdated(shown, job) : !job.IsFinished)];
+    }
+
+    /// <summary>
+    ///     A job read "running" whose end was pushed while the list was being read: the shown one is newer and stays.
+    /// </summary>
+    public static bool Outdated(IReadOnlyDictionary<string, JobDto> shown, JobDto read)
+    {
+        ArgumentNullException.ThrowIfNull(shown);
+        ArgumentNullException.ThrowIfNull(read);
+        return shown.TryGetValue(read.Id, out var known) && known.IsFinished && !read.IsFinished;
     }
 
     /// <summary>

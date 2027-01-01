@@ -62,10 +62,11 @@ Les VM et les conteneurs LXC proposés sont ceux où la lecture des [services](r
 
 - **L'adresse** doit être une **IP de cette VM**, et d'elle seule. Un nom d'hôte ou l'IP d'une autre VM est refusé, et l'erreur cite les IP possibles.
 - **L'empreinte de l'hôte** est retenue à la première connexion. Une empreinte différente est ensuite refusée. Si la VM a été réinstallée, cliquez **Oublier**, puis reconnectez-la.
+- **Cochez l'empreinte** après l'avoir comparée sur la VM (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), une seule fois par serveur. D'ici là, {app} lit les piles mais refuse toute action.
 
 ### Déposer la clé {#deposer-la-cle}
 
-{app} a une seule clé pour toute l'application. La pose crée le compte et le groupe `docker` s'ils manquent, ajoute la clé publique au compte, puis met ce compte dans le groupe `docker`.
+{app} a une seule clé pour toute l'application. La pose crée le compte et le groupe `docker` s'ils manquent, ajoute la clé publique au compte, puis met ce compte dans le groupe `docker`. En **Lecture et écriture**, elle crée aussi le dossier des piles s'il manque, et le donne à ce compte s'il est à root et ne contient que des piles.
 
 - **Automatique** fait tout en root par l'agent QEMU : la pose, le test et l'enregistrement. L'armement est demandé en production.
 - **Manuel** donne la même commande, à coller en root sur la VM. {app} n'écrit rien lui-même, donc aucun armement n'est demandé. La commande ne contient aucun secret et se rejoue sans risque.
@@ -153,9 +154,10 @@ Le menu **⋯** d'une pile ou d'un conteneur porte ces actions. Le tableau donne
 | Démarrer, Arrêter, Redémarrer | `up -d`, `stop`, `restart` | `docker start`, `stop`, `restart` | Cycle de vie des VM |
 | Forcer l'arrêt, Forcer le redémarrage | `kill`, `restart -t 0` | `docker kill`, `restart -t 0` | Cycle de vie des VM |
 | Mettre à jour | `pull` puis `up -d` | idem, son service seul | Configuration des VM |
-| Supprimer (nom à recopier) | `down` (fichiers gardés ; pile vide : son dossier est supprimé) | `docker rm -f` | Configuration des VM |
+| Supprimer (nom à recopier) | `down` (fichiers gardés ; pile vide : tout son dossier est supprimé, données comprises) | `docker rm -f` | Configuration des VM |
 
 - La fenêtre rappelle la VM et son datacenter, et demande l'**armement** en production.
+- La pile de {app} elle-même ne peut qu'être redémarrée ici : arrêtez-la, mettez-la à jour ou supprimez-la depuis son serveur.
 - La sortie de Compose se lit dans **Opérations**. L'action est auditée, réussie ou non.
 - Forcer l'arrêt et Forcer le redémarrage se programment aussi pour chaque pile d'un hôte, dans Outils › Planificateur.
 
@@ -174,6 +176,7 @@ Cochez des conteneurs : la barre des **actions groupées** propose de les démar
 
 **Revenir à la version d'avant**, sur la page d'une pile, remet les images qui tournaient avant la dernière mise à jour réussie, puis relance les services.
 
+- Si les images en service ne peuvent pas être lues, la mise à jour ne commence pas.
 - Un seul retour est gardé, et il disparaît une fois utilisé. Une mise à jour en échec ou sans nouvelle image ne l'efface pas.
 - Le fichier `compose.yaml` n'est pas modifié : la prochaine mise à jour reprend la nouvelle image.
 - Si l'ancienne image a été supprimée de l'hôte, par **Nettoyer** par exemple, elle est téléchargée de nouveau depuis le registre.
@@ -191,7 +194,7 @@ Le nom d'une pile ouvre sa page, où vous pouvez la piloter, lire ses ressources
 
 - **Enregistrer** vérifie le fichier par `docker compose config` avant de l'écrire. S'il est refusé, rien ne change et l'erreur s'affiche sous l'éditeur.
 - **Enregistrer et appliquer** tire aussi les images et relance les services. Après un simple **Enregistrer**, c'est **Mettre à jour** qui applique.
-- Les droits et le propriétaire des fichiers sont gardés. Un nouveau `.env` est en 0600. La taille maximale est un [paramètre](parametres.md).
+- Les droits et le propriétaire des fichiers sont gardés. Si c'est impossible, rien n'est écrit et {app} le dit. Un nouveau `.env` est en 0600. La taille maximale est un [paramètre](parametres.md).
 - Une pile faite de plusieurs fichiers compose (`-f a.yml -f b.yml`) n'a pas d'éditeur.
 - La pastille **compose modifié** signale que le fichier de l'hôte n'est plus celui appliqué. Vous pouvez **Voir l'écart**, **Remettre l'appliqué** ou **Appliquer celui de l'hôte**.
 
@@ -209,4 +212,7 @@ Voici les deux outils pour comprendre une panne sans quitter {app}. Ils demanden
   - **Pause** fige l'écran sans rien perdre, et **Télécharger** enregistre les lignes reçues.
   - **Expliquer** fait lire les dernières lignes par l'IA.
 - **Terminal** ouvre bash, ou sinon sh, dans un conteneur en marche. Il ne donne jamais de shell sur l'hôte. `exit` le ferme.
+  - Fermer la fenêtre arrête aussi ce qui tourne dans le terminal, sauf ce que `nohup` a lancé.
+  - Les conteneurs de {app} (cœur, interface, base, connecteur, portail) n'ont ni terminal ni commande ici : sur leur serveur, utilisez `docker exec`.
+  - En production, il demande l'armement, dans la même fenêtre. Les journaux n'en demandent pas.
   - Il est audité comme la console d'une VM. Une saisie trop longue ([paramètre](parametres.md)) ferme la session.

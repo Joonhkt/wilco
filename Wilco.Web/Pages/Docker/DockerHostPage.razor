@@ -7,6 +7,7 @@
 @inject NavigationManager _Navigation
 @inject AccessState _Access
 @inject GuestActionRunner _Runner
+@inject IDialogService _Dialogs
 @inject UiState _Ui
 @inject RouteResolver _Routes
 @inject DockerActionRunner _Docker
@@ -330,7 +331,7 @@
         if (_Host is null)
             return;
         _Ui.SetGuestName(_Host.DatacenterId, _Host.VmId, _Host.VmName);
-        if (AskWrite && !_AskedWrite && CanConnect && _Host.Access == DockerAccessLevel.Read)
+        if (AskWrite is "1" or "true" && !_AskedWrite && CanConnect && _Host.Access == DockerAccessLevel.Read)
         {
             _AskedWrite = true;
             await EditAsync(true);
@@ -436,18 +437,39 @@
 
     /// <summary>"Switch to read and write" from a menu of another page (?ecriture=1): the window opened once, this level chosen.</summary>
     [SupplyParameterFromQuery(Name = "ecriture")]
-    public bool AskWrite { get; set; }
+    public string? AskWrite { get; set; }
 
     private bool _AskedWrite;
 
+    private bool _Asking;
+
     private async Task ForgetAsync()
     {
+        if (_Asking)
+            return;
         if (_Host is not { } host)
             return;
+        _Asking = true;
+        PlaceLeaving? leaving;
+        try
+        {
+            leaving = await PlaceChanges.LeavingAsync(_Api, new PlaceForm(PlaceFormKind.Docker, host.DatacenterId, host.VmId), "");
+        }
+        finally
+        {
+            _Asking = false;
+        }
+        var ends = leaving switch
+        {
+            null => T("{app} ne lit plus Docker sur cette VM. Sa clé reste dans authorized_keys : à retirer à la main."),
+            { Stays: null } => T("{app} ne lit plus Docker sur cette VM et efface sa clé."),
+            _ => T("{app} ne lit plus Docker sur cette VM.")
+        };
+        var label = T("Oublier {0}", host.VmName);
         var forgotten = await _Runner.RunClientAsync(
-            new ConfirmDialogRequest(T("Oublier {0} ?", host.VmName), T("{app} ne lit plus Docker sur cette VM. Sa clé reste dans authorized_keys : à retirer à la main."),
-                T("Oublier"), Danger: true),
-            () => _Api.ForgetDockerHostAsync(host.DatacenterId, host.VmId), T("Oublier {0}", host.VmName));
+            new ConfirmDialogRequest(T("Oublier {0} ?", host.VmName), ends, T("Oublier"), Danger: true,
+                Notice: leaving is null ? null : @<PlaceRemoval Leaving="leaving" Host="@host.VmName"/>),
+            () => PlaceChanges.SendAsync(_Api, _Dialogs, label, () => _Api.ForgetDockerHostAsync(host.DatacenterId, host.VmId)), label);
         if (forgotten is not null)
             _Navigation.NavigateTo("/docker");
     }

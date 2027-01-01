@@ -162,6 +162,9 @@ public sealed record NodeHardwareDto
 
     /// <summary>Firmware update job in progress on this node; null: none.</summary>
     public string? ActiveJobId { get; init; }
+
+    /// <summary>Title of the maintenance running on this node: somebody may be working on it; null: none.</summary>
+    public string? Maintenance { get; init; }
 }
 
 /// <summary>Firmware to update: the keys of the rows; empty or null: all the rows to update.</summary>

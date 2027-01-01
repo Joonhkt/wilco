@@ -57,7 +57,7 @@ internal sealed partial class CloudTemplateService(
         var templates = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g is { IsTemplate: true, Type: GuestType.Qemu }).ToList();
         var storages = await inventory.GetStoragesAsync(datacenter, ct);
         var reader = clients.CreateReader(datacenter);
-        var read = await Task.WhenAll(templates.Select(async t =>
+        var read = await BoundedParallel.MapAsync(templates, 8, async t =>
         {
             try
             {
@@ -69,7 +69,7 @@ internal sealed partial class CloudTemplateService(
                 logger.LogInformation("Template {Template} de {Datacenter} illisible : {Message}", t.Name, datacenter.Name, ex.Message);
                 return null;
             }
-        }));
+        }, ct);
         return [.. read.OfType<CloudTemplateDto>().OrderByDescending(t => t.Ready).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
@@ -229,11 +229,14 @@ internal sealed partial class CloudTemplateService(
         // Maintenance only; without KVM apart: a container is allowed there, a VM refused with that reason (NewVmRules.NodeRefusal).
         var unavailable = await maintenances.UnavailableTargetsAsync(datacenter, "", ct, needsKvm: false);
         var noKvm = await maintenances.NoKvmNodesAsync(datacenter, ct);
+        var allocated = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => !g.IsTemplate).GroupBy(g => g.Node, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Sum(x => x.CpuCores), StringComparer.Ordinal);
         return
         [
             .. (await inventory.GetNodesAsync(datacenter, ct)).OrderBy(n => n.Name, StringComparer.Ordinal).Select(n => new NewVmNodeDto
             {
-                Name = n.Name, Online = n.Online, Maintenance = unavailable.GetValueOrDefault(n.Name), NoKvm = n.Online && noKvm.Contains(n.Name), MemUsed = n.MemUsed, MemTotal = n.MemTotal
+                Name = n.Name, Online = n.Online, Maintenance = unavailable.GetValueOrDefault(n.Name), NoKvm = n.Online && noKvm.Contains(n.Name), MemUsed = n.MemUsed, MemTotal = n.MemTotal,
+                Cores = n.CpuCores, AllocatedCores = allocated.GetValueOrDefault(n.Name)
             })
         ];
     }

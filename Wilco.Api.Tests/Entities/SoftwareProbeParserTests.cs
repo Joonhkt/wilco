@@ -42,12 +42,26 @@ public sealed class SoftwareProbeParserTests
             ("Parse_WhenWindowsOutput_ShouldReadServicesAndRegistryPrograms", Parse_WhenWindowsOutput_ShouldReadServicesAndRegistryPrograms),
             ("Parse_WhenAlpineOutput_ShouldReadApkPackagesWithTheirOrigin", Parse_WhenAlpineOutput_ShouldReadApkPackagesWithTheirOrigin),
             ("Parse_WhenRpmLine_ShouldTakeTheSourceNameFromTheSrcRpm", Parse_WhenRpmLine_ShouldTakeTheSourceNameFromTheSrcRpm),
+            ("Parse_WhenAPackageNamesAHugeSourceOrAForbiddenCharacter_ShouldKeepItStorable", Parse_WhenAPackageNamesAHugeSourceOrAForbiddenCharacter_ShouldKeepItStorable),
             ("Parse_WhenScriptBeforeVersion21_ShouldReturnNull (null)", () => Parse_WhenScriptBeforeVersion21_ShouldReturnNull(null)),
             ("""Parse_WhenScriptBeforeVersion21_ShouldReturnNull ("")""", () => Parse_WhenScriptBeforeVersion21_ShouldReturnNull("")),
             ("""Parse_WhenScriptBeforeVersion21_ShouldReturnNull ("LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=801,fd=3))\ntitle=80 Accueil")""", () => Parse_WhenScriptBeforeVersion21_ShouldReturnNull("LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=801,fd=3))\ntitle=80 Accueil")),
             ("""SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease ("openssl-3.0.7-27.el9.src.rpm", "openssl")""", () => SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease("openssl-3.0.7-27.el9.src.rpm", "openssl")),
             ("""SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease ("java-17-openjdk-17.0.16.0.8-2.el9.src.rpm", "java-17-openjdk")""", () => SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease("java-17-openjdk-17.0.16.0.8-2.el9.src.rpm", "java-17-openjdk")),
             ("""SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease ("nginx-1.20.1-22.el9_6.3.src.rpm", "nginx")""", () => SourceRpmName_WhenSrcRpmFile_ShouldKeepTheNameBeforeVersionAndRelease("nginx-1.20.1-22.el9_6.3.src.rpm", "nginx")));
+
+        void Parse_WhenAPackageNamesAHugeSourceOrAForbiddenCharacter_ShouldKeepItStorable()
+        {
+            var huge = new string('a', 600);
+            var read = SoftwareProbeParser.Parse($"pkgs=dpkg\npkg=a|1|{huge}|{huge}\npkg=b\0c|1\0|d\0e|2\0\n")!;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(read.Packages.Select(p => Math.Max(p.Source?.Length ?? 0, p.SourceVersion?.Length ?? 0)), Has.All.LessThanOrEqualTo(200));
+                Assert.That(read.Packages.Select(p => $"{p.Name}{p.Version}{p.Source}{p.SourceVersion}"), Has.None.Matches<string>(t => t!.Contains('\0', StringComparison.Ordinal)));
+                Assert.That(read.Packages, Has.Count.EqualTo(2));
+            });
+        }
 
         void Parse_WhenUbuntuOutput_ShouldReadEverySoftwareLine()
         {

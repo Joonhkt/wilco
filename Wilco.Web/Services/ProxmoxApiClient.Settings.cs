@@ -9,8 +9,16 @@ public sealed partial class ProxmoxApiClient
     public Task<ApiResponse<IReadOnlyList<SettingDto>>> GetSettingsAsync(CancellationToken ct = default) =>
         GetAsync<IReadOnlyList<SettingDto>>("/settings", ct);
 
-    public Task<ApiResponse<SettingDto>> SaveSettingAsync(string key, string value, string? expected = null, CancellationToken ct = default) =>
-        SendApiAsync<SettingDto>(() => http.PutAsJsonAsync(Url($"/settings/{E(key)}"), new SettingUpdateRequest { Value = value, ExpectedValue = expected }, _PostOptions, ct), ct);
+    public Task<ApiResponse<SettingDto>> SaveSettingAsync(string key, string value, string? expected = null, PasskeyResponseRequest? signature = null,
+        CancellationToken ct = default) =>
+        SendApiAsync<SettingDto>(() => http.PutAsJsonAsync(Url($"/settings/{E(key)}"),
+            new SettingUpdateRequest { Value = value, ExpectedValue = expected, Signature = signature }, _PostOptions, ct), ct);
+
+    public Task<ApiResponse<PasskeyChallengeDto>> ProductionPasskeyOffChallengeAsync(CancellationToken ct = default) =>
+        PostAsync<PasskeyChallengeDto>("/settings/production-passkey/challenge", new { }, ct);
+
+    public Task<ApiResponse<PasskeySchedulesDto>> ProductionPasskeySchedulesAsync(CancellationToken ct = default) =>
+        GetAsync<PasskeySchedulesDto>("/settings/production-passkey/schedules", ct);
 
     public Task<ApiResponse<SettingDto>> ResetSettingAsync(string key, CancellationToken ct = default) =>
         SendApiAsync<SettingDto>(() => http.DeleteAsync(Url($"/settings/{E(key)}"), ct), ct);

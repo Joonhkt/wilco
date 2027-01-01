@@ -34,11 +34,11 @@ public sealed partial class ProxmoxApiClient
             _ => $"/datacenters/{E(datacenterId)}/sdn/vnets/{E(vnet ?? "")}/subnets/{E(name)}/delete"
         }, request, ct);
 
-    public Task<ApiResponse<JobDto>> ApplySdnAsync(string datacenterId, CancellationToken ct = default) =>
-        PostAsync<JobDto>($"/datacenters/{E(datacenterId)}/sdn/apply", new { }, ct);
+    public Task<ApiResponse<JobDto>> ApplySdnAsync(string datacenterId, string shown, CancellationToken ct = default) =>
+        PostAsync<JobDto>($"/datacenters/{E(datacenterId)}/sdn/apply", new SdnApplyRequest { Shown = shown }, ct);
 
-    public Task<ApiResponse<OperationResult>> RollbackSdnAsync(string datacenterId, CancellationToken ct = default) =>
-        PostAsync<OperationResult>($"/datacenters/{E(datacenterId)}/sdn/rollback", new { }, ct);
+    public Task<ApiResponse<OperationResult>> RollbackSdnAsync(string datacenterId, string shown, CancellationToken ct = default) =>
+        PostAsync<OperationResult>($"/datacenters/{E(datacenterId)}/sdn/rollback", new SdnApplyRequest { Shown = shown }, ct);
 
     public Task<ApiResponse<JobDto>> CreateSdnVnetAsync(string datacenterId, SdnNewVnetRequest request, CancellationToken ct = default) =>
         PostAsync<JobDto>($"/datacenters/{E(datacenterId)}/sdn/new-vnet", request, ct);

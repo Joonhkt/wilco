@@ -51,7 +51,7 @@ public sealed class DockerController(IDockerService docker, ICurrentUserAccessor
 [Route("api/datacenters/{datacenterId}/guests/{vmId:int}/docker")]
 [EnableRateLimiting("standard")]
 [Produces("application/json")]
-public sealed class DockerHostController(IDockerService docker, ICurrentUserAccessor users) : ControllerBase
+public sealed class DockerHostController(IDockerService docker, ICurrentUserAccessor users, IArmingService arming, IInventoryService inventory) : ControllerBase
 {
     /// <summary>Connection of the host (never the private key).</summary>
     /// <response code="200">Connection.</response>
@@ -148,13 +148,17 @@ public sealed class DockerHostController(IDockerService docker, ICurrentUserAcce
 
     /// <summary>Forgets the connection and the retained fingerprint; audited.</summary>
     /// <response code="200">Connection forgotten.</response>
+    /// <response code="403">API key, and the production datacenter is not armed for it.</response>
     [HttpDelete]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ConfigureVm)]
     [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<DockerHostDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<DockerHostDto>>> ForgetAsync(string datacenterId, int vmId, CancellationToken ct) =>
-        Ok(ApiResponse<DockerHostDto>.Ok(await docker.ForgetHostAsync(datacenterId, vmId, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<DockerHostDto>>> ForgetAsync(string datacenterId, int vmId, CancellationToken ct)
+    {
+        arming.RequireForKey(users.Current, await inventory.GetDatacenterAsync(datacenterId, ct));
+        return Ok(ApiResponse<DockerHostDto>.Ok(await docker.ForgetHostAsync(datacenterId, vmId, users.Current, ct)));
+    }
 
     /// <summary>Starts, stops or restarts a stack or a container: job, datacenter arming, audit.</summary>
     /// <response code="200">Job started.</response>
@@ -235,7 +239,7 @@ public sealed class DockerHostController(IDockerService docker, ICurrentUserAcce
     [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<DockerStackFilesDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<DockerStackFilesDto>>> GetFilesAsync(string datacenterId, int vmId, string stack, CancellationToken ct) =>
-        Ok(ApiResponse<DockerStackFilesDto>.Ok(await docker.GetFilesAsync(datacenterId, vmId, stack, ct)));
+        Ok(ApiResponse<DockerStackFilesDto>.Ok(await docker.GetFilesAsync(datacenterId, vmId, stack, users.Current, ct)));
 
     /// <summary>Saves compose.yaml and .env after "docker compose config"; arming, audit.</summary>
     /// <response code="200">Saved.</response>
@@ -310,10 +314,10 @@ public sealed class DockerHostController(IDockerService docker, ICurrentUserAcce
     /// <response code="409">Name already taken on this host.</response>
     [HttpPost("stacks/copy")]
     [EnableRateLimiting("strict")]
-    [Authorize(Roles = UserRoles.ConfigureVm)]
-    // Recreates a stack (.env, ports, volumes) on the destination VM: root in the guest, the "commands" right is ticked on purpose as for creation.
+    // Recreates a stack (.env, ports, volumes) on the destination VM: root in the guest, "VM command" function as for its creation.
+    [Authorize(Roles = UserRoles.GuestCommand)]
     [NeedsCommandsGrant]
-    [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
+    [Function(Capabilities.VmCommand, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<JobDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<JobDto>>> CopyStackAsync(string datacenterId, int vmId, [FromBody] DockerStackCopyRequest request, CancellationToken ct) =>
         Ok(ApiResponse<JobDto>.Ok(await docker.CopyStackAsync(datacenterId, vmId, request, users.Current, ct)));
@@ -325,7 +329,7 @@ public sealed class DockerHostController(IDockerService docker, ICurrentUserAcce
     [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<DockerAppliedDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<DockerAppliedDto>>> GetAppliedAsync(string datacenterId, int vmId, string stack, CancellationToken ct) =>
-        Ok(ApiResponse<DockerAppliedDto>.Ok(await docker.GetAppliedAsync(datacenterId, vmId, stack, ct)));
+        Ok(ApiResponse<DockerAppliedDto>.Ok(await docker.GetAppliedAsync(datacenterId, vmId, stack, users.Current, ct)));
 
     /// <summary>Live logs session of a stack or a container ("Console" function, since logs may contain secrets).</summary>
     /// <response code="200">Single-use session.</response>
@@ -339,7 +343,7 @@ public sealed class DockerHostController(IDockerService docker, ICurrentUserAcce
     public async Task<ActionResult<ApiResponse<DockerSessionDto>>> LogsAsync(string datacenterId, int vmId, [FromBody] DockerSessionRequest request, CancellationToken ct) =>
         Ok(ApiResponse<DockerSessionDto>.Ok(await docker.OpenSessionAsync(datacenterId, vmId, request.Kind, request.Name, terminal: false, users.Current, ct)));
 
-    /// <summary>Terminal session of a running container (docker exec -it); audited, like the console of a VM (without arming).</summary>
+    /// <summary>Terminal session of a running container (docker exec -it); armed in production and audited.</summary>
     /// <response code="200">Single-use session.</response>
     [HttpPost("terminal")]
     // The WebSocket relay refuses a personal token: the session does not open either.

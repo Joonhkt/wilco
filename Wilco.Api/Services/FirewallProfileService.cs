@@ -92,7 +92,7 @@ internal sealed class FirewallProfileService(
     {
         Valid(request);
         await NameFreeAsync(request.Name, key, ct);
-        var before = await GetAsync(key, ct);
+        var before = await ShownAsync(key, request.Version, ct);
         // A vanished target (VM, node, datacenter deleted) has nothing left to update: its application is removed (audited), not run to failure.
         var (applications, removed) = await DropVanishedAsync(before, await store.ApplicationsAsync(key, ct), user, ct);
         // A new mandatory answer without a proposed value would make each target fail: refused before saving.
@@ -110,6 +110,7 @@ internal sealed class FirewallProfileService(
 
         // The targets are updated through armed writes: without the arming of each of their datacenters, nothing is saved.
         await EnsureArmedAsync(before, applications, user, ct);
+        await ShownAsync(key, request.Version, ct);
         var saved = await store.UpdateAsync(key, request, user.Email, ct) ?? throw Unknown(key);
         await LogAsync(user, AuditActions.FirewallProfileUpdate, saved, $"profil modifié (version {saved.Version}) : {Summary(saved)} ; {applications.Count} cible(s) à mettre à jour");
         var jobsLaunched = applications.Count == 0
@@ -128,7 +129,7 @@ internal sealed class FirewallProfileService(
         {
             try
             {
-                await clients.EnsureArmedAsync(await inventory.GetDatacenterAsync(datacenterId, ct), user, ct);
+                await clients.EnsureArmedAsync(await inventory.GetDatacenterAsync(datacenterId, ct), user, OperationCodes.ForTool(ToolIds.FirewallProfiles), ct);
             }
             catch (ApiException ex)
             {
@@ -310,7 +311,7 @@ internal sealed class FirewallProfileService(
         var resolved = await ResolveAsync(request, ct);
         var stored = new List<FirewallProfileDto>();
         foreach (var choice in request.Profiles)
-            stored.Add(await GetAsync(choice.Key, ct));
+            stored.Add(await ShownAsync(choice.Key, choice.Version, ct));
         var values = request.Profiles.ToDictionary(c => c.Key, c => c.Values, StringComparer.Ordinal);
         var targets = Targets(request);
         var title = resolved.Count == 1 ? resolved[0].Name : string.Join(" + ", resolved.Select(p => p.Name));
@@ -380,7 +381,23 @@ internal sealed class FirewallProfileService(
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? requestValues = null, bool tickNics = false)
     {
         var launched = new List<JobDto>();
+        ApiException? failure = null;
         foreach (var group in targets.GroupBy(t => t.Target.DatacenterId, StringComparer.Ordinal))
+        {
+            try
+            {
+                launched.Add(await LaunchOneAsync(group));
+            }
+            catch (ApiException ex)
+            {
+                // The other datacenters still receive the profile; the first refusal is then given.
+                failure ??= ex;
+            }
+        }
+
+        return failure is null ? launched : throw failure;
+
+        async Task<JobDto> LaunchOneAsync(IGrouping<string, (FirewallProfileTarget Target, IReadOnlyDictionary<string, string> Values)> group)
         {
             var datacenter = await inventory.GetDatacenterAsync(group.Key, ct);
             // VMs of the preview confirmed here (stable markers): each step rechecks them through the common identity gate.
@@ -405,10 +422,8 @@ internal sealed class FirewallProfileService(
                 }) { Guest = target.Kind == FirewallTargetKind.Guest ? new GuestTarget { DatacenterId = target.DatacenterId, VmId = target.VmId!.Value } : null });
             }
 
-            launched.Add(await jobs.StartAsync(ToolIds.FirewallProfiles, title(steps.Count), datacenter, user, steps, 1, Origin));
+            return await jobs.StartAsync(ToolIds.FirewallProfiles, title(steps.Count), datacenter, user, steps, 1, Origin);
         }
-
-        return launched;
     }
 
     /// <summary>Sets on one target; returns null (step without a Proxmox task): the number of the operation is that of the job.</summary>
@@ -487,10 +502,12 @@ internal sealed class FirewallProfileService(
             throw ApiException.Validation(Messages.FwProfile_NoProfile);
         if (request.Targets.Count == 0)
             throw ApiException.Validation(Messages.FwProfile_NoTarget);
+        if (request.Profiles.Select(p => p.Key).Distinct(StringComparer.Ordinal).Count() < request.Profiles.Count)
+            throw ApiException.Validation(Messages.FwProfile_Twice);
         var resolved = new List<FirewallProfileResolved>();
         foreach (var choice in request.Profiles)
         {
-            var profile = await GetAsync(choice.Key, ct);
+            var profile = await ShownAsync(choice.Key, choice.Version, ct);
             foreach (var variable in profile.Variables)
             {
                 if (FirewallProfileValidator.Answer(variable, choice.Values.GetValueOrDefault(variable.Name)) is { } bad)
@@ -554,6 +571,15 @@ internal sealed class FirewallProfileService(
     }
 
     private async Task<FirewallProfileDto> GetAsync(string key, CancellationToken ct) => await store.GetAsync(key, ct) ?? throw Unknown(key);
+
+    /// <summary>The profile, refused (409) if it is no longer the version shown.</summary>
+    private async Task<FirewallProfileDto> ShownAsync(string key, int? version, CancellationToken ct)
+    {
+        var profile = await GetAsync(key, ct);
+        return version is null || version == profile.Version
+            ? profile
+            : throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.FwProfile_Changed, profile.Name));
+    }
 
     private async Task NameFreeAsync(string name, string? key, CancellationToken ct)
     {

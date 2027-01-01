@@ -89,8 +89,13 @@ public static class ThemeCss
                 continue;
             css.Append(CultureInfo.InvariantCulture, $"{shapes}{{display:none}}\n");
             if (!string.IsNullOrEmpty(background))
+            {
                 css.Append(CultureInfo.InvariantCulture,
                     $"{panel}{{background-image:url(\"{fileUrl(background)}\");background-size:cover;background-position:center;background-repeat:no-repeat}}\n");
+                // An image replaces the drawing of the sign-in page, which otherwise stays with every theme.
+                if (page == "login")
+                    css.Append(".login-art{display:none}\n");
+            }
         }
 
         if (!string.IsNullOrEmpty(manifest.Logo))

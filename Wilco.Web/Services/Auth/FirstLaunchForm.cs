@@ -105,7 +105,8 @@ public sealed record FirstLaunchForm
     public string UserFilter { get; init; } = "";
 
     // Premier compte
-    public string Login { get; init; } = "admin";
+    /// <summary>Nothing is proposed: "admin" is reserved for an account of the configuration, and "Finish" would refuse it.</summary>
+    public string Login { get; init; } = "";
     public string Password { get; init; } = "";
 
     // Address and HTTPS
@@ -132,6 +133,21 @@ public sealed record FirstLaunchForm
     public IReadOnlyList<SkinChoiceDto> Skins { get; init; } = [];
 
     public string? Error(string field) => Errors.GetValueOrDefault(field);
+
+    // Fields typed by hand, in the order of the screens.
+    private static readonly string[] _Typed = ["code", "name", "login", "pw", "pwConfirm", "address", "httpsNames", "proxies", "tunnelAddress"];
+
+    internal static bool IsTyped(string field) => _Typed.Contains(field);
+
+    /// <summary>What takes the focus when the screen opens: the first field in error, else the error of a file or a choice, else the first field.</summary>
+    public string? Focus => _Typed.FirstOrDefault(Errors.ContainsKey) ?? Errors.Keys.FirstOrDefault() ?? (Test is not null ? null : Step switch
+    {
+        InstallationStep.Code => "code",
+        InstallationStep.Brand => "name",
+        InstallationStep.Account => "login",
+        InstallationStep.Address => "address",
+        _ => null
+    });
 
     internal FirstLaunchForm WithError(string field, string? message) =>
         message is null ? this : this with { Errors = new Dictionary<string, string>(Errors) { [field] = message } };

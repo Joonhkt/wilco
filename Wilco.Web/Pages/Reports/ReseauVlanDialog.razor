@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 
 @* Name and color of a VLAN of a datacenter; if empty, it takes the SDN alias (or "VLAN n") and the automatically assigned color. *@
 <DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-palette" Title="@T("VLAN {0}", _Vlan?.Tag)" CloseLabel="Annuler">
@@ -29,6 +30,9 @@
 @code {
     private DetailDialog _Dialog = null!;
     private NetworkVlanDto? _Vlan;
+
+    /// <summary>Changes at each opening: the answer for the VLAN shown before never closes the window opened since.</summary>
+    private int _Opening;
     private string _Name = "";
     private string _Color = NetworkReport.VlanPalette[0];
     private bool _DefaultColor = true;
@@ -41,6 +45,7 @@
 
     public async Task ShowAsync(NetworkVlanDto vlan)
     {
+        _Opening++;
         _Busy = false;
         _Vlan = vlan;
         _Name = vlan.NameSource == "manual" ? vlan.Name : "";
@@ -65,7 +70,17 @@
             return;
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveNetworkVlanAsync(_Vlan.DatacenterId, tag, request);
+        if (opening != _Opening)
+        {
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, T("Enregistrement impossible."), $"VLAN {tag}");
+            return;
+        }
+
         _Busy = false;
         if (!response.Success)
         {

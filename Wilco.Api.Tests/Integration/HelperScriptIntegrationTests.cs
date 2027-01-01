@@ -4,8 +4,12 @@ using System.Text.Json;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Wilco.Api.Data;
 using Wilco.Api.Services;
+using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -84,6 +88,26 @@ public sealed class HelperScriptIntegrationTests
     }
 
     [Test]
+    public async Task Launch_WhenTheScriptMakesNoContainer_ShouldFailWithWhatTheNodeSaysOfIt()
+    {
+        const string said = "script uptimekuma terminé sans créer le conteneur 23204009 : User exited script";
+        _Factory.FakePveState.SshAnswers[(_Node, "helper-lxc")] = () => new FakeShellAnswer(3, ["script-sha=3f2a9c1e7b44"]) { Errors = [said] };
+        try
+        {
+            var response = await _Client.PostAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/new-vm/helper-script", Request() with { Octet = 9 }, ApiFactory.Json);
+            var body = (await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!;
+            Assert.That(body.Success, Is.True, body.Error?.Message);
+            var job = await WaitForJobAsync(body.Data!.Id);
+
+            Assert.That((job.State, job.Steps[0].State, job.Steps[0].Message), Is.EqualTo((JobState.Error, JobState.Error, said)));
+        }
+        finally
+        {
+            _Factory.FakePveState.SshAnswers.Clear();
+        }
+    }
+
+    [Test]
     public async Task Launch_WhenTheDatacenterIsNotArmed_ShouldBeRefusedBeforeAnything()
     {
         var production = await ApiFactory.CreateDatacenterAsync(_Client);
@@ -99,6 +123,32 @@ public sealed class HelperScriptIntegrationTests
             Assert.That(body?.Error?.Code, Is.EqualTo(ApiErrorCodes.DatacenterLocked));
             Assert.That(after, Is.EqualTo(before), "aucun job lancé");
         });
+    }
+
+    [Test]
+    public async Task Launch_WhenAnotherActionIsSigned_ShouldBeRefused()
+    {
+        var production = await ApiFactory.CreateDatacenterAsync(_Client);
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            async Task<string?> LaunchAsync(PasskeyPlan plan)
+            {
+                await ProductionPasskeyTestSetup.SignAsync(_Client, production.Id, plan);
+                // Unknown node: read once the arming has passed, nothing runs.
+                var response = await _Client.PostAsJsonAsync($"/api/datacenters/{production.Id}/new-vm/helper-script", Request() with { Node = "absent" }, ApiFactory.Json);
+                return (await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!.Error?.Code;
+            }
+
+            var other = await LaunchAsync(PasskeyPlan.ForAudit(AuditActions.CephPool));
+            var own = await LaunchAsync(PasskeyPlan.ForTool(ToolIds.HelperScript));
+
+            Assert.That((other, own), Is.EqualTo((ApiErrorCodes.DatacenterLocked, ApiErrorCodes.ValidationError)));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
     }
 
     [Test]
@@ -122,6 +172,53 @@ public sealed class HelperScriptIntegrationTests
             Assert.That(catalog.Scripts.First(s => s.Script == "uptimekuma").Category, Is.EqualTo("supervision"));
             Assert.That(catalog.Scripts.First(s => s.Script == "grafana").Category, Is.EqualTo("tableaux de bord"));
         });
+    }
+
+    [Test]
+    public async Task Refresh_WhenTheCatalogGivesNoScript_ShouldOnlySayThatOneIsKeptWhenThereIsOne()
+    {
+        await using var factory = new ApiFactory();
+        const string nothing = """{"items":[],"totalPages":1}""";
+        var source = new PageSource(nothing, JsonSerializer.Serialize(FakePveState.HelperScriptCatalog(1, 200)), nothing);
+        var logger = new WarningLog();
+        var catalog = new HelperScriptCatalogService(factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>(), source,
+            Substitute.For<ISettingsService>(), TimeProvider.System, logger);
+
+        var read = new[] { await catalog.RefreshAsync(CancellationToken.None), await catalog.RefreshAsync(CancellationToken.None), await catalog.RefreshAsync(CancellationToken.None) };
+        var kept = await catalog.GetAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read, Is.EqualTo(new[] { false, true, false }));
+            Assert.That(logger.Lines, Is.EqualTo(new[]
+            {
+                "Catalogue Helper-Scripts sans aucun script, et aucun gardé : rien à proposer", "Catalogue Helper-Scripts sans aucun script : le précédent est gardé"
+            }));
+            Assert.That(kept.Scripts, Is.Not.Empty);
+        });
+    }
+
+    /// <summary>One page for each reading, in this order.</summary>
+    private sealed class PageSource(params string[] pages) : IHelperScriptSource
+    {
+        private readonly Queue<string> _Pages = new(pages);
+
+        public Task<string> PageAsync(int page, CancellationToken ct) => Task.FromResult(_Pages.Dequeue());
+    }
+
+    private sealed class WarningLog : ILogger<HelperScriptCatalogService>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+                Lines.Add(formatter(state, exception));
+        }
     }
 
     private async Task<Dictionary<string, string>> ReadConfigAsync(int vmId)

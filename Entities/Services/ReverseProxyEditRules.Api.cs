@@ -53,6 +53,20 @@ public static partial class ReverseProxyEditRules
         return (false, null);
     }
 
+    /// <summary>Site removed: is its router gone from GET /api/http/routers? An answer that is not the list of the routers proves nothing: no.</summary>
+    public static bool TraefikGone(string? routersJson, string site)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(routersJson ?? "");
+            return document.RootElement.ValueKind == JsonValueKind.Array && !TraefikRouter(routersJson, site).Found;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Does the router read carry what wilco has just written? Middlewares compared without their provider ("auth" = "auth@file").</summary>
     private static bool IsWritten(JsonElement router, ReverseProxySiteRequest written)
     {

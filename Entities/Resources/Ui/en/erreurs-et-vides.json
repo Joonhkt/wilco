@@ -14,7 +14,7 @@
   "Ajouter un serveur PBS": "Add a PBS server",
   "Chaque template Semaphore proposé devient une opération du catalogue.": "Each proposed Semaphore template becomes an operation of the catalog.",
   "Un dashboard n'affiche que les widgets qu'on y a posés.": "A dashboard only shows the widgets placed on it.",
-  "Complétez d'abord la confirmation de la cible, en haut de la fenêtre.": "First complete the target confirmation at the top of the window.",
+  "Complétez d'abord la confirmation de la cible, dans cette fenêtre.": "First complete the target confirmation in this window.",
   "Corrigez ou complétez les champs signalés, puis relancez.": "Fix or complete the flagged fields, then run it again.",
   "Mur « {0} » mis à la corbeille.": "Wall \"{0}\" moved to the bin.",
   "{app} n'a rien à montrer tant qu'il n'est relié à aucun serveur.": "{app} has nothing to show until it is linked to a server.",

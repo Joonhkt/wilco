@@ -77,10 +77,11 @@ public static partial class TokenArmingRules
     /// <summary>Capability (Permissions page) that the API checks for an action of the "Writes: VM and CT" MCP tools; null for an unknown action.</summary>
     private static string? EcrVmCapability(string gesture) => gesture switch
     {
+        UserPassword => Capabilities.VmCommand,
         ContainerConvert => Capabilities.VmBackups,
         Ha or HaRepair or HaRemove => Capabilities.VmHa,
         GuestStartup or Protection or Device or ContainerOptions or MountPoint or PendingRevert or Firewall or GuestAgent or Unlock or Notes or CpuType or Tags
-            or GuestPool or Cdrom or NicLink or Template or UserPassword or EditNetwork or RemoveDisk or RemoveNetwork or IoLimits or EditDisk or DetachDisk
+            or GuestPool or Cdrom or NicLink or Template or EditNetwork or RemoveDisk or RemoveNetwork or IoLimits or EditDisk or DetachDisk
             or AttachDisk or BootOrder or CloudInitDrive => Capabilities.VmConfig,
         _ => null
     };

@@ -164,7 +164,7 @@ internal sealed partial class CloudTemplateService
     {
         var catalog = Catalog();
         var started = 0;
-        foreach (var datacenter in await datacenters.GetAllAsync(ct))
+        foreach (var datacenter in await datacenters.GetAutomaticAsync(ct))
         {
             try
             {
@@ -514,7 +514,7 @@ internal sealed partial class CloudTemplateService
     /// <summary>Date of the latest published image of each image (read in parallel, kept in memory by the reader).</summary>
     private async Task<IReadOnlyDictionary<string, DateOnly?>> PublishedAsync(IReadOnlyList<CloudModelEntry> catalog, CancellationToken ct)
     {
-        var dates = await Task.WhenAll(catalog.Select(async e => (e.Image.Id, Date: await feed.PublishedAsync(e.Image, ct))));
+        var dates = await BoundedParallel.MapAsync(catalog, 8, async e => (e.Image.Id, Date: await feed.PublishedAsync(e.Image, ct)), ct);
         return dates.ToDictionary(d => d.Id, d => d.Date, StringComparer.Ordinal);
     }
 
@@ -525,7 +525,7 @@ internal sealed partial class CloudTemplateService
         var today = Today;
         var candidates = (await inventory.GetGuestsAsync(datacenter, ct))
             .Where(g => g is { IsTemplate: true, Type: GuestType.Qemu } && g.Name.Contains("-ancien-", StringComparison.Ordinal)).ToList();
-        var read = await Task.WhenAll(candidates.Select(async g =>
+        var read = await BoundedParallel.MapAsync(candidates, 8, async g =>
         {
             try
             {
@@ -539,7 +539,7 @@ internal sealed partial class CloudTemplateService
             {
                 return null;
             }
-        }));
+        }, ct);
         return [.. read.OfType<(GuestSummary, DateOnly)>()];
     }
 
@@ -560,6 +560,8 @@ internal sealed partial class CloudTemplateService
             }
             catch (ApiException ex) when (ex.Code == ApiErrorCodes.Conflict)
             {
+                // Taken in the cluster: not ours, it does not stay reserved until a restart.
+                _KeepIds.Release(datacenter.Id, candidate);
                 used.Add(candidate);
             }
             catch

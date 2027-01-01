@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -71,7 +72,7 @@ internal sealed partial class NodeOnboardingService
             Datacenter = datacenter.ToRef(), Node = node, Joined = joined, Member = member, Ceph = cephOn, CephInstall = install, Disks = disks, Osds = osds,
             CephSite = modelPlace.Site, CephZone = modelPlace.Zone, NodeCephSite = nodeSite,
             Pbs = pbs, PbsMissing = missing, FirewallRules = rules, NodeFirewallRules = nodeRules, RootTotp = await RootTotpAsync(reader, ct),
-            HaCandidates = candidates, PamUsers = await PamUsersAsync(reader, ct), Exporter = exporter, Governor = governor
+            HaCandidates = candidates, PamUsers = await PamUsersAsync(reader, ct), Exporter = exporter, Governor = governor, TotpAllowed = MayChangeRootTotp(user)
         };
     }
 
@@ -197,7 +198,33 @@ internal sealed partial class NodeOnboardingService
 
             return null;
         });
-        return new NodeFirewallResultDto { Rules = copied.Count, WasEnabled = wasEnabled, Previous = NodeFirewallUndoRules.Previous(form.Select(f => f.Key), current) };
+        // Read back as the host keeps them: "Undo" will compare these very rules with those then at the top.
+        var kept = await TopRulesAsync(clients.CreateReader(datacenter), node, copied.Count, ct) ?? [.. copied.Select(RuleText)];
+        return new NodeFirewallResultDto
+        {
+            Rules = copied.Count, Copied = kept, WasEnabled = wasEnabled, Previous = NodeFirewallUndoRules.Previous(form.Select(f => f.Key), current)
+        };
+    }
+
+    /// <summary>A rule on one line (the fields that the copy sets, in a fixed order), to recognize it.</summary>
+    private static string RuleText(JsonElement rule) =>
+        string.Join(' ', _RuleFields.Select(f => (Field: f, Value: NodeParsers.Text(rule, f))).Where(f => f.Value is not null).Select(f => $"{f.Field}={f.Value}"));
+
+    /// <summary>The first rules of the host, from the top; null: unreadable.</summary>
+    private async Task<IReadOnlyList<string>?> TopRulesAsync(ProxmoxClient reader, string node, int count, CancellationToken ct)
+    {
+        try
+        {
+            var rules = await reader.GetAsync<JsonElement>($"nodes/{Uri.EscapeDataString(node)}/firewall/rules", ct: ct);
+            return rules.ValueKind == JsonValueKind.Array
+                ? [.. rules.EnumerateArray().OrderBy(r => NodeParsers.Number(r, "pos") ?? 0).Take(count).Select(RuleText)]
+                : [];
+        }
+        catch (ApiException ex)
+        {
+            logger.LogDebug("Nouvel hôte : règles du pare-feu de {Node} illisibles ({Message})", node, ex.Message);
+            return null;
+        }
     }
 
     public async Task UndoFirewallAsync(string datacenterId, NodeFirewallUndoRequest request, AppUser user, CancellationToken ct)
@@ -205,8 +232,8 @@ internal sealed partial class NodeOnboardingService
         ArgumentNullException.ThrowIfNull(request);
         var (datacenter, node) = await JoinedAsync(datacenterId, request.Name, ct);
         var path = $"nodes/{Uri.EscapeDataString(node)}/firewall";
-        var count = await RuleCountAsync(clients.CreateReader(datacenter), node, ct);
-        if (count < request.Rules)
+        // The rules at the top must still be the copied ones: another one added or changed since would be removed in their place.
+        if (!NodeFirewallUndoRules.Untouched(request.Rules, request.Copied, await TopRulesAsync(clients.CreateReader(datacenter), node, request.Rules, ct)))
             throw ApiException.InvalidState(F(Messages.Onboard_FirewallChanged, node));
         await WriteAsync(datacenter, user, AuditActions.Firewall, node, F(Messages.Onboard_Audit_FirewallUndo, node, request.Rules), async w =>
         {
@@ -249,9 +276,19 @@ internal sealed partial class NodeOnboardingService
 
     // ------------------------------------------------------------------ TOTP de root@pam
 
+    /// <summary>The second factor of root opens or closes the whole cluster: infra administrator only, as in Health.</summary>
+    private static bool MayChangeRootTotp(AppUser user) => user.Roles.Contains(UserRoles.DevOps, StringComparer.Ordinal);
+
+    private static void EnsureRootTotp(AppUser user)
+    {
+        if (!MayChangeRootTotp(user))
+            throw ApiException.Forbidden(Messages.Sante_Fix_Accounts_AdminOnly);
+    }
+
     public async Task<NodeTotpResultDto> AddTotpAsync(string datacenterId, NodeTotpRequest request, AppUser user, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureRootTotp(user);
         Validate(request.Name, request.Address);
         if (!NodeSshRules.IsTotpUri(request.Uri) || NodeSshRules.TotpCodeArgument(request.Code?.Trim()) is not { } code)
             throw ApiException.Validation(Messages.Onboard_TotpInvalid);
@@ -267,6 +304,7 @@ internal sealed partial class NodeOnboardingService
     public async Task UndoTotpAsync(string datacenterId, NodeTotpUndoRequest request, AppUser user, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureRootTotp(user);
         Validate(request.Name, request.Address);
         if (NodeSshRules.TfaIdArgument(request.Id) is not { } id)
             throw ApiException.Validation(Messages.Onboard_TotpInvalid);
@@ -446,7 +484,7 @@ internal sealed partial class NodeOnboardingService
         var guest = (await inventory.FindGuestAsync(datacenter.Id, request.VmId, ct)).Guest;
         if (!guest.IsRunning || guest.Node == node)
             throw ApiException.InvalidState(F(Messages.Onboard_HaNotRunning, request.VmId, node));
-        await clients.EnsureArmedAsync(datacenter, user, ct);
+        await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.NodeHaTest), ct);
         var home = guest.Node;
         var vmId = guest.VmId;
         JobStep Move(string label, string target) => new(label, async (_, token) =>

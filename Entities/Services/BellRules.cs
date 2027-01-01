@@ -292,6 +292,31 @@ public static class BellRules
         ];
     }
 
+    /// <summary>Signature of a schedule close to its end: days left.</summary>
+    public const int SignatureDays = 7;
+
+    /// <summary>Signature of a schedule close to its end: runs left.</summary>
+    public const int SignatureRuns = 10;
+
+    /// <summary>
+    ///     Passkey signature of one of my schedules that ends soon (remote connector: a date and a number of runs), for its author; one row per signature,
+    ///     gone once the schedule is saved again.
+    /// </summary>
+    public static IReadOnlyList<BellItemDto> FromScheduleSignatures(IEnumerable<ScheduleSignatureLine> lines, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        return
+        [
+            .. lines.Where(l => l.End <= now.AddDays(SignatureDays) || l.RunsLeft <= SignatureRuns).Select(l => new BellItemDto
+            {
+                Key = Key("tasks", "plan-signature", l.Id, l.End.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)), Family = BellFamily.Tasks,
+                Title = F(l.End <= now || l.RunsLeft <= 0 ? Messages.Bell_ScheduleSignature_Over : Messages.Bell_ScheduleSignature, l.Name),
+                Detail = F(Messages.Bell_ScheduleSignature_Detail, l.DatacenterName, l.End.ToLocalTime().ToString("d", CultureInfo.CurrentCulture), Math.Max(0, l.RunsLeft)),
+                Link = ScheduleGuestsLink, Icon = "bi-fingerprint", Tone = BellTone.Warning, At = l.At
+            })
+        ];
+    }
+
     /// <summary>Audit text (Messages key) that the author's bell shows for a run refused because of the key.</summary>
     public static readonly string ScheduleKeyKey = nameof(Messages.Schedule_Audit_KeyRefused);
 
@@ -308,9 +333,29 @@ public static class BellRules
     /// <summary>Schedules page (Tools › Action scheduler).</summary>
     public const string ScheduleGuestsLink = "/tools/action-planner";
 
-    /// <summary>Audit texts (Messages keys) that the author's bell shows: VM removed, schedule emptied or without its Docker host.</summary>
+    /// <summary>Audit texts (Messages keys) that the author's bell shows: VM removed, schedule emptied or without its Docker host, schedule to save again.</summary>
     public static readonly IReadOnlyList<string> ScheduleGuestKeys =
-        [nameof(Messages.ActionPlanner_Audit_GuestRemoved), nameof(Messages.ActionPlanner_Audit_Emptied), nameof(Messages.ActionPlanner_Audit_HostGone)];
+        [
+            nameof(Messages.ActionPlanner_Audit_GuestRemoved), nameof(Messages.ActionPlanner_Audit_Emptied), nameof(Messages.ActionPlanner_Audit_HostGone),
+            nameof(Messages.ActionPlanner_Audit_ToSave)
+        ];
+
+    /// <summary>Audit text (Messages key) that the administrators' bell shows: schedules that wait, their author gone.</summary>
+    public static readonly string ScheduleAuthorGoneKey = nameof(Messages.ActionPlanner_Audit_AuthorGone);
+
+    /// <summary>Schedules that wait to be saved again, their author gone: one row per audit line, for the admins; <c>Text</c> already rendered.</summary>
+    public static IReadOnlyList<BellItemDto> FromAuthorGone(IEnumerable<ScheduleGuestLine> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        return
+        [
+            .. lines.Select(l => new BellItemDto
+            {
+                Key = Key("admin", "plan-author", l.Id), Family = BellFamily.Admin, Title = l.Text, Detail = l.DatacenterName, Link = ScheduleGuestsLink,
+                Icon = "bi-calendar-x", Tone = BellTone.Warning, At = l.At
+            })
+        ];
+    }
 
     /// <summary>
     ///     Entra ID secret about to expire (within the warning period) or expired: one row per provider, for the admins, because sign-in through
@@ -644,6 +689,9 @@ public sealed record AdminGrantedLine(string Id, string PersonId, string PersonN
 
 /// <summary>Summary of a script update at startup, read from the audit for the admins' bell (text already rendered).</summary>
 public sealed record ScriptsAutoLine(string Id, string Text, bool Success, DateTimeOffset At);
+
+/// <summary>Dated passkey signature of an active schedule: schedule, its server, end, runs left, last run (or signature).</summary>
+public sealed record ScheduleSignatureLine(string Id, string Name, string DatacenterName, DateTimeOffset End, int RunsLeft, DateTimeOffset At);
 
 /// <summary>A VM removed from a schedule (or a schedule disabled for lack of a VM), read from the audit for its author's bell.</summary>
 public sealed record ScheduleGuestLine(string Id, string Text, string? DatacenterName, DateTimeOffset At);

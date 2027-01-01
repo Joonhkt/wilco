@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject WebConfigurationState _WebConfiguration
 
 @*
@@ -118,9 +119,13 @@
         _ => "JSON"
     };
 
+    /// <summary>Changes at each opening: an answer for a window closed since is not shown in the next one.</summary>
+    private int _Opening;
+
     /// <summary>Opens the form: a webhook to edit, or a new one.</summary>
     public async Task ShowAsync(WebhookDto? existing)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Name = existing?.Name ?? "";
@@ -164,7 +169,10 @@
         if (_FormError is not null)
             return;
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.TestWebhookAsync(_Existing?.Id, request);
+        if (opening != _Opening)
+            return;
         _Busy = false;
         _Result = response.Data;
         _FormError = response.Data is null ? response.Error?.Message ?? T("Essai impossible.") : null;
@@ -180,7 +188,14 @@
         if (_FormError is not null)
             return;
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveWebhookAsync(_Existing?.Id, request);
+        if (opening != _Opening)
+        {
+            await AnsweredLateAsync(response.Success, response.Error, T("Enregistrement impossible."));
+            return;
+        }
+
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -207,7 +222,14 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.DeleteWebhookAsync(hook.Id);
+        if (opening != _Opening)
+        {
+            await AnsweredLateAsync(response.Success, response.Error, T("Retrait impossible."));
+            return;
+        }
+
         _Busy = false;
         if (!response.Success)
         {
@@ -217,6 +239,15 @@
 
         await CloseAsync();
         await OnSaved.InvokeAsync();
+    }
+
+    /// <summary>Answer for a window replaced since: a refusal is said by a toast, a success reads the list again.</summary>
+    private async Task AnsweredLateAsync(bool success, ErrorDetail? error, string refused)
+    {
+        if (success)
+            await OnSaved.InvokeAsync();
+        else
+            _Toasts.ShowError(error, refused);
     }
 
     private Task CloseAsync() => _Dialog.CloseAsync();

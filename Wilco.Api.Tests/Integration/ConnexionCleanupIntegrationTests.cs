@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
@@ -76,6 +77,34 @@ public sealed class ConnexionCleanupIntegrationTests
             Assert.That(result.Removed, Is.EqualTo(1));
             Assert.That(row.RevokedAt, Is.Not.Null, "la clé d'une personne retirée ne vaut plus");
         });
+    }
+
+    [Test]
+    public async Task Disconnect_WhenAccountsAreRemoved_ShouldForgetTheirCachedRights()
+    {
+        const string person = "7a1c2d3e-4f50-6172-8394-a5b6c7d8e9f2";
+        await using (var db = await Contexts.CreateDbContextAsync())
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.Users.Add(new UserRow { Id = "local-cache", Login = "local.cache", DisplayName = "Local", Enabled = true });
+            db.SignInProviders.Add(new SignInProviderRow { Id = "entra-cache", Kind = SignInProviderKind.Entra, ButtonName = "Entra", Tenant = "t", ClientId = "app-cache", CreatedAt = now });
+            db.Groups.Add(new GroupRow { Id = "relie-cache", Name = "Relié", EntraGroupId = "grp-cache", CreatedAt = now });
+            db.ExternalPeople.Add(new ExternalPersonRow
+            {
+                Id = person, Source = "entra-cache", Login = "bea@example.com", DisplayName = "Bea", GroupKeys = ["grp-cache"], GroupNames = ["Relié"], FirstLoginAt = now, LastLoginAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await RightsSeed.GrantAsync(_Factory.Services, PrincipalType.Group, "relie-cache", Profiles.LectureInfra);
+        var resolver = _Factory.Services.GetRequiredService<IAccessResolver>();
+        await _Factory.Services.GetRequiredService<IEntraAppStateStore>().WriteAsync(new EtatConnexionEntra { FournisseurId = "entra-cache" }, CancellationToken.None);
+        var before = (await resolver.PreviewAsync(person, CancellationToken.None)).Grants.Count;
+
+        await _Factory.Services.GetRequiredService<IEntraAppDisconnect>().DisconnectAsync(new AppUser("local:admin", "admin", [], null, null), true, CancellationToken.None);
+        var after = (await resolver.PreviewAsync(person, CancellationToken.None)).Grants.Count;
+
+        Assert.That((before > 0, after), Is.EqualTo((true, 0)));
     }
 
     [Test]

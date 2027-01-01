@@ -69,8 +69,12 @@ else
                 {
                     <span class="net-banner-actions">
                         <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => _Action!.ShowAsync("cancel"))"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler les changements")</button>
-                        <DisabledReason Reason="@(state.ApplyBlocked ?? (state.OtherNodeGuarded is { } other ? T("Un nœud à la fois : {0} attend encore « Garder » ou son retour.", other) : null))">
-                            <button type="button" class="btn act-blue btn-sm" disabled="@(state.ApplyBlocked is not null || state.OtherNodeGuarded is not null)"
+                        @if (state.EvacuateFirst && state.ApplyBlocked is null)
+                        {
+                            <a class="btn act-red btn-sm" href="@MaintenancePlanner.WizardPath(Detail.Datacenter.Id, Detail.Node.Summary.Name, MaintenancePlanner.PresetEvacuate)"><i class="bi bi-box-arrow-right" aria-hidden="true"></i> @T("Évacuer {0}", Detail.Node.Summary.Name)</a>
+                        }
+                        <DisabledReason Reason="@(state.ApplyBlocked ?? state.HaBlocked ?? (state.OtherNodeGuarded is { } other ? T("Un nœud à la fois : {0} attend encore « Garder » ou son retour.", other) : null))">
+                            <button type="button" class="btn act-blue btn-sm" disabled="@((state.ApplyBlocked ?? state.HaBlocked ?? state.OtherNodeGuarded) is not null)"
                                     @onclick="@(() => _Action!.ShowAsync("apply"))"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Appliquer")</button>
                         </DisabledReason>
                     </span>

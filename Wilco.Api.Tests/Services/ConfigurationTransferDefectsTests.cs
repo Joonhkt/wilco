@@ -110,6 +110,39 @@ public sealed class ConfigurationTransferDefectsTests
         Assert.That(refusal?.Message, Is.EqualTo(Messages.Error_Setting_PasskeyOriginInUse));
     }
 
+    // Arming by passkey on: no import turns it off without the signature of the Settings page, whatever the way.
+    [TestCase("ligne", ConfigurationImportMode.Merge, false)]
+    [TestCase("absente", ConfigurationImportMode.Replace, false)]
+    [TestCase("base complète", ConfigurationImportMode.Merge, true)]
+    public async Task Import_WhenItWouldTurnOffPasskeyArming_ShouldBeRefused(string way, ConfigurationImportMode mode, bool database)
+    {
+        _Settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(true);
+        _Settings.GetText(ZoneSettings.PasskeyOrigin).Returns("https://wilco.example.com");
+        // "ligne": two rows of the same key, the last one off; "absente": Replace removes what the file does not hold.
+        string[] values = way == "ligne" ? ["true", "false"] : [];
+        var settings = new JsonObject
+        {
+            ["AppSettings"] = new JsonArray([.. values.Select(v => (JsonNode)new JsonObject
+                { ["Key"] = ZoneSettings.ProductionPasskey.Key, ["Value"] = v, ["UpdatedAt"] = "2026-01-01T00:00:00+00:00" })])
+        };
+        var request = Import(new Dictionary<string, JsonObject> { [ConfigurationParts.Settings] = settings }, [ConfigurationParts.Settings]) with
+        {
+            Database = database, Modes = new Dictionary<string, ConfigurationImportMode> { [ConfigurationParts.Settings] = mode }
+        };
+
+        Exception? refusal = null;
+        try
+        {
+            await _Service.ImportAsync(request, apply: false, _Alice, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            refusal = ex;
+        }
+
+        Assert.That(refusal?.Message, Does.Contain(Messages.Error_Setting_ProductionPasskeyOffImport));
+    }
+
     [Test]
     public async Task Import_WhenItFails_ShouldAuditOnlyThePartsOfTheFile()
     {

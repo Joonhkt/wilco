@@ -41,7 +41,10 @@ public enum ProbeFailure
     Token,
 
     /// <summary>Response that is not from a Proxmox API (HTTP error, unreadable body).</summary>
-    BadAnswer
+    BadAnswer,
+
+    /// <summary>The module that serves this server was not read: nothing is known of the server itself.</summary>
+    Module
 }
 
 /// <summary>
@@ -59,6 +62,9 @@ public enum ConnectivityIssueKind
 
     /// <summary>No entry node has responded for the configured number of checks.</summary>
     Unreachable,
+
+    /// <summary>The module that serves it has not answered for the configured number of checks: nothing is known of the server itself.</summary>
+    ModuleUnreachable,
 
     /// <summary>Responds, but not like a Proxmox API, for the configured number of checks.</summary>
     BadAnswer,

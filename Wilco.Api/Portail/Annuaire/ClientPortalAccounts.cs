@@ -41,7 +41,8 @@ internal sealed class ClientPortalAccounts(
     IClientDirectoryProvisioner directory,
     IAuditService audit,
     TimeProvider time,
-    ILogger<ClientPortalAccounts> logger) : IClientPortalAccounts, IDisposable
+    ILogger<ClientPortalAccounts> logger,
+    IRightsService rights) : IClientPortalAccounts, IDisposable
 {
     private readonly SemaphoreSlim _Verrou = new(1, 1);
 
@@ -67,8 +68,12 @@ internal sealed class ClientPortalAccounts(
             var client = await db.Clients.AsNoTracking().FirstOrDefaultAsync(c => c.Code == code, ct) ?? throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Clients_Error_NotFound, code));
             if (client.DestroyedAt is not null)
                 throw ApiException.InvalidState(Messages.Error_ClientAccount_Destroyed);
-            var domaine = await DomaineAsync(ct);
             var row = await db.ClientDirectoryAccounts.FirstOrDefaultAsync(r => r.ClientCode == client.Code, ct);
+            // Same ceiling as a linked group: one only gives, or takes away, what one holds on this client.
+            await EnsureHeldAsync(user, client, request.Role, AuditActions.ClientPortalAccount);
+            if (row is { AccountId: not null })
+                await EnsureHeldAsync(user, client, (PortalRole)row.Role, AuditActions.ClientPortalAccount);
+            var domaine = await DomaineAsync(ct);
             var nom = ClientPortalAccountRules.GroupName(client.Name, client.Code);
             var role = (PortalRole)(row?.Role ?? 0);
 
@@ -93,7 +98,7 @@ internal sealed class ClientPortalAccounts(
                 if (compte is not null)
                 {
                     var geres = (await db.ClientDirectoryAccounts.AsNoTracking().ToListAsync(ct)).Select(Groupe).ToList();
-                    if (ClientPortalAccountRules.OtherClient(await graph.AccountGroupsAsync(compte, ct), geres, client.Code) is { } autre)
+                    if (ClientPortalAccountRules.OtherClient(await graph.AccountGroupsAsync(compte, ct), geres, client.Code, compte) is { } autre)
                     {
                         var nomAutre = await db.Clients.AsNoTracking().Where(c => c.Code == autre).Select(c => c.Name).FirstOrDefaultAsync(ct) ?? autre;
                         throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Error_ClientAccount_OtherClient, nomAutre));
@@ -146,6 +151,7 @@ internal sealed class ClientPortalAccounts(
             var row = await db.ClientDirectoryAccounts.FirstOrDefaultAsync(r => r.ClientCode == client.Code, ct);
             if (row?.AccountId is not { } compte)
                 throw ApiException.NotFound(Messages.Error_ClientAccount_None);
+            await EnsureHeldAsync(user, client, (PortalRole)row.Role, AuditActions.ClientPortalAccountRemove);
             await DomaineAsync(ct);
             try
             {
@@ -271,11 +277,15 @@ internal sealed class ClientPortalAccounts(
         return row;
     }
 
-    /// <summary>Account taken out of the group, then deleted from the directory if it is no longer a member of any group; true if it was.</summary>
+    /// <summary>Refusal (403, audited) if the caller does not hold the functions of this portal role on the client.</summary>
+    private Task EnsureHeldAsync(AppUser user, ClientRow client, PortalRole role, string action) =>
+        rights.EnsureCallerHoldsAsync(user, ClientDirectoryGroups.Voulus(role, [client.Code]), action, AuditEntityTypes.Client, client.Code, client.Name);
+
+    /// <summary>Account taken out of the group, then deleted from the directory if nothing else is attached to it (group, directory role); true if it was.</summary>
     private async Task<bool> RetirerCompteAsync(string groupId, string compte, CancellationToken ct)
     {
         await graph.RemoveMemberAsync(groupId, compte, ct);
-        if (!ClientPortalAccountRules.DeleteAccount(await graph.AccountGroupsAsync(compte, ct)))
+        if (!ClientPortalAccountRules.DeleteAccount(await graph.AccountMembershipsAsync(compte, ct)))
             return false;
         await graph.DeleteAccountAsync(compte, ct);
         return true;

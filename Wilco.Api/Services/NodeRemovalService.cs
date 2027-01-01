@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Entities.Models;
@@ -37,6 +38,7 @@ internal sealed class NodeRemovalService(
     IProxmoxClientFactory clients,
     NodeSshService ssh,
     IJobRunner jobs,
+    MaintenanceRegistry maintenances,
     IAuditService audit,
     IToolsService tools,
     GuestMoveSteps moves,
@@ -44,6 +46,7 @@ internal sealed class NodeRemovalService(
     ITaskTracker tracker,
     ISettingsService settings,
     NodeDownClock downClock,
+    NodeOffProbe offProbe,
     TimeProvider time,
     ILogger<NodeRemovalService> logger) : INodeRemovalService
 {
@@ -81,6 +84,7 @@ internal sealed class NodeRemovalService(
         await _Launch.WaitAsync(ct);
         try
         {
+            using var reserved = await ReserveAsync(datacenter, user, node);
             var cluster = await ReadClusterAsync(datacenter, ct);
             var (facts, running) = await FactsAsync(datacenter, cluster, node, user, null, ct);
             if (running is not null)
@@ -88,14 +92,31 @@ internal sealed class NodeRemovalService(
             var plan = PlanOf(facts, null);
             if (plan.Refusals.Count > 0)
                 throw await RefuseAsync(datacenter, user, node, ApiException.InvalidState(NodeRemovalRules.Refused(node, plan.Refusals)));
+            if (facts.Off is { } off && NodeRemovalRules.OffRefusal(node, off, request.PoweredOff) is { } unproven)
+                throw await RefuseAsync(datacenter, user, node, ApiException.InvalidState(NodeRemovalRules.Refused(node, [unproven])));
 
-            var run = new RemovalRun(datacenter, user, node, facts.Online, facts.Guests.Where(g => g.Lost).Select(g => g.VmId).ToHashSet());
-            return await jobs.StartPhasesAsync(ToolIds.NodeRemove, F(Messages.NodeRemoval_Title, node), datacenter, user, Phases(run, plan),
+            var run = new RemovalRun(datacenter, user, node, facts.Online, facts.Guests.Where(g => g.Lost).Select(g => g.VmId).ToHashSet(), request.PoweredOff);
+            var job = await jobs.StartPhasesAsync(ToolIds.NodeRemove, F(Messages.NodeRemoval_Title, node), datacenter, user, Phases(run, plan),
                 AppLinks.RemoveNode(datacenter.Id));
+            maintenances.RegisterRemoval(datacenter.Id, node, job.Id);
+            return job;
         }
         finally
         {
             _Launch.Release();
+        }
+    }
+
+    /// <summary>One launch at a time on the cluster, whatever the operation; refused: audited like the other refusals.</summary>
+    private async Task<IDisposable> ReserveAsync(DatacenterRecord datacenter, AppUser user, string node)
+    {
+        try
+        {
+            return maintenances.Reserve(datacenter);
+        }
+        catch (ApiException ex)
+        {
+            throw await RefuseAsync(datacenter, user, node, ex);
         }
     }
 
@@ -135,11 +156,16 @@ internal sealed class NodeRemovalService(
 
         var reader = clients.CreateReader(datacenter);
         var haTask = ReadHaAsync(reader, ct);
-        var quorumTask = ClusterFacts.ReadQuorumAsync(reader, cluster.Nodes, ct);
+        var resourcesTask = OptionalAsync(() => reader.GetAsync<List<PveHaResourceEntry>>("cluster/ha/resources", ct: ct));
+        // Another node that its management card is stopping: no longer one of those that will remain.
+        var remaining = maintenances.ForQuorum(datacenter.Id, cluster.Nodes, node);
+        var quorumTask = ClusterFacts.ReadQuorumVotesAsync(reader, remaining, ct);
         var quorateTask = ReadQuorateAsync(reader, ct);
         var storagesTask = OptionalAsync(() => reader.GetAsync<List<PveStorageConfig>>("storage", ct: ct));
         var replicationTask = OptionalAsync(() => reader.GetAsync<List<PveReplicationJob>>("cluster/replication", ct: ct));
         var backupsTask = OptionalAsync(() => reader.GetAsync<List<PveBackupJob>>("cluster/backup", ct: ct));
+        var offTask = target.Online ? null : offProbe.ReadAsync(datacenter, cluster.Nodes, node, card: true, ct);
+        var networkTask = target.Online ? PendingNetwork.RefusalAsync(reader, node, ct) : Task.FromResult<string?>(null);
         var hasKey = await ssh.IsReadyAsync(ct);
         var joined = hasKey ? await ssh.JoinedAsync(datacenter.Id, ct) : new Dictionary<string, int?>(StringComparer.Ordinal);
         var (runner, problem) = NodeRemovalRules.ChooseRunner(node, cluster.Nodes.Select(n => (n.Name, n.Online)).ToList(), hasKey, joined);
@@ -147,21 +173,23 @@ internal sealed class NodeRemovalService(
         var replications = await replicationTask;
         var (guests, guestsError) = target.Online
             ? (await OnlineGuestsAsync(datacenter, cluster, node, ct), null)
-            : await DeadGuestsAsync(datacenter, cluster, node, runner, user, replications ?? [], ct);
+            : await DeadGuestsAsync(datacenter, cluster, node, runner, user, replications, ct);
         var ha = await haTask;
-        var quorum = await quorumTask;
+        var (quorum, votes) = await quorumTask;
         var storages = await storagesTask;
 
         var facts = new NodeRemovalFacts
         {
             DatacenterId = datacenter.Id, Node = node, Online = target.Online, Guests = guests, GuestsError = guestsError,
             Ha = ha.Entries?.Where(e => NodeRemovalRules.Cites(e.Nodes, node)).ToList(), HaError = ha.Error,
+            HaResources = (await resourcesTask)?.Select(r => new NodeRemovalHaResource(r.Sid, r.Group)).ToList() ?? [],
+            Passkey = datacenter.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey),
             Ceph = CephFacts(cluster.Ceph, node),
             Storages = storages?.Where(s => !string.IsNullOrWhiteSpace(s.Nodes)).Select(s => new NodeRemovalStorage(s.Storage, s.Nodes)).ToList(),
             Replications = replications?.Select(r => new NodeRemovalReplication(r.Id, r.Source, r.Target)).ToList(),
             PinnedBackups = (await backupsTask)?.Where(b => string.Equals(b.Node, node, StringComparison.Ordinal)).Select(b => b.Id).Order(StringComparer.Ordinal).ToList(),
-            ClusterNodes = cluster.Nodes.Count, OnlineOthers = cluster.Nodes.Count(n => n.Online && n.Name != node), Quorate = await quorateTask,
-            QDevice = quorum.QDevice, Runner = runner, RunnerProblem = problem
+            ClusterNodes = cluster.Nodes.Count, OnlineOthers = remaining.Count(n => n.Online && n.Name != node), Votes = VotesOf(votes, node), Quorate = await quorateTask,
+            QDevice = quorum.QDevice, Runner = runner, RunnerProblem = problem, Off = offTask is null ? null : await offTask, PendingNetwork = await networkTask
         };
         var running = NodeRemovalRules.RunningConflict(jobs.GetRecent().Where(j => j.Id != ignoreJob), datacenter.Id);
         return (facts, running);
@@ -192,11 +220,11 @@ internal sealed class NodeRemovalService(
 
     /// <summary>
     ///     Dead node: configuration of its VMs read through the SSH key from another node (the Proxmox API goes through the node itself), disks
-    ///     compared to the shared storages; VMs on shared storage taken over by the online node with the most free memory, the others
-    ///     lost. Without a node for reading, the VMs of the inventory, without classification (the refusal says why).
+    ///     compared to the shared storages; VMs on shared storage taken over by the online node with the most free memory; those whose local
+    ///     disks have a copy elsewhere left to the person; the others lost. Without a node for reading, the VMs of the inventory, without classification (the refusal says why).
     /// </summary>
     private async Task<(IReadOnlyList<NodeRemovalGuest> Guests, string? Error)> DeadGuestsAsync(DatacenterRecord datacenter, ClusterRead cluster, string node,
-        string? runner, AppUser user, IReadOnlyList<PveReplicationJob> replications, CancellationToken ct)
+        string? runner, AppUser user, IReadOnlyList<PveReplicationJob>? replications, CancellationToken ct)
     {
         var known = cluster.Guests.Where(g => g.Node == node).ToDictionary(g => g.VmId);
         var online = cluster.Nodes.Where(n => n.Online).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
@@ -218,36 +246,32 @@ internal sealed class NodeRemovalService(
         foreach (var c in confs)
         {
             known.TryGetValue(c.VmId, out var summary);
-            // Replicated copy on an online node: the VM starts again there (configuration moved), it is not lost. The list of replications
-            // does not say whether they have run (their state lives on the dead node): only a node that already holds a volume of the VM on each of
-            // its local storages counts (the 1st synchronization creates it); otherwise the VM is lost, never moved to missing disks.
-            var configured = replications.Where(r => r.Disabled != 1 && (r.Guest == c.VmId || r.Id.StartsWith($"{c.VmId}-", StringComparison.Ordinal))
-                                                     && r.Target is { } to && to != node && online.Contains(to))
-                .Select(r => r.Target!).ToHashSet(StringComparer.Ordinal);
             var local = GuestLocalityRules.Analyze(c.Type, c.Config, storages, new HashSet<string>(StringComparer.Ordinal)).LocalStorages;
-            var replicatedTo = new HashSet<string>(StringComparer.Ordinal);
-            var volumes = LocalVolumes(c.Config, local);
-            foreach (var to in configured)
-                if (NodeRemovalRules.HasReplica(volumes, await VolumesOnAsync(reader, to, local, c.VmId, ct)))
-                    replicatedTo.Add(to);
-            var locality = GuestLocalityRules.Analyze(c.Type, c.Config, storages, replicatedTo);
+            if (local.Count > 0 && replications is null)
+                return ([], Messages.NodeRemoval_Config_ReplicationsUnreadable);
+            // The list of replications, disabled ones included, does not say whether they have run (their state lives on the dead node): the volumes on
+            // the target do (the 1st synchronization creates them). A target that is off too has nothing read: its copy is doubtful, never absent.
+            var copies = new List<(string Node, IReadOnlyDictionary<string, IReadOnlyList<string>> Present)>();
+            if (local.Count > 0)
+            {
+                foreach (var to in replications!.Where(r => r.Guest == c.VmId || r.Id.StartsWith($"{c.VmId}-", StringComparison.Ordinal))
+                             .Select(r => r.Target).OfType<string>().Where(t => t != node).Distinct(StringComparer.Ordinal))
+                    copies.Add((to, online.Contains(to) ? await VolumesOnAsync(reader, to, local, c.Type, c.VmId, ct) : ImmutableDictionary<string, IReadOnlyList<string>>.Empty));
+            }
+
             var name = summary?.Name ?? c.Config.GetValueOrDefault(c.Type == GuestType.Lxc ? "hostname" : "name") ?? "";
             guests.Add(new NodeRemovalGuest
             {
                 VmId = c.VmId, Name = name, Type = c.Type, Template = c.Config.GetValueOrDefault("template") == "1", HaManaged = summary?.HaState is not null,
-                LocalStorages = locality.LocalStorages,
-                ReplicaNodes = locality.LocalStorages.Count > 0 ? [.. (locality.RestartNodes ?? new HashSet<string>()).Order(StringComparer.Ordinal)] : []
+                LocalStorages = local, Copies = ProxmoxMoveRules.Copies(c.Type, c.VmId, node, LocalVolumes(c.Config, local), copies)
             });
         }
 
         guests = [.. guests.OrderBy(g => g.VmId)];
         var memory = confs.ToDictionary(c => c.VmId, c => long.TryParse(c.Config.GetValueOrDefault("memory"), CultureInfo.InvariantCulture, out var mb) ? mb << 20 : 512L << 20);
         var free = FreeMemory(cluster.Nodes, node).ToDictionary(n => n.Name, n => n.Free, StringComparer.Ordinal);
-        var targets = NodeRemovalRules.RecoverTargets(guests.Where(g => !g.Lost && g.ReplicaNodes.Count == 0).Select(g => (g.VmId, memory[g.VmId])), free.Select(f => (f.Key, f.Value)));
-        // A replicated VM can only start again where its disks are: the freest copy node.
-        return (guests.Select(g => g.Lost ? g
-            : g.ReplicaNodes.Count > 0 ? g with { Target = g.ReplicaNodes.OrderByDescending(n => free.GetValueOrDefault(n)).ThenBy(n => n, StringComparer.Ordinal).First() }
-            : g with { Target = targets.GetValueOrDefault(g.VmId) }).ToList(), null);
+        var targets = NodeRemovalRules.RecoverTargets(guests.Where(g => g.LocalStorages.Count == 0).Select(g => (g.VmId, memory[g.VmId])), free.Select(f => (f.Key, f.Value)));
+        return (guests.Select(g => g.LocalStorages.Count > 0 ? g : g with { Target = targets.GetValueOrDefault(g.VmId) }).ToList(), null);
     }
 
     /// <summary>Disks of the configuration ("storage:volume") on local storages, without ISO drive, cloud-init or detached disk.</summary>
@@ -259,9 +283,9 @@ internal sealed class NodeRemovalService(
             .Select(d => $"{d!.Storage}:{d.Volume}").Distinct(StringComparer.Ordinal)
     ];
 
-    /// <summary>Volumes of the VM on each storage of the node ("images" content); an unreadable storage: absent (no proven copy).</summary>
+    /// <summary>Volumes of the VM ("images" content) or of the container ("rootdir") on each storage of the node; an unreadable storage: absent (no proven copy).</summary>
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> VolumesOnAsync(ProxmoxClient reader, string node, IReadOnlyList<string> storages,
-        int vmId, CancellationToken ct)
+        GuestType type, int vmId, CancellationToken ct)
     {
         var owners = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         foreach (var storage in storages)
@@ -269,7 +293,7 @@ internal sealed class NodeRemovalService(
             try
             {
                 var content = await reader.GetAsync<List<PveStorageContent>>($"nodes/{Uri.EscapeDataString(node)}/storage/{Uri.EscapeDataString(storage)}/content",
-                    new Dictionary<string, string?> { ["content"] = "images", ["vmid"] = vmId.ToString(CultureInfo.InvariantCulture) }, ct);
+                    new Dictionary<string, string?> { ["content"] = type == GuestType.Lxc ? "rootdir" : "images", ["vmid"] = vmId.ToString(CultureInfo.InvariantCulture) }, ct);
                 owners[storage] = [.. content.Where(v => v.VmId == vmId).Select(v => v.VolId)];
             }
             catch (ApiException ex)
@@ -393,6 +417,30 @@ internal sealed class NodeRemovalService(
             : 0
     };
 
+    private static NodeRemovalVotes VotesOf(IReadOnlyList<(string Node, int Votes, bool Online)> votes, string node) => new(
+        votes.Where(v => v.Node == node).Sum(v => v.Votes), votes.Where(v => v.Node != node).Sum(v => v.Votes),
+        votes.Where(v => v.Node != node && v.Online).Sum(v => v.Votes));
+
+    /// <summary>
+    ///     Quorum read again just before the stop and before the removal: the moves and Ceph may have lasted hours, another node may have gone down.
+    ///     Lost or unknown: refused, audited.
+    /// </summary>
+    private async Task EnsureQuorumAsync(RemovalRun run, CancellationToken ct)
+    {
+        inventory.Invalidate(run.Datacenter.Id);
+        var nodes = await inventory.GetNodesAsync(run.Datacenter, ct);
+        var counted = maintenances.ForQuorum(run.Datacenter.Id, nodes, run.Node);
+        var reader = clients.CreateReader(run.Datacenter);
+        var (quorum, votes) = await ClusterFacts.ReadQuorumVotesAsync(reader, counted, ct);
+        var facts = new NodeRemovalFacts
+        {
+            DatacenterId = run.Datacenter.Id, Node = run.Node, Online = nodes.Any(n => n.Online && n.Name == run.Node), ClusterNodes = nodes.Count,
+            Votes = VotesOf(votes, run.Node), Quorate = await ReadQuorateAsync(reader, ct), QDevice = quorum.QDevice
+        };
+        if (NodeRemovalRules.QuorumRefusal(facts) is { } reason)
+            throw await RefuseAsync(run.Datacenter, run.User, run.Node, ApiException.InvalidState(NodeRemovalRules.Refused(run.Node, [reason])));
+    }
+
     /// <summary>Cluster quorum now (cluster/status); null: unreadable.</summary>
     private static async Task<bool?> ReadQuorateAsync(ProxmoxClient reader, CancellationToken ct)
     {
@@ -446,6 +494,8 @@ internal sealed class NodeRemovalService(
         var cluster = await ReadClusterAsync(run.Datacenter, ct);
         var (facts, _) = await FactsAsync(run.Datacenter, cluster, run.Node, run.User, context.JobId, ct);
         var reasons = NodeRemovalRules.Refusals(facts).ToList();
+        if (facts.Off is { Answers.Count: 0 } off && NodeRemovalRules.OffRefusal(run.Node, off, run.PoweredOff) is { } unproven)
+            reasons.Add(unproven);
         if (facts.Online)
         {
             reasons.AddRange(facts.Guests.Where(g => g.Target is null)
@@ -460,16 +510,23 @@ internal sealed class NodeRemovalService(
         }
 
         if (reasons.Count > 0)
-        {
-            var refusal = NodeRemovalRules.Refused(run.Node, reasons);
-            await audit.LogAsync(run.User, AuditActions.NodeRemove, AuditEntityTypes.Node, run.Node,
-                new AuditContext { EntityName = run.Node, Datacenter = run.Datacenter, Success = false, Details = refusal });
-            throw ApiException.InvalidState(refusal);
-        }
+            throw await RefuseAsync(run.Datacenter, run.User, run.Node, ApiException.InvalidState(NodeRemovalRules.Refused(run.Node, reasons)));
 
         await context.ReportAsync(Messages.NodeRemoval_Checked);
         return null;
     });
+
+    /// <summary>
+    ///     The node tried again just before a write that supposes it powered off (its VMs given to others or erased, delnode): one answer stops the job,
+    ///     audited. A node that this job shut down has already been proven stopped: only its network is tried.
+    /// </summary>
+    private async Task EnsureOffAsync(RemovalRun run, CancellationToken ct)
+    {
+        inventory.Invalidate(run.Datacenter.Id);
+        var off = await offProbe.ReadAsync(run.Datacenter, await inventory.GetNodesAsync(run.Datacenter, ct), run.Node, card: !run.Online, ct);
+        if (NodeRemovalRules.OffRefusal(run.Node, off, run.Online || run.PoweredOff) is { } reason)
+            throw await RefuseAsync(run.Datacenter, run.User, run.Node, ApiException.InvalidState(NodeRemovalRules.Refused(run.Node, [reason])));
+    }
 
     // --- HA
 
@@ -521,11 +578,12 @@ internal sealed class NodeRemovalService(
     {
         var cluster = await ReadClusterAsync(run.Datacenter, ct);
         var guests = await OnlineGuestsAsync(run.Datacenter, cluster, run.Node, ct);
+        var same = await moves.ConfirmAsync(run.Datacenter, [.. guests.Select(g => g.VmId)], ct);
         var steps = guests.Select(g =>
         {
             var label = $"{g.Display} ({g.VmId}) {run.Node} → {g.Target ?? "?"}";
             return g.Target is { } target
-                ? moves.Move(run.Datacenter, run.User, run.Node, g.VmId, label, target, evacuate: true, remember: false)
+                ? moves.Move(run.Datacenter, run.User, run.Node, g.VmId, label, target, evacuate: true, remember: false, sameGuest: same(g.VmId))
                 : new JobStep(label, (_, _) => throw ApiException.InvalidState(F(Messages.NodeRemoval_Stuck, ObjectList.Block(g.Problem ?? Messages.NodeRemoval_NoTarget))));
         }).ToList();
         steps.Add(new JobStep(F(Messages.NodeRemoval_Step_GuestsCheck, run.Node), (context, token) => EmptyCheckAsync(run, context, token)) { Closing = true });
@@ -535,12 +593,21 @@ internal sealed class NodeRemovalService(
     /// <summary>No VM or container left (templates included) on the node, read again: otherwise the step fails and the job stops.</summary>
     private async Task<string?> EmptyCheckAsync(RemovalRun run, JobStepContext context, CancellationToken ct)
     {
+        await EnsureEmptyAsync(run, ct);
+        await context.ReportAsync(F(Messages.NodeRemoval_GuestsGone, run.Node));
+        return null;
+    }
+
+    /// <summary>
+    ///     Online node read again as empty: after the moves, but also before its first OSD leaves and before its shutdown, hours later sometimes (a VM
+    ///     created or migrated there from Proxmox in the meantime is never cut).
+    /// </summary>
+    private async Task EnsureEmptyAsync(RemovalRun run, CancellationToken ct)
+    {
         inventory.Invalidate(run.Datacenter.Id);
         var left = (await inventory.GetGuestsAsync(run.Datacenter, ct)).Where(g => g.Node == run.Node).OrderBy(g => g.VmId).ToList();
         if (left.Count > 0)
             throw ApiException.InvalidState(F(Messages.NodeRemoval_GuestsLeft, run.Node, ObjectList.Block(left.Select(g => $"{g.Name} ({g.VmId})"))));
-        await context.ReportAsync(F(Messages.NodeRemoval_GuestsGone, run.Node));
-        return null;
     }
 
     // --- VMs of a dead node
@@ -551,13 +618,16 @@ internal sealed class NodeRemovalService(
     /// </summary>
     private async Task<IReadOnlyList<JobStep>> PlanDeadGuestsAsync(RemovalRun run, bool lost, CancellationToken ct)
     {
+        await EnsureOffAsync(run, ct);
         var runner = await RunnerAsync(run, ct);
         var cluster = await ReadClusterAsync(run.Datacenter, ct);
-        // Replications read again: a VM replicated at launch is still taken over on its copy (unreadable: the error stops the job, nothing is erased).
+        // Replications read again (unreadable: the error stops the job, nothing is erased): a VM that has a copy is neither moved nor erased.
         var replications = await clients.CreateReader(run.Datacenter).GetAsync<List<PveReplicationJob>>("cluster/replication", ct: ct);
         var (guests, error) = await DeadGuestsAsync(run.Datacenter, cluster, run.Node, runner, run.User, replications, ct);
         if (error is not null)
             throw ApiException.InvalidState(F(Messages.NodeRemoval_GuestsUnreadable, run.Node, error));
+        if (NodeRemovalRules.CopyRefusals(guests).ToList() is { Count: > 0 } copies)
+            throw ApiException.InvalidState(NodeRemovalRules.Refused(run.Node, copies));
         var steps = new List<JobStep>();
         foreach (var guest in guests.Where(g => g.Lost == lost))
         {
@@ -577,9 +647,18 @@ internal sealed class NodeRemovalService(
                        ?? throw ApiException.Validation(F(Messages.Maintenance_NodeNotFound, run.Node, run.Datacenter.Name));
             steps.Add(new JobStep(F(Messages.NodeRemoval_Job_Drop, guest.Display, guest.VmId), async (context, token) =>
             {
-                // HA resource of a lost VM: removed first (HA would still look for it).
-                var sid = (guest.Type == GuestType.Lxc ? "ct:" : "vm:") + guest.VmId.ToString(CultureInfo.InvariantCulture);
-                var resources = await OptionalAsync(() => clients.CreateReader(run.Datacenter).GetAsync<List<PveHaResourceEntry>>("cluster/ha/resources", ct: token)) ?? [];
+                // HA resource of a lost VM: removed first (HA would still look for it). HA unreadable: its configuration stays.
+                var sid = NodeRemovalRules.Sid(guest);
+                List<PveHaResourceEntry> resources;
+                try
+                {
+                    resources = await clients.CreateReader(run.Datacenter).GetAsync<List<PveHaResourceEntry>>("cluster/ha/resources", ct: token);
+                }
+                catch (ApiException ex)
+                {
+                    throw ApiException.InvalidState(F(Messages.NodeRemoval_HaUnreadable, ex.Message));
+                }
+
                 if (resources.Any(r => r.Sid == sid))
                 {
                     var path = $"cluster/ha/resources/{Uri.EscapeDataString(sid)}";
@@ -612,6 +691,8 @@ internal sealed class NodeRemovalService(
 
     private async Task<IReadOnlyList<JobStep>> PlanCephAsync(RemovalRun run, CancellationToken ct)
     {
+        if (run.Online)
+            await EnsureEmptyAsync(run, ct);
         var cluster = await ReadClusterAsync(run.Datacenter, ct);
         var ceph = CephFacts(cluster.Ceph, run.Node);
         if (ceph.Error is { } error)
@@ -761,6 +842,10 @@ internal sealed class NodeRemovalService(
     [
         new JobStep(F(Messages.Maintenance_Step_NodeShutdown, run.Node), async (context, ct) =>
         {
+            await EnsureEmptyAsync(run, ct);
+            await EnsureQuorumAsync(run, ct);
+            if (await PendingNetwork.RefusalAsync(clients.CreateReader(run.Datacenter), run.Node, ct) is { } pendingNetwork)
+                throw ApiException.InvalidState(pendingNetwork);
             var before = await NodeAsync(run, ct);
             run.StopWatch = await waiter.WatchAsync(before?.Ip is { Length: > 0 } ip ? ip : run.Node, ct);
             run.UptimeBefore = Math.Max(1, before?.UptimeSeconds ?? 0);
@@ -794,6 +879,8 @@ internal sealed class NodeRemovalService(
     {
         var runner = await RunnerAsync(run, ct);
         var argument = NodeSshRules.DelnodeArgument(run.Node, runner) ?? throw ApiException.Validation(F(Messages.Maintenance_NodeNotFound, run.Node, run.Datacenter.Name));
+        await EnsureOffAsync(run, ct);
+        await EnsureQuorumAsync(run, ct);
         await context.ReportAsync(F(Messages.NodeRemoval_Step, run.Node, runner));
         await ShellAsync(run, runner, NodeSshCommand.Delnode, argument, context, ct);
         logger.LogInformation("Nœud {Node} retiré du cluster {Datacenter} (pvecm delnode depuis {Runner})", run.Node, run.Datacenter.Name, runner);
@@ -882,8 +969,11 @@ internal sealed class NodeRemovalService(
         }
     }
 
-    /// <summary>A launched removal: datacenter, requester, node, online at launch, lost VMs named on the page.</summary>
-    private sealed record RemovalRun(DatacenterRecord Datacenter, AppUser User, string Node, bool Online, IReadOnlySet<int> LostAtLaunch)
+    /// <summary>
+    ///     A launched removal: datacenter, requester, node, online at launch, lost VMs named on the page, power-off confirmed by the person when
+    ///     nothing proved it.
+    /// </summary>
+    private sealed record RemovalRun(DatacenterRecord Datacenter, AppUser User, string Node, bool Online, IReadOnlySet<int> LostAtLaunch, bool PoweredOff)
     {
         /// <summary>
         ///     Probe and uptime of the node just before its shutdown: the shutdown is only observed by proof (<see cref="NodeRebootRules" />).

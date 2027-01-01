@@ -117,6 +117,37 @@ public sealed class PbsDatacenterIntegrationTests
     }
 
     [Test]
+    public async Task RunGroups_WhenAnotherDatacenterWritesThere_ShouldOnlyLoseTheBackupsProvenToBeOfItsVms()
+    {
+        const string Kept = "/vzdump/extractconfig";
+        var all = await Get<PbsDatastoreContentDto>(_Admin, Url("content") + "?refresh=true");
+        var mine = all.Groups.First(g => g is { Namespace: "pve-test", BackupType: "vm", ProtectedCount: 0, Match.Kind: PbsMatchKind.Matched });
+        await Send<DatacenterDto>(_Admin, HttpMethod.Post, "/api/datacenters", ApiFactory.FakeDatacenter("Second", DatacenterProtection.Test));
+        var gil = await UserAsync("gil", ObjectGroupRules.BuiltInId(_Datacenter.Id));
+        var deletion = new PbsGroupsRequest
+        {
+            Action = PbsGroupAction.Delete, Confirm = $"vm/{mine.BackupId}",
+            Groups = [new PbsGroupRef { Namespace = mine.Namespace, BackupType = mine.BackupType, BackupId = mine.BackupId }]
+        };
+        var config = $"/qemu/{mine.BackupId}/config";
+        _Factory.Network.Tamper(config, """{"data":{"name":"web","smbios1":"uuid=0f7c2f5e-1111-4a4a-8b8b-000000000001"}}""");
+
+        _Factory.Network.Tamper(Kept, """{"data":"name: web\nsmbios1: uuid=0f7c2f5e-1111-4a4a-8b8b-000000000002\n"}""");
+        var ofAnother = await gil.PostAsJsonAsync(Url("groups/run"), deletion, ApiFactory.Json);
+        _Factory.Network.Tamper(Kept, """{"data":"name: old\nsmbios1: uuid=0f7c2f5e-1111-4a4a-8b8b-000000000001\n"}""");
+        var job = await Send<JobDto>(gil, HttpMethod.Post, Url("groups/run"), deletion);
+        var done = await _Admin.WaitJobAsync(job.Id, 120);
+        _Factory.Network.Untamper(Kept);
+        _Factory.Network.Untamper(config);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ofAnother.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "that of the other datacenter");
+            Assert.That(done.State, Is.EqualTo(JobState.Ok), "its own");
+        });
+    }
+
+    [Test]
     public async Task Pbs_WhenNothingOfItIsInTheGroups_ShouldBeUnknown()
     {
         var pool = (await Send<ObjectGroupDto>(_Admin, HttpMethod.Post, "/api/rights/objects/groups", new ObjectGroupUpsertRequest

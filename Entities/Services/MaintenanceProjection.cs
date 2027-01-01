@@ -117,6 +117,7 @@ public static class MaintenanceProjection
         return job with
         {
             Title = mask.Text(job.Title), TitleTexts = mask.Texts(job.TitleTexts), ResumeRefused = mask.TextOrNull(job.ResumeRefused),
+            Origin = job.Origin is { } origin && (mask.MentionsNumber(origin) || mask.Names(Uri.UnescapeDataString(origin))) ? null : job.Origin,
             Phases = [.. job.Phases.Select(p => p with
             {
                 Label = mask.Text(p.Label), LabelTexts = mask.Texts(p.LabelTexts), Description = mask.TextOrNull(p.Description),
@@ -131,7 +132,8 @@ public static class MaintenanceProjection
     {
         ArgumentNullException.ThrowIfNull(step);
         ArgumentNullException.ThrowIfNull(mask);
-        return !mask.IsEmpty && ((step.Guest is { } guest && mask.Hides(guest.VmId)) || mask.Names(step.Label) || (step.LabelTexts?.Values.Any(mask.Names) ?? false));
+        return !mask.IsEmpty && ((step.Guest is { } guest && mask.Hides(guest.VmId)) || mask.Names(step.Label) || (step.LabelTexts?.Values.Any(mask.Names) ?? false)
+                                  || mask.Names(step.Message) || (step.MessageTexts?.Values.Any(mask.Names) ?? false));
     }
 
     private static JobStepDto Step(JobStepDto step, GuestMask mask)
@@ -140,11 +142,13 @@ public static class MaintenanceProjection
         return step with
         {
             Label = mask.Text(step.Label), LabelTexts = mask.Texts(step.LabelTexts), Message = mask.TextOrNull(step.Message), MessageTexts = mask.Texts(step.MessageTexts),
-            Upid = hidden ? null : step.Upid, ProgressUpid = hidden ? null : step.ProgressUpid, Link = hidden ? null : step.Link, HasOutput = !hidden && step.HasOutput,
+            Guest = hidden ? null : step.Guest, Upid = hidden ? null : step.Upid, ProgressUpid = hidden ? null : step.ProgressUpid, Link = hidden ? null : step.Link, HasOutput = !hidden && step.HasOutput,
             Manual = step.Manual is { } manual
                 ? manual with
                 {
-                    Instruction = mask.Text(manual.Instruction), Command = mask.TextOrNull(manual.Command), Context = mask.TextOrNull(manual.Context),
+                    Instruction = hidden ? mask.TextWithoutNumbers(manual.Instruction) : mask.Text(manual.Instruction),
+                    Command = hidden ? null : mask.TextOrNull(manual.Command),
+                    Context = hidden && manual.Context is { } context ? mask.TextWithoutNumbers(context) : mask.TextOrNull(manual.Context),
                     Choices = [.. manual.Choices.Select(c => c with { Label = mask.Text(c.Label), Hint = mask.TextOrNull(c.Hint) })]
                 }
                 : null,
@@ -157,18 +161,24 @@ public static class MaintenanceProjection
         };
     }
 
-    /// <summary>Log of a job: each line masked; a line that named a masked VM loses its Proxmox task.</summary>
-    public static JobJournalDto Journal(JobJournalDto journal, GuestMask mask)
+    /// <summary>
+    ///     Log of a job: each line masked; a line that named a masked VM, or of a masked step among <paramref name="steps" />, loses its Proxmox
+    ///     task; the technical output of a masked step is not shown.
+    /// </summary>
+    public static JobJournalDto Journal(JobJournalDto journal, IReadOnlyList<JobStepDto> steps, GuestMask mask)
     {
         ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(steps);
         ArgumentNullException.ThrowIfNull(mask);
         if (mask.IsEmpty)
             return journal;
+        var hidden = steps.Where(s => Hides(s, mask)).Select(s => s.Index).ToHashSet();
         return journal with
         {
-            Lines = [.. journal.Lines.Select(l => l with
+            Lines = [.. journal.Lines.Where(l => l.Kind != JobJournalKind.Output || !hidden.Contains(l.Step)).Select(l => l with
             {
-                Text = mask.Text(l.Text), StepLabel = mask.Text(l.StepLabel), Upid = mask.Names(l.Text) || mask.Names(l.StepLabel) ? null : l.Upid
+                Text = hidden.Contains(l.Step) ? mask.TextWithoutNumbers(l.Text) : mask.Text(l.Text), StepLabel = mask.Text(l.StepLabel),
+                Upid = hidden.Contains(l.Step) || mask.Names(l.Text) || mask.Names(l.StepLabel) ? null : l.Upid
             })]
         };
     }

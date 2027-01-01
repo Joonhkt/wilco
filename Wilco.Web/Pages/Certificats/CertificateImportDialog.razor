@@ -2,13 +2,14 @@
 @inject GuestActionRunner _Runner
 @inject IToastService _Toasts
 @inject WilcoCertificateStore _Wilco
+@inject AccessState _Access
 
 @*
     "Import a certificate": for a node (PFX, or PEM and key; target and arming in the
     same window, the node's interface reloads) or for wilco (no arming: no write to Proxmox; HTTPS binding reloaded).
     Immediate check of the file; a refused certificate leaves the current one in place. The key is never kept by wilco for a node.
 *@
-<DetailDialog @ref="_Dialog" Title="@(_Node is null ? T("Importer un certificat pour {app}") : T("Importer un certificat"))" CssClass="vm-dialog" CloseLabel="Annuler">
+<DetailDialog @ref="_Dialog" Title="@(_Node is null ? T("Importer un certificat pour {app}") : T("Importer un certificat"))" CssClass="vm-dialog" CloseLabel="Annuler" OnClose="ForgetSecrets">
     <ChildContent>
         @if (_Open)
         {
@@ -79,6 +80,12 @@
     private byte[]? _PfxBytes;
     private CertificateCheck? _Check;
 
+    /// <summary>Changes at each opening and closing: the end of a send never closes the window opened since.</summary>
+    private int _Opening;
+
+    /// <summary>Last reading of each slot (PFX, certificate, key): a file chosen before, whose reading ends later, never replaces the newer one.</summary>
+    private readonly int[] _Readings = new int[3];
+
     /// <summary>Slot whose file exceeds the allowed size: the refusal stays displayed as long as another file has not been read there.</summary>
     private int? _TooBigSlot;
 
@@ -93,18 +100,37 @@
 
     private async Task ShowAsync(DatacenterRef? datacenter, string? node, bool pinned)
     {
+        ForgetSecrets();
         _Pinned = pinned;
         (_Datacenter, _Node, _Open, _Ready, _Busy, _Pfx) = (datacenter, node, true, false, false, node is null);
-        (_Password, _Pem, _Key, _PfxBytes, _Check, _TooBigSlot) = (null, null, null, null, null, null);
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
     }
 
-    private void SetFormat(bool pfx) => (_Pfx, _Check, _PfxBytes, _Pem, _Key, _TooBigSlot) = (pfx, null, null, null, null, null);
+    // Any closing, Escape included, forgets the key, the file and its password; a reading still in progress is dropped.
+    private void ForgetSecrets()
+    {
+        _Opening++;
+        DropReadings();
+        (_Password, _Pem, _Key, _PfxBytes, _Check, _TooBigSlot) = (null, null, null, null, null, null);
+    }
+
+    private void DropReadings()
+    {
+        for (var slot = 0; slot < _Readings.Length; slot++)
+            _Readings[slot]++;
+    }
+
+    private void SetFormat(bool pfx)
+    {
+        DropReadings();
+        (_Pfx, _Check, _PfxBytes, _Pem, _Key, _TooBigSlot) = (pfx, null, null, null, null, null);
+    }
 
     private async Task ReadAsync(InputFileChangeEventArgs e, int slot)
     {
+        var reading = ++_Readings[slot];
         using var memory = new MemoryStream();
         try
         {
@@ -113,6 +139,8 @@
         }
         catch (IOException)
         {
+            if (reading != _Readings[slot])
+                return;
             // File beyond the allowed size: readable refusal, no circuit error; the old content of the slot does not remain.
             switch (slot)
             {
@@ -126,6 +154,8 @@
             return;
         }
 
+        if (reading != _Readings[slot])
+            return;
         if (_TooBigSlot == slot)
             _TooBigSlot = null;
         var bytes = memory.ToArray();
@@ -167,53 +197,82 @@
         if (_Busy)
             return;
         _Busy = true;
-        var done = _Node is { } node ? await ImportNodeAsync(node) : await ImportWilcoAsync();
-        _Busy = false;
-        if (!done)
-            return;
-        _Open = false;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnDone.InvokeAsync();
+        var opening = _Opening;
+        var done = _Node is { } node ? await ImportNodeAsync(node) : await ImportWilcoAsync(opening);
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (!done)
+                return;
+            _Open = false;
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+        }
+
+        if (done)
+            await OnDone.InvokeAsync();
     }
 
     private async Task<bool> ImportNodeAsync(string node)
     {
+        if (_Datacenter is not { } datacenter)
+            return false;
         var (pem, key) = _Pfx && _PfxBytes is not null ? CertificatePem.FromPfx(_PfxBytes, _Password) ?? ("", "") : (_Pem ?? "", _Key ?? "");
         var request = new NodeCertificateImportRequest { Certificates = pem, Key = key };
-        return await _Runner.RunInFormAsync(() => _Api.ImportNodeCertificateAsync(_Datacenter!.Id, node, request), T("Importer un certificat"),
+        return await _Runner.RunInFormAsync(() => _Api.ImportNodeCertificateAsync(datacenter.Id, node, request), T("Importer un certificat"),
             T("Certificat importé sur {0}.", node)) is not null;
     }
 
-    private async Task<bool> ImportWilcoAsync()
+    /// <summary>The audit first, the certificate next: without its trace (API unreachable, "view as"), the current one stays in place.</summary>
+    private async Task<bool> ImportWilcoAsync(int opening)
     {
-        CertificateCheck check;
-        try
+        if (_Access.IsViewingAs)
         {
-            check = _Wilco.Import(_Pfx ? _PfxBytes : null, _Password, _Pem, _Key, TimeProvider.System.GetUtcNow());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Volume full or read only: the current certificate remains, the failure is audited and displayed.
-            check = new CertificateCheck(null, 0, null, null, null, CertificateRules.ErrorWrite);
+            _Toasts.ShowError(Messages.Error_ViewAs_ReadOnly);
+            return false;
         }
 
-        var audited = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+        var (pfx, password, pem, key, now) = (_Pfx ? _PfxBytes : null, _Password, _Pem, _Key, TimeProvider.System.GetUtcNow());
+        var check = pfx is not null ? CertificateRules.CheckPfx(pfx, password, now) : CertificateRules.CheckPem(pem, key, now);
+        if (!await AuditWilcoAsync(check))
+            return false;
+        if (check.Valid)
         {
-            Subject = check.Subject ?? "", Fingerprint = check.Fingerprint ?? "", NotAfter = check.NotAfter ?? default, Success = check.Valid,
-            Error = check.Valid ? null : CheckText(check.Error)
-        });
-        // Trace refused or API unreachable: said, no longer ignored (the certificate is already replaced, the trace is missing from the audit
-        // log).
-        if (!audited.Success)
-            _Toasts.ShowError(audited.Error, T("Trace d'audit du certificat non écrite."));
+            try
+            {
+                check = _Wilco.Import(pfx, password, pem, key, now);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                // Volume full or read only, or key refused by the system: the current certificate remains, the failure is audited and displayed.
+                check = check with { Error = CertificateRules.ErrorWrite };
+            }
+
+            if (!check.Valid)
+                await AuditWilcoAsync(check);
+        }
+
         if (!check.Valid)
         {
-            _Check = check;
+            if (opening == _Opening)
+                _Check = check;
             return false;
         }
 
         _Toasts.ShowSuccess(T("Certificat de {app} remplacé, valable jusqu'au {0}.", DisplayFormat.Date(check.NotAfter!.Value)));
         return true;
+    }
+
+    /// <summary>Audit trace of the import (or of its refusal); false when it is not written, and said.</summary>
+    private async Task<bool> AuditWilcoAsync(CertificateCheck check)
+    {
+        var audited = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+        {
+            Subject = check.Subject ?? "", Fingerprint = check.Fingerprint ?? "", NotAfter = check.NotAfter ?? default, Success = check.Valid,
+            Error = check.Valid ? null : CheckText(check.Error)
+        });
+        if (!audited.Success)
+            _Toasts.ShowError(audited.Error, T("Trace d'audit du certificat non écrite."));
+        return audited.Success;
     }
 }

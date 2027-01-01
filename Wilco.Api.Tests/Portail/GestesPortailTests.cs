@@ -59,9 +59,9 @@ public sealed class GestesPortailTests
         _Coffre.Ecrire(CleSecret.DeLaPersonne("dc1", "wilco-client-alpha@wilco", "wilco"), "secret-alpha");
         _Datacenter = TestData.Datacenter(protection: DatacenterProtection.Production);
         _Inventaire = Substitute.For<IInventoryService>();
-        _Inventaire.FindGuestAsync("dc1", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c => new GuestContext(_Datacenter, new GuestSummary
+        _Inventaire.FindFreshGuestAsync("dc1", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c => new GuestContext(_Datacenter, new GuestSummary
         {
-            DatacenterId = "dc1", VmId = c.ArgAt<int>(1), DatacenterName = "Prod 1", Name = "web-01", Node = "pve-2", Status = GuestStatuses.Running, Type = GuestType.Qemu
+            DatacenterId = "dc1", VmId = c.ArgAt<int>(1), DatacenterName = "Prod 1", Name = "web-01", Node = "pve-2", Status = GuestStatuses.Running, Type = GuestType.Qemu, Pool = "alpha"
         }));
     }
 
@@ -139,7 +139,7 @@ public sealed class GestesPortailTests
     [Test]
     public async Task ExecuterAsync_WhenTheVmIsGone_ShouldRefuseUnavailable()
     {
-        _Inventaire.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).ThrowsAsync(ApiException.NotFound("absente"));
+        _Inventaire.FindFreshGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).ThrowsAsync(ApiException.NotFound("absente"));
 
         var (issue, _) = await ParcoursAsync(GestePortail.Redemarrer);
 
@@ -224,7 +224,7 @@ public sealed class GestesPortailTests
         var permis = JugeDemandes.Permis(_Reglages.GetText(PortailSettings.AllowedGestures));
         var (poussee, carte) = VuesPortail.Construire([new ClientPortail(new ClientDto { Code = "alpha", Name = "Alpha", DatacenterId = "dc1", Pool = "alpha", Active = true },
             [new GuestSummary { DatacenterId = "dc1", DatacenterName = "Prod 1", VmId = 101, Name = "web-01", Node = "pve-1", Status = GuestStatuses.Running, Pool = "alpha" }])], ids, _Maintenant, permis);
-        var demande = new DemandePortail(Guid.NewGuid().ToString("D"), "alpha", ids.Pour("dc1", 101), geste, "jean@alpha", _Maintenant);
+        var demande = new DemandePortail(Guid.NewGuid().ToString("D"), "alpha", ids.Pour("dc1", 101), geste, "jean@alpha", DateTimeOffset.UtcNow);
         var lien = new PortailSimule(demande);
 
         await SynchroPortail.EchangerAsync(lien, poussee, carte, coeur, permis, TimeSpan.FromMinutes(10), CancellationToken.None);
@@ -251,12 +251,13 @@ public sealed class GestesPortailTests
         Assert.That(ExecuteurGestesPortail.NumeroLibre(lu, donne), Is.EqualTo(attendu));
 
     // Restore requested by a client: the core chooses the number of the copy (or stops the VM first), the connector translates from ITS catalog.
-    [TestCase(ModeRestauration.ACote, "POST /nodes/pve-2/qemu", "vmid=150&archive=pbs-nas%3Abackup%2Fvzdump-qemu-101-2026_11_03-02_14_00.vma.zst&name=web-01-restauration&pool=alpha&start=1")]
+    [TestCase(ModeRestauration.ACote, "POST /nodes/pve-2/qemu", "vmid=150&archive=pbs-nas%3Abackup%2Fvzdump-qemu-101-2026_11_03-02_14_00.vma.zst&name=web-01-restauration&pool=alpha&onboot=0")]
     [TestCase(ModeRestauration.SurPlace, "POST /nodes/pve-2/qemu", "vmid=101&archive=pbs-nas%3Abackup%2Fvzdump-qemu-101-2026_11_03-02_14_00.vma.zst&force=1")]
     public async Task EchangerAsync_WhenTheClientRestoresABackup_ShouldRunTheCatalogueRestoreAndAuditIt(ModeRestauration mode, string ecriture, string formulaire)
     {
         _Reglages.GetText(PortailSettings.AllowedGestures).Returns("arreter,restaurer");
         _Reglages.GetInteger(PortailSettings.RestoreStopSeconds).Returns(30);
+        _Reglages.GetInteger(PortailSettings.RequestValidityMinutes).Returns(10);
         using var connecteur = Connecteur(_Reglages);
         var armement = new ArmementCoeur(new ArmingService(TimeProvider.System, _Reglages), Substitute.For<ITokenArmingGrants>(),
             Substitute.For<IDatacenterRepository>(), Substitute.For<IPbsServerRepository>(), null);
@@ -279,8 +280,8 @@ public sealed class GestesPortailTests
             [new BackupCopyDto("dc1", 101, _Maintenant.AddDays(-1), 1L << 30, "pbs-nas", volume)]) { Creations = new Dictionary<int, GuestCreation> { [101] = new(null, DateTimeOffset.FromUnixTimeSeconds(1700000000)) } }],
             ids, _Maintenant, permis);
         var sauvegarde = poussee.Vues[0].Serveurs[0].Sauvegardes![0].Id;
-        var demande = new DemandePortail(Guid.NewGuid().ToString("D"), "alpha", ids.Pour("dc1", 101), GestePortail.Restaurer, "jean@alpha", _Maintenant,
-            new Restauration(sauvegarde, mode, true, mode == ModeRestauration.SurPlace ? "web-01" : null));
+        var demande = new DemandePortail(Guid.NewGuid().ToString("D"), "alpha", ids.Pour("dc1", 101), GestePortail.Restaurer, "jean@alpha", DateTimeOffset.UtcNow,
+            new Restauration(sauvegarde, mode, false, mode == ModeRestauration.SurPlace ? "web-01" : null));
         var lien = new PortailSimule(demande);
 
         await SynchroPortail.EchangerAsync(lien, poussee, carte, coeur, permis, TimeSpan.FromMinutes(10), CancellationToken.None);

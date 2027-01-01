@@ -196,6 +196,39 @@ public static class TaskDisplay
             : merged with { State = tracked.State, ExitStatus = tracked.ExitStatus, EndedAt = tracked.EndedAt };
     }
 
+    /// <summary>A task no longer followed, completed by the audit entry that launched it; the label only for a power action, which the entry says in full.</summary>
+    public static TaskDto Launched(TaskDto task, AuditEntryDto launch)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        ArgumentNullException.ThrowIfNull(launch);
+        var name = string.IsNullOrEmpty(launch.EntityName) ? null : launch.EntityName;
+        PowerAction? power = Enum.GetValues<PowerAction>().Where(a => AuditActions.FromPower(a) == launch.Action).Select(a => (PowerAction?)a).FirstOrDefault();
+        return task with
+        {
+            RequestedBy = launch.UserEmail, RequestedById = launch.UserId, OperationNumber = task.OperationNumber ?? launch.OperationNumber,
+            TargetName = task.TargetName ?? name,
+            Description = task.Description ?? (power is { } action && name is not null ? string.Format(CultureInfo.CurrentCulture, Messages.Task_Power, ActionWords.Of(action), name) : null)
+        };
+    }
+
+    /// <summary>
+    ///     A clean reboot launched here ends when the VM stops, then its node starts it again under "root@pam": that start belongs to the person who
+    ///     asked for the reboot. Only the one of the same VM, on the same node, within the second of that end; any other stays "outside the application".
+    /// </summary>
+    public static IReadOnlyList<TaskDto> WithRebootStarts(IReadOnlyList<TaskDto> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        var reboots = tasks.Where(t => t is { Type: "qmreboot", RequestedBy: not null, EndedAt: not null }).ToList();
+        return reboots.Count == 0 ? tasks
+            : [.. tasks.Select(t => t is { Type: "qmstart", RequestedBy: null, ProxmoxUser: "root@pam" } && reboots.FirstOrDefault(r => Restarts(r, t)) is { } reboot
+                ? t with { RequestedBy = reboot.RequestedBy, RequestedById = reboot.RequestedById, OperationNumber = reboot.OperationNumber }
+                : t)];
+
+        static bool Restarts(TaskDto reboot, TaskDto start) =>
+            reboot.DatacenterId == start.DatacenterId && reboot.Node == start.Node && reboot.TargetId == start.TargetId
+            && start.StartedAt >= reboot.EndedAt && start.StartedAt <= reboot.EndedAt + TimeSpan.FromSeconds(1);
+    }
+
     /// <summary>Message of a task in error or with warnings (the Proxmox output), null for an OK or running task.</summary>
     public static string? Problem(TaskDto task) =>
         task.State is TaskState.Error or TaskState.Warning && !string.IsNullOrWhiteSpace(task.ExitStatus)

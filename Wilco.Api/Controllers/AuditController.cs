@@ -219,18 +219,30 @@ public sealed class AuditChainController(IAuditService audit, ICurrentUserAccess
     /// <summary>
     ///     Resumption of the audit chain after a rollback: an admin requests it (no. 59, audited); writing this request
     ///     covers the lines without a hash at the end of the log with a mark (no. 58). Without this request, no mark is ever
-    ///     placed: lines inserted without a hash remain a break (chain alert). Nothing to cover: the request is dropped.
+    ///     placed: lines inserted without a hash remain a break (chain alert). Nothing to cover: the request is dropped. It also accepts, in the open,
+    ///     an erased end of the log and a write that failed: both alerts go away.
     /// </summary>
     /// <response code="200">Request saved.</response>
+    /// <response code="409">Its own line cannot be written: nothing is requested.</response>
     [NotByToken]
     [HttpPost("reprise")]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ApiResponse<bool>>> ResumeChainAsync()
     {
         chainVault.SetResumeRequested(true);
-        await audit.LogAsync(users.Current, AuditActions.AuditChainResumeRequest, AuditEntityTypes.Security, "audit",
+        var number = await audit.LogAsync(users.Current, AuditActions.AuditChainResumeRequest, AuditEntityTypes.Security, "audit",
             new AuditContext { EntityName = "Journal d'audit" });
+        if (number is null)
+        {
+            // Left as it is, a later line written by anyone would accept what is there by then.
+            chainVault.SetResumeRequested(false);
+            throw ApiException.InvalidState(Messages.Error_Audit_ResumeNotWritten);
+        }
+
+        chainVault.ClearMissing();
+        chainVault.LastFailure = null;
         return Ok(ApiResponse<bool>.Ok(true));
     }
 }

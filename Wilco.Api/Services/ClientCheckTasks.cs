@@ -10,7 +10,7 @@ namespace Wilco.Api.Services;
 /// <summary>
 ///     Semaphore readings of the client checks, shared by the background reading and the launches: templates and environments of the
 ///     project (kept one minute), last tasks of a template (one minute, forgotten when a new one is launched), log of a finished
-///     task (kept: it no longer changes).
+///     task (kept once whole).
 /// </summary>
 internal sealed class ClientCheckTasks(ISemaphoreClient semaphore, ISettingsService settings, TimeProvider time)
 {
@@ -58,13 +58,14 @@ internal sealed class ClientCheckTasks(ISemaphoreClient semaphore, ISettingsServ
         return [.. tasks.Where(t => ClientRules.BelongsTo(t, client)).OrderByDescending(ClientRules.At).ThenByDescending(t => t.Id)];
     }
 
-    /// <summary>Log of a task, as lines; kept once the task is finished.</summary>
+    /// <summary>Log of a task, as lines; kept once the task is finished and its log whole.</summary>
     public async Task<IReadOnlyList<string>> OutputAsync(int project, SemaphoreTaskDto task, CancellationToken ct)
     {
         if (_Outputs.TryGetValue((project, task.Id), out var known))
             return known;
-        var lines = (await semaphore.GetTaskOutputAsync(project, task.Id, ct)).Select(l => l.Output).ToList();
-        if (task.IsFinished)
+        var (read, whole) = task.IsFinished ? await semaphore.GetWholeOutputAsync(project, task, time, ct) : (await semaphore.GetTaskOutputAsync(project, task.Id, ct), false);
+        var lines = read.Select(l => l.Output).ToList();
+        if (whole)
         {
             if (_Outputs.Count >= MaxOutputs)
                 _Outputs.Clear();

@@ -145,6 +145,33 @@ public sealed class PorteesJobsPersisteesTests
             Is.EqualTo(CodesPasskey.PorteeRefusee));
     }
 
+    /// <summary>A schedule judged here is signed once: neither a date nor a number of runs stops it.</summary>
+    [Test]
+    public async Task RearmerAsync_WhenTheScopeHasNoEnd_ShouldAcceptMoreThanAHundredRunsYearsLater()
+    {
+        var preuve = await SignerAsync(Portee(runs: 1) with { Fin = PorteePasskey.SansFin });
+        _Clock.Avancer(TimeSpan.FromDays(800));
+
+        var refus = new List<string?>();
+        for (var i = 0; i < 120; i++)
+            refus.Add(await _Service.RearmerAsync(preuve, Reference, "job-" + i, _Clock.GetUtcNow().AddHours(1), CancellationToken.None));
+
+        Assert.That(refus, Is.All.Null);
+        _Clock.Avancer(TimeSpan.FromHours(2));
+        Assert.That(_Portees.Actives(Alice, "dc-prod"), Is.Empty, "chaque passage a sa fin");
+    }
+
+    /// <summary>An API key, and a connector outside the stack, keep a signature with an end.</summary>
+    [TestCase("jeton:12", "local")]
+    [TestCase(Reference, "site-b")]
+    public async Task DefiArmementAsync_WhenAScopeWithoutEndIsNotOneOfOurSchedules_ShouldRefuse(string job, string connecteur)
+    {
+        var defi = await _Service.DefiArmementAsync(Portee(runs: 1) with { Fin = PorteePasskey.SansFin, Job = job, Connecteur = connecteur }, TimeSpan.FromDays(365),
+            CancellationToken.None, "site-b");
+
+        Assert.That(defi.Refus, Is.EqualTo(CodesPasskey.PorteeRefusee));
+    }
+
     [Test]
     public async Task RearmerAsync_WhenStoredScopeIsTampered_ShouldRefuseTheSignature()
     {

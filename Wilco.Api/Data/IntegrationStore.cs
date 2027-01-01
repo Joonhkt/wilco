@@ -129,20 +129,20 @@ internal sealed class IntegrationStore(IDbContextFactory<WilcoDbContext> context
         row.Port = settings.Port;
         row.Username = settings.Username;
         // Secret in the connector vault: empty column, except in rollback to a version without a vault.
-        if (string.IsNullOrEmpty(settings.Secret))
-        {
-            secrets.Effacer(SecretsIntegrations.Integrations, settings.Type.ToString());
-            row.Secret = null;
-        }
-        else
-            row.Secret = secrets.Ranger(SecretsIntegrations.Integrations, settings.Type.ToString(), settings.Secret);
+        row.Secret = string.IsNullOrEmpty(settings.Secret) ? null : secrets.Colonne(settings.Secret);
         row.Options = SerializeOptions(settings.Options);
         row.UpdatedAt = (settings.UpdatedAt ?? DateTimeOffset.UtcNow).ToUniversalTime();
         row.UpdatedBy = settings.UpdatedBy;
         row.LastTestAt = settings.LastTestAt?.ToUniversalTime();
         row.LastTestSuccess = settings.LastTestSuccess;
         row.LastTestMessage = TextRules.CutOrNull(settings.LastTestMessage, 1000);
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(() =>
+        {
+            if (string.IsNullOrEmpty(settings.Secret))
+                secrets.Effacer(SecretsIntegrations.Integrations, settings.Type.ToString());
+            else
+                secrets.Ecrire(SecretsIntegrations.Integrations, settings.Type.ToString(), settings.Secret);
+        }, ct);
     }
 
     public async Task SetLastTestAsync(IntegrationType type, DateTimeOffset at, bool success, string message, CancellationToken ct)

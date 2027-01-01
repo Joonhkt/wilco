@@ -68,7 +68,7 @@ public sealed partial class RetoursMaintenanceMarkupTests
             Assert.That(source, Does.Contain("OptionsTip("));
             Assert.That(File.ReadAllText(Web("Shared", "Components", "Proxmox", "NodeMaintenanceWizard.razor.css")), Does.Not.Contain(".mw-chip-label { display: none; }"));
             // Arrived through "Maintenance by zone" on a cluster without a two-server zone, the reason is given (never silent).
-            var zone = source[source.IndexOf("@if (ByZoneOffered)", StringComparison.Ordinal)..source.IndexOf("@if (_MigrationPlan is { LocalDiskGuests.Count: > 0 } localPlan)", StringComparison.Ordinal)];
+            var zone = source[source.IndexOf("@if (ByZoneOffered)", StringComparison.Ordinal)..source.IndexOf("@if (SnapshotRows is { Count: > 0 } held)", StringComparison.Ordinal)];
             Assert.That(zone, Does.Contain("else if (ByZone && _ClusterAction != ClusterMaintenanceAction.MoveOnly)").And.Contain("aucune zone Ceph n'a plusieurs serveurs"));
         });
     }

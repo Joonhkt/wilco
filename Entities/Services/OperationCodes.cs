@@ -104,7 +104,7 @@ public static class OperationCodes
     /// <summary>Maintenance started at its scheduled time: "schedule a maintenance" (2387).</summary>
     public static readonly OperationCode MaintenanceScheduled = new(OperationObjects.Host, 87);
 
-    /// <summary>Firmwares of a host updated by its card (2352), job alone or "Empty then update" (node maintenance).</summary>
+    /// <summary>Firmwares of an empty host updated by its card (2352); "Empty then update" is a node maintenance (<see cref="MaintenanceNow" />).</summary>
     public static readonly OperationCode FirmwareUpdate = new(OperationObjects.Host, 52);
 
     /// <summary>Major version upgrade of a node (Proxmox VE 8 → 9): node maintenance, under "upgrade version" (2347).</summary>

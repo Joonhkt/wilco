@@ -208,6 +208,8 @@ This is where you find the backups of a VM, to protect, delete or restore them. 
 ### Deleting and pruning {#supprimer-et-purger}
 
 - A group that keeps protected backups cannot be deleted. **Unprotect** opens in the same window, then click **Delete** again.
+- If your right comes from a datacenter only, and another datacenter also writes to this namespace, you delete, prune and unprotect only the backups proven to be those of your VMs (same uuid).
+- Deleting a group is refused if its content has changed since it was shown. Open the window again to see what it holds.
 - **Prune** only handles the groups covered by an active prune job. The others are left out, with the reason on hover.
 - The prune window can unfold the list of what will be removed, with a search and a CSV export.
 
@@ -238,7 +240,7 @@ A few points about the location and the progress:
 
 Proxmox refuses to restore an unencrypted backup through a PBS storage that has a key. The window says so beforehand, and nothing is stopped.
 
-- **Restore through a temporary storage without key** works around this refusal, to a new VM only. {app} adds the `wilco-tmp-<no.>` storage on this node, restores through it, then always removes it, even on failure.
+- **Restore through a temporary storage without key** works around this refusal, to a new VM only. {app} adds the `wilco-tmp-<no.>` storage on this node, restores through it, then removes it, even on failure. If {app} restarts in the middle, it removes it afterwards outside production; on a production, [Health](sante.md) shows it with **Remove**.
 - {app}'s PBS token must be able to read the datastore. Otherwise, the choice is greyed out: in Proxmox, add a second PBS storage without a key to this datastore yourself, restore from it, then remove it.
 
 ### Testing a restore {#tester-la-restauration}
@@ -262,11 +264,13 @@ proxmox-backup-client change-owner ct/103049 'bkp@pbs' --ns pve-cobalt --reposit
 
 You can also do it in PBS: *Datastore › Content › right click › Change owner*.
 
+The change is refused, and the command not given, when the group may belong to another datacenter: same VMID in the same space, unreadable datacenter, or group held by its account. Retention would then erase the backups of the other VM. Give each datacenter its own namespace first.
+
 ## A VM's backups seen from PBS {#sauvegardes-dune-vm-vues-du-pbs}
 
 The **Backups** tab of the [VM page](fiche-vm.md#sauvegardes) shows the VM's group on each PBS, with its namespace, its latest backup and its owner.
 
-You can delete a VM with its backups. This is refused only if an unreadable datacenter wrote on the same PBS, according to its last read.
+You can delete a VM with its backups. This is refused if another datacenter writes to the same datastore and namespace, or if an unreadable datacenter wrote there according to its last read.
 
 ## Settings {#parametres}
 

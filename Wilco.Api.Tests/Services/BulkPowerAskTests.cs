@@ -41,6 +41,17 @@ public sealed class BulkPowerAskTests
         });
     }
 
+    // Restart and shut down leave without a job: each VM is one signed execution. Start is one job, one execution.
+    [TestCase(PowerAction.Reboot, 3)]
+    [TestCase(PowerAction.Shutdown, 3)]
+    [TestCase(PowerAction.Start, 1)]
+    public void Confirm_WhenSeveralGuestsAreChosen_ShouldSignEachOfThem(PowerAction action, int executions)
+    {
+        var passkey = BulkPowerAsk.Confirm(_Labo, action, Guests(3)).Target!.Passkey!;
+
+        Assert.That((passkey.Count, string.Join(' ', passkey.Targets)), Is.EqualTo((executions, "qemu/101 qemu/102 qemu/103")));
+    }
+
     [Test]
     public void Label_WhenEachActionIsAsked_ShouldUseItsOwnVerb() =>
         Assert.That(new[] { PowerAction.Start, PowerAction.Reboot, PowerAction.Shutdown }.Select(BulkPowerAsk.Label),

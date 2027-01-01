@@ -11,6 +11,7 @@ using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using Wilco.Connecteur.Coffre;
 using Wilco.Connecteur.Identite;
+using Wilco.Connecteur.Proxmox;
 using Wilco.Contrats;
 
 namespace Wilco.Api.Services.Connexion;
@@ -45,10 +46,13 @@ internal sealed class PbsIdentityLinks(IPbsWriterService writers, IPbsServerRepo
     public async Task<IReadOnlyList<PbsLink>> LinksAsync(CancellationToken ct)
     {
         var set = await writers.GetWritersAsync(false, ct);
+        // Datacenter that does not answer: its last read storages count, never "none" (the rights of its people would be removed).
+        if (set.Unread.FirstOrDefault(u => u.LastKnown is null) is { } unread)
+            throw ApiException.InvalidState(unread.Warning);
         var all = await servers.GetAllAsync(ct);
         return
         [
-            .. set.Writers.SelectMany(w => all.Where(s => PbsWriterMatcher.Matches(s, w.Dto.Server, w.Port, w.Fingerprint))
+            .. set.Writers.Concat(set.Unread.SelectMany(u => u.LastKnown!)).SelectMany(w => all.Where(s => PbsWriterMatcher.Matches(s, w.Dto.Server, w.Port, w.Fingerprint))
                     .Select(s => new PbsLink(w.Dto.DatacenterId, s.Id, w.Dto.Datastore, w.Dto.Namespace)))
                 .Distinct()
         ];
@@ -106,7 +110,8 @@ internal sealed class PbsIdentityService(
 
     private async Task SynchronizeLockedAsync(AppUser author, string? only, CancellationToken ct)
     {
-        var targets = (await servers.GetAllAsync(ct)).Where(s => only is null || s.Id == only)
+        // Asked for one server: a person is there. Otherwise only where the automatic tasks are allowed, or where a person has asked once.
+        var targets = (only is null ? await servers.GetWithAccountsAsync(ct) : await servers.GetAllAsync(ct)).Where(s => only is null || s.Id == only)
             .Where(s => access.IsRemote(s) || coffre.Lire(CleSecret.DuProvisionnement(s.Id)) is { Length: > 0 }).ToList();
         if (targets.Count == 0)
         {
@@ -114,6 +119,8 @@ internal sealed class PbsIdentityService(
             return;
         }
 
+        if (only is not null)
+            await servers.KeepAccountsAsync(only, ct);
         var (people, assignments) = await proxmox.LoadPeopleAsync(ct);
         var functions = roles is null ? FunctionCatalog.DefaultRoleFunctions : await roles.FunctionsAsync(ct);
         var groups = objectGroups is null ? null : await objectGroups.GetAllAsync(ct);
@@ -145,7 +152,7 @@ internal sealed class PbsIdentityService(
                 if (secret is not { Length: > 0 })
                     continue;
                 var departures = departed is null ? null : new Departures(departed, audit, server, author);
-                var report = await new PbsIdentityProvisioner(coffre, sink, time, logger, departures)
+                var report = await new PbsIdentityProvisioner(new CoffreLie(coffre, ProxmoxConnection.From(server).EnteredUrls), sink, time, logger, departures)
                     .RunAsync(server.Id, pbsAccess.OpenPbsProvisioning(server, secret, Timeout), wishes, Rotation, ct);
                 Remember(server.Id, true, report, null, logins);
             }
@@ -195,6 +202,8 @@ internal sealed class PbsIdentityService(
                 State = IdentityBlockState.Stopped, Accounts = IdentityBlockRules.Ordered(IdentityBlockRules.Kept(stopped.Report.Accounts.Select(a => ToDto(a, stopped.Logins)))),
                 LastPass = stopped.At, RotationDays = stopped.Rotation
             };
+        if (!remote && AdressesJetons.IdentitesEffacees(coffre, server.Id))
+            return dto with { State = IdentityBlockState.ReadFailed, Error = Messages.Identities_Error_TokenAgain, LastPass = pass?.At };
         if (!enabled || pass is { Active: false })
             return dto with { State = IdentityBlockState.Disabled };
         if (pass is null)
@@ -261,7 +270,8 @@ internal sealed class PbsIdentityService(
             throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Identities_Error_PbsProvisioningRead, TextRules.Cut(ex.Message, 200)));
         }
 
-        coffre.Ecrire(CleSecret.DuProvisionnement(server.Id), secret);
+        if (!AdressesJetons.Ranger(coffre, CleSecret.DuProvisionnement(server.Id), secret, ProxmoxConnection.From(server).EnteredUrls))
+            throw ApiException.Conflict(Messages.Identities_Error_TokenAgain);
         _Passes.TryRemove(server.Id, out _);
         await LogAsync(user, server, AuditActions.ProxmoxIdentityToken, "Token", null);
         await RunAsync(server.Id, user, ct);
@@ -280,6 +290,8 @@ internal sealed class PbsIdentityService(
         await _Gate.WaitAsync(ct);
         try
         {
+            // The turn may have been long to come (a pass in progress): the arming is judged again.
+            RequireArmed(server, user);
             var sink = new PbsAuditSink(audit, user, server);
             if (access.IsRemote(server))
                 await StopRemoteAsync(server, purge, sink, ct);
@@ -304,6 +316,8 @@ internal sealed class PbsIdentityService(
         {
             if (purge)
                 throw ApiException.Validation(Messages.Identities_Error_NoToken);
+            // Erased with a former address: stopped for good, the writes go out again with the shared token.
+            AdressesJetons.OublierIdentites(coffre, server.Id);
             return;
         }
 

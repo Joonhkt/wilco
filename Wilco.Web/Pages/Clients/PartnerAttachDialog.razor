@@ -53,14 +53,20 @@
         _ => T("Rattacher {0} clients", _Chosen.Count)
     };
 
+    private readonly RequestSequence _Openings = new();
+
     public async Task ShowAsync(PartnerDto partner)
     {
+        var opening = _Openings.Next();
         _Busy = false;
         _Partner = partner;
         _Chosen = new HashSet<string>();
         (_Error, _Loaded) = (null, false);
         var clientsResponse = await _Api.GetClientRegistryAsync();
         var partnersResponse = await _Api.GetPartnersAsync();
+        // Another partner opened during the reading: its window is not filled with this one's clients.
+        if (!_Openings.IsCurrent(opening))
+            return;
         // A failed read: without the list of partners, a client of another partner would pass for "without partner" and "Attach" would take it
         // away from that partner.
         var loaded = clientsResponse.Success && partnersResponse.Success;

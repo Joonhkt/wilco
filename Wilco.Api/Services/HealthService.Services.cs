@@ -33,7 +33,36 @@ internal sealed partial class HealthService
             }
 
             var failing = NodeParsers.Services(response, clustered).Where(s => s.Severity is not null).ToList();
+            if (failing.Any(s => s.Name == Scheduler))
+            {
+                var running = await ActiveTasksAsync(reader, node.Name, ct);
+                failing.RemoveAll(s => WaitsForGuests(s, running));
+            }
+
             AddAll(add, () => failing.Select(s => ServiceFinding(dc, node.Name, s)));
+        }
+    }
+
+    private const string Scheduler = "pvescheduler";
+
+    /// <summary>
+    ///     The Proxmox scheduler only starts once the node has started its VMs (startall task, several minutes after a boot): stopped until then, it has
+    ///     not failed.
+    /// </summary>
+    internal static bool WaitsForGuests(NodeServiceDto service, IEnumerable<PveTaskListItem> tasks) =>
+        service.Name == Scheduler && !string.Equals(service.ActiveState, "failed", StringComparison.OrdinalIgnoreCase)
+                                  && tasks.Any(t => t is { Type: "startall", EndTime: null });
+
+    /// <summary>Tasks running on a node; unreadable: none (the stopped service is then reported).</summary>
+    private static async Task<IReadOnlyList<PveTaskListItem>> ActiveTasksAsync(ProxmoxClient reader, string node, CancellationToken ct)
+    {
+        try
+        {
+            return await reader.GetAsync<List<PveTaskListItem>>($"nodes/{Uri.EscapeDataString(node)}/tasks?source=active", ct: ct);
+        }
+        catch (ApiException)
+        {
+            return [];
         }
     }
 

@@ -26,19 +26,49 @@ public static partial class InfraMcpRules
         string.Format(CultureInfo.CurrentCulture, stale ? Messages.Mcp_SPbs_PruneStale : Messages.Mcp_SPbs_PrunePreview, PbsPrunePreviewId(serverId, store, simulation))
         + Environment.NewLine + Describe(simulation, limit);
 
-    /// <summary>Groups written "vm/100", "ct/200" or "host/name", all in this namespace; null if one is unreadable or if there is none.</summary>
+    /// <summary>
+    ///     Groups written "vm/100", "ct/200" or "host/name", all in this namespace; null if one is unreadable or if there is none. For a deletion,
+    ///     what the person saw of it follows, as <see cref="PbsGroupsAsk" /> writes it: "vm/100@12@1793700000".
+    /// </summary>
     public static IReadOnlyList<PbsGroupRef>? PbsGroups(IEnumerable<string>? groups, string ns)
     {
         var refs = new List<PbsGroupRef>();
         foreach (var group in groups ?? [])
         {
             var parts = (group ?? "").Trim().Split('/');
-            if (parts is not [var type, var id] || !_PbsGroupTypes.Contains(type, StringComparer.Ordinal) || id.Length == 0 || id.Any(char.IsWhiteSpace))
+            if (parts is not [var type, var rest] || !_PbsGroupTypes.Contains(type, StringComparer.Ordinal))
                 return null;
-            refs.Add(new PbsGroupRef { Namespace = (ns ?? "").Trim(), BackupType = type, BackupId = id });
+            var seen = rest.Split('@');
+            var (count, last) = (seen.Length > 1 ? PbsCount(seen[1]) : null, seen.Length > 2 ? PbsTime(seen[2]) : null);
+            if (seen.Length > 3 || (seen.Length > 1 && count is null) || (seen.Length > 2 && last is null) || seen[0].Length == 0 || seen[0].Any(char.IsWhiteSpace))
+                return null;
+            refs.Add(new PbsGroupRef { Namespace = (ns ?? "").Trim(), BackupType = type, BackupId = seen[0], SeenCount = count, SeenLast = last });
         }
 
         return refs.Count == 0 ? null : refs;
+    }
+
+    private static int? PbsCount(string text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : null;
+
+    /// <summary>
+    ///     Nothing is deleted: what these groups hold, each one written as the deletion then asks for it; or, in <c>Missing</c>, the group that is
+    ///     not there.
+    /// </summary>
+    public static (string Text, string? Missing) PbsGroupsAsk(IReadOnlyList<PbsGroupRef> groups, IReadOnlyList<PbsGroupDto> held)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        var lines = new List<string> { Messages.Mcp_SPbs_GroupsAsk };
+        foreach (var group in groups)
+        {
+            var name = PbsOperationRules.Label(group);
+            if (held.FirstOrDefault(g => g.Namespace == group.Namespace && g.BackupType == group.BackupType && g.BackupId == group.BackupId) is not { } found)
+                return ("", name);
+            var written = string.Create(CultureInfo.InvariantCulture, $"{name}@{found.Count}") + (found.LastBackup is { } last ? $"@{last.ToUnixTimeSeconds()}" : "");
+            lines.Add(string.Format(CultureInfo.CurrentCulture, Words.Of(found.Count, Messages.Mcp_SPbs_GroupSeen_One, Messages.Mcp_SPbs_GroupSeen_Many),
+                written, found.Count, DisplayFormat.DateTimeMinutes(found.LastBackup, "-")));
+        }
+
+        return (string.Join(Environment.NewLine, lines), null);
     }
 
     /// <summary>Groups named in an arming request: "vm/100 ct/200" (namespace in front if there is one).</summary>

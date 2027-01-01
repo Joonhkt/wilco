@@ -83,6 +83,7 @@ if (builder.Configuration["DataProtection:CertificatePfx"] is { Length: > 0 } da
 
 builder.Services.AddScoped<IToastService, ToastService>();
 builder.Services.AddScoped<IDialogService, DialogService>();
+builder.Services.AddScoped<ModuleOrderSigner>();
 builder.Services.AddScoped<UiState>();
 builder.Services.AddScoped<VulnerabilitySortState>();
 builder.Services.AddScoped<PageHistory>();
@@ -277,6 +278,17 @@ if (!app.Environment.IsDevelopment())
 
 // Unknown address (no page and no endpoint): the router's "This page does not exist" page, inside the application layout.
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+// Modules closed: their addresses are unknown ones. A link followed inside the application is refused by Routes.
+if (!app.Configuration.GetValue<bool>(Entities.Services.OpenModules.Key))
+{
+    app.MapWhen(context => context.Request.Path.StartsWithSegments(Entities.Services.OpenModules.Pages, StringComparison.OrdinalIgnoreCase),
+        closed => closed.Run(context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        }));
+}
+
 // Old French addresses (older versions: bookmarks and old emails): permanent redirect, parameters kept.
 app.Use(async (context, next) =>
 {

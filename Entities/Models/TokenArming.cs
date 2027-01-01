@@ -38,6 +38,12 @@ public sealed record TokenArmingRequestCreate
     /// </summary>
     public IReadOnlyList<string> Names { get; init; } = [];
 
+    /// <summary>
+    ///     What the approval covers, alone and once: exact command (MCP tools run_guest_command and run_docker_command), or whole call of any other
+    ///     MCP tool. Shown whole to the person who answers, with its fingerprint. None for a request made through the API.
+    /// </summary>
+    public string? Content { get; init; }
+
     /// <summary>Target node of a migration, imposed when granted; none: any node.</summary>
     public string? TargetNode { get; init; }
 
@@ -77,7 +83,7 @@ public sealed record TokenArmingRequestDto
     public IReadOnlyList<TokenArmingObjectDto> Objects { get; init; } = [];
     public string? TargetNode { get; init; }
 
-    /// <summary>What the agent wants to do, in one sentence ("Migrate app-a1, db-a1 to pve-a3").</summary>
+    /// <summary>What the agent wants to do, in one sentence ("Migrate app-a1, db-a1 to pve-a3"); an MCP tool: the whole command or call and its fingerprint.</summary>
     public string Summary { get; init; } = "";
 
     /// <summary>Duration of the arming if granted.</summary>
@@ -112,4 +118,7 @@ public sealed record TokenArmingRequestDto
     ///     covers it), in a session; the API checks again that their arming covers the chosen group.
     /// </summary>
     public bool CanGiveMandate { get; init; }
+
+    /// <summary>Answer to "Allow" on a production armed by passkey, without a signature: nothing is granted yet, a passkey of the person signs this request.</summary>
+    public PasskeyChallengeDto? Challenge { get; init; }
 }

@@ -54,7 +54,7 @@ public sealed class QDeviceAddIntegrationTests
             Assert.That(body?.Success, Is.True, body?.Error?.Message);
             Assert.That(finished, Is.Not.Null.And.Property(nameof(JobDto.IsFinished)).True);
             Assert.That(finished?.Failed, Is.Zero, string.Join(" | ", finished?.Steps.Select(s => s.Message) ?? []));
-            Assert.That(finished?.Steps, Has.Count.EqualTo(3));
+            Assert.That(finished?.Steps, Has.Count.EqualTo(4), "les trois étapes, puis la fin qui ne laisse rien derrière un arrêt");
             Assert.That(commands, Does.Contain("root-pubkey").And.Contain("qdevice-install").And.Contain($"qdevice-setup {QnetdAddress}"));
             Assert.That(commands, Has.None.EqualTo("qdevice-uninstall"), "aucun retour arrière sur un succès");
         });

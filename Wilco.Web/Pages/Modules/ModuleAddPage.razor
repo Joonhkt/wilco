@@ -1,0 +1,804 @@
+@page "/modules/add"
+@layout MainLayout
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+@implements IDisposable
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+
+@*
+    Add or replace a module. The Docker module writes the file and the commands (module.file) and, in the automatic mode, creates the stack
+    (module.install); the application only gives the token, once. Then the module calls, its code is compared, one passkey accepts it, its secrets
+    are typed on its server, and a first read shows that it answers. Leaving the page keeps the link pending: the list offers to cancel it.
+*@
+<PageTitle>@T("Ajouter un module - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1>@Heading<span class="title-dot" aria-hidden="true">.</span></h1>
+</div>
+
+<SectionLoad Ready="@(_Known is not null && !_Preparing)" Error="_LoadError" OnRetry="LoadAsync">
+    @{
+        var steps = Steps.Select(ModuleInstall.Label).ToList();
+        var current = Steps.ToList().IndexOf(_Step);
+    }
+    <div class="mdl-steps"><StepPills Steps="steps" Current="current"/></div>
+    <div class="mdl-progress" style="--mdl-done: @((current + 1) * 100 / steps.Count)%"><strong>@steps[current]</strong> @T("{0} sur {1}", current + 1, steps.Count)</div>
+    <div @key="_Step">
+        @switch (_Step)
+        {
+            case ModuleStep.Product:
+                @ProductStep
+                break;
+            case ModuleStep.Where:
+                @WhereStep
+                break;
+            case ModuleStep.Flows:
+                @FlowsStep
+                break;
+            case ModuleStep.Command:
+                @Commands
+                @Alert
+                <ModuleFoot><Start>@Back(ModuleStep.Flows)</Start></ModuleFoot>
+                break;
+            case ModuleStep.Check:
+                @CheckStep
+                break;
+            case ModuleStep.Accept when _Module is { } waiting:
+                <ModuleAcceptance Module="waiting" TypedTests="TypedTests" OnAccepted="Accepted" OnRejected="Rejected" OnReloaded="fresh => _Module = fresh">
+                    <Start><a class="btn btn-secondary" href="/modules"><i class="bi bi-clock" aria-hidden="true"></i> @T("Plus tard")</a></Start>
+                </ModuleAcceptance>
+                break;
+            case ModuleStep.Secrets:
+                @SecretsStep
+                break;
+            case ModuleStep.Test:
+                @TestStep
+                break;
+        }
+    </div>
+</SectionLoad>
+
+@code {
+    private static readonly TimeSpan _Reread = TimeSpan.FromSeconds(3);
+    private readonly CtsSlot _Life = new();
+    private readonly ModuleInstallForm _Form = new();
+    private ModulesDto? _Known;
+    private ErrorDetail? _LoadError;
+    private ErrorDetail? _Error;
+    private bool _Preparing;
+    private bool _Busy;
+    private ModuleStep _Step;
+
+    /// <summary>No released image for this product: its address is asked.</summary>
+    private bool _AsksImage;
+
+    private IReadOnlyDictionary<string, string> _Faults = new Dictionary<string, string>();
+    private ModulePlan? _Plan;
+    private ModuleInvitationDto? _Invitation;
+    private ModuleDto? _Module;
+    private readonly Dictionary<string, ModuleStatus> _Reads = new(StringComparer.Ordinal);
+
+    /// <summary>Module that leaves its place to this one.</summary>
+    [SupplyParameterFromQuery(Name = "replaces")]
+    public string? Replaces { get; set; }
+
+    private IReadOnlyList<ModuleStep> Steps => ModuleInstall.Steps(_Form.Mode);
+
+    private ModuleProduct Product => ModuleProducts.Of(_Form.Picked);
+
+    private string Heading => _Step == ModuleStep.Product ? T("Ajouter un module")
+        : _Form.Replaces is not null ? T("Remplacer {0}", _Form.Name)
+        : _Form.Picked is null ? T("Ajouter un module") : T("Ajouter {0}", Product.Name);
+
+    private bool NeedsImage => _Form.Picked is null || _AsksImage;
+
+    private string? Tunnel => ModuleInstall.Tunnel(_Known?.Core);
+
+    private IReadOnlyList<(ModuleDto Module, ModulePlaceDto Place)> Hosts => ModuleInstall.DockerPlaces(_Known?.Items ?? [], _Form.Mode == ModuleMode.Automatic);
+
+    private string[] TypedTests => [.. _Form.Places.Where(p => p.Protection == ModuleProtection.Test).Select(p => ModuleInstall.Slug(p.Name))];
+
+    private IReadOnlyList<ModuleFlow> Flows => _Plan is null ? [] : ModuleInstall.Flows(_Plan, _Form, new Uri(_Navigation.BaseUri));
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (RendererInfo.IsInteractive)
+            await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _Preparing = true;
+        var answer = await _Api.GetLinkedModulesAsync(_Life.Token);
+        (_Known, _LoadError) = (answer.Data, answer.Error);
+        if (Replaces is { Length: > 0 } leaving && _Known is { } known)
+        {
+            if (known.Items.FirstOrDefault(m => m.Id == leaving) is { } module)
+            {
+                (_Form.Replaces, _Form.Name, _Form.Picked, _Step) = (module.Id, module.Name, module.Picked, ModuleStep.Where);
+                _Form.Places.Clear();
+                _Form.Places.AddRange(module.Places.Select(p => new ModulePlaceEntry { Name = p.Label, Protection = p.Protection }));
+                if (_Form.Places.Count == 0)
+                    _Form.Places.Add(new ModulePlaceEntry());
+            }
+            else
+                (_Known, _LoadError) = (null, new ErrorDetail { Code = ApiErrorCodes.NotFound, Message = T("Le module à remplacer n'existe plus.") });
+        }
+
+        _Preparing = false;
+    }
+
+    private RenderFragment Alert => __builder =>
+    {
+        if (_Error is { } error)
+        {
+            <div class="mb-3" role="alert"><ApiErrorAlert Error="error"/></div>
+        }
+    };
+
+    // ---- Product
+
+    private RenderFragment ProductStep => __builder =>
+    {
+        <section class="card">
+            @foreach (var family in ModuleProducts.All.GroupBy(p => p.Family))
+            {
+                <div class="mdl-family" role="group" aria-label="@family.Key">
+                    <h2>@family.Key</h2>
+                    <div class="mdl-products">
+                        @foreach (var product in family)
+                        {
+                            <button type="button" class="mdl-option @(product.Id.Length == 0 ? "mdl-other" : null)" @key="product.Id" @onclick="() => Pick(product)">
+                                <i class="bi @product.Icon" aria-hidden="true"></i>
+                                <span>
+                                    <strong>@product.Name</strong>
+                                    @if (product.Id.Length > 0 && _Known!.Items.Any(m => m.Picked == product.Id && m.Invitation is null))
+                                    {
+                                        <small class="mdl-linked">@T("déjà relié")</small>
+                                    }
+                                    else
+                                    {
+                                        <small>@product.Does</small>
+                                    }
+                                </span>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </section>
+    };
+
+    private void Pick(ModuleProduct product)
+    {
+        _Form.Picked = product.Id.Length == 0 ? null : product.Id;
+        _Form.Name = _Form.Picked is null ? "" : product.Name;
+        (_AsksImage, _Form.Image) = (false, "");
+        Forget();
+        _Step = ModuleStep.Where;
+    }
+
+    // ---- Where
+
+    private RenderFragment WhereStep => __builder =>
+    {
+        <div class="mdl-modes" role="radiogroup" aria-label="@T("Comment l'installer")">
+            @Mode(ModuleMode.Automatic, "bi-magic", T("Automatique"), T("Sur un hôte Docker connecté"))
+            @Mode(ModuleMode.ByHand, "bi-hand-index", T("Manuel"), T("Fichier et commandes à copier"))
+            @Mode(ModuleMode.Remote, "bi-diagram-3", T("Distant"), T("Autre serveur, autre VLAN"))
+        </div>
+        @if (Missing is { } missing)
+        {
+            <EmptyState Icon="bi-box-seam" Title="@missing.Title" Reason="@missing.Reason"/>
+            @if (_Form.Replaces is null)
+            {
+                <ModuleFoot><Start>@Back(ModuleStep.Product)</Start></ModuleFoot>
+            }
+        }
+        else
+        {
+            <fieldset class="mdl-form" disabled="@(_Busy || _Invitation is not null)">
+                @if (_Form.Mode == ModuleMode.Automatic)
+                {
+                    <section class="card mb-3">
+                        <div class="section-header"><h2><i class="bi bi-box-seam" aria-hidden="true"></i> @T("Hôte Docker")</h2></div>
+                        <div role="radiogroup" aria-label="@T("Hôte Docker")" aria-describedby="@Describes("docker")">
+                            @foreach (var (module, place) in Hosts)
+                            {
+                                <label class="mdl-host" @key="place.Id">
+                                    <input type="radio" name="mdl-host" class="form-check-input" checked="@(_Form.DockerPlace == place.Id)" @onchange="() => Change(() => _Form.DockerPlace = place.Id)"/>
+                                    <span><strong>@place.Label</strong>
+                                        @if (place.Health is ModuleHealthDto.Down)
+                                        {
+                                            <small>@T("ne répond pas")</small>
+                                        }
+                                        else if (module.Server is { Length: > 0 } server)
+                                        {
+                                            <small>@T("module sur {0}", server)</small>
+                                        }
+                                    </span>
+                                    <ProtectionBadge Protection="@(place.Protection == ModuleProtection.Test ? DatacenterProtection.Test : DatacenterProtection.Production)"/>
+                                </label>
+                            }
+                        </div>
+                        @Fault("docker")
+                    </section>
+                }
+                <section class="card mb-3">
+                    <div class="section-header"><h2><i class="bi @(_Form.Mode == ModuleMode.Automatic ? Product.Icon : "bi-hdd-network")" aria-hidden="true"></i> @(_Form.Mode == ModuleMode.Automatic ? T("Module") : T("Serveur d'arrivée"))</h2></div>
+                    <div class="mdl-fields">
+                        @if (_Form.Mode != ModuleMode.Automatic)
+                        {
+                            @Field("server", T("Nom du serveur"), _Form.Server, v => _Form.Server = v)
+                        }
+                        @if (_Form.Mode == ModuleMode.Remote)
+                        {
+                            @Field("server-address", T("Adresse du serveur"), _Form.ServerAddress, v => _Form.ServerAddress = v)
+                        }
+                        @Field("name", T("Nom du module"), _Form.Name, v => _Form.Name = v, readOnly: _Form.Replaces is not null)
+                        @if (NeedsImage)
+                        {
+                            @Field("image", T("Image, avec son empreinte"), _Form.Image, v => _Form.Image = v, "registry.example/module@sha256:")
+                        }
+                    </div>
+                </section>
+                <section class="card mb-3">
+                    <div class="section-header">
+                        <h2><i class="bi @Product.Icon" aria-hidden="true"></i> @(_Form.Picked is null ? T("Services à gérer") : T("{0} à gérer", Product.Name))</h2>
+                        <button type="button" class="btn btn-sm btn-secondary" @onclick="() => Change(() => _Form.Places.Add(new ModulePlaceEntry()))"><i class="bi @Product.Icon" aria-hidden="true"></i> @T("Ajouter")</button>
+                    </div>
+                    @for (var i = 0; i < _Form.Places.Count; i++)
+                    {
+                        var index = i;
+                        var place = _Form.Places[i];
+                        <div class="mdl-place" role="group" aria-label="@T("Service {0}", i + 1)" @key="place">
+                            @Field($"place-{i}-name", T("Nom"), place.Name, v => place.Name = v)
+                            @Field($"place-{i}-address", T("Adresse"), place.Address, v => place.Address = v, "https://192.0.2.61:8443")
+                            <div class="mdl-field">
+                                <span class="form-label">@T("Protection")</span>
+                                <SingleSelect TValue="ModuleProtection" Icon="@(place.Protection == ModuleProtection.Test ? "bi-eyedropper" : "bi-shield-lock")" AriaLabel="@T("Protection")"
+                                              Options="_Protections.Value" Value="place.Protection" ValueChanged="v => Change(() => place.Protection = v)"/>
+                            </div>
+                            @if (_Form.Places.Count > 1)
+                            {
+                                <button type="button" class="btn btn-icon btn-secondary" title="@T("Enlever ce service")" aria-label="@T("Enlever ce service")" @onclick="() => Change(() => _Form.Places.RemoveAt(index))"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                            }
+                            <details class="mdl-more" open="@_Faults.ContainsKey($"place-{i}-more")">
+                                <summary>@T("Réglages propres au produit")</summary>
+                                <p id="mdl-more-@i">@T("Un objet JSON : compte, empreinte du certificat ou de la clé SSH. La notice du module les donne. Jamais un secret : il se tape sur le serveur du module.")</p>
+                                <textarea class="form-control" rows="3" spellcheck="false" aria-label="@T("Réglages propres au produit")" aria-describedby="mdl-more-@i @Describes($"place-{i}-more")"
+                                          aria-invalid="@(_Faults.ContainsKey($"place-{i}-more") ? "true" : null)" value="@place.More" @onchange="e => Change(() => place.More = e.Value as string ?? string.Empty)"></textarea>
+                                @Fault($"place-{i}-more")
+                            </details>
+                        </div>
+                    }
+                </section>
+            </fieldset>
+            @if (_Form.Mode == ModuleMode.Automatic && _Plan is { } plan)
+            {
+                <ModuleText Icon="bi-file-earmark-code" Title="@(_Invitation is null ? T("Ce qui sera créé") : T("Ce qui est créé"))" Text="@(plan.Compose + (plan.Settings is { } settings ? "\n# settings.json\n" + settings : ""))"/>
+            }
+            @if (_Invitation is not null && !_Busy)
+            {
+                if (_Form.Mode == ModuleMode.ByHand)
+                {
+                    @Commands
+                }
+                else
+                {
+                    <section class="card mb-3">@WaitingLine</section>
+                }
+            }
+            @Alert
+            <ModuleFoot Why="@(_Faults.Count > 0 ? T("À corriger : {0}", Words.N(_Faults.Count, T("champ"), T("champs"))) : null)">
+                <Start>
+                    @if (_Invitation is not null)
+                    {
+                        <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="GiveUpAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler la liaison")</button>
+                    }
+                    else if (_Form.Replaces is null)
+                    {
+                        @Back(ModuleStep.Product)
+                    }
+                </Start>
+                <ChildContent>
+                    @if (_Invitation is null || _Busy)
+                    {
+                        var creates = _Form.Mode == ModuleMode.Automatic && _Plan is not null;
+                        <button type="button" class="btn btn-primary" disabled="@_Busy" @onclick="ContinueAsync">
+                            @if (_Busy)
+                            {
+                                <LoadingSpinner Inline="true"/>
+                            }
+                            else
+                            {
+                                <i class="bi @(creates ? "bi-fingerprint" : "bi-arrow-right")" aria-hidden="true"></i>
+                            }
+                            @(creates ? T("Créer la pile") : T("Continuer"))
+                        </button>
+                    }
+                </ChildContent>
+            </ModuleFoot>
+        }
+    };
+
+    private static readonly PerLanguage<IReadOnlyList<SelectOption<ModuleProtection>>> _Protections = new(() =>
+        [.. new[] { ModuleProtection.Production, ModuleProtection.Test }.Select(p => new SelectOption<ModuleProtection>(p, ModuleRules.Protection(p)))]);
+
+    private RenderFragment Mode(ModuleMode mode, string icon, string label, string hint) => __builder =>
+    {
+        var chosen = _Form.Mode == mode;
+        <label class="mdl-option @(chosen ? "mdl-chosen" : "")">
+            <input type="radio" name="mdl-mode" class="visually-hidden" checked="@chosen" disabled="@(_Busy || _Invitation is not null)" @onchange="() => Change(() => _Form.Mode = mode)"/>
+            <i class="bi @icon" aria-hidden="true"></i>
+            <span><strong>@label</strong><small>@hint</small></span>
+        </label>
+    };
+
+    /// <summary>What prevents any installation from here.</summary>
+    private (string Title, string Reason)? Missing => Tunnel is null
+        ? (T("Aucune adresse à donner aux modules"), T("Réglez l'adresse du tunnel dans Paramètres › Connecteurs."))
+        : Hosts.Count == 0
+            ? (T("Aucun hôte Docker pour préparer l'installation"), T("Reliez le module Docker, et acceptez ses fonctions module.file et module.install."))
+            : null;
+
+    private RenderFragment Field(string key, string label, string value, Action<string> set, string? example = null, bool readOnly = false) => __builder =>
+    {
+        <div class="mdl-field">
+            <label class="form-label" for="mdl-@key">@label</label>
+            <input id="mdl-@key" class="form-control" autocomplete="off" spellcheck="false" value="@value" placeholder="@example" readonly="@readOnly"
+                   aria-invalid="@(_Faults.ContainsKey(key) ? "true" : null)" aria-describedby="@Describes(key)" @onchange="e => Change(() => set(e.Value as string ?? string.Empty))"/>
+            @Fault(key)
+        </div>
+    };
+
+    private string? Describes(string key) => _Faults.ContainsKey(key) ? $"mdl-{key}-fault" : null;
+
+    private RenderFragment Fault(string key) => __builder =>
+    {
+        if (_Faults.TryGetValue(key, out var fault))
+        {
+            <p id="mdl-@(key)-fault" class="mdl-fault" role="alert">@fault</p>
+        }
+    };
+
+    /// <summary>A field changed: what was shown no longer holds.</summary>
+    private void Change(Action change)
+    {
+        change();
+        _Plan = null;
+        _Error = null;
+        if (_Faults.Count > 0)
+            _Faults = ModuleInstall.Faults(_Form, NeedsImage);
+    }
+
+    private void Forget() => (_Plan, _Error, _Faults, _Invitation, _Module) = (null, null, new Dictionary<string, string>(), null, null);
+
+    private RenderFragment Back(ModuleStep step) => __builder =>
+    {
+        <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="() => BackAsync(step)"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
+    };
+
+    private async Task BackAsync(ModuleStep step)
+    {
+        if (_Busy)
+            return;
+        // A command that was given and that nobody ran serves no more: another one is made on the way back.
+        if (_Invitation is not null && !await CancelAsync())
+            return;
+        (_Step, _Error) = (step, null);
+    }
+
+    private async Task GiveUpAsync()
+    {
+        if (!_Busy)
+            await CancelAsync();
+    }
+
+    private async Task<bool> CancelAsync()
+    {
+        _Busy = true;
+        _Life.Renew();
+        var answer = await _Api.RemoveModuleAsync(_Invitation!.Id, deleteSchedules: false);
+        _Busy = false;
+        // Already gone: nothing is left to cancel.
+        _Error = answer.Success || answer.Error?.Code == ModuleErrorCodes.Unknown ? null : answer.Error;
+        if (_Error is not null)
+        {
+            _ = FollowAsync(_Life.Token);
+            return false;
+        }
+
+        (_Invitation, _Module) = (null, null);
+        return true;
+    }
+
+    private async Task ContinueAsync()
+    {
+        if (_Busy)
+            return;
+        _Faults = ModuleInstall.Faults(_Form, NeedsImage);
+        _Error = null;
+        if (_Faults.Count > 0)
+            return;
+        _Busy = true;
+        // The automatic mode shows its plan first: the next click creates it.
+        var shown = _Plan is not null;
+        if (shown || await PrepareAsync())
+        {
+            if (_Form.Mode == ModuleMode.Remote)
+                _Step = ModuleStep.Flows;
+            else if (_Form.Mode == ModuleMode.ByHand)
+                await InviteAsync();
+            else if (shown)
+                await CreateAsync();
+        }
+
+        _Busy = false;
+    }
+
+    /// <summary>Exact file, flows and commands, from the Docker module: nothing is created.</summary>
+    private async Task<bool> PrepareAsync()
+    {
+        var place = _Form.DockerPlace is { } chosen && _Form.Mode == ModuleMode.Automatic ? chosen : Hosts[0].Place.Id;
+        var answer = await _Api.CallModuleAsync(ModuleInstall.FileCall(_Form, place, Tunnel!, _Known!.Authority), _Life.Token);
+        if (answer.Data is ModuleAnswerDto.Refused { Code: ModuleInstall.NotReleased } or ModuleAnswerDto.Failed { Code: ModuleInstall.NotReleased })
+            _AsksImage = true;
+        _Plan = answer.Data is ModuleAnswerDto.Done done ? ModuleInstall.ReadPlan(done.Data) : null;
+        _Error = answer.Error ?? (_Plan is null ? Unplanned(answer.Data) : null);
+        return _Plan is not null;
+    }
+
+    private static ErrorDetail Unplanned(ModuleAnswerDto? answer) => new()
+    {
+        Code = ModuleErrorCodes.Failed, Message = answer is not null && ModuleRules.Refusal(answer) is { } refusal ? refusal : T("Le module Docker a rendu un plan que {app} ne sait pas lire.")
+    };
+
+    /// <summary>The token, given this once: it stays in this page.</summary>
+    private async Task<bool> InviteAsync()
+    {
+        var answer = await _Api.AddModuleAsync(ModuleInstall.Invitation(_Form, Hosts.FirstOrDefault(h => h.Place.Id == _Form.DockerPlace).Place?.Label), _Navigation.BaseUri);
+        (_Invitation, _Error) = (answer.Data, answer.Error);
+        if (_Invitation is null)
+            return false;
+        _ = FollowAsync(_Life.Renew());
+        return true;
+    }
+
+    private async Task CreateAsync()
+    {
+        if (!await InviteAsync())
+            return;
+        var request = ModuleInstall.InstallCall(_Form, _Form.DockerPlace!, Tunnel!, _Known!.Authority, _Plan!, _Invitation!.Token);
+        var answer = await ModuleSigning.CallAsync(_Api, _Js, request);
+        var refusal = answer.Data is { } said ? ModuleRules.Refusal(said) : null;
+        // Done, or it already called.
+        if (answer.Success && refusal is null || _Module is not null)
+            return;
+        // Nobody knows how it ended: the module may still call, and the order is not sent again.
+        if (answer.Error?.Code == ModuleErrorCodes.OutcomeUnknown)
+        {
+            _Error = answer.Error;
+            return;
+        }
+
+        await CancelAsync();
+        _Error = answer.Error ?? new ErrorDetail { Code = ModuleErrorCodes.Failed, Message = refusal! };
+    }
+
+    /// <summary>Waits for the module to call, then shows its code.</summary>
+    private async Task FollowAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && _Invitation is { } invitation)
+            {
+                await Task.Delay(_Reread, ct);
+                var answer = await _Api.GetLinkedModuleAsync(invitation.Id, ct);
+                if (ct.IsCancellationRequested)
+                    return;
+                if (answer.Error?.Code == ModuleErrorCodes.Unknown)
+                {
+                    _Invitation = null;
+                    _Error = new ErrorDetail { Code = ModuleErrorCodes.NotWaiting, Message = T("La liaison a expiré ou a été annulée : recommencez.") };
+                    if (_Step == ModuleStep.Command)
+                        _Step = ModuleStep.Where;
+                }
+                else if (answer.Data is { State: ModuleState.AwaitsLink } module)
+                {
+                    _Module = module;
+                    _Error = null;
+                    _Step = _Form.Mode == ModuleMode.Remote ? ModuleStep.Check : ModuleStep.Accept;
+                }
+
+                await InvokeAsync(StateHasChanged);
+                if (_Module is not null)
+                    return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    // ---- Flows
+
+    private RenderFragment FlowsStep => __builder =>
+    {
+        <section class="card mb-3">
+            <div class="section-header">
+                <h2><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("À ouvrir dans le pare-feu")</h2>
+                <div class="mdl-head-actions">
+                    <CsvExportButton FileName="@T("flux-module")" Build="() => CsvExport.Build(Flows, ModuleInstall.FlowColumns(_Form))"/>
+                    <CopyButton CssClass="btn-sm" Title="@T("Copier les flux")" GetText="@(() => string.Join('\n', Flows.Select(f => ModuleInstall.Rule(f, _Form))))"/>
+                </div>
+            </div>
+            <table class="mdl-flows">
+                <thead><tr><th scope="col">@T("De")</th><th scope="col">@T("Vers")</th><th scope="col">@T("Port")</th><th scope="col">@T("Pour")</th></tr></thead>
+                <tbody>
+                @foreach (var flow in Flows)
+                {
+                    <tr>
+                        <td><strong>@_Form.Server</strong><small>@_Form.ServerAddress</small></td>
+                        <td><strong>@flow.To</strong>@if (flow.Address != flow.To) { <small>@flow.Address</small> }</td>
+                        <td><code>TCP @flow.Port</code></td>
+                        <td>@flow.Why</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+            <p class="mdl-closed"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("De {app} vers le module : rien à ouvrir")</p>
+        </section>
+        @Alert
+        <ModuleFoot>
+            <Start>@Back(ModuleStep.Where)</Start>
+            <ChildContent><button type="button" class="btn btn-primary" disabled="@_Busy" @onclick="CommandAsync"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Continuer")</button></ChildContent>
+        </ModuleFoot>
+    };
+
+    private async Task CommandAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        if (await InviteAsync())
+            _Step = ModuleStep.Command;
+        _Busy = false;
+    }
+
+    // ---- Commands
+
+    private RenderFragment Commands => __builder =>
+    {
+        if (_Plan is { } plan && _Invitation is { } invitation)
+        {
+            var number = 0;
+            <p class="mdl-hint">@T("À coller sur {0}, en root et dans l'ordre.", _Form.Server)</p>
+            @foreach (var step in ModuleInstall.Commands(plan))
+            {
+                number++;
+                <ModuleText @key="step.Key" Title="@($"{number}. {ModuleInstall.CommandTitle(step.Key)}")" Icon="@(step.Key == "file" ? "bi-file-earmark-code" : "bi-terminal")" Text="@(step.Command ?? "")">
+                    @if (step.Key == "enrol")
+                    {
+                        <p class="mdl-token"><span>@T("Jeton, à coller quand le module le demande :")</span> <code>@invitation.Token</code> <CopyButton Text="@invitation.Token" Label="@T("Copier le jeton")" CssClass="btn-sm"/></p>
+                    }
+                </ModuleText>
+            }
+            <section class="card mb-3">@WaitingLine</section>
+        }
+    };
+
+    private RenderFragment WaitingLine => __builder =>
+    {
+        <div role="status">
+            <ModuleLine Icon="bi-hourglass-split" Look="wait" Title="@T("En attente du module")"
+                        Detail="@(_Invitation is { } invitation ? T("Jeton valable jusqu'à {0}, une seule fois", DisplayFormat.Time(invitation.Expires)) : null)"/>
+        </div>
+    };
+
+    // ---- Check
+
+    private RenderFragment CheckStep => __builder =>
+    {
+        var reach = _Module?.Invitation;
+        var states = Flows.Select(f => (Flow: f, State: ModuleInstall.State(f, reach))).ToList();
+        var tried = states.Count(s => s.State != ModuleFlowState.Later);
+        var blocked = states.Where(s => s.State == ModuleFlowState.Blocked).Select(s => s.Flow.To).ToList();
+        <section class="card mb-3">
+            <div class="section-header"><h2><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("{0} flux sur {1} passent", states.Count(s => s.State == ModuleFlowState.Open), tried)</h2></div>
+            <div role="status">
+                @foreach (var (flow, state) in states)
+                {
+                    <ModuleLine @key="flow" Icon="@(state switch { ModuleFlowState.Open => "bi-check-lg", ModuleFlowState.Blocked => "bi-x-lg", _ => "bi-hourglass-split" })"
+                                Look="@(state switch { ModuleFlowState.Open => "good", ModuleFlowState.Blocked => "bad", _ => "wait" })" Detail="@($"TCP {flow.Port} · {Seen(flow, state)}")">
+                        <TitleContent>@_Form.Server <i class="bi bi-arrow-right" aria-label="@T("vers")" role="img"></i> @flow.To</TitleContent>
+                        <ChildContent>
+                            @if (state == ModuleFlowState.Blocked)
+                            {
+                                <CopyButton CssClass="btn-sm" Label="@T("Copier la règle")" Text="@ModuleInstall.Rule(flow, _Form)"/>
+                                <button type="button" class="btn btn-sm btn-primary" disabled="@_Busy" @onclick="CheckAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Revérifier")</button>
+                            }
+                        </ChildContent>
+                    </ModuleLine>
+                }
+            </div>
+        </section>
+        @Alert
+        <ModuleFoot>
+            <Start><a class="btn btn-secondary" href="/modules"><i class="bi bi-clock" aria-hidden="true"></i> @T("Plus tard")</a></Start>
+            <ChildContent>
+                @if (blocked.Count == 0)
+                {
+                    <button type="button" class="btn btn-secondary" disabled="@_Busy" @onclick="CheckAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Revérifier")</button>
+                }
+                <button type="button" class="btn @(blocked.Count > 0 ? "btn-secondary" : "btn-primary")" @onclick="() => _Step = ModuleStep.Accept"><i class="bi bi-arrow-right" aria-hidden="true"></i> @(blocked.Count > 0 ? T("Continuer sans {0}", ObjectList.Values(blocked)) : T("Continuer"))</button>
+            </ChildContent>
+        </ModuleFoot>
+    };
+
+    private static string Seen(ModuleFlow flow, ModuleFlowState state) => (flow.Key, state) switch
+    {
+        ("web", _) => T("le module a appelé"),
+        ("registry", _) => T("module téléchargé"),
+        ("core", _) => T("s'ouvre après votre accord"),
+        (_, ModuleFlowState.Open) => T("répond"),
+        (_, ModuleFlowState.Blocked) => T("aucune réponse : un pare-feu bloque sans doute ce flux"),
+        _ => T("pas encore essayé")
+    };
+
+    private async Task CheckAsync()
+    {
+        if (_Busy)
+            return;
+        _Busy = true;
+        var answer = await _Api.GetLinkedModuleAsync(_Module!.Id);
+        (_Busy, _Error, _Module) = (false, answer.Error, answer.Data ?? _Module);
+    }
+
+    // ---- Accept
+
+    private void Rejected()
+    {
+        Forget();
+        _Step = ModuleStep.Where;
+    }
+
+    private void Accepted(ModuleDto module)
+    {
+        (_Module, _Invitation, _Step) = (module, null, ModuleStep.Secrets);
+        _ = FollowSecretsAsync(_Life.Renew());
+    }
+
+    // ---- Secrets
+
+    private bool SecretsDone => _Module is { State: ModuleState.Reachable, Places.Count: > 0 } module
+                                && module.Places.All(p => p.Health is ModuleHealthDto.Up or ModuleHealthDto.Down);
+
+    private RenderFragment SecretsStep => __builder =>
+    {
+        var module = _Module!;
+        var commands = module.Places.SelectMany(p => ModuleInstall.SecretCommands(p, _Plan)).ToList();
+        if (commands.Count > 0)
+        {
+            <ModuleText Title="@(module.Server is { Length: > 0 } server ? T("À taper sur {0}, jamais ici", server) : T("À taper sur le serveur du module, jamais ici"))" Primary="true" Text="@string.Join('\n', commands)"/>
+        }
+        <section class="card mb-3">
+            <div class="section-header"><h2><i class="bi bi-key" aria-hidden="true"></i> @T("Secrets reçus par le module")</h2></div>
+            <div role="status">
+                @if (module.State != ModuleState.Reachable)
+                {
+                    <ModuleLine Icon="bi-hourglass-split" Look="wait" Title="@module.Name" Detail="@T("le module ouvre son lien")"/>
+                }
+                else
+                {
+                    @foreach (var place in module.Places)
+                    {
+                        var (icon, look, detail) = place.Health switch
+                        {
+                            ModuleHealthDto.Up => ("bi-check-lg", "good", T("reçus, le service répond")),
+                            ModuleHealthDto.Down down => ("bi-x-lg", "bad", down.Why is { Length: > 0 } why ? T("reçus, mais le service est en panne : {0}", ModuleRules.Quote(why)) : T("reçus, mais le service est en panne")),
+                            ModuleHealthDto.NeedsSecret secret => ("bi-hourglass-split", "wait", T("en attente : {0}", ObjectList.Values(secret.Missing))),
+                            _ => ("bi-hourglass-split", "wait", T("pas encore de nouvelles"))
+                        };
+                        <ModuleLine @key="place.Id" Icon="@icon" Look="@look" Title="@place.Label" Detail="@detail"/>
+                    }
+                }
+            </div>
+        </section>
+        @Alert
+        <ModuleFoot Why="@(SecretsDone ? null : T("Le module attend encore"))">
+            <Start><a class="btn btn-secondary" href="@ModuleHref"><i class="bi bi-clock" aria-hidden="true"></i> @T("Plus tard")</a></Start>
+            <ChildContent><button type="button" class="btn btn-primary" disabled="@(!SecretsDone)" @onclick="TestAsync"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Continuer")</button></ChildContent>
+        </ModuleFoot>
+    };
+
+    private string ModuleHref => $"/modules/{Uri.EscapeDataString(_Module?.Id ?? "")}";
+
+    /// <summary>Asks the module until it has all its secrets.</summary>
+    private async Task FollowSecretsAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && _Step == ModuleStep.Secrets && !SecretsDone)
+            {
+                var answer = await _Api.GetLinkedModuleHealthAsync(_Module!.Id, ct);
+                if (ct.IsCancellationRequested)
+                    return;
+                // Not connected yet: the tunnel opens in a moment.
+                _Error = answer.Error?.Code == ModuleErrorCodes.Unreachable ? null : answer.Error;
+                _Module = answer.Data ?? _Module;
+                await InvokeAsync(StateHasChanged);
+                await Task.Delay(_Reread, ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    // ---- Test
+
+    private RenderFragment TestStep => __builder =>
+    {
+        <ModuleProofNotice Module="_Module"/>
+        <section class="card mb-3">
+            <div class="section-header">
+                <h2><i class="bi bi-eye" aria-hidden="true"></i> @T("Premier test, en lecture seule")</h2>
+                <button type="button" class="btn btn-sm btn-secondary" disabled="@_Busy" @onclick="TestAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relancer le test")</button>
+            </div>
+            <div role="status">
+                @foreach (var place in _Module!.Places)
+                {
+                    var read = _Reads.GetValueOrDefault(place.Id);
+                    <ModuleLine @key="place.Id" Title="@place.Label" Detail="@(read?.Label ?? T("lecture en cours"))"
+                                Icon="@(read?.Tone switch { ModuleTone.Good => "bi-check-lg", ModuleTone.Bad => "bi-x-lg", ModuleTone.Waiting => "bi-dash-lg", _ => "bi-hourglass-split" })"
+                                Look="@(read?.Tone switch { ModuleTone.Good => "good", ModuleTone.Bad => "bad", ModuleTone.Waiting => "plain", _ => "wait" })"/>
+                }
+            </div>
+        </section>
+        <ModuleFoot>
+            <Start><a class="btn @(Product.Page is null ? "btn-primary" : "btn-secondary")" href="@ModuleHref"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir le module")</a></Start>
+            <ChildContent>
+                @if (Product.Page is { } productPage)
+                {
+                    <a class="btn btn-primary" href="@productPage.Address"><i class="bi @Product.Icon" aria-hidden="true"></i> @T("Ouvrir {0}", productPage.Title)</a>
+                }
+            </ChildContent>
+        </ModuleFoot>
+    };
+
+    /// <summary>One read by place: nothing changes on the service.</summary>
+    private async Task TestAsync()
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Step, _Error) = (true, ModuleStep.Test, null);
+        _Reads.Clear();
+        var module = _Module!;
+        var function = ModuleRules.FirstRead(module);
+        foreach (var place in module.Places)
+        {
+            _Reads[place.Id] = function is null ? new ModuleStatus(ModuleTone.Waiting, T("aucune lecture acceptée ne se lance sans argument")) : await ReadAsync(place, function);
+            StateHasChanged();
+        }
+
+        _Busy = false;
+    }
+
+    private async Task<ModuleStatus> ReadAsync(ModulePlaceDto place, ModuleFunctionDto function)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var answer = await _Api.CallModuleAsync(new ModuleCallRequest { Place = place.Id, Function = function.Name }, _Life.Token);
+        var took = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        return answer.Data switch
+        {
+            ModuleAnswerDto.Done done => new(ModuleTone.Good, $"{function.Name} : {ModuleRules.ReadLine(done.Data, took)}"),
+            ModuleAnswerDto.Started => new(ModuleTone.Good, T("{0} : lecture lancée", function.Name)),
+            { } refused => new(ModuleTone.Bad, ModuleRules.Refusal(refused) ?? ""),
+            null => new(ModuleTone.Bad, answer.Error?.Message ?? T("Pas de réponse."))
+        };
+    }
+
+    public void Dispose() => _Life.Dispose();
+}

@@ -139,7 +139,7 @@
         }
     </ChildContent>
     <Footer>
-        <button type="button" class="btn btn-primary" disabled="@(_Busy || !_Ready || KeepError is not null || Invalid is not null || _Access.IsViewingAs)" @onclick="SaveAsync">
+        <button type="button" class="btn btn-primary" disabled="@(!CanSave)" @onclick="SaveAsync">
             <i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")
         </button>
     </Footer>
@@ -184,6 +184,7 @@
     private OperationTargetCard? _TargetCard;
     private BackupJobsDto _Jobs = new();
     private string? _Editing;
+    private string? _Digest;
     private string _Id = "";
     private string _Schedule = "";
     private string _Storage = "";
@@ -294,7 +295,8 @@
         BwLimitKib = ClusterConfigRules.ToKib(ParseMegabytes(_Bw), _ReadBwKib) ?? 0,
         RepeatMissed = _RepeatMissed,
         NotificationMode = _Notification == _InitialNotification ? null : _Notification,
-        DropProxmoxMail = _ProxmoxMail is not null && _DropMail
+        DropProxmoxMail = _ProxmoxMail is not null && _DropMail,
+        Digest = _Digest
     };
 
     private static decimal? ParseMegabytes(string text) => ClusterConfigRules.TryParseLimit(text);
@@ -311,6 +313,7 @@
         ArgumentNullException.ThrowIfNull(jobs);
         _Jobs = jobs;
         _Editing = editing?.Id;
+        _Digest = editing is null ? null : BackupJobRules.Digest(editing);
         DisplayName = editing is null ? "" : BackupPlannerRules.Name(editing);
         _Id = "";
         _Schedule = editing?.Schedule ?? schedule ?? "21:00";
@@ -362,9 +365,12 @@
     /// typed comment.</summary>
     private string DisplayName { get; set; } = "";
 
+    /// <summary>The same rule for the button and for the click, which may come from an earlier display.</summary>
+    private bool CanSave => !_Busy && _Ready && KeepError is null && Invalid is null && !_Access.IsViewingAs;
+
     private async Task SaveAsync()
     {
-        if (_Busy)
+        if (_Busy || !CanSave)
             return;
 
         var request = Request;

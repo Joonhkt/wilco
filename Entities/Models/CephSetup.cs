@@ -142,6 +142,9 @@ public sealed record CephDiskRef
 {
     public string Node { get; init; } = "";
     public string DevPath { get; init; } = "";
+
+    /// <summary>Serial number shown with the disk: refused if another disk now has this name; null: not compared.</summary>
+    public string? Serial { get; init; }
 }
 
 /// <summary>"Configure Ceph": nodes to install on, network (if the cluster is not initialized), monitors, managers and disks.</summary>

@@ -1,7 +1,9 @@
 using Wilco.Connecteur.Proxmox;
 using System.Net;
+using System.Text.Json;
 using Entities.Localization;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
@@ -29,7 +31,38 @@ public sealed class ProxmoxClientJsonTests
             ("""GetAsync_WhenBodyIsNotAnObject_ShouldFailAsProxmoxError ("\"texte\"")""", () => GetAsync_WhenBodyIsNotAnObject_ShouldFailAsProxmoxError("\"texte\"")),
             ("GetAsync_WithOwnTimeout_WhenDataHasTheWrongShape_ShouldFailAsProxmoxError", GetAsync_WithOwnTimeout_WhenDataHasTheWrongShape_ShouldFailAsProxmoxError),
             ("ProbeEntryPointsAsync_WhenBodyIsNotAnObject_ShouldReportABadAnswer", ProbeEntryPointsAsync_WhenBodyIsNotAnObject_ShouldReportABadAnswer),
-            ("GetAsync_WhenDataIsAsExpected_ShouldStillBeRead", GetAsync_WhenDataIsAsExpected_ShouldStillBeRead));
+            ("GetAsync_WhenDataIsAsExpected_ShouldStillBeRead", GetAsync_WhenDataIsAsExpected_ShouldStillBeRead),
+            ("GetAsync_WhenAnAccountHasNoToken_ShouldReadAnEmptyList", GetAsync_WhenAnAccountHasNoToken_ShouldReadAnEmptyList),
+            ("GetAsync_WhenAListOfElementsIsAnotherShape_ShouldFailAsProxmoxErrorNeverReadAnEmptyList", GetAsync_WhenAListOfElementsIsAnotherShape_ShouldFailAsProxmoxErrorNeverReadAnEmptyList));
+
+        async Task GetAsync_WhenAListOfElementsIsAnotherShape_ShouldFailAsProxmoxErrorNeverReadAnEmptyList()
+        {
+            // An empty list would say that a machine is gone: the restore test would then note its cleanup as done.
+            foreach (var data in new[] { "{}", "{\"vmid\":101}", "\"text\"", "null" })
+            {
+                using var http = Http($$"""{"data":{{data}}}""");
+                var client = Client(http);
+
+                var error = await Assert.ThrowsAsync<ProxmoxApiException>(async () => await client.GetAsync<List<JsonElement>>("cluster/resources"));
+
+                Assert.That(error!.Code, Is.EqualTo(ApiErrorCodes.ProxmoxError), data);
+            }
+        }
+
+        async Task GetAsync_WhenAnAccountHasNoToken_ShouldReadAnEmptyList()
+        {
+            // Answer of a Proxmox 9.3.1: "tokens" is null for root@pam of a new installation.
+            using var http = Http("""{"data":[{"userid":"root@pam","enable":1,"tokens":null},{"userid":"ops@pve","comment":null,"tokens":[{"tokenid":"wilco"}]}]}""");
+
+            var users = await Client(http).GetAsync<List<PveUser>>("access/users");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(users[0].Tokens, Is.Empty);
+                Assert.That(users[1].Comment, Is.Null, "a property that may be null stays so");
+                Assert.That(OtherWilcoRules.Watched(users, "root@pam!new", ["wilco"]), Is.EquivalentTo(new[] { "ops@pve!wilco", "root@pam!new" }));
+            });
+        }
 
         async Task GetAsync_WhenDataIsAnObjectInsteadOfAList_ShouldFailAsProxmoxError()
         {

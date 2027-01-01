@@ -57,15 +57,18 @@ internal abstract class FirewallMcpBase(InfraMcpGate gate, IInventoryService inv
             () => act(dc.Id, rule))), ct, method: method);
     }
 
-    /// <summary>Modify a rule: re-read at its position (missing: refusal traced), omitted values kept, the wanted rule named in the request.</summary>
+    /// <summary>Modify a rule: re-read at its position (missing: refusal traced), omitted values kept, the rule replaced and the wanted one named in the request.</summary>
     protected Task<string> FwUpdateRule(string datacenter, string? node, string? group, string? vnet, int pos, Func<FirewallRuleDto, FirewallRuleRequest> edit,
         Func<string, FirewallRuleRequest, Task<ClusterFirewallDto>> act, CancellationToken ct, [CallerMemberName] string method = "")
     {
         var scope = InfraMcpRules.FirewallScope(node, group, vnet);
         return FwArmed(datacenter, TokenArmingRules.FirewallRuleEdit, scope, async dc =>
         {
-            var request = edit(await RuleAtAsync(dc.Id, node, group, vnet, pos, ct));
-            return new Step(InfraMcpRules.FirewallObject(scope, $"#{pos}", InfraMcpRules.FirewallRuleText(request, pos)), () => act(dc.Id, request));
+            var current = await RuleAtAsync(dc.Id, node, group, vnet, pos, ct);
+            var request = edit(current);
+            // Both rules: another one that took this position since is not the one a person agreed to replace.
+            return new Step(InfraMcpRules.FirewallObject(scope, $"#{pos}", ClusterFirewallRules.Describe(current), "⇒", InfraMcpRules.FirewallRuleText(request, pos)),
+                () => act(dc.Id, request));
         }, ct, method: method);
     }
 

@@ -210,6 +210,47 @@ public sealed class ProxmoxIdentityProvisionerTests
     }
 
     [Test]
+    public async Task RunAsync_WhenAGroupIsDoubtful_ShouldStillRemoveWhoLeavesButGiveNoRight()
+    {
+        await RunAsync(Wish("oid-1", "jules@example.net"), Wish("oid-2", "anne@example.net"));
+        _State.SeedIdentityGroup("wilco-melange", "PVEAuditor", "intrus@pve");
+        _Audit.Entries.Clear();
+
+        var report = await RunAsync(Wish("oid-2", "anne@example.net"), Wish("oid-3", "marc@example.net"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_State.IdentityUsers().Keys, Is.EqualTo(new[] { "anne@example.net@wilco" }), "le départ passe, l'arrivée attend");
+            Assert.That(_Coffre.Lire(CleSecret.DeLaPersonne(Dc, "jules@example.net@wilco", "wilco")), Is.Null);
+            Assert.That((report.Created, report.Deleted, report.Failed, report.Ran), Is.EqualTo((0, 3, 0, false)));
+            Assert.That(report.Blocked.Select(i => i.Kind), Is.EqualTo(new[] { ProxmoxGroupIssueKind.ForeignMember }), "le refus reste visible");
+            Assert.That(_Audit.Entries.Single(e => !e.Success).UserId, Is.EqualTo("wilco-melange"));
+        });
+    }
+
+    // A renewal or a new UPN removes the old one to give the new one: what gives is blocked, so the person keeps what they have.
+    [Test]
+    public async Task RunAsync_WhenAGroupIsDoubtfulDuringARenewalOrANewUpn_ShouldKeepTheTokensAndTheUserInPlace()
+    {
+        await RunAsync(Wish("oid-1", "jules@example.net") with { Principal = "p-jules" }, Wish("oid-2", "anne@example.net"));
+        _State.SeedIdentityGroup("wilco-melange", "PVEAuditor", "intrus@pve");
+        var secret = _Coffre.Lire(CleSecret.DeLaPersonne(Dc, "anne@example.net@wilco", "wilco"));
+        var later = new ProxmoxIdentityProvisioner(_Coffre, _Audit, new FixedTime(_now.AddDays(80)), NullLogger.Instance);
+
+        var report = await later.RunAsync(Dc, _Access, [Wish("oid-1", "jules.petit@example.net") with { Principal = "p-jules" }, Wish("oid-2", "anne@example.net")], 90,
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Changed, Is.False);
+            Assert.That(_Coffre.Lire(CleSecret.DuLien(Dc, "p-jules")), Is.EqualTo("jules@example.net@wilco"), "ses écritures continuent");
+            Assert.That(_State.IdentityUsers().Keys, Is.EquivalentTo(new[] { "anne@example.net@wilco", "jules@example.net@wilco" }));
+            Assert.That(_State.IdentityUsers()["jules@example.net@wilco"].Tokens, Has.Count.EqualTo(2));
+            Assert.That(_Coffre.Lire(CleSecret.DeLaPersonne(Dc, "anne@example.net@wilco", "wilco")), Is.EqualTo(secret).And.Not.Null);
+        });
+    }
+
+    [Test]
     public async Task RunAsync_WhenTheProfileHasNoGroupOnProxmox_ShouldFailAndAuditWithoutCreatingAnything()
     {
         var report = await RunAsync(Wish("oid-1", "jules@example.net", "RolePersonnalise"), Wish("oid-2", "anne@example.net"));

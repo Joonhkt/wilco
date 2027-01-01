@@ -313,7 +313,7 @@ public sealed partial class FakePveState
         return new FakeShellAnswer(0, [$"tool={tool}", $"started={runId}"]);
     }
 
-    private FakeGuest? Guest(int vmId)
+    internal FakeGuest? Guest(int vmId)
     {
         lock (_Lock)
             return _Guests.FirstOrDefault(g => g.VmId == vmId);

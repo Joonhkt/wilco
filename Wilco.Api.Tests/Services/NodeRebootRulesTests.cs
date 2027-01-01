@@ -14,6 +14,8 @@ public sealed class NodeRebootRulesTests
             ("Decide_WhenTheUptimeBeforeIsUnknown_ShouldOnlyTrustTheProbe", Decide_WhenTheUptimeBeforeIsUnknown_ShouldOnlyTrustTheProbe),
             ("NextFailures_WhenTwoLossesAreSeparatedByAnAnswer_ShouldNotProveTheStop", NextFailures_WhenTwoLossesAreSeparatedByAnAnswer_ShouldNotProveTheStop),
             ("NextFailures_WhenTwoLossesFollowEachOther_ShouldProveTheStop", NextFailures_WhenTwoLossesFollowEachOther_ShouldProveTheStop),
+            ("Reference_WhenAnEarlierReadingComesBack_ShouldNotProveAReboot", Reference_WhenAnEarlierReadingComesBack_ShouldNotProveAReboot),
+            ("StillRunning_WhenTheStopWasSeen_ShouldNotBelieveTheUptimeFromBefore", StillRunning_WhenTheStopWasSeen_ShouldNotBelieveTheUptimeFromBefore),
             ("Decide_WhenTheReadingIsImpossibleAlone_ShouldWait", Decide_WhenTheReadingIsImpossibleAlone_ShouldWait),
             ("Decide_WhenTheClusterShowsOfflineButTheProbeAnswersWithTheSameUptime_ShouldWait", Decide_WhenTheClusterShowsOfflineButTheProbeAnswersWithTheSameUptime_ShouldWait),
             ("Decide_WhenTheNodeAnswersWithALongerUptime_ShouldWait", Decide_WhenTheNodeAnswersWithALongerUptime_ShouldWait),
@@ -72,6 +74,29 @@ public sealed class NodeRebootRulesTests
 
         void Decide_WhenTheProbeFailedTwiceInARow_ShouldBeStopped() =>
             Assert.That(NodeRebootRules.Decide(_Before, null, false, 2, 2), Is.EqualTo(NodeStopVerdict.Stopped));
+
+        void StillRunning_WhenTheStopWasSeen_ShouldNotBelieveTheUptimeFromBefore()
+        {
+            // Back for a second, the node is still given the 5h16 of before its restart.
+            Assert.Multiple(() =>
+            {
+                Assert.That(NodeRebootRules.StillRunning(stopSeen: true, online: true, restarted: false), Is.False);
+                Assert.That(NodeRebootRules.StillRunning(stopSeen: false, online: true, restarted: false), Is.True, "stop never seen");
+                Assert.That(NodeRebootRules.StillRunning(stopSeen: false, online: null, restarted: false), Is.False, "unreadable");
+            });
+        }
+
+        void Reference_WhenAnEarlierReadingComesBack_ShouldNotProveAReboot()
+        {
+            // Asked at 2h58 of uptime; ten seconds later, a reading says 2h57: the node still runs.
+            var reference = NodeRebootRules.Reference(10_680, TimeSpan.FromSeconds(10));
+            Assert.Multiple(() =>
+            {
+                Assert.That(NodeRebootRules.Restarted(reference, 10_620), Is.False);
+                Assert.That(NodeRebootRules.Restarted(NodeRebootRules.Reference(10_680, TimeSpan.FromSeconds(60)), 25), Is.True, "started since");
+                Assert.That(NodeRebootRules.Reference(0, TimeSpan.FromSeconds(60)), Is.Zero, "unknown");
+            });
+        }
 
         void Decide_WhenTheUptimeIsShorterThanBefore_ShouldBeRestarted() =>
             Assert.That(NodeRebootRules.Decide(_Before, 120, true, 0, 2), Is.EqualTo(NodeStopVerdict.Restarted));

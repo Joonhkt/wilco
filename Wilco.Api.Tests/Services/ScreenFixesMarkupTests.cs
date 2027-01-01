@@ -36,6 +36,16 @@ public sealed class ScreenFixesMarkupTests
         Assert.That(markup, Does.Contain("<table class=\"data-table").And.Not.Contain("<table class=\"table"), page);
     }
 
+    /// <summary>The theme paints the action buttons with "html:root": without ":root", a button still waiting for its code looked ready.</summary>
+    [TestCase(":root .dialog-footer .btn-primary:disabled {")]
+    [TestCase(":root .dialog-footer .btn-danger:disabled {")]
+    [TestCase(":root[data-theme=\"dark\"] .btn:is(:disabled, .disabled) {")]
+    public void DisabledButtons_WhenStyled_ShouldWinOverTheColorOfTheTheme(string selector)
+    {
+        var css = ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Web", "wwwroot/css/proxmox.css"));
+        Assert.That(css, Does.Match("(?m)^" + System.Text.RegularExpressions.Regex.Escape(selector)));
+    }
+
     [Test]
     public void TabFitMoreButton_WhenStyled_ShouldBeTheSquareOfThePageIcons()
     {

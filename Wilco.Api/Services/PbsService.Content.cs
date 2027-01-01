@@ -7,7 +7,6 @@ using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
-using static Wilco.Api.Services.TolerantReads;
 
 namespace Wilco.Api.Services;
 
@@ -22,12 +21,14 @@ internal sealed partial class PbsService
         var reader = clients.CreateReader(server);
         var warnings = new List<string>();
 
-        var namespaces = await OptionalAsync(() => reader.GetAsync<List<PbsNamespaceItem>>(DatastorePath(store) + "/namespace", ct: ct));
+        var (namespaces, isPartial) = await NamespacesAsync(reader, store, ct);
         // The root is always read, even if the list of namespaces does not mention it.
         var nsList = (namespaces ?? []).Select(n => PbsContentRules.Namespace(n.Ns)).Prepend("").Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).ToList();
         if (namespaces is null)
             warnings.Add(F(Messages.Pbs_Content_NamespacesUnreadable, store));
+        if (isPartial)
+            warnings.Add(F(Messages.Pbs_Content_NamespacesNotAll, store));
 
         var readSnapshots = settings.GetBoolean(PbsSettings.ReadSnapshots);
         var perNamespace = await PerNamespaceAsync(nsList, ReadNamespaceAsync, ct);
@@ -37,13 +38,19 @@ internal sealed partial class PbsService
         {
             try
             {
-                var groups = await ReadGroupsAsync(reader, store, ns, ct);
+                var (groups, isPartial) = await ReadGroupsAsync(reader, store, ns, ct);
+                var warning = isPartial ? F(Messages.Pbs_Content_NamespaceUnreadable, PbsContentRules.NamespaceLabel(ns), Messages.PbsOps_GroupNotWhole) : null;
                 if (!readSnapshots || groups.Count == 0)
-                    return (groups, null, null);
+                    return (groups, null, warning);
                 try
                 {
-                    var snapshots = await reader.GetAsync<List<PbsSnapshot>>(DatastorePath(store) + "/snapshots", NsQuery(ns), HeavyTimeout, ct);
-                    return (groups, snapshots, null);
+                    var (snapshots, isCut) = await SnapshotsAsync(reader, store, NsQuery(ns), ct);
+                    if (!isCut)
+                        return (groups, snapshots, warning);
+                    // Sizes, verifications and protections are only drawn from a group whose backups are all there.
+                    var read = snapshots.ToLookup(s => (s.BackupType, s.BackupId));
+                    return (groups, [.. groups.Where(g => g.Count > 0 && read[(g.BackupType, g.BackupId)].Count() >= g.Count).SelectMany(g => read[(g.BackupType, g.BackupId)])],
+                        warning ?? F(Messages.Pbs_Content_SnapshotsUnreadable, PbsContentRules.NamespaceLabel(ns), Messages.PbsOps_GroupNotWhole));
                 }
                 catch (ApiException ex)
                 {
@@ -80,12 +87,16 @@ internal sealed partial class PbsService
             if (r.Snapshots is not null && ownSince is not null)
                 g = Enrich(r.Group, r.Snapshots, ownSince);
             var alert = PbsContentRules.OwnerAlert(g.BackupType, g.BackupId, g.Namespace, g.Owner, match, storeWriters, repositoryServer,
-                repositoryPort);
+                repositoryPort, unread);
             var failure = match is { Kind: PbsMatchKind.Matched or PbsMatchKind.Probable }
                 ? PbsContentRules.OpenFailure(failures, match.DatacenterId, match.VmId, g.LastBackup)
                 : null;
             if (failure is { OwnerCheck: true })
-                alert = alert is not null ? alert with { ConfirmedByTask = true } : AlertFromTask(g, failure, repositoryServer, repositoryPort, store);
+                alert = alert is not null ? alert with { ConfirmedByTask = true } : AlertFromTask(g, failure, repositoryServer, repositoryPort, store)
+                    ?.WithContested(PbsContentRules.Contested(g.BackupType, g.BackupId, g.Namespace, g.Owner ?? "", failure.DatacenterId, match, storeWriters, unread));
+            // Storages of another datacenter that could not be read or told apart: it may write the same number here.
+            if (alert is { Contested: null } && writerSet.MayWrite(alert.DatacenterId, alert.Storage) is { Count: > 0 } maybe)
+                alert = alert.WithContested(F(Messages.Pbs_Owner_Contested, $"{g.BackupType}/{g.BackupId}", ObjectList.Block(maybe)));
             return g with { Match = match, OwnerAlert = alert, LastFailure = failure, OwnSince = ownSince };
         }).ToList();
 
@@ -221,31 +232,47 @@ internal sealed partial class PbsService
         return Uri.TryCreate(server.ApiUrl, UriKind.Absolute, out var uri) ? (uri.Host.Trim('[', ']'), uri.Port) : (server.ApiUrl, null);
     }
 
-    private static async Task<IReadOnlyList<PbsGroupDto>> ReadGroupsAsync(ProxmoxClient reader, string store, string ns, CancellationToken ct)
+    /// <summary>Namespaces of a datastore (null: unreadable), and whether some may be missing.</summary>
+    private static async Task<(List<PbsNamespaceItem>? List, bool IsPartial)> NamespacesAsync(ProxmoxClient reader, string store, CancellationToken ct)
     {
-        var groups = await reader.GetAsync<List<PbsGroup>>(DatastorePath(store) + "/groups", NsQuery(ns), ct);
-        return groups
-            .Select(g => new PbsGroupDto
-            {
-                BackupType = g.BackupType,
-                BackupId = g.BackupId,
-                Namespace = ns,
-                LastBackup = g.LastBackup is { } last ? DateTimeOffset.FromUnixTimeSeconds(last) : null,
-                Count = g.BackupCount ?? 0,
-                Owner = g.Owner,
-                Comment = g.Comment
-            })
+        try
+        {
+            return await reader.GetListAsync<List<PbsNamespaceItem>>(DatastorePath(store) + "/namespace", null, null, ct);
+        }
+        catch (ApiException)
+        {
+            return (null, false);
+        }
+    }
+
+    private static async Task<(IReadOnlyList<PbsGroupDto> Groups, bool IsPartial)> ReadGroupsAsync(ProxmoxClient reader, string store, string ns, CancellationToken ct)
+    {
+        var (groups, isPartial) = await reader.GetListAsync<List<PbsGroup>>(DatastorePath(store) + "/groups", NsQuery(ns), null, ct);
+        return (groups
+            .Select(g => GroupDto(g, ns))
             .OrderBy(g => g.BackupType, StringComparer.Ordinal)
             .ThenBy(g => int.TryParse(g.BackupId, CultureInfo.InvariantCulture, out var id) ? id : int.MaxValue)
             .ThenBy(g => g.BackupId, StringComparer.Ordinal)
-            .ToList();
+            .ToList(), isPartial);
     }
+
+    internal static PbsGroupDto GroupDto(PbsGroup group, string ns) => new()
+    {
+        BackupType = group.BackupType,
+        BackupId = group.BackupId,
+        Namespace = ns,
+        // An empty group carries 0, not a missing field: never saved, not "in 1970".
+        LastBackup = group.LastBackup is { } last and > 0 ? PbsUnixTime.FromSeconds(last) : null,
+        Count = group.BackupCount ?? 0,
+        Owner = group.Owner,
+        Comment = group.Comment
+    };
 
     /// <summary>Sizes and verifications of a group, from the snapshots of its namespace; those before <paramref name="ownSince" /> (previous VM with the same number) are discarded.</summary>
     private static PbsGroupDto Enrich(PbsGroupDto g, IReadOnlyList<PbsSnapshot> snapshots, DateTimeOffset? ownSince)
     {
         var list = snapshots.Where(s => s.BackupType == g.BackupType && s.BackupId == g.BackupId
-                                        && (ownSince is not { } since || DateTimeOffset.FromUnixTimeSeconds(s.BackupTime) >= since))
+                                        && (ownSince is not { } since || PbsUnixTime.FromSeconds(s.BackupTime) >= since))
             .OrderByDescending(s => s.BackupTime).ToList();
         if (list.Count == 0)
             return g;

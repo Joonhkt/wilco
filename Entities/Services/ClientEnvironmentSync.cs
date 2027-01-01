@@ -63,7 +63,9 @@ public static class ClientEnvironmentSync
         string? applicationTag = null)
     {
         var list = vms.OrderBy(v => v.VmId).ToList();
-        var json = new JsonObject { [ClientRules.CodeVariable] = client.Code, [NameVariable] = client.Name, ["pool"] = client.Pool };
+        // Company name kept from before the validation, with a template marker: the code instead.
+        var name = ClientOperationRules.TemplateMarker(client.Name) is null ? client.Name : client.Code;
+        var json = new JsonObject { [ClientRules.CodeVariable] = client.Code, [NameVariable] = name, ["pool"] = client.Pool };
         if (!string.IsNullOrWhiteSpace(client.AppVersion))
             json[string.IsNullOrWhiteSpace(versionVariable) ? ClientRules.DefaultVersionVariable : versionVariable] = client.AppVersion;
         if (Vlan(list.Select(v => v.Vlan)) is { } vlan)

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol.Server;
 using Wilco.Api.Auth;
 using Wilco.Api.Controllers;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Modules.Journaux;
 using Wilco.Api.Services;
@@ -34,6 +35,7 @@ internal sealed class SSecretsVmMcpTools(
     ICloudInitUserDataService userDataFiles,
     IAccessContext access,
     ICloudInitKeyService keys,
+    IDatacenterRepository datacenters,
     IAiCommandService ai,
     IGuestCommandService commands,
     IDockerService docker,
@@ -86,8 +88,8 @@ internal sealed class SSecretsVmMcpTools(
         OnGuestAsync(datacenter, vmId, false, async guest => InfraMcpRules.CloudInitDump(await guests.DumpCloudInitAsync(guest.Datacenter.Id, vmId, ct)), ct);
 
     [McpServerTool(Name = "set_cloud_init", Title = "Change the cloud-init of a VM", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Change the cloud-init of a VM; what is left out is kept. Then regenerate the image (default), reboot if asked. Free user-data " +
-                 "also needs the command right." + Arming)]
+    [Description("Change the cloud-init of a VM; what is left out is kept. Then regenerate the image (default), reboot if asked. The account, the " +
+                 "password, the keys and the free user-data also need the command right." + Arming)]
     [McpMirror(typeof(CloudInitController), nameof(CloudInitController.SetAsync))]
     public Task<string> SetCloudInitAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
@@ -106,26 +108,23 @@ internal sealed class SSecretsVmMcpTools(
         OnGuestAsync(datacenter, vmId, true, async guest =>
         {
             var dc = guest.Datacenter.Id;
-            // Free-form user-data: code run as root in the guest, it additionally requires "VM command" on the VM and the
-            // "commands" right of the key, like the action.
-            if (userData is not null && !gate.OpensCommands)
-                throw await gate.RefusedAsync(Tool(), StatusCodes.Status403Forbidden, Messages.Error_ApiToken_Scope);
-            if (userData is not null && !(UserRoles.GuestCommand.Split(',').Any(gate.User.Roles.Contains)
-                                          && access.Scope(Capabilities.VmCommand).CoversGuest(dc, vmId, guest.Guest.Pool)))
-                throw await gate.RefusedAsync(Tool(), StatusCodes.Status403Forbidden, string.Format(C, Messages.Roles_Error_FunctionMissing,
-                    FunctionCatalog.Find(Capabilities.VmCommand)?.Label ?? Capabilities.VmCommand));
-            var (request, error) = InfraMcpRules.CloudInitUpdate(await guests.GetCloudInitAsync(dc, vmId, ct), user, password, keys, nics, dns, searchDomain,
-                upgrade, regenerate, reboot, userData, userDataStorage);
+            var current = await guests.GetCloudInitAsync(dc, vmId, ct);
+            var (request, error) = InfraMcpRules.CloudInitUpdate(current, user, password, keys, nics, dns, searchDomain, upgrade, regenerate, reboot, userData,
+                userDataStorage);
             if (request is null)
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, error!);
+            // What lets somebody into the VM additionally requires "VM command" on it and the "commands" right of the key, like the action.
+            if ((userData is not null || CloudInitRules.ChangesAccess(current, request)) && gate.GuestCommandRefusal(access, guest) is { } refusal)
+                throw await gate.RefusedAsync(Tool(), StatusCodes.Status403Forbidden, refusal.Message);
             await newVms.EnsureCloudInitIpsFreeAsync(dc, vmId, request, ct);
             var me = gate.User;
             return await gate.RunArmedAsync([new McpGesture(guest.Datacenter, TokenArmingRules.GuestCloudInit, vmId)], async () =>
                 InfraMcpRules.Operation(F(Messages.Mcp_SSecretsVm_CloudInitOf, guest.DisplayName), await locks.RunAsync(dc, vmId, me, AuditActions.CloudInit,
                     async token =>
                     {
-                        await userDataFiles.ApplyAsync(dc, vmId, request, me, token);
-                        return await guests.SetCloudInitAsync(dc, vmId, request, me, token);
+                        var kept = await userDataFiles.ApplyAsync(dc, vmId, request, me, token);
+                        var result = await guests.SetCloudInitAsync(dc, vmId, request, me, token);
+                        return kept is null ? result : result with { Warning = kept };
                     }, false, ct)), ct);
         }, ct);
 
@@ -155,31 +154,45 @@ internal sealed class SSecretsVmMcpTools(
         });
 
     [McpServerTool(Name = "add_cloud_init_key", Title = "Add a team SSH key", Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Add a public SSH key of the team (one OpenSSH line), offered in the cloud-init window. A private key is refused.")]
+    [Description("Add a public SSH key of the team (one OpenSSH line), offered in the cloud-init window. A private key is refused. Ticked by default needs arming." + Arming)]
     [McpMirror(typeof(CloudInitKeysController), nameof(CloudInitKeysController.AddAsync))]
     public Task<string> AddCloudInitKeyAsync([Description("Public key, one OpenSSH line (type, key, name).")] [Required] [MaxLength(16384)] string line,
         [Description("Ticked by default in the window (default true).")] bool isDefault = true, CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
             await gate.CheckAsync(Mirror(), new McpTarget(""), Tool(), true, ct);
-            var key = await keys.AddAsync(new CloudInitTeamKeyRequest { Line = line.Trim(), Default = isDefault }, gate.User, ct);
-            return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name), InfraMcpRules.CloudInitTeamKeys([key], 1));
+            async Task<string> Add()
+            {
+                var key = await keys.AddAsync(new CloudInitTeamKeyRequest { Line = line.Trim(), Default = isDefault }, gate.User, ct);
+                return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name), InfraMcpRules.CloudInitTeamKeys([key], 1));
+            }
+
+            // Ticked by default, it enters every new VM: a person agrees first. An unreadable line is refused by the service.
+            return isDefault && CloudInitRules.ParseKey(line) is { } read
+                ? await SensitiveMcpSteps.ArmedOnProductionAsync(gate, datacenters, TokenArmingRules.TeamKeyDefault, TeamKeyName(true, read.Name, read.Fingerprint), Add, ct)
+                : await Add();
         });
 
     [McpServerTool(Name = "set_cloud_init_key_default", Title = "Tick a team key by default", Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Tick a team SSH key by default in the cloud-init window, or not.")]
+    [Description("Tick a team SSH key by default in the cloud-init window, or not." + Arming)]
     [McpMirror(typeof(CloudInitKeysController), nameof(CloudInitKeysController.SetDefaultAsync))]
     public Task<string> SetCloudInitKeyDefaultAsync([Description("Key number (see list_cloud_init_keys).")] [Range(1, long.MaxValue)] long id,
         [Description("Ticked by default.")] bool value, CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
             await gate.CheckAsync(Mirror(), new McpTarget(""), Tool(), true, ct);
-            var key = await Audited(() => keys.SetDefaultAsync(id, value, gate.User, ct));
-            return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name), InfraMcpRules.CloudInitTeamKeys([key], 1));
+            var current = (await keys.GetAllAsync(ct)).FirstOrDefault(k => k.Id == id)
+                          ?? throw await gate.RefusedAsync(Tool(), StatusCodes.Status404NotFound, Messages.Mcp_SSecretsVm_KeyUnknown);
+            return await SensitiveMcpSteps.ArmedOnProductionAsync(gate, datacenters, TokenArmingRules.TeamKeyDefault, TeamKeyName(value, current.Name, current.Fingerprint),
+                () => Audited(async () =>
+                {
+                    var key = await keys.SetDefaultAsync(id, value, gate.User, ct);
+                    return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name), InfraMcpRules.CloudInitTeamKeys([key], 1));
+                }), ct);
         });
 
     [McpServerTool(Name = "delete_cloud_init_key", Title = "Delete a team SSH key", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Delete a team SSH key (VMs keep it until their cloud-init changes). Ask the user to type the key name as confirmName.")]
+    [Description("Delete a team SSH key (VMs keep it until their cloud-init changes). Ask the user to type the key name as confirmName." + Arming)]
     [McpMirror(typeof(CloudInitKeysController), nameof(CloudInitKeysController.DeleteAsync))]
     public Task<string> DeleteCloudInitKeyAsync([Description("Key number (see list_cloud_init_keys).")] [Range(1, long.MaxValue)] long id,
         [Description("The key name, typed by the user to confirm (never filled in by you).")] [Required] [MaxLength(255)] string confirmName,
@@ -191,13 +204,19 @@ internal sealed class SSecretsVmMcpTools(
                       ?? throw await gate.RefusedAsync(Tool(), StatusCodes.Status404NotFound, Messages.Mcp_SSecretsVm_KeyUnknown);
             if (!InfraMcpRules.ConfirmsObject(confirmName, key.Name))
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, Messages.Mcp_EcrInfra_NotConfirmed);
-            await Audited(async () =>
+            Task<string> Delete() => Audited(async () =>
             {
                 await keys.DeleteAsync(id, gate.User, ct);
-                return true;
-            });
-            return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name));
+                return InfraMcpRules.Done(F(Messages.Mcp_SSecretsVm_TeamKeyOf, key.Name));
+            }, nameof(DeleteCloudInitKeyAsync));
+
+            return key.Default
+                ? await SensitiveMcpSteps.ArmedOnProductionAsync(gate, datacenters, TokenArmingRules.TeamKeyDefault, TeamKeyName(false, key.Name, key.Fingerprint), Delete, ct)
+                : await Delete();
         });
+
+    /// <summary>Team key named in the approval, with what is asked: "+" ticked by default, "-" no longer.</summary>
+    private static string TeamKeyName(bool ticked, string name, string fingerprint) => $"{(ticked ? "+" : "-")} {name} {fingerprint}";
 
     // ------------------------------------------------------------------ commands in the VM
 

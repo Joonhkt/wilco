@@ -1,0 +1,1117 @@
+{
+  "about": "Orders of contract 3. Every key here is public knowledge: for tests only.",
+  "now": 1766600000,
+  "module": "backup-1a2b3c",
+  "coreKey": {
+    "id": "coeur-ce97ec20d43661a1",
+    "public": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW6kbDEcTi_0DdlqNlPm5FRF0y3-SG7O11x6kMahiIHAow",
+    "private": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwehRANCAAQeGFMv1HVMAvMEHZx1zrM7g//YGsfOT+iCzLHJi8WJ\nbqRsMRxOL/QN2Wo2U+bkVEXTLf5Ibs7XXHqQxqGIgcCj\n-----END PRIVATE KEY-----"
+  },
+  "passkey": {
+    "site": "https://wilco.example",
+    "id": "cGFzc2tleS0x",
+    "person": "ann",
+    "userHandle": "YW5u",
+    "public": "pQECAyYgASFYIHE1-k_ZOgnc6Yu_aBtL_PUOfA1jVOYq-wv_KjQpYXhlIlgg7UwfAt25Aj7lalV-UV1qncZsEfIglg3llDNN9Yh3ZyQ",
+    "admin": true,
+    "fingerprint": "77f8-6492-7a6f-a205-951f"
+  },
+  "declaration": "{\"product\":\"backup-example\",\"maker\":\"Example\",\"version\":\"1.0\",\"places\":[{\"id\":\"pbs-1\",\"label\":\"pbs-1\",\"protection\":\"production\"},{\"id\":\"lab\",\"label\":\"lab\",\"protection\":\"test\"}],\"functions\":[{\"name\":\"backup.list\",\"version\":1,\"kind\":\"read\",\"seconds\":20,\"root\":false,\"parameters\":[],\"result\":\"values\"},{\"name\":\"backup.keep\",\"version\":1,\"kind\":\"change\",\"seconds\":20,\"root\":false,\"parameters\":[{\"name\":\"group\",\"accepts\":{\"type\":\"text\",\"max\":64},\"optional\":false},{\"name\":\"note\",\"accepts\":{\"type\":\"text\",\"max\":200},\"optional\":true},{\"name\":\"password\",\"accepts\":{\"type\":\"secret\",\"max\":200},\"optional\":false}],\"result\":\"values\"},{\"name\":\"backup.delete\",\"version\":1,\"kind\":\"danger\",\"seconds\":20,\"root\":false,\"parameters\":[{\"name\":\"group\",\"accepts\":{\"type\":\"text\",\"max\":64},\"optional\":false},{\"name\":\"count\",\"accepts\":{\"type\":\"number\",\"min\":1,\"max\":100},\"optional\":false}],\"result\":\"values\"},{\"name\":\"server.command\",\"version\":1,\"kind\":\"change\",\"seconds\":20,\"root\":true,\"parameters\":[],\"result\":\"values\"},{\"name\":\"server.shell\",\"version\":1,\"kind\":\"change\",\"seconds\":20,\"root\":true,\"keys\":false,\"parameters\":[],\"result\":\"values\"},{\"name\":\"vm.command\",\"version\":1,\"kind\":\"change\",\"seconds\":20,\"root\":true,\"parameters\":[{\"name\":\"command\",\"accepts\":{\"type\":\"text\",\"max\":200},\"optional\":false}],\"result\":\"values\"}]}",
+  "linkCode": {
+    "publicKey": "dGhlIHB1YmxpYyBrZXk",
+    "authority": "dGhlIGF1dGhvcml0eQ",
+    "code": "XQRX-3YYB-SSCX"
+  },
+  "arguments": [
+    {
+      "digest": "8ee1f9b2e5f8344022e8224208c2008c9e86192085ef2ff7954b67b918f9e784",
+      "arguments": {
+        "record": "é",
+        "force": true,
+        "count": 3
+      }
+    },
+    {
+      "digest": "88701d17da49d9b1e6aea5c20b554df8b176ed262cb0b8c1905707baba5a19b2",
+      "arguments": {}
+    },
+    {
+      "digest": "e760d4df30f99b4f7f1c6fbd20270287c6616860b3a27d157d9b213a5cea363f",
+      "arguments": {
+        "count": -1,
+        "a": ""
+      }
+    }
+  ],
+  "proofs": [
+    {
+      "of": "root on a test place, signed",
+      "challenge": "ba7408e2a9d62ae5dde3aac8e3c8ae430dc394489b48cc47bef83ab8143d6ed2"
+    },
+    {
+      "of": "root for a key on a test place, signed",
+      "challenge": "ba7408e2a9d62ae5dde3aac8e3c8ae430dc394489b48cc47bef83ab8143d6ed2"
+    },
+    {
+      "of": "a danger signed as it is",
+      "challenge": "1b4fe10fc5a35c070effab3b6f267b17c5850bd9a53dde3cf526c33bf8905b12"
+    },
+    {
+      "of": "a danger of a key, signed by its person",
+      "challenge": "1b4fe10fc5a35c070effab3b6f267b17c5850bd9a53dde3cf526c33bf8905b12"
+    },
+    {
+      "of": "root for a key, signed",
+      "challenge": "5996ba435c2cf695aae2b2e30493b6fa2fc25bcfdfb49b96a66f63a5f9634819"
+    },
+    {
+      "of": "other arguments than those signed",
+      "challenge": "1b4fe10fc5a35c070effab3b6f267b17c5850bd9a53dde3cf526c33bf8905b12"
+    },
+    {
+      "of": "a proof that ended",
+      "challenge": "8e2dfcab59581a86abe2ed7090eb6eadbbaccb4d88d6f16a3550989d5b996297"
+    },
+    {
+      "of": "a proof for too long",
+      "challenge": "8c4a4cc43da055829f68a65ba5a1ff9faf9b7dd49b2557917cd0e5c2a9be8290"
+    },
+    {
+      "of": "a proof of somebody else",
+      "challenge": "144954d88c9f3e75303279c754d77002d376387ea4b9a38592dc55869b5ad6c2"
+    },
+    {
+      "of": "a proof of a schedule",
+      "challenge": "dcf09c428ff23d517a606d87b708a55f200fd446de3417bf2a4d5bd2db8836f1"
+    },
+    {
+      "of": "a proof with a short nonce",
+      "challenge": null
+    },
+    {
+      "of": "a proof without a count",
+      "challenge": "d40f27de54796a88098f5b0c05dc49ad6c69b1f9bdfd05ef3ae44b71a5864308"
+    },
+    {
+      "of": "a signature, where the core arms",
+      "challenge": "1b4fe10fc5a35c070effab3b6f267b17c5850bd9a53dde3cf526c33bf8905b12"
+    }
+  ],
+  "scopes": [
+    {
+      "of": "a danger within a scope",
+      "id": "74ddf396a89bf0ad063589f8620c680f9f2fc4f352883de33df6690255bfaec2",
+      "challenge": "03cd824979d6df4950e8026a56b23c3bd2dbbe0c5463853888273523ee094745"
+    },
+    {
+      "of": "a danger within a run",
+      "id": "d34e8bd1d2bf8d005dd023821190a3dafbc4609536c10fe42a606af132352398",
+      "challenge": "5d876742cc20b273406a4abb5f355fe406009df0c2b2899b541974e8497eba06"
+    },
+    {
+      "of": "an open argument, given",
+      "id": "7c7c04694adf711d4a8fdd3c4db0ba5c2710cac429a00f87cb7dbd083d692119",
+      "challenge": "8fd5ffdf3c1719576a810d2f8b4a1ceda45dfcf965ee99feb659b9cf505d247f"
+    },
+    {
+      "of": "an open argument, not given",
+      "id": "7c7c04694adf711d4a8fdd3c4db0ba5c2710cac429a00f87cb7dbd083d692119",
+      "challenge": "8fd5ffdf3c1719576a810d2f8b4a1ceda45dfcf965ee99feb659b9cf505d247f"
+    },
+    {
+      "of": "another object than those of the scope",
+      "id": "74ddf396a89bf0ad063589f8620c680f9f2fc4f352883de33df6690255bfaec2",
+      "challenge": "03cd824979d6df4950e8026a56b23c3bd2dbbe0c5463853888273523ee094745"
+    },
+    {
+      "of": "a danger with an open argument",
+      "id": "d5e47fd10bc368923b7b09257f61781d1821d45a34d3fa6187307e063b996990",
+      "challenge": "a283d3456fdce36ea408f5c764bfae64943e1ec3907dcd89ff5cdc081e967311"
+    },
+    {
+      "of": "a danger with two lists",
+      "id": "ac6f6fd2c201dfa962eec3608994e7c6a2f88b5e1d272f55ed673c33629aba00",
+      "challenge": "e70593c7657e375e0a7d6301704f771a4cf2fcae34eab22326c8ec5e4d0d29fd"
+    },
+    {
+      "of": "a secret written in a scope",
+      "id": "619ab68245010259d6de82069b508a47e9b0093e92a5eb295ed8bac842797bf8",
+      "challenge": "4abd3762c1ba110886fdbc318defe55326c3023be3995296a2cbfb56bf2c6c39"
+    },
+    {
+      "of": "an argument that the scope does not name",
+      "id": "2f17317855680d50bda9b9e52d9389c10ca176bb351ac0cc568266e3ac05f667",
+      "challenge": "9136dedc8f01494cec9a300abf1392b3297cf35d5ab8fefcebe4ead961b9df64"
+    },
+    {
+      "of": "a scope for too long",
+      "id": "e7f1142df8edfeb0c62cca414a89e33d3c7d2bc3b76a8447804741a876fb8efa",
+      "challenge": "64051a24c67bacc3df2543321dbc0ebe93ed468eb38ae14982e9ce5b111043b8"
+    },
+    {
+      "of": "a scope of another module",
+      "id": "ef895e9ba594f72e8389e6be919f0141f81a3ba7fe2d1c5e8f46982bec5507c1",
+      "challenge": "4c046becb44bcf127039947fd8876af8657fbbf3f229dd54c0fdc3e229020193"
+    },
+    {
+      "of": "a scope of somebody else",
+      "id": "52bb22b69d22ee5590a177cfb10187a3ec6fe3dc301f199078f770e0322477de",
+      "challenge": "8a8c03a9483192a229bcb18714780b4687c318b5ca8ce71aca7de1c3715d5039"
+    },
+    {
+      "of": "root within a scope, its command written",
+      "id": "c4aeab53d435ab9b33dcbc67418e8aa119cac619849609059e5d32f45695392a",
+      "challenge": "45b25140305a25e7a3ac1bf5a1e6bf6c942ec20788bb4f7a92cad2dcb0542e86"
+    },
+    {
+      "of": "root within a scope, for two orders",
+      "id": "526ef65661212a907627e45dc54ed4129ff2b6be0a1de238b1b8304e9f3fe96a",
+      "challenge": "77df734b52c8f442eb973169392c7581886744433cae3baaa7ea4f5d63c6ed13"
+    },
+    {
+      "of": "root within a scope, written twice",
+      "id": "72f5d67bc6787237933d9b08ee614075241416892deedbf13f6545d69ca8dac3",
+      "challenge": "c1bf058877a4b1bcb90b06af3e213e61bd51d379299139caf75a5f9ace6be61b"
+    },
+    {
+      "of": "root within a scope, any command",
+      "id": "fca7a433f8b0f9bd3068a7ec90e1b3092aeb80ea64e1058085a599d827aaa036",
+      "challenge": "2f051484ce383b7ef50c163133fea45dbb1b8a5ad62a3020489d9657467a717c"
+    },
+    {
+      "of": "root within a schedule",
+      "id": "1f321d7935ccd6cb3ade95cdbbb4195cba49c9e85b218de0ca5ce2f132f67f24",
+      "challenge": "7f8a1ac012938f6e48f9e937ae903a28b4c8a95ddddd45b0006d96937fb824d2"
+    },
+    {
+      "of": "between two runs",
+      "id": "74c3a59cff36e078ece9ab58b842eea9327de501d349f8091a7bc456b49bc527",
+      "challenge": "4fbedc43df3282acc4cb962e6e4b5bda974caef75914b0364883eec92c101559"
+    },
+    {
+      "of": "runs that overlap",
+      "id": "d64ebb0fcbc9db139d1b4745e3dbea40d2c40252679572dcd69bb5a21cd85e44",
+      "challenge": "361d9ac4487de84b8ba83045c7acd22afe4207ceb31381896f794d39c3ede6d2"
+    },
+    {
+      "of": "runs without a schedule",
+      "id": "0e6af1f427792bf2afa82d31fa1405b9a37c9f0f77d2b980bdbdb45529c691d4",
+      "challenge": "03f245a4b1d3425ba888836846ef3dd977a798b1f157297b38684925c8119f4d"
+    }
+  ],
+  "orders": [
+    {
+      "name": "a read",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmxpc3QiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6bnVsbH0",
+        "signature": "owb2YNKQmSoXb0do_Y9WyOR53QCghPVqJ2rZPnL6ceuf-8DY7bUt2a5fqe2kBipZFIKQl9YvbLyubLAFEcM2wA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a danger on a test place",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "oV_7p13SPoipNRQ-xogEJawmU98g4hpkGz6C7QMHhOR_NUINzj2XwB5Wsww_zg_ugC7wQJ4XTScC_lZFUjYrdg"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root on a test place, nobody signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "DjHL9m57fua_jUW3ce6VKIOgIZOfpK1l8SlWr4wmrDcCYOADR2J8B5me93RZZ_7sT-dK21URMBRVqVBfD_DmAA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root on a test place, signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwicGxhY2UiOiJsYWIiLCJhcmd1bWVudHMiOiI4ODcwMWQxN2RhNDlkOWIxZTZhZWE1YzIwYjU1NGRmOGIxNzZlZDI2MmNiMGI4YzE5MDU3MDdiYWJhNWExOWIyIn1dLCJjb3VudCI6MSwiZW5kIjoxNzY2NjAwMzAwLCJub25jZSI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pZFc1UlNUUnhibGRMZFZoa05EWnlTVFE0YVhWUmR6TkViRVZwWWxOTmVFaDJkbWMyZFVKUk9XSjBTU0lzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVVQ0lFdWNtVkYxRF8zVldWRHhDODlMdjl3N2xEc1RvVG01OTNLWXczTzN2WnFuQWlFQXdDVThxR292OE9pTGxMYzQxME5nRjNMOWR3cGI4bjdySDlkdmNHS19Sc0lcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "CZYONlFzgAIndmDKaNin-QVEZGzaiEKsRT9qMZcZfNk6SRhuKvklQQ-SmFiAEE-Ah-uWOONtS8gKeJP6A3YWlA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root, steps only",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjp0cnVlLCJwcm9vZiI6bnVsbH0",
+        "signature": "d6Kn91PibbM05zthSPX9j7H8QpGrLQRdnDw7ZbFIQ9rBiYdY99TXpVjyVk6WlqBrknFI75C5ZxbfoBv4g5FCfA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root for a key on a test place, signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOiJrZXktMyJ9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwicGxhY2UiOiJsYWIiLCJhcmd1bWVudHMiOiI4ODcwMWQxN2RhNDlkOWIxZTZhZWE1YzIwYjU1NGRmOGIxNzZlZDI2MmNiMGI4YzE5MDU3MDdiYWJhNWExOWIyIn1dLCJjb3VudCI6MSwiZW5kIjoxNzY2NjAwMzAwLCJub25jZSI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pZFc1UlNUUnhibGRMZFZoa05EWnlTVFE0YVhWUmR6TkViRVZwWWxOTmVFaDJkbWMyZFVKUk9XSjBTU0lzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVVQ0lFdWNtVkYxRF8zVldWRHhDODlMdjl3N2xEc1RvVG01OTNLWXczTzN2WnFuQWlFQXdDVThxR292OE9pTGxMYzQxME5nRjNMOWR3cGI4bjdySDlkdmNHS19Sc0lcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "TQKYqHEjoYdkjhNifPGbnblfipvUK5B6Qlf49gAFVt2d7ab-tRSnjePQTYBMAGjqYZ1M-zomNxAVe4eS58Sffg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root for a key, steps only",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOiJrZXktMyJ9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjp0cnVlLCJwcm9vZiI6bnVsbH0",
+        "signature": "Ma1sOqCQPySZwHNjOMXglfl0raVzSjGi8wz4fsVqIUFbm0NIXD4Som4xM2rEltUqJF2LR09uP9u-C9H87pgW5A"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "steps, before anybody signs",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDciLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjp0cnVlLCJwcm9vZiI6bnVsbH0",
+        "signature": "w8FR_ATEeoi_9X9FCcR-fbg27wMILk5fhfXzs6SCdGokSXzoDTM0iH3EPRjI24X0so1Mq9saz9kSe7B1zec-UA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a danger signed as it is",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDgiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVJ6QmZhRVE0VjJwWVFXTlBYelp6TjJKNVdqZEdPRmRHUXpsdGJGQmtORGc1VTJKRVQxOXBVVmQ0U1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRHp6Tk9RbGtWUExFNW5jV2xSRUY3YUQ3Sm5aMHJlMlRWOUhnSWh1Tm1YYUFpRUE0aDhNOVozUlFXQ0NzZG5yWmZobTdtUW02amJIWlhfS1pJY1J0QXFEeVZVXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "-DSrfBbVqXaWZzUrJHZ8UmFHeHULGjoZlxVDmVjQvcdpY0T81N6RQTrU4HOxlviKp4Q6R7ZsdgzW4PPbdWfw3Q"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a danger of a key, signed by its person",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDkiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVJ6QmZhRVE0VjJwWVFXTlBYelp6TjJKNVdqZEdPRmRHUXpsdGJGQmtORGc1VTJKRVQxOXBVVmQ0U1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRHp6Tk9RbGtWUExFNW5jV2xSRUY3YUQ3Sm5aMHJlMlRWOUhnSWh1Tm1YYUFpRUE0aDhNOVozUlFXQ0NzZG5yWmZobTdtUW02amJIWlhfS1pJY1J0QXFEeVZVXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "ttWd3Qp49utoBIStY8c1I2AXUSACNbOafTsghBiQ4iPLzHLpp-jcFG6C7--9deismb_yFpeUx9Dc12sximwt4A"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a danger within a scope",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjkxYm5RaU9sc3lYU3dpWjNKdmRYQWlPbHNpZG0wdk1UQTBJaXdpZG0wdk1UQTFJbDE5TENKdmNHVnVJanBiWFgxZGZRIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVFUZ3lRMU5ZYmxjek1HeFJOa0ZLY1ZaeVNUaFBPVXhpZG1kNFZWazBWVFJwUTJNeFNTMDBTbEl3VlNJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJQktFbkFmUEdVWktwTzJrSXZhZTZpVHhWam5FdEE1aUJMUUdvcU5XWU9MNEFpRUFuc0M2QVBHTjFuYmlId1RhVnpSeFNvZXR5bHVMcV9IazJYcm5YNHpLYXpjXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "iPgivswjxAyh3X9bKQ0rRUnIkibGJQTKMZMNNGcYn1dglUS5Rw-ercdU2PK_0p0B7YIznb18-JZbO_PePFicBw"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a danger within a run",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOiJqb2ItNyIsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNkltcHZZaTAzSWl3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpreU5USXdNREF3TENKeWRXNXpJanA3SW5OMFlYSjBjeUk2V3pFM05qWTFPVGs1TkRBc01UYzJOalk0TmpRd01GMHNJbXhoYzNSeklqb3pOakF3ZlN3aVlXeHNiM2R6SWpwYmV5SndiR0ZqWlNJNkluQmljeTB4SWl3aVpuVnVZM1JwYjI0aU9pSmlZV05yZFhBdVpHVnNaWFJsSWl3aWRtVnljMmx2YmlJNk1Td2lZMjkxYm5RaU9qSXNJbVpwZUdWa0lqcDdJbU52ZFc1MElqcGJNbDBzSW1keWIzVndJanBiSW5adEx6RXdOQ0lzSW5adEx6RXdOU0pkZlN3aWIzQmxiaUk2VzExOVhYMCIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lXRmxrYmxGemQyZHpiazVCWVd0eE4xaDZWbVkxUVZsQmJtWkVRM052YldKV1Ftd3dOa1ZzTFhWbldTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVVDSVFDakFBbUU4dXpRV3dINHV3bFFhSGNNTHd5d2NHOHVTWDFYRVB5T3BzaEMxUUlnUnMxeWplV0V5Q0NTLTViT1ZXMkZ6WnFEMDVndWt2cEFiV2Jpa1lBYVBrSVwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "aiKsvfGxFZLf2iuIQlPG6yMBQp202yxR8-xfkdFAyk3BmiTW9cdGsLlZe8GLmzJEcQmqkuD9K-vYMNNsHmRtUQ"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "an open argument, given",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmtlZXAiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJwYXNzd29yZCI6InMzY3JldCIsIm5vdGUiOiJ4In0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJbUpoWTJ0MWNDNXJaV1Z3SWl3aWRtVnljMmx2YmlJNk1Td2lZMjkxYm5RaU9qSXNJbVpwZUdWa0lqcDdJbWR5YjNWd0lqcGJJblp0THpFd05DSmRmU3dpYjNCbGJpSTZXeUp3WVhOemQyOXlaQ0lzSW01dmRHVWlYWDFkZlEiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pYWpsWVh6TjZkMWhIVm1SeFoxRXdkbWt3YjJNM1lWSmtYMUJzYkRkd2JpMTBiRzAxZWpGQ1pFcElPQ0lzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVZQ0lRRHlSdGFxLTVJVThuN1k4eVJuTnd1MVF4dXA1VFc1ajZWLTh4RFFubG9zSndJaEFQd1A5QllLWDJTZGNhLUtydkJEbmE5eHRvSjRvX2tVbW9pbXE2cFJvQkM0XCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "cKY8HlgOGIWRfF1PkMSCU4QXNJR-QADMInnc5uWQbKjpgG1Y-CkVCEj8xFRnvtvvlDkukYDIe1jgwvitIwEDJw"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "an open argument, not given",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmtlZXAiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJwYXNzd29yZCI6InMzY3JldCJ9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJzY29wZSI6ImV5SmpiMjUwY21GamRDSTZNeXdpYlc5a2RXeGxJam9pWW1GamEzVndMVEZoTW1Jell5SXNJbkJsY25OdmJpSTZJbUZ1YmlJc0ltcHZZaUk2Ym5Wc2JDd2libTl1WTJVaU9pSkRRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGbklpd2laVzVrSWpveE56WTJOakF6TmpBd0xDSnlkVzV6SWpwdWRXeHNMQ0poYkd4dmQzTWlPbHQ3SW5Cc1lXTmxJam9pY0dKekxURWlMQ0ptZFc1amRHbHZiaUk2SW1KaFkydDFjQzVyWldWd0lpd2lkbVZ5YzJsdmJpSTZNU3dpWTI5MWJuUWlPaklzSW1acGVHVmtJanA3SW1keWIzVndJanBiSW5adEx6RXdOQ0pkZlN3aWIzQmxiaUk2V3lKd1lYTnpkMjl5WkNJc0ltNXZkR1VpWFgxZGZRIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaWFqbFlYek42ZDFoSFZtUnhaMUV3ZG1rd2IyTTNZVkprWDFCc2JEZHdiaTEwYkcwMWVqRkNaRXBJT0NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FWUNJUUR5UnRhcS01SVU4bjdZOHlSbk53dTFReHVwNVRXNWo2Vi04eERRbmxvc0p3SWhBUHdQOUJZS1gyU2RjYS1LcnZCRG5hOXh0b0o0b19rVW1vaW1xNnBSb0JDNFwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "4ypll_R-SPIhT3zrSIJRG2r9FvkJsS4e5W13gMsZ33dHYhGlXnSDawSyEkHfxA26kfcWCa5RRymTxiVdpcrYbA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "another recipient",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC1vdGhlciIsInBsYWNlIjoibGFiIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "9dR3LIW3Qol_TPKR9CHbfyL2JY2uK6nvnW-rpCELFeRhdHHZ515dLP_0z0f0duEPmaxhqSWdOYi5Lf67bupkOQ"
+      },
+      "answer": "not-for-me"
+    },
+    {
+      "name": "expired",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGYiLCJpc3N1ZWQiOjE3NjY1OTk5MTAsImV4cGlyZXMiOjE3NjY1OTk5OTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "QuGv8oqnewXa2SPtADq4emkNthj76VhZAVXjDjsJEDG-bR6VAkaypjIScWUBwRjBTE4EJ1zpiPybL09GBxi6vA"
+      },
+      "answer": "expired"
+    },
+    {
+      "name": "issued in the future",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTAiLCJpc3N1ZWQiOjE3NjY2MDAwMDYsImV4cGlyZXMiOjE3NjY2MDAwNjAsIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "p67HAp2IPLRkM85GjEgQm39yQh1qTzkeRwXIN60-pjM4AUQr1qEVttCTDF0P_n8iEmchJZQ61NzJCTEenVERFQ"
+      },
+      "answer": "expired"
+    },
+    {
+      "name": "121 seconds",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAxMjAsIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "uyP7S51lJZEsatIpzi1NDO382RH_3tFTmh8R2dsbqYtnQwAi8IQmpVRYhTY_PBVjT5koB4KzsKfpu4inkd7TrQ"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "another contract inside",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MiwibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "TMIF_jcK8Y7sujb5Hb9Sr3iDVajqpkHxwThjLk4zJ3sJFyX-UeM6gEgDtoL1FsS5Uu2thWjlGL0JOwn_KjE5BQ"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "a new line in a name",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6ImFcbmIiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "w4MXx0wFEkM3Txp1zUpiVrDXndd-FEmMcHBI8TRL2Q0hHxCvk1X1lKVJdL4uAfV0j7f357wB-VnRVirWg9b9zw"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "an unknown function",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5lcmFzZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6e30sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "6K0lZ6fY2BrMXnnaBOw7PaefldNKMIxiK7qF_lrDs2teTQaiBfcJaegu6ktGbnWNgzPkQ_gSSJxz_xFIbPQovw"
+      },
+      "answer": "unknown-function"
+    },
+    {
+      "name": "another version",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoyLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "5Zd9yLnp2L_mDLhJA84MtWctGSDH6C-nbwfWoXjNkoUjXGJVbKrVvDCiVEtXrU9I2WdQVt0J7_qoc3vSDDIrZA"
+      },
+      "answer": "unknown-function"
+    },
+    {
+      "name": "an unknown place",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0yIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "khljVxr_C1BcY43LcvjcUzakLMuMYyk5CdkeKfzDj63RERvbGeZds8mhHDwO1pD2T3JOAtplxEJiZEQy3h8kNQ"
+      },
+      "answer": "unknown-place"
+    },
+    {
+      "name": "an unknown argument",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTciLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5saXN0IiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7InBhdGgiOiIvZXRjIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "sDM1a8_QauclsGv_Rc8YM5h6OzcvQFbmOA-eKX2LDyASb8hnbzNwz4QTsYTHDpJB277p1zDTfUVZ1A_9RhZUYA"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "a number with a fraction",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTgiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mi4wfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "B6nXGiTpHx77hQtwvLE7MmmjcSrZxAL_YQh_OjkJZp2JiCRf8efZzWDV5G2Y23pRFWi1oFzNEsTpIbYrZI9RYQ"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "nobody signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTkiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "3zGPalGXtLuXxvvRJQZWUk9vuspFl8ZQ0AOgTLLtyXrdmzRVjlooZrlWwwmCGOs-HdgchUHDOQB_ppl1y3Kdnw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root for a key, signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJwZXJzb24iOiJhbm4iLCJqb2IiOm51bGwsImNoYW5nZXMiOlt7ImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiODg3MDFkMTdkYTQ5ZDliMWU2YWVhNWMyMGI1NTRkZjhiMTc2ZWQyNjJjYjBiOGMxOTA1NzA3YmFiYTVhMTliMiJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVYxcGhObEV4ZDNNNWNGZHhOSEpNYWtKS1R6SXRhVjlEVnpoZlpuUktkVmR3YlRscWNHWnNhbE5DYXlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRVR2Y1k2TjJEVHFEckllRzBJWjI1Y3ZaUXZ5TWp3WnY3bkxTSnNpd2MwR0FpRUF5UW5PYkQwUnhGck1sZjBUaWJ0Y1ZjZjdQMDAyNjk4Q2M2OHZZWTRfRjRjXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "m3mpzsJBwBqm4KFG9lzOhTYFC_k1bKLSeWqBkZwoMuiwreGWVYDOmpYQrQxJ953wwDj1KKvzWGJbhP5qPQ8aGw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "other arguments than those signed",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNSIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVJ6QmZhRVE0VjJwWVFXTlBYelp6TjJKNVdqZEdPRmRHUXpsdGJGQmtORGc1VTJKRVQxOXBVVmQ0U1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRHp6Tk9RbGtWUExFNW5jV2xSRUY3YUQ3Sm5aMHJlMlRWOUhnSWh1Tm1YYUFpRUE0aDhNOVozUlFXQ0NzZG5yWmZobTdtUW02amJIWlhfS1pJY1J0QXFEeVZVXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "lsnNd45HwmbkS_wyi-mGGbQ8un91BvDU7GBOJQTw2mVF7GHKHG2N-pdaSBXyfp6vI0d7R82-WIsvXKdCjNhB5g"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof that ended",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDAwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaWFta3pPSEV4YkZsSGIyRnlOSFV4ZDJ0UGRIVnlZblZ6ZVRBeVNURjJSbkZPVmtOWmJsWjFXbGx3WXlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRXBnaENxRXhoMmE1ajZBdXl1WEg0N3lPS1Q4XzJwU3UwRXB3d1d0RHB4UEFpRUF3N1VzNnFPRF9oaDZZaFhWQ1pxZUdkdlVVZHVnUlo2U3hJaml2eHVraC1BXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "u3EAfqUpUgA24T_Qr8hvXSyBfnEvwhLd8oIKcD1d-OmmPhMNfakrYS-g2OX87wusPVrzRWqE7IsryCyhshEYqw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof for too long",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjY5MDAwMSwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaWFrVndUWGhFTW1kV1dVdG1ZVXRhWW5CaFNGOXVOaTFpWm1SVFlrcFdaVkptVGtSc2QzRnRMV2R3UVNJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FWUNJUUQzTUVoNGFudEJyU3phamJOV1UxaXlIZzFSWFVFcXc4TjRGZ1JCbExnRk5nSWhBUDBFcFRQSld5cW1pTHQwMVpyNEVZZnFxR0U1c3hkSlhFVk1keHczOElwOVwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "d-kTVXqnvXE9z4WltpQ2VZ98SD5uZFcFD7-hTCxWmQZd765hsnmRX0kqp4CgoUDfRXM8XJfP_Lpbycmoygw9oA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof of somebody else",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYm9iIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVJrVnNWVEpKZVdaUWJsVjNUVzV1U0ZaT1pIZEJkRTR5VDBnMmEzVmhUMFpyZEhoV2FIQjBZVEZ6U1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJR3RpQ3l6ekVqMURrUXNTaXdScE56MndqUUdjTDhSUlVDZXJsU3p2cmpFNkFpRUE3UzJJV1VFM1RxLTVCeFNwY3h5bWwwNmJ5UHpZeFFLZFBjbUx2a2E2eXlZXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "Q6CTSubxTlL8j2HGjfkrqUtC16Kj7thEkc3GdwpCHy5AXPl3sjj0sUpOj9LgC7LqorQVo6kVjyvZxGqT0ifhxg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof of a schedule",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMWYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjoiam9iLTciLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaU0xQkRZMUZ2WDNsUVZrWTJXVWN5U0hSM2FXeFllVUZRTVVWaVpVNUNaVjlMYXpGaU1IUjFTVTUyUlNJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FWUNJUUNOd0FvZVFWVURlcHJDeXBnel9iblBTTG0wazlmcld4cmhmOFpwV3R0NHJRSWhBUGlwcVBaNU1jXy1vRnhVSFhqQTRNYTVEOFA0bVFkR2hvcmViYUF0ZGRDV1wiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "GPozp1LGBYSxC2dMYH0KaCr6rfSKWwCBhByeysQJeujrj9QTUn1WDfXJzo8pyz8q3E_vDMeSi_6fADuEW756Jg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof with a short nonce",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjAiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQnciLCJyZXNwb25zZSI6IiJ9fQ",
+        "signature": "-SFqAXd-5Dy8nsUJqPOYXj_Rdm5YF-Wc8eNHDvsh3GuLAB9w0E7vtp-ggsQpjm0uYXU-tVu8T1ufHgqsD0K6Kw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a proof without a count",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjAsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaU1VRTRiak5zVWpWaGIyZEthakZ6VFVKa2VFcHlWM2h3YzJadE9WOVJXSFpQZFZKTVkyRlhSMUYzWnlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJUUQtV0Q0RndveEk3Z0tvem9fTmV5MHVJWlBKYTJ3YmZKNVhmVnFxZVZYU0lBSWdCUGlBNjNnY0NVbDIwcVIwZjNUV2F5UVZQVWFLX3VGTGRtSC1fWkFjd1lVXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "x9p8_XlrZIpJi3tF5odMCMcE_x6ihAcn51NZ9M2BY4EGAye-eUJ2rCt_EJGyeNl12-x1-_PZjF10ZLzO_JjX2A"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "another object than those of the scope",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNiIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjkxYm5RaU9sc3lYU3dpWjNKdmRYQWlPbHNpZG0wdk1UQTBJaXdpZG0wdk1UQTFJbDE5TENKdmNHVnVJanBiWFgxZGZRIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVFUZ3lRMU5ZYmxjek1HeFJOa0ZLY1ZaeVNUaFBPVXhpZG1kNFZWazBWVFJwUTJNeFNTMDBTbEl3VlNJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJQktFbkFmUEdVWktwTzJrSXZhZTZpVHhWam5FdEE1aUJMUUdvcU5XWU9MNEFpRUFuc0M2QVBHTjFuYmlId1RhVnpSeFNvZXR5bHVMcV9IazJYcm5YNHpLYXpjXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "iQeDKOKyItsha7J0hwLiOEZsOfJgvvxzsTjj6aV1UODyg5Xc1z-w2nNuftoOsMkQ6WJfhR3Natkxb00cl6G68g"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a danger with an open argument",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2laM0p2ZFhBaU9sc2lkbTB2TVRBMElpd2lkbTB2TVRBMUlsMTlMQ0p2Y0dWdUlqcGJJbU52ZFc1MElsMTlYWDAiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pYjI5UVZGSlhYMk0wTWpaclExQllTRnBNTFhWYVNsRXRTSE5QVVdaak1rcGZNWHBqUTBJMlYyTjRSU0lzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVZQ0lRRDMzSU5rTXBPUk9hbm84QjdRdGJER2htOHdFWHRuQWNQbThTZUd4TzZtTFFJaEFQX2pycW9QYXlYRnUyaXBUc2tRbE9sbHFMcEFrRHI2UVQ1WEI4eW83ZjRWXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "165YvG29zJ9BQ2NBU66zpBQpuFrbTmWQDX5gikVDGcwHpp5JAZrOrTo2x8cx0h8mn9ErfKx_jGSG074vwXAsrA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a danger with two lists",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjkxYm5RaU9sc3lMRE5kTENKbmNtOTFjQ0k2V3lKMmJTOHhNRFFpTENKMmJTOHhNRFVpWFgwc0ltOXdaVzRpT2x0ZGZWMTkiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pTlhkWFZIZ3lWaTFPTVRSTFpsZE5RbU5GT1ROSGEzcDVYMHMwTURaeVNXcEtjMnB6V0dzd1RrdG1NQ0lzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVZQ0lRRFhwZGJBRFlXdHI3T2pIcjNFNjViM0FkNkt2a2ZXQl9EOVV0dFJYWjV1X0FJaEFMVTJaM1BYRENGbFd2dW1mcTVhdHNqU2czRDdOVmxYbkNDXzZsUVE5T2xOXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "GlU9OmD7jrNssWTnJkP4JB_-TYD1TsbO97OTR1cvmRoPKzX2sO1M1R0iHPTJraLyRxY0D3OZ3pzZImH7jPP_fQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a secret written in a scope",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmtlZXAiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJwYXNzd29yZCI6InMzY3JldCJ9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJzY29wZSI6ImV5SmpiMjUwY21GamRDSTZNeXdpYlc5a2RXeGxJam9pWW1GamEzVndMVEZoTW1Jell5SXNJbkJsY25OdmJpSTZJbUZ1YmlJc0ltcHZZaUk2Ym5Wc2JDd2libTl1WTJVaU9pSkRRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGbklpd2laVzVrSWpveE56WTJOakF6TmpBd0xDSnlkVzV6SWpwdWRXeHNMQ0poYkd4dmQzTWlPbHQ3SW5Cc1lXTmxJam9pY0dKekxURWlMQ0ptZFc1amRHbHZiaUk2SW1KaFkydDFjQzVyWldWd0lpd2lkbVZ5YzJsdmJpSTZNU3dpWTI5MWJuUWlPaklzSW1acGVHVmtJanA3SW1keWIzVndJanBiSW5adEx6RXdOQ0pkTENKd1lYTnpkMjl5WkNJNld5SnpNMk55WlhRaVhYMHNJbTl3Wlc0aU9sdGRmVjE5IiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVUzSXdNMWx6UnpaRlVXbEhYMkozZUdwbFgyeFZlV0pFUVdwMmFtMVdTMWR2YzNZM1ZuSTRjMkpFYXlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRE94b3ozUV90b2RIQUxrbXJMeVhpY0tIM1NOa0pTelhDcWFBV0s5SVFZX0FpRUF5dDZQb253ZEtzRmU3RVhIbDk4YXZEQlQxUEMyY0NwZ2E1SVJEaVdjajBzXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "g4oN6uF4h3SKyFXjjdHeYbfycx2MGJ_WitK4REtMziSPNK2EtVyxK-Ek-hkr6mhKSeKObeTXk3hiNCpdtoHBDQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an argument that the scope does not name",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmtlZXAiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJwYXNzd29yZCI6InMzY3JldCIsIm5vdGUiOiJ4In0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJbUpoWTJ0MWNDNXJaV1Z3SWl3aWRtVnljMmx2YmlJNk1Td2lZMjkxYm5RaU9qSXNJbVpwZUdWa0lqcDdJbWR5YjNWd0lqcGJJblp0THpFd05DSmRmU3dpYjNCbGJpSTZXeUp3WVhOemQyOXlaQ0pkZlYxOSIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lhMVJpWlROSk9FSlRWWHB6YldwQlMzWjRUMU56ZVd3NE9ERXhZWFZRTnpnMkxWUnhNbGRITlRNeVVTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVlDSVFEbXVUZl9XQk1Md2lEZTYxczRrUGdlZ2ZjZThEd3dVRVIxS3lOYlhnanZPQUloQVB5Z19TSFJRSjFWYkl6elJuQTE4cE05eTNOYjhiUjA1cmZTWElmNU5aUGlcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "HkVGW6DxGivqsQdLZ5zsHZabXMlQGaj2QfS-4MhtGnKMIftleLLVnGc5uJkFPew_ImDZgbJdK8KQ9c2AN4qktg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a scope for too long",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjciLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmprd01EQXhMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjkxYm5RaU9sc3lYU3dpWjNKdmRYQWlPbHNpZG0wdk1UQTBJaXdpZG0wdk1UQTFJbDE5TENKdmNHVnVJanBiWFgxZGZRIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVdrRlZZVXBOV2pkeVRWQm1TbFZOZVVoaWQwOTJjRkIwVW04MmVtbDFSa3BuZFc1UFYzaEZVVkUzWnlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FWUNJUUM4QmxVY1E1ZmRFdVlaTTU2WDlGTURCRHIxNUQweHNDbkdiQ1lTZDNObS1RSWhBSTVSOHNBbnIzSERfY1hZTmVocm1QSzJhOXZzclFhbUlnRVNVbUFIaWo5WlwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "9OENR3SJptYoCdIOM4K-i8018xWgMid3PsRa16l6Jz9bYYdGtBVE4eCZTCn9Ww1BvZOQI_5wmlhjoWJKCrGS7g"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a scope of another module",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjgiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFc5MGFHVnlJaXdpY0dWeWMyOXVJam9pWVc1dUlpd2lhbTlpSWpwdWRXeHNMQ0p1YjI1alpTSTZJa05CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXY2lMQ0psYm1RaU9qRTNOalkyTURNMk1EQXNJbkoxYm5NaU9tNTFiR3dzSW1Gc2JHOTNjeUk2VzNzaWNHeGhZMlVpT2lKd1luTXRNU0lzSW1aMWJtTjBhVzl1SWpvaVltRmphM1Z3TG1SbGJHVjBaU0lzSW5abGNuTnBiMjRpT2pFc0ltTnZkVzUwSWpveUxDSm1hWGhsWkNJNmV5SmpiM1Z1ZENJNld6SmRMQ0puY205MWNDSTZXeUoyYlM4eE1EUWlMQ0oyYlM4eE1EVWlYWDBzSW05d1pXNGlPbHRkZlYxOSIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lWRUZTY2pkTVVreDZlRXAzVDFwU1h6SkpaSEV0UjFaZmRWOVFlVXRrTVZWM1VETkVOR2xyUTBGYVRTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVVDSUdvTTR4LVk1Wk92dFZyOFU4VVRSSnpCZTVSUVZDRmdKeFJrcWtHTUNjdUJBaUVBdFBDNmdBUUhxWHRRWW45TUVIaFVTRlhob0o5M0hQUUoydERHZVd5MHdwMFwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "K3ePJzGYcE2Ou7N8H2RXZVsOrwA_K3b6WnJh6OillyXB6e2uWFiSed2cKvY810EV52RFPySGdXteDfoW65y3rA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a scope of somebody else",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMjkiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1KdllpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcHVkV3hzTENKaGJHeHZkM01pT2x0N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkltSmhZMnQxY0M1a1pXeGxkR1VpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjkxYm5RaU9sc3lYU3dpWjNKdmRYQWlPbHNpZG0wdk1UQTBJaXdpZG0wdk1UQTFJbDE5TENKdmNHVnVJanBiWFgxZGZRIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaWFXOTNSSEZWWjNocmNVbHdka3hIU0VaSVoweFNiMlpFUjB4WVMycFBZMkY1YmpOb2R6TkdaRlZFYXlJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJUUNsa2RHWmdvaTJrYVZvcG95VUc0ZExmNUI4WVRuQVJ6eU1TaURjQ1pMbzVRSWdhZElxbjUxb0V0dUlDMnV3ZGJ5MUdTVDBQZUlRMGRvTUl6VFZ1VEkwdXVNXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "PsqhvgyMbUvDbSJHdV3go8WaQBs2Aip4U4BiQdRVqFX2rSMTeP1Jm-lEXxQ51C2QhcGQTxBJVXQ2GkMazGJOMw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root within a scope, its command written",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoidm0uY29tbWFuZCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJjb21tYW5kIjoidXB0aW1lIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJblp0TG1OdmJXMWhibVFpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1Td2labWw0WldRaU9uc2lZMjl0YldGdVpDSTZXeUoxY0hScGJXVWlYWDBzSW05d1pXNGlPbHRkZlYxOSIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lVbUpLVWxGRVFtRktaV1ZxY2tKMk1XOWxZVjlpU2xGMWQyZGxTWFV3T1RacmMzSlRNMHhDVlV4dldTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVFDSUZWalNHeXIwU2JIbURjWmhZc2tBZ2lnVlBpR2VEb3J6Sl96UDQxRzFvbHpBaUJEYm9LVmxIMmFud3EwM1VLcU1SSFMxVUhsc2h1bUw3NlFqRGlDZVJNNkpnXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "V4fm_JG-L13a5uUQt88KtYqtMpLglpjeimzGYwNMJML-YDv6O_GDjXUmGGTstjZP3gpMDSbUZCYhTDOp0iByyA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root within a scope, for two orders",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoidm0uY29tbWFuZCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJjb21tYW5kIjoidXB0aW1lIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJblp0TG1OdmJXMWhibVFpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1pd2labWw0WldRaU9uc2lZMjl0YldGdVpDSTZXeUoxY0hScGJXVWlYWDBzSW05d1pXNGlPbHRkZlYxOSIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2laRGs1ZWxNeFRFazVSVXh5YkhwR2NFOVRlREZuV1dodVVrVk5PSEpxZFhGd0xYQlFXRmRRUnpkU1RTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVFDSUNpN0dEX29MWmhoWmp2dnMxZTk4aFZwbzhvOUNBLVhIVFA1THBPVXhIZW1BaUJIWVdGWEdnUnAtSDJ2dnhHbFZraWlycTM3anBaVmlwSE90MGFpaFNYZWN3XCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "ayi-nUikgmOruUR5Eiz_YjleBxpaedKyvf6yTv5ukLrIItnJ4-RnWuH-DvrjMWjU7yIsCcDnRTW-MuyN9c6xmQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root within a scope, written twice",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoidm0uY29tbWFuZCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJjb21tYW5kIjoidXB0aW1lIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJblp0TG1OdmJXMWhibVFpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1Td2labWw0WldRaU9uc2lZMjl0YldGdVpDSTZXeUoxY0hScGJXVWlYWDBzSW05d1pXNGlPbHRkZlN4N0luQnNZV05sSWpvaWNHSnpMVEVpTENKbWRXNWpkR2x2YmlJNkluWnRMbU52YlcxaGJtUWlMQ0oyWlhKemFXOXVJam94TENKamIzVnVkQ0k2TVN3aVptbDRaV1FpT25zaVkyOXRiV0Z1WkNJNld5SjFjSFJwYldVaVhYMHNJbTl3Wlc0aU9sdGRmVjE5IiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaWQySTRSbWxJWld0elluazFRM2RoZGxCcFJTMVpZakZTTUROcmNHdFVia3M1TVhCbWJYTTFjalZvY3lJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJUURORGRncFNpc19GaWR5WTB2M1VsZ3V2V3k1cTdQMHpZRWlmVnVkaTR3WnpnSWdKTHRGanIweFdNejkwdVZSVUpReFQtc1BCZ3lFbTlmemhtc3dHamFydDRzXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "-oYzKwTWI91SgnYMeeY8xQuvsQ_eijfGVmRIYrsnLUfLrGeaYRU_SeEy9d1xRjEY_RIZ4kMZY-36UHWMKv1XCQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root within a scope, any command",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoidm0uY29tbWFuZCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJjb21tYW5kIjoidXB0aW1lIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZiblZzYkN3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpZMk5qQXpOakF3TENKeWRXNXpJanB1ZFd4c0xDSmhiR3h2ZDNNaU9sdDdJbkJzWVdObElqb2ljR0p6TFRFaUxDSm1kVzVqZEdsdmJpSTZJblp0TG1OdmJXMWhibVFpTENKMlpYSnphVzl1SWpveExDSmpiM1Z1ZENJNk1Td2labWw0WldRaU9udDlMQ0p2Y0dWdUlqcGJJbU52YlcxaGJtUWlYWDFkZlEiLCJyZXNwb25zZSI6IntcImlkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInJhd0lkXCI6XCJjR0Z6YzJ0bGVTMHhcIixcInR5cGVcIjpcInB1YmxpYy1rZXlcIixcInJlc3BvbnNlXCI6e1wiYXV0aGVudGljYXRvckRhdGFcIjpcIl9ZNFExMjRjbUxWbTBKTUFNWExoSi0yaHh1ZTBEZXZTWmx4aExzM2RFNXNGQUFBQUFBXCIsXCJjbGllbnREYXRhSlNPTlwiOlwiZXlKMGVYQmxJam9pZDJWaVlYVjBhRzR1WjJWMElpd2lZMmhoYkd4bGJtZGxJam9pVEhkVlZXaE5ORFJQTXpjeFJFSlplRTFmTm10WVluTmlhV3h5VjB0cVFXZFRTakpYVmpCYU5tTllkeUlzSW05eWFXZHBiaUk2SW1oMGRIQnpPaTh2ZDJsc1kyOHVaWGhoYlhCc1pTSXNJbU55YjNOelQzSnBaMmx1SWpwbVlXeHpaWDBcIixcInNpZ25hdHVyZVwiOlwiTUVVQ0lDX2ttTGI3c3JvX2w2NTkwQkFwMi1IbmlYRFJVMWtVYUxtNE5HTUdNaXN4QWlFQTJzSTFYVUhHeTltMFUtS2J1MGxNVDFOQXA3V1NLUlBISC1mMlVBUElYS0FcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "UmJ9klsi6orKaDGxUcJ9n2x9YgfvqvzqCh8hvfN3muWOOhPswBV3wR_r7U0UXwjpqU5fFWTFUhDlg4JQOlc8ng"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root within a schedule",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOiJqb2ItNyIsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoidm0uY29tbWFuZCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJjb21tYW5kIjoidXB0aW1lIn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjp7InNjb3BlIjoiZXlKamIyNTBjbUZqZENJNk15d2liVzlrZFd4bElqb2lZbUZqYTNWd0xURmhNbUl6WXlJc0luQmxjbk52YmlJNkltRnViaUlzSW1wdllpSTZJbXB2WWkwM0lpd2libTl1WTJVaU9pSkRRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGbklpd2laVzVrSWpveE56a3lOVEl3TURBd0xDSnlkVzV6SWpwN0luTjBZWEowY3lJNld6RTNOalkxT1RrNU5EQmRMQ0pzWVhOMGN5STZNell3TUgwc0ltRnNiRzkzY3lJNlczc2ljR3hoWTJVaU9pSndZbk10TVNJc0ltWjFibU4wYVc5dUlqb2lkbTB1WTI5dGJXRnVaQ0lzSW5abGNuTnBiMjRpT2pFc0ltTnZkVzUwSWpveExDSm1hWGhsWkNJNmV5SmpiMjF0WVc1a0lqcGJJblZ3ZEdsdFpTSmRmU3dpYjNCbGJpSTZXMTE5WFgwIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVpqUnZZWGRDUzFScU1qVkpMV1ZyTTNKd1FUWkxURlJKY1ZZelpETlZWM2RCUnpKWGF6TXRORXBPU1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FUUNJUUNmYjVWMFFZcHZlcWcyS3JYM21pNS13ekgwZWJWTmJPTGIxTVVFejFfQXZ3SWZUZkpzc25hcThIT3QwTDctNnpqMGZ0U3VJVWhCVnQtTFRsdTlrQUFEaFFcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "A766ONNfh2a4JGNmXYg_GFIjmYMUU1mReiRlXXfwyIl5Nps1he_s-DlMSos6LOVKgSHGPtpLLJDcEtuLx3WiPQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "between two runs",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOiJqb2ItNyIsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNkltcHZZaTAzSWl3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpreU5USXdNREF3TENKeWRXNXpJanA3SW5OMFlYSjBjeUk2V3pFM05qWTFPVFkwTURBc01UYzJOall3TURBd01WMHNJbXhoYzNSeklqb3pOakF3ZlN3aVlXeHNiM2R6SWpwYmV5SndiR0ZqWlNJNkluQmljeTB4SWl3aVpuVnVZM1JwYjI0aU9pSmlZV05yZFhBdVpHVnNaWFJsSWl3aWRtVnljMmx2YmlJNk1Td2lZMjkxYm5RaU9qSXNJbVpwZUdWa0lqcDdJbU52ZFc1MElqcGJNbDBzSW1keWIzVndJanBiSW5adEx6RXdOQ0lzSW5adEx6RXdOU0pkZlN3aWIzQmxiaUk2VzExOVhYMCIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lWRGMzWTFFNU9IbG5jWHBGZVRWWmRXSnJkR0l5Y0dSTmNuWmtXa1pNUVRKVFNWQjFlVk4zVVVaV2F5SXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVlDSVFDVlhjZjNGcmFHU202N0NoNVk5d0xFeTgwMFZLTWl4c21Eb01ZWmlWbzhTQUloQVBEaWQtVnR3a01BSk9aRUxWcGJnN3h0RkdhclZEWUVzSjctX3NBUzBKNnVcIixcInVzZXJIYW5kbGVcIjpcIllXNXVcIn0sXCJjbGllbnRFeHRlbnNpb25SZXN1bHRzXCI6e319In19",
+        "signature": "Ze_l5X7iTV_Q0Gotx3_oLxQohO0N97oSLcXNNBCd3puUX0VkKdgxFyRjI5PjMgigQFJxOtoW5_b0ZZSJtRiWeg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "runs that overlap",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzAiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOiJqb2ItNyIsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNkltcHZZaTAzSWl3aWJtOXVZMlVpT2lKRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuSWl3aVpXNWtJam94TnpreU5USXdNREF3TENKeWRXNXpJanA3SW5OMFlYSjBjeUk2V3pFM05qWTFPVGs1TkRBc01UYzJOall3TXpVek9WMHNJbXhoYzNSeklqb3pOakF3ZlN3aVlXeHNiM2R6SWpwYmV5SndiR0ZqWlNJNkluQmljeTB4SWl3aVpuVnVZM1JwYjI0aU9pSmlZV05yZFhBdVpHVnNaWFJsSWl3aWRtVnljMmx2YmlJNk1Td2lZMjkxYm5RaU9qSXNJbVpwZUdWa0lqcDdJbU52ZFc1MElqcGJNbDBzSW1keWIzVndJanBiSW5adEx6RXdOQ0lzSW5adEx6RXdOU0pkZlN3aWIzQmxiaUk2VzExOVhYMCIsInJlc3BvbnNlIjoie1wiaWRcIjpcImNHRnpjMnRsZVMweFwiLFwicmF3SWRcIjpcImNHRnpjMnRsZVMweFwiLFwidHlwZVwiOlwicHVibGljLWtleVwiLFwicmVzcG9uc2VcIjp7XCJhdXRoZW50aWNhdG9yRGF0YVwiOlwiX1k0UTEyNGNtTFZtMEpNQU1YTGhKLTJoeHVlMERldlNabHhoTHMzZEU1c0ZBQUFBQUFcIixcImNsaWVudERhdGFKU09OXCI6XCJleUowZVhCbElqb2lkMlZpWVhWMGFHNHVaMlYwSWl3aVkyaGhiR3hsYm1kbElqb2lUbWd5WVhoRmFEazJSWFZNY1VSQ1JuZzJlbE5MZGpWRFFqZzJla1UwUjBwaU0yeE9UMk5RZERWMFNTSXNJbTl5YVdkcGJpSTZJbWgwZEhCek9pOHZkMmxzWTI4dVpYaGhiWEJzWlNJc0ltTnliM056VDNKcFoybHVJanBtWVd4elpYMFwiLFwic2lnbmF0dXJlXCI6XCJNRVVDSVFDLVozT041WDBxZG4zRDN3XzdjVWlCY0lKcWkwbklJcmhsRjlXV0tCNVdPZ0lnU1JqVnNvVUZKNXdqLWZzRVplTnoxUWRtNGR4NXBwQWtFeGg2eWRWdWROTVwiLFwidXNlckhhbmRsZVwiOlwiWVc1dVwifSxcImNsaWVudEV4dGVuc2lvblJlc3VsdHNcIjp7fX0ifX0",
+        "signature": "DQ_5madWX3URvgGgxY2H4i0QJUw4vxkvd0HIYswq61wEKF99IskAxRGnb09eyBkX_emtaXCupgdRlwHWV6Qx8w"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "runs without a schedule",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsic2NvcGUiOiJleUpqYjI1MGNtRmpkQ0k2TXl3aWJXOWtkV3hsSWpvaVltRmphM1Z3TFRGaE1tSXpZeUlzSW5CbGNuTnZiaUk2SW1GdWJpSXNJbXB2WWlJNmJuVnNiQ3dpYm05dVkyVWlPaUpEUVdkSlEwRm5TVU5CWjBsRFFXZEpRMEZuU1VOQlowbERRV2RKUTBGblNVTkJaMGxEUVdkSlEwRm5JaXdpWlc1a0lqb3hOelkyTmpBek5qQXdMQ0p5ZFc1eklqcDdJbk4wWVhKMGN5STZXekUzTmpZMU9UazVOREJkTENKc1lYTjBjeUk2TXpZd01IMHNJbUZzYkc5M2N5STZXM3NpY0d4aFkyVWlPaUp3WW5NdE1TSXNJbVoxYm1OMGFXOXVJam9pWW1GamEzVndMbVJsYkdWMFpTSXNJblpsY25OcGIyNGlPakVzSW1OdmRXNTBJam95TENKbWFYaGxaQ0k2ZXlKamIzVnVkQ0k2V3pKZExDSm5jbTkxY0NJNld5SjJiUzh4TURRaUxDSjJiUzh4TURVaVhYMHNJbTl3Wlc0aU9sdGRmVjE5IiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVFWOUtSbkJNU0ZSUmJIVnZhVWxPYjFKMU9Ea3lXR1Z1YlV4SWVGWjViRGRQUjJoS1NtTm5VbTR3TUNJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJUURvbDdNMG9tZ1lfUFZ5Ql9OODFJSXhvTG9zNHdzVzh2ZUlkQzZZLTMydUxBSWdUajF3ejIxdGJ1dFVHc3lJNzg5ZEVpOHExMVVDTUVYVHRXRV94VUQ4VjBFXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "55SsmBOYo-cUVKf5aanqlBHx-GsPyuVUBuyKKBwugdU7kW_fbJOKSsFSOx-n-ACsV_HK4Xq0S8KKfppBzSLH8w"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "Aa7y6rOTPzVUB4V8uOhBjSDI5IjJ1T--IOWF2xiuPW0k93KhsyGo0kqCvrSKqCrUGInVWkhVaFYbZ-nRIH-r1w"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "not armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "akXW1u9WN625JHKRNNR702_cnu5i_HxZE-i0hgMfo_0RlH4BC4BqsJvOAOUVXjiFDySpySGtjF4KiMrz6SIj1w"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "not armed, on a test place",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "Qdgx7xuc08t_jJHgwBUJfrbbI1FJcXoTWZ2FFzxg0mkTY1qaS93nw_WP8eSlfs_B7bxGdcQJolnDwzaNdhn0ZQ"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a signature, where the core arms",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJjaGFuZ2VzIjpbeyJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJwbGFjZSI6InBicy0xIiwiYXJndW1lbnRzIjoiM2RhODg2YmZlZGU2NTc2MzI1Y2Q1YTEyZWUyNTIzMDQ0NzkyYzNjMjRjNGExYjU1YTc5ZTc3YWI4OThkNGJkNSJ9XSwiY291bnQiOjEsImVuZCI6MTc2NjYwMDMwMCwibm9uY2UiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjIiwicmVzcG9uc2UiOiJ7XCJpZFwiOlwiY0dGemMydGxlUzB4XCIsXCJyYXdJZFwiOlwiY0dGemMydGxlUzB4XCIsXCJ0eXBlXCI6XCJwdWJsaWMta2V5XCIsXCJyZXNwb25zZVwiOntcImF1dGhlbnRpY2F0b3JEYXRhXCI6XCJfWTRRMTI0Y21MVm0wSk1BTVhMaEotMmh4dWUwRGV2U1pseGhMczNkRTVzRkFBQUFBQVwiLFwiY2xpZW50RGF0YUpTT05cIjpcImV5SjBlWEJsSWpvaWQyVmlZWFYwYUc0dVoyVjBJaXdpWTJoaGJHeGxibWRsSWpvaVJ6QmZhRVE0VjJwWVFXTlBYelp6TjJKNVdqZEdPRmRHUXpsdGJGQmtORGc1VTJKRVQxOXBVVmQ0U1NJc0ltOXlhV2RwYmlJNkltaDBkSEJ6T2k4dmQybHNZMjh1WlhoaGJYQnNaU0lzSW1OeWIzTnpUM0pwWjJsdUlqcG1ZV3h6WlgwXCIsXCJzaWduYXR1cmVcIjpcIk1FVUNJRHp6Tk9RbGtWUExFNW5jV2xSRUY3YUQ3Sm5aMHJlMlRWOUhnSWh1Tm1YYUFpRUE0aDhNOVozUlFXQ0NzZG5yWmZobTdtUW02amJIWlhfS1pJY1J0QXFEeVZVXCIsXCJ1c2VySGFuZGxlXCI6XCJZVzV1XCJ9LFwiY2xpZW50RXh0ZW5zaW9uUmVzdWx0c1wiOnt9fSJ9fQ",
+        "signature": "EQM5J89wowZDuNDMZQrDex1WIdAdWmpH9L9ly0IWauzGBKvZoNYRHnUdxnyjH_fcQXZF6BKbxjidtrQgQ5hn5A"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming of somebody else",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImJvYiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "p6HdC11x1Du7IV_Vf9E9cOlTvIJGZgTzQPaqDs_jw_byT6i8tzPb7TVa8bfjidDsXyV4Jy85i0jFFGvHRMVNmA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming of a schedule",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzciLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6ImpvYi03IiwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "k5a2tH_Hk0v4wuJDyH9rxCRrQyRpMfBZCAr9pB3D0GTa3cjqTfuSgI0vbpl2_L0SHN0KB8_ghLjAP_c6vVdwkg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming of another place",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzgiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJsYWIiLCJjb3VudCI6MiwiZW5kIjoxNzY2NjAzNjAwfX0",
+        "signature": "9YCAwvK5yLlzuTdsinUDvPEhqsLf2AYdBpu1DCT4iDJ_49ZokfKC89ZrFIrNyh1ehav2U3uam29xJJlGe_yy_A"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming that ended",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMzkiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2MDAwMDB9fQ",
+        "signature": "CNS767rxWOeMVisPwoH9o0HLc9AY0qW2Ofz--IolziOzOPkNH-L-tuqUQiZKcB_qGCXzbefeFalPf-NepLKDfw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming for too long",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2EiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2OTAwMDF9fQ",
+        "signature": "5yvSPEWn-SSAtCXuY_cVCcHe8fZlxEhszVgRWrDQSRfRYRLcU20p6uIGX523n-38af16zrlmhZ7lkI_sa25Bvw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming without a count",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2IiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjowLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "PU3CRNfOWQGyVFGKpeYMNs5OmtzbHHyf2va6_WKM_yZKli0IIR52lIGZ0-yQ__KG3cVINC8gf3mHw6GRpONYlA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an arming under a short name",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2MiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWEiLCJwZXJzb24iOiJhbm4iLCJqb2IiOm51bGwsInBsYWNlIjoicGJzLTEiLCJjb3VudCI6MiwiZW5kIjoxNzY2NjAzNjAwfX0",
+        "signature": "IP4JYa8JfaLMctUNi2gZIKdU2MCWWxPpiKPFTkXeddFtsuWR7caKJkH8p-n46hqtn-Il2KL20QK8yLJCIi2HAQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root, armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2QiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJhcm1pbmciOiI1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJwbGFjZSI6InBicy0xIiwiY291bnQiOjEsImVuZCI6MTc2NjYwMzYwMH19",
+        "signature": "yKDqnQt109gWjLcTJyD51QeLryWz0Q0nkXWqRxhj9K98e6LXbF7IRGo7X7A_AuALxE3K3c4uRBi_iSqv-I2LBw"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root, armed for two orders",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2UiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJhcm1pbmciOiI1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJwbGFjZSI6InBicy0xIiwiY291bnQiOjIsImVuZCI6MTc2NjYwMzYwMH19",
+        "signature": "9ri0VuRtgpKP9g2BGTIGgjI0h7cjgYe7_mxHgYKDOytOgJ2aRakqCeOeqVni2ZOpXIRXV3sno9IkrqiRa-W5qw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root on a test place, not armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM2YiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "6V5Ig6oybDo7QAK_5Jow87K4zab-w6MDwshbTzNlkfg5wzfwHr4e6wwRaB34sFgjOs2IEzfqyKMdBnr6M85Lbw"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root for a key on a test place",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDAiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOiJrZXktMyJ9LCJmdW5jdGlvbiI6InNlcnZlci5jb21tYW5kIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "xo76MgB0YZSDQ7rfQz5UsapURPkjP9i7uNY5urq9jJmZvnQPRrLDuLp8pTMPzUpbSeGwbfnX37THqtUVDi0nrA"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root, not armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6bnVsbH0",
+        "signature": "gZckddkRf3iT15DiXRW9WHZoo2o1clIM0fCKlOn4ZWLTIQdwManGS7fvWh3urQtUCwYh7GMo6JBWaPtkJfd0Nw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root for a key, nobody approved",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDIiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6bnVsbH0",
+        "signature": "Z8g8twU-IRriGEOONiyAV2YLnWMSdL6bDzYpgKJZibi22TFv2VwNY7QfvV6xRGTN63LMUNEn1gBPW3vqMNb_CQ"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root for a key, armed for two orders",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDMiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJhcm1pbmciOiI1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGVyc29uIjoiYW5uIiwiam9iIjpudWxsLCJwbGFjZSI6InBicy0xIiwiY291bnQiOjIsImVuZCI6MTc2NjYwMzYwMH19",
+        "signature": "sL339rogaUw0YukfNAak2z407yj6fnhq1XwHPKj0UnRMi9z4TzKG2qg8Ze16YIv8hAH4RKGmMIKTWOJXox97ag"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "root for a key, approved by another person",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDQiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJhcm1pbmciOiI1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGVyc29uIjoiYm9iIiwiam9iIjpudWxsLCJwbGFjZSI6InBicy0xIiwiY291bnQiOjEsImVuZCI6MTc2NjYwMzYwMH19",
+        "signature": "rva0YER7BTxXjPklpkgivA6yThuu3jvcDja3m4K1AqN__JhRx5oK3Lfyx4DZIny_4RhGCF4z_otu0F5D_oOzCg"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "root for a key, approved by nobody",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDUiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLmNvbW1hbmQiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnt9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6eyJhcm1pbmciOiI1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhIiwicGVyc29uIjoiIiwiam9iIjpudWxsLCJwbGFjZSI6InBicy0xIiwiY291bnQiOjEsImVuZCI6MTc2NjYwMzYwMH19",
+        "signature": "-inbFWzxcHgVICjTuttc8f57_xyqRSmfDrPVmoOAq1LbJi_ZJaSthncRyIlf876liXoDqkWlua9873BCHSMnIA"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a danger for a key, armed by another person",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImJvYiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoxLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "ovpiUq0BuNaCfHR_swPXgna_09HnN67oIYaXDhLZhW7gE8ir4LFNGbqO2fQrB9UEUNl25bWC2LClse4tFFO5yw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a shell, armed",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDciLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoic2VydmVyLnNoZWxsIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoxLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "vMOl9Ilz03XHIS-KbGIORME2SYZWrHdIgYZBU1WcCdq_OJnDKchkDnyvesbzXk8DYix6NTPHpqs8I0o7Zh9b5g"
+      },
+      "answer": "accepted"
+    },
+    {
+      "name": "a shell for a key, approved",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDgiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6ImtleS0zIn0sImZ1bmN0aW9uIjoic2VydmVyLnNoZWxsIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7fSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoxLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "ctjsPT40Ql8DDScf8jXEl6l2aWExKJhIJmLP24oh5_airA2vFaHPe3KyFHPxf2rbob02aa21PaW1P_UQ80h5Og"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "a shell for a key on a test place",
+      "proof": "core",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNDkiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOiJrZXktMyJ9LCJmdW5jdGlvbiI6InNlcnZlci5zaGVsbCIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6e30sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "c5GIMAvsp6jq06UfP0PXTC24Mz6_DmbVF27BEvM9swuxDGWkAS3U035bjicadd0v2_47q_waHc8musTVe_QQDg"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "the word of the core, where a passkey signs",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwNGEiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6InBicy0xIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOnsiYXJtaW5nIjoiNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YTVhNWE1YSIsInBlcnNvbiI6ImFubiIsImpvYiI6bnVsbCwicGxhY2UiOiJwYnMtMSIsImNvdW50IjoyLCJlbmQiOjE3NjY2MDM2MDB9fQ",
+        "signature": "-EZjX5w7O8ljwh6nAU6LmO6yiYB0MomHhJUN4Fjd1SA3iiP9qWJHuoJJjNJi4Ay3Aa2KWe6wRRqNbm41j9gGyw"
+      },
+      "answer": "not-armed"
+    },
+    {
+      "name": "an unknown field",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJ1cmdlbnQiOnRydWUsImNvbnRyYWN0IjozLCJudW1iZXIiOiJmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiIsImlzc3VlZCI6MTc2NjU5OTk5OSwiZXhwaXJlcyI6MTc2NjYwMDA1OSwibW9kdWxlIjoiYmFja3VwLTFhMmIzYyIsInBsYWNlIjoibGFiIiwiYnkiOnsiaWQiOiJhbm4iLCJuYW1lIjoiQW5uIEV4YW1wbGUiLCJqb2IiOm51bGwsImtleSI6bnVsbH0sImZ1bmN0aW9uIjoiYmFja3VwLmRlbGV0ZSIsInZlcnNpb24iOjEsImFyZ3VtZW50cyI6eyJncm91cCI6InZtLzEwNCIsImNvdW50IjoyfSwiZHJ5UnVuIjpmYWxzZSwicHJvb2YiOm51bGx9",
+        "signature": "SoIc6mexQ2um3_rmXud85WkqQna1I2ge7cL9_KvIp80pHc6IVXZOjps1I-_y6feSvj6eeFw-xqyaP1ErZ7PSug"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "no proof field",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2V9",
+        "signature": "NhIDrOSg1GnW4dptXCt6nkcoi3vPx8rCfLiW6sOtyeERMOHyK-aAHZmXIboG-p6bfQZinFu34oreBW_eD2o3uQ"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "no key field",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsfSwiZnVuY3Rpb24iOiJiYWNrdXAuZGVsZXRlIiwidmVyc2lvbiI6MSwiYXJndW1lbnRzIjp7Imdyb3VwIjoidm0vMTA0IiwiY291bnQiOjJ9LCJkcnlSdW4iOmZhbHNlLCJwcm9vZiI6bnVsbH0",
+        "signature": "AKpf7I034kl1HLO2QN2WN_VM5Jb313anDB-H7zDV8C7kz-dzhe_6PqNiK0aXTzrgz1EJaJ49lcNlUH9N_7krZg"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "a repeated argument",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xIiwiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "Oo2Cp1bOV_BSS5_0uaWF7E-JAAcblIZ4KAYOfOJZx0G3m1oinrDRE2zMPUqfpq1Kfv33AjJmZp_t-kRWOHVjow"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "a list for an object",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "WzNd",
+        "signature": "kWyVp3moTPKfbbdZgNkDBqh-31-hmJ1Yd56WlNIYuOcMDG3rzAugweHFar6Hdti-Hd_GQp66prifdrIH3PK1uQ"
+      },
+      "answer": "bad-argument"
+    },
+    {
+      "name": "the signature of another order",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "eJQ0jQqdTOPj5OCMoKzZpjvZun3Jq90IlVNxi90b7-ajM_bFDlqXeUL6FP3j_FZ6nWQuylRLZlTCDW2YsTNB2Q"
+      },
+      "answer": "bad-signature"
+    },
+    {
+      "name": "a key that the module does not know",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 3,
+        "key": "another-key",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "z2ji42zPiOpuvWX4WUYZ8Jn5ow26lVxPlyRrGkN1mzT5eXzsy2PFE9BKBL2X1WIUFnhj_hll9bBkRCR-3RQCeQ"
+      },
+      "answer": "bad-signature"
+    },
+    {
+      "name": "another contract outside",
+      "proof": "passkey",
+      "envelope": {
+        "contract": 2,
+        "key": "coeur-ce97ec20d43661a1",
+        "order": "eyJjb250cmFjdCI6MywibnVtYmVyIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYiLCJpc3N1ZWQiOjE3NjY1OTk5OTksImV4cGlyZXMiOjE3NjY2MDAwNTksIm1vZHVsZSI6ImJhY2t1cC0xYTJiM2MiLCJwbGFjZSI6ImxhYiIsImJ5Ijp7ImlkIjoiYW5uIiwibmFtZSI6IkFubiBFeGFtcGxlIiwiam9iIjpudWxsLCJrZXkiOm51bGx9LCJmdW5jdGlvbiI6ImJhY2t1cC5kZWxldGUiLCJ2ZXJzaW9uIjoxLCJhcmd1bWVudHMiOnsiZ3JvdXAiOiJ2bS8xMDQiLCJjb3VudCI6Mn0sImRyeVJ1biI6ZmFsc2UsInByb29mIjpudWxsfQ",
+        "signature": "z2ji42zPiOpuvWX4WUYZ8Jn5ow26lVxPlyRrGkN1mzT5eXzsy2PFE9BKBL2X1WIUFnhj_hll9bBkRCR-3RQCeQ"
+      },
+      "answer": "bad-signature"
+    }
+  ]
+}

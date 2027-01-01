@@ -33,7 +33,7 @@ internal sealed class HostRightsService(IDatacenterService datacenters, IProxmox
 
         var status = await ssh.GetStatusAsync(ct);
         bool joined(NodeSshStatusDto s) => s.Hosts.Any(h => h.DatacenterId == record.Id && string.Equals(h.Node, node, StringComparison.Ordinal));
-        var key = new NodeKeyProbe { HasKey = status.HasKey, Pinned = joined(status), InstallCommand = status.InstallCommand };
+        var key = new NodeKeyProbe { HasKey = status.HasKey || clients.IsRemote(record), Pinned = joined(status), InstallCommand = status.InstallCommand };
         if (key is { HasKey: true, Pinned: true })
         {
             var test = await ssh.TestAsync(record.Id, node, user, ct);

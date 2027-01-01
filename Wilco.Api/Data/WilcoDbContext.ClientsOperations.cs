@@ -50,10 +50,14 @@ internal sealed class ClientOperationRow
         set => ParametersJson = JsonSerializer.Serialize(value, Json);
     }
 
+    /// <summary>A secret has neither a default nor choices; an old row may still hold some, never given back.</summary>
+    private static ClientOperationParameter Shown(ClientOperationParameter parameter) =>
+        parameter.Type == ClientParameterType.Secret ? parameter with { DefaultValue = null, Choices = [] } : parameter;
+
     public ClientOperationDto ToDto() => new()
     {
         Id = Id, ProjectId = ProjectId, TemplateId = TemplateId, TemplateName = TemplateName, Label = Label, Description = Description,
-        Category = Category, Capability = Capability, Parameters = Parameters, Confirmation = Confirmation,
+        Category = Category, Capability = Capability, Parameters = [.. Parameters.Select(Shown)], Confirmation = Confirmation,
         Active = Active, SortOrder = SortOrder, CreatedAt = CreatedAt, CreatedBy = CreatedBy, UpdatedAt = UpdatedAt, UpdatedBy = UpdatedBy,
         Version = Version
     };
@@ -79,7 +83,16 @@ internal sealed class ClientRunRow
 
     public int ProjectId { get; set; }
     public int TemplateId { get; set; }
+
+    /// <summary>Task no. in Semaphore; negative: launched without a clear answer, number not known (yet).</summary>
     public int TaskId { get; set; }
+
+    /// <summary>Launched without a clear answer: the task may be running, it is looked for in Semaphore.</summary>
+    public bool LaunchUnknown => TaskId < 0;
+
+    /// <summary>Task no. to show: 0 as long as it is not known.</summary>
+    public int ShownTaskId => Math.Max(0, TaskId);
+
     public int? EnvironmentId { get; set; }
     public SemaphoreTaskStatus Status { get; set; } = SemaphoreTaskStatus.Waiting;
     public DateTimeOffset StartedAt { get; set; }
@@ -105,9 +118,9 @@ internal sealed class ClientRunRow
     public ClientRunDto ToDto(bool canStop = false) => new()
     {
         Id = Id, ClientCode = ClientCode, ClientName = ClientName, Kind = Kind, OperationId = OperationId, Label = Label, Category = Category,
-        ProjectId = ProjectId, TemplateId = TemplateId, TaskId = TaskId, Status = Status, StartedAt = StartedAt,
+        ProjectId = ProjectId, TemplateId = TemplateId, TaskId = ShownTaskId, Status = Status, StartedAt = StartedAt,
         EndedAt = EndedAt, User = PersonNames.Display(UserEmail), Values = Values, Reason = Reason, Message = Message, OperationNumber = OperationNumber,
-        CanStop = canStop && EndedAt is null
+        CanStop = canStop && EndedAt is null && !LaunchUnknown
     };
 }
 

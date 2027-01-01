@@ -517,6 +517,8 @@ public static partial class CephSetupRules
         {
             if (nodes[disk.Node].FreeDisks.All(d => d.DevPath != disk.DevPath) && !IsWipeable(nodes[disk.Node], disk.DevPath))
                 return F(Messages.CephSetup_DiskNotFree, disk.DevPath, disk.Node);
+            if (CephOsdBatchRules.IsAnother(disk, nodes[disk.Node]))
+                return F(Messages.CephOsd_DiskChanged, NodePlanRules.ShortDevice(disk.DevPath), disk.Node);
         }
 
         // Manager, OSD and pool require a monitor, in place or ticked.

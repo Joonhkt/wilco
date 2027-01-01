@@ -11,7 +11,7 @@ namespace Wilco.Api.Data;
 ///     startup and afterwards only serves to back up and restore the database; <see cref="AppRole" /> neither reads nor writes the audit;
 ///     <see cref="AuditRole" /> only has append and read on the audit; <see cref="PortalRole" /> only reads the <c>portail_vue_*</c> views
 ///     (without login as long as the push to the portal does not exist). Roles and rights: <see cref="ApplyFunction" /> function
-///     (<c>SchemaInitial</c> migration), run again at each startup and after a database restore.
+///     (<c>SchemaInitial</c> migration, renamed by <c>OlderVersionsStop_Required</c>), run again at each startup and after a database restore.
 /// </summary>
 /// <remarks>
 ///     Passwords of <see cref="AppRole" /> and <see cref="AuditRole" />: those of the <c>.env</c> if given, otherwise derived from that of the
@@ -23,8 +23,11 @@ internal sealed class DatabaseAccounts
     public const string AuditRole = "wilco_audit";
     public const string PortalRole = "wilco_portail";
 
-    /// <summary>Idempotent function that creates the missing roles and sets their rights (<c>SchemaInitial</c> migration).</summary>
-    public const string ApplyFunction = "wilco_comptes_appliquer";
+    /// <summary>Idempotent function that creates the missing roles and sets their rights. Its former name only stops the versions that call it.</summary>
+    public const string ApplyFunction = "wilco_accounts_apply";
+
+    /// <summary>Called at the start of the versions before 1.0.0-beta.4.</summary>
+    public const string FormerApplyFunction = "wilco_comptes_appliquer";
 
     /// <summary>Settings of the imposed passwords (optional): <c>Wilco__Database__AppPassword</c>, <c>Wilco__Database__AuditPassword</c>.</summary>
     public const string AppPasswordKey = "Wilco:Database:AppPassword";
@@ -83,7 +86,8 @@ internal sealed class DatabaseAccounts
         if (await CanLogInAsync(account, ct))
             return;
         var password = new NpgsqlConnectionStringBuilder(account).Password ?? "";
-        // Several databases of a same server can set up the same role at the same time ("tuple concurrently updated"): one more attempt.
+        // Several databases of a same server can set up the same role at the same time ("tuple concurrently updated"): one more attempt, each
+        // after its own wait, unless another one has set the same password meanwhile.
         for (var attempt = 1; ; attempt++)
             try
             {
@@ -91,9 +95,14 @@ internal sealed class DatabaseAccounts
                 await ExecuteAsync(owner, $"ALTER ROLE {role} LOGIN PASSWORD '{verifier}'", ct);
                 break;
             }
-            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InternalError && attempt < 3)
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InternalError && attempt < 10)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), ct);
+                await Task.Delay(Random.Shared.Next(50, 50 + (100 * attempt)), ct);
+                if (await CanLogInAsync(account, ct))
+                    return;
+                // Npgsql closes the connection on an internal error of the server.
+                await owner.CloseAsync();
+                await owner.OpenAsync(ct);
             }
 
         if (!await CanLogInAsync(account, ct))

@@ -13,6 +13,9 @@ public sealed record ClusterPowerGuestDto
 
     /// <summary>Pause after its start before the next group ("startup: up=S"); null: none.</summary>
     public int? Up { get; init; }
+
+    /// <summary>Machine as it was at the shutdown (stable markers), kept for the restart; never sent to the interface.</summary>
+    public GuestIdentity? Identity { get; init; }
 }
 
 /// <summary>Node of the full shutdown, in shutdown order (the one the application goes through comes last).</summary>
@@ -59,6 +62,9 @@ public sealed record ClusterPowerDto
     /// <summary>Shutdown interrupted or failed: it can be resumed ("Stop everything"), forgotten, or the cluster brought back up.</summary>
     public bool Interrupted { get; init; }
 
+    /// <summary>Cluster back up, but some VMs of the shutdown are not (missing node, start refused): <see cref="Guests" /> holds only those.</summary>
+    public bool Remaining { get; init; }
+
     /// <summary>Node the application goes through recognized; no: the last node of the list is powered off last anyway.</summary>
     public bool EntryKnown { get; init; } = true;
 
@@ -87,8 +93,11 @@ public sealed record NodeJoinRequest
     /// <summary>Root password of a cluster node (pvecm add): never kept, never written to a log or the audit.</summary>
     public string? Password { get; init; }
 
+    /// <summary>SSH fingerprint of the new node that the person compared (<see cref="NodeJoinPreviewDto.HostKey" />): without it, the password does not leave.</summary>
+    public string? HostKey { get; init; }
+
     /// <summary>The password never appears (logs, exceptions).</summary>
-    public override string ToString() => $"NodeJoinRequest {{ Name = {Name}, Address = {Address}, Link1 = {Link1}, Password = *** }}";
+    public override string ToString() => $"NodeJoinRequest {{ Name = {Name}, Address = {Address}, Link1 = {Link1}, Password = ***, HostKey = {HostKey} }}";
 }
 
 /// <summary>Preview of adding a node: checks (SSH key, name, version, VMs, quorum, Corosync network) and what prevents launching.</summary>
@@ -116,4 +125,7 @@ public sealed record NodeJoinPreviewDto
 
     /// <summary>Addition already in progress on this datacenter.</summary>
     public string? ActiveJobId { get; init; }
+
+    /// <summary>SSH fingerprint kept for the new node, to be compared before the addition; null: the node was not read.</summary>
+    public string? HostKey { get; init; }
 }

@@ -1,4 +1,5 @@
 @implements IDisposable
+@inject IToastService _Toasts
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
 @inject HubService _Hub
@@ -17,7 +18,7 @@
         @* PBS encrypted with a generated key: the same window shows the key only once, then "Finish". *@
         @if (_Added is { } added)
         {
-            <PbsKeyOnce Storage="@_AddedId" Key="@added.EncryptionKey" Fingerprint="@added.Fingerprint" @bind-Saved="_Saved"/>
+            <PbsKeyOnce Storage="@_AddedId" Key="@added.EncryptionKey" Fingerprint="@added.Fingerprint" Warning="@added.Warning" @bind-Saved="_Saved"/>
         }
         else if (_Open && _Type is null)
         {
@@ -38,7 +39,7 @@
         {
             <div class="sad-head">
                 <span>@T("Type :") <strong>@T(TitleOf(type))</strong></span>
-                <button type="button" class="btn btn-secondary btn-sm" @onclick="() => _Type = null"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Changer")</button>
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ForgetType"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Changer")</button>
             </div>
             <div class="form-grid">
                 <div>
@@ -477,7 +478,10 @@
 
     private bool Encrypted => _Type == StorageAddType.Pbs && _Encryption != PbsEncryptionMode.None;
 
-    private string? Invalid => _Port.Length > 0 && Request.Port is null ? T("Port : de 1 à 65535.") : StorageAddRules.Validate(Request, ExistingIds, _Trusted, ClusterNodes.ToList());
+    private string? Invalid => _Port.Length > 0 && Request.Port is null ? T("Port : de 1 à 65535.") : StorageAddRules.Validate(Request, TakenIds, _Trusted, ClusterNodes.ToList());
+
+    // Sent again to receive a generated key whose answer was lost, the storage is already there: the API judges the name.
+    private IReadOnlyCollection<string> TakenIds => _Type == StorageAddType.Pbs && _Encryption == PbsEncryptionMode.Generate ? [] : ExistingIds;
 
     /// <summary>Displayed reason: only once the name is entered (no reproach on opening).</summary>
     // The reason is read as soon as one has started typing, or after a refused click on "Add" (otherwise the "flagged fields" message flags
@@ -506,6 +510,13 @@
         _ => T("Ajouté sur tous les nœuds, puis accès vérifié sur chacun.")
     };
 
+    /// <summary>"Change": the reading of the type left stops with it.</summary>
+    private void ForgetType()
+    {
+        _Scans.Cancel();
+        (_Type, _Busy) = (null, false);
+    }
+
     private async Task ChooseAsync(StorageAddType type)
     {
         _Type = type;
@@ -532,7 +543,8 @@
     {
         // Another type or another first node chosen during the reading: the old one's list does not replace the new one.
         var ct = _Scans.Renew();
-        var kind = _Type switch
+        var type = _Type;
+        var kind = type switch
         {
             StorageAddType.CephFs => "cephfs", StorageAddType.Rbd => "rbd", StorageAddType.Lvm => "lvm", StorageAddType.LvmThin => "lvmthin",
             StorageAddType.ZfsPool => "zfs", _ => null
@@ -541,16 +553,16 @@
         _Busy = false;
         if (kind is null)
             return;
-        var node = IsLocalVolume(_Type!.Value) ? _Nodes.Order(StringComparer.Ordinal).FirstOrDefault() : null;
+        var node = IsLocalVolume(type!.Value) ? _Nodes.Order(StringComparer.Ordinal).FirstOrDefault() : null;
         (_Scan, _Picked, _ScanNode) = ([], "", node);
-        if (IsLocalVolume(_Type.Value) && node is null)
+        if (IsLocalVolume(type.Value) && node is null)
             return;
         _Busy = true;
         var response = await _Api.GetStorageScanAsync(Datacenter.Id, kind, node);
         if (ct.IsCancellationRequested)
             return;
         _Busy = false;
-        Listed(response, IsCeph(_Type.Value) ? T("Rien trouvé dans Ceph.") : T("Rien trouvé sur ce nœud."));
+        Listed(response, IsCeph(type.Value) ? T("Rien trouvé dans Ceph.") : T("Rien trouvé sur ce nœud."));
         if (_Scan.Count == 1)
             _Picked = _Scan[0].Value;
     }
@@ -665,21 +677,49 @@
             return;
 
         (_Busy, _SendError) = (true, null);
+        // Window closed, then opened for another storage during the sending: a refusal is a toast, and the new window stays as it is.
+        var opening = _Reads.Token;
+        void Refused(ErrorDetail? error)
+        {
+            if (opening.IsCancellationRequested)
+                _Toasts.ShowError(error, T("Ajouter un stockage"));
+            else
+                _SendError = error;
+        }
+
         if (_Type == StorageAddType.Pbs && _Encryption == PbsEncryptionMode.Generate)
         {
             // The key comes back only once: the window stays open to show it, the verification job follows in the banner.
-            var request = Request;
-            var added = await _Runner.RunClientInFormAsync(() => _Api.AddEncryptedStorageAsync(Datacenter.Id, request), T("Ajouter un stockage"), null, error => _SendError = error);
+            var (datacenter, request) = (Datacenter.Id, Request);
+            var added = await _Runner.RunClientInFormAsync(() => _Api.AddEncryptedStorageAsync(datacenter, request), T("Ajouter un stockage"), null, Refused);
+            if (added is null && opening.IsCancellationRequested)
+                return;
             _Busy = false;
             if (added is null)
                 return;
-            _Hub.TrackJob(added.Job);
+            if (added.Job is { } check)
+                _Hub.TrackJob(check);
             // The page is only read again at "Finish": a refresh while the key is being read must not close the window.
             (_Added, _AddedId, _Saved, _Password) = (added, request.Id, false, "");
+            // Closed during the sending: opened again with the key, given only this once.
+            if (!_Open)
+            {
+                _Open = true;
+                StateHasChanged();
+                await _Dialog.ShowAsync();
+            }
             return;
         }
 
-        var job = await _Runner.RunClientInFormAsync(() => _Api.AddStorageAsync(Datacenter.Id, Request), T("Ajouter un stockage"), null, error => _SendError = error);
+        // Taken before arming: closing the window forgets the password, never what is being sent.
+        var (id, storage) = (Datacenter.Id, Request);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.AddStorageAsync(id, storage), T("Ajouter un stockage"), null, Refused);
+        if (opening.IsCancellationRequested)
+        {
+            if (job is not null)
+                await OnLaunched.InvokeAsync(job);
+            return;
+        }
         _Busy = false;
         if (job is null)
             return;
@@ -709,7 +749,7 @@
 
         var added = _Added;
         (_Open, _Password, _EncryptionKey, _Added, _Saved) = (false, "", "", null, false);
-        if (added is not null)
-            await OnLaunched.InvokeAsync(added.Job);
+        if (added?.Job is { } job)
+            await OnLaunched.InvokeAsync(job);
     }
 }

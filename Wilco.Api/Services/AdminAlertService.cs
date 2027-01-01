@@ -1,9 +1,12 @@
 using Entities.Constants;
 using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Services.Connexion;
+using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
 
@@ -34,7 +37,7 @@ internal sealed class AdminAlertService(
         await using var db = await contexts.CreateDbContextAsync(ct);
         var people = (await db.Users.AsNoTracking().Where(u => u.Enabled && !u.BreakGlass).Select(u => new { u.Id, u.DisplayName, u.Email }).ToListAsync(ct))
             .Select(u => new AdminContact(AccountRules.LocalPrefix + u.Id, u.DisplayName, u.Email))
-            .Concat((await db.ExternalPeople.AsNoTracking().Select(p => new { p.Id, p.DisplayName, p.Email }).ToListAsync(ct))
+            .Concat((await ExternalPeopleService.OfActiveSources(db).Select(p => new { p.Id, p.DisplayName, p.Email }).ToListAsync(ct))
                 .Select(p => new AdminContact(p.Id, p.DisplayName, p.Email)))
             .ToList();
         var seen = new List<(AdminContact, EffectiveAccessDto)>();
@@ -47,6 +50,17 @@ internal sealed class AdminAlertService(
 
         return seen;
     }
+
+    /// <summary>
+    ///     Mail address of a local account changed, whoever did it: the previous one is told, once the change is saved. The verified address
+    ///     receives the temporary password of an admin, it never moves without its owner knowing.
+    /// </summary>
+    public Task TellPreviousAddressAsync(UserRow account, string? previous, AppUser author) =>
+        string.IsNullOrWhiteSpace(previous) || string.Equals(previous, account.Email, StringComparison.OrdinalIgnoreCase)
+            ? Task.CompletedTask
+            : MailAsync([new AdminContact(AccountRules.LocalPrefix + account.Id, account.DisplayName, previous)],
+                _ => new NotificationText(Messages.Account_EmailChanged_Mail_Subject, F(Messages.Account_EmailChanged_Mail_Body, account.Login, author.Email)),
+                _ => null, author, CancellationToken.None);
 
     /// <summary>Is the mail system configured and active?</summary>
     public async Task<bool> MailReadyAsync(CancellationToken ct) => (await integrations.GetAsync(IntegrationType.Smtp, ct)).IsReady;

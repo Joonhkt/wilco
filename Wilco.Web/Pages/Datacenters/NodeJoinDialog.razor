@@ -4,7 +4,7 @@
 @*
     "Add a node" (Nodes tab of the datacenter page): a single window, five steps as pills
     (Access, Checks, Network, Cluster, Hardware), the target and arming at the bottom from the opening (OperationTargetCard). Access: name,
-    address, SSH key (command to paste if missing), "Check". Checks: each health point, "Fix" shows what
+    address, SSH key (command to paste if missing), "Check", SSH fingerprint compared before "Continue". Checks: each health point, "Fix" shows what
     changes then fixes. Network: bond, VLAN and jumbo of the model host, automatic rollback with countdown; nothing applied: "Skip the
     network". Cluster: pvecm add then
     each action with its "Cancel", in reverse order. Hardware: NodeHardwareStep. Shared state: NodeWizard. "Back" from
@@ -39,7 +39,7 @@
                     <NodeHardwareStep Datacenter="wizard.Datacenter" Node="@wizard.Name.Trim()" Ready="_Ready"/>
                     break;
             }
-            <OperationTargetCard Target="@(new OperationTarget(wizard.Datacenter, wizard.Name.Trim() is { Length: > 0 } name ? T("Ajout de {0}", name) : T("Ajout d'un nœud"), Passkey: PasskeyPlan.ForTool(ToolIds.NodeAdd)))"
+            <OperationTargetCard Target="@(new OperationTarget(wizard.Datacenter, wizard.Name.Trim() is { Length: > 0 } name ? T("Ajout de {0}", name) : T("Ajout d'un nœud"), Passkey: NodeWizard.JoinPlan))"
                                  ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </div>
@@ -55,7 +55,7 @@
                 case NodeWizard.Access:
                     @if (_AccessStep?.Verified == true)
                     {
-                        <button type="button" class="btn btn-primary" @onclick="() => GoAsync(NodeWizard.Checks)"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")</button>
+                        <button type="button" class="btn btn-primary" @onclick="() => GoAsync(NodeWizard.Checks)" disabled="@(!w.Compared)"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Continuer")</button>
                     }
                     else
                     {
@@ -140,6 +140,8 @@
         (_Open, _Ready, _Wizard) = (true, false, new NodeWizard(Datacenter) { Suggested = NodeJoinRules.Suggest(Nodes.Select(n => (n.Name, n.Ip))) });
         StateHasChanged();
         await _Js.InvokeVoidAsync("dialogHelper.showModal", _DialogRef);
+        if (_Wizard is { } opened)
+            opened.Passkey = (await _Api.GetDatacenterAsync(Datacenter.Id)).Data is { Arming.Passkey: true };
         // The cluster alone: its number of Corosync links shows the second link address by default.
         if ((await _Api.PreviewNodeJoinAsync(Datacenter.Id, new NodeJoinRequest())).Data is { } cluster && _Wizard is { } wizard)
         {

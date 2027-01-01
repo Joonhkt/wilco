@@ -102,6 +102,10 @@
                                 }
                                 else
                                 {
+                                    @if (reading.Error is { Length: > 0 })
+                                    {
+                                        <span class="badge badge-danger rpl-pill" title="@reading.Error"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("À vérifier")</span>
+                                    }
                                     @if (CanEdit)
                                     {
                                         @* One more site, written by wilco. *@
@@ -117,6 +121,13 @@
                     if (folded)
                     {
                         continue;
+                    }
+
+                    if (!setup && reading.Error is { Length: > 0 } toCheck)
+                    {
+                        <tr @key="@("e|" + proxy.Id)" class="rpl-none">
+                            <td colspan="@Columns">@toCheck</td>
+                        </tr>
                     }
 
                     if (rows.Count == 0)

@@ -174,7 +174,9 @@ public static partial class WindowsUnattend
 
     /// <summary>Full https address (the cloudbase-init installer).</summary>
     public static bool IsHttpsUrl(string? text) =>
-        Uri.TryCreate((text ?? "").Trim(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0;
+        Uri.TryCreate((text ?? "").Trim(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.Host.Length > 0
+        // A typographic quote kept in the host closes a string of the PowerShell script like a straight one.
+        && uri.AbsoluteUri.All(char.IsAscii);
 
     /// <summary>SHA-256 checksum: exactly 64 hexadecimal characters.</summary>
     public static bool IsSha256(string? text) => text is { Length: 64 } && text.All(char.IsAsciiHexDigit);

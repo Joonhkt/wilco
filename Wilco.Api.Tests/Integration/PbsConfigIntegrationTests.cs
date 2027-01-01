@@ -99,6 +99,59 @@ public sealed class PbsConfigIntegrationTests
         });
     }
 
+    /// <summary>The name of a disk can move to another one (restart, disk changed): read again just before formatting.</summary>
+    [Test]
+    public async Task CreateDatastore_WhenAnotherDiskTookTheNameSinceTheRequest_ShouldFormatNothing()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var server = await CreatePbsAsync(client);
+        await client.ArmPbsAsync(server.Id);
+        const string Path = "/nodes/localhost/disks/list";
+        var reads = 0;
+        factory.Network.Tamper(Path, uri => Interlocked.Increment(ref reads) == 1
+            ? null
+            : """{"data":[{"name":"sdc","devpath":"/dev/sdc","size":4000787030016,"model":"AUTRE","serial":"AUTRE-1","used":"unused","disk-type":"hdd","status":"passed"}]}""");
+
+        var created = await client.PostDataAsync<OperationResult>($"/api/pbs/{server.Id}/datastores",
+            new PbsDatastoreRequest { Name = "paris-archive", Source = PbsDatastoreSource.Disk, Disk = "sdc", Filesystem = "ext4", Confirm = "sdc" });
+        var job = await client.WaitJobAsync(created.Job!.Id, 30);
+        factory.Network.Untamper(Path);
+        var after = await GetConfigAsync(client, server.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Error));
+            Assert.That(job.Steps[0].Message, Does.Contain("sdc"));
+            Assert.That(after.Datastores.Any(d => d.Name == "paris-archive"), Is.False);
+            Assert.That(after.Disks.Single(d => d.Name == "sdc").Used, Is.EqualTo("unused"), "rien n'est formaté");
+        });
+    }
+
+    /// <summary>The name shown now belongs to another disk: refused at the request, nothing is formatted.</summary>
+    [Test]
+    public async Task CreateDatastore_WhenTheDiskIsNoLongerTheOneShown_ShouldRefuse()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var server = await CreatePbsAsync(client);
+        await client.ArmPbsAsync(server.Id);
+
+        using var refused = await client.PostAsJsonAsync($"/api/pbs/{server.Id}/datastores", new PbsDatastoreRequest
+        {
+            Name = "paris-archive", Source = PbsDatastoreSource.Disk, Disk = "sdc", DiskSerial = "MONTRE-1", Filesystem = "ext4", Confirm = "sdc"
+        }, ApiFactory.Json);
+        var after = await GetConfigAsync(client, server.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.IsSuccessStatusCode, Is.False);
+            Assert.That(after.Datastores.Any(d => d.Name == "paris-archive"), Is.False);
+        });
+    }
+
     [Test]
     public async Task CreateNamespace_WhenUnderAnExistingParent_ShouldAppearInTheDatastore()
     {
@@ -164,6 +217,36 @@ public sealed class PbsConfigIntegrationTests
             // Account, token, 2 ACLs, remote, job; then 2 ACLs and the job (remote and token kept).
             Assert.That(audit.Items.Count(a => a.Success), Is.EqualTo(9));
             Assert.That(audit.Items.Any(a => (a.Details ?? "").Contains("secret", StringComparison.OrdinalIgnoreCase)), Is.False);
+        });
+    }
+
+    /// <summary>The code drawn for a PBS arms this one alone: the window asks one for each before it creates the pair.</summary>
+    [Test]
+    public async Task SyncPair_WhenArmedByCode_ShouldNeedTheCodeOfEachPbs()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var paris = await CreatePbsAsync(client, ApiFactory.FakePbsServer(protection: DatacenterProtection.Production));
+        var lyon = await CreatePbsAsync(client, ApiFactory.FakePbsServer("PBS Lyon", DatacenterProtection.Production) with { ApiUrl = "http://fake-pbs2.test:8007" });
+        var request = new PbsSyncPairRequest { OtherServerId = lyon.Id, Direction = PbsSyncDirection.To, SourceStore = "backups", TargetStore = "archive", JobId = "copie-paris", Schedule = "daily" };
+        async Task<(HttpResponseMessage Response, ApiResponse<ArmingStatusDto>? Body)> ArmAsync(string id, ArmingChallengeDto code) =>
+            await client.PostArmAsync(ArmingHttp.PbsArming(id), new ArmRequest { ChallengeId = code.ChallengeId, Code = code.Code });
+
+        var code = await client.GetChallengeAsync(ArmingHttp.PbsArming(paris.Id));
+        var first = await ArmAsync(paris.Id, code);
+        var shared = await ArmAsync(lyon.Id, code);
+        var early = await client.PostAsJsonAsync($"/api/pbs/{paris.Id}/sync-pairs", request, ApiFactory.Json);
+        var second = await ArmAsync(lyon.Id, await client.GetChallengeAsync(ArmingHttp.PbsArming(lyon.Id)));
+        var created = await client.PostAsJsonAsync($"/api/pbs/{paris.Id}/sync-pairs", request, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Body?.Data?.IsArmed, Is.True);
+            Assert.That(shared.Body?.Error?.Code, Is.EqualTo(ApiErrorCodes.ArmingCodeRequired), "same code");
+            Assert.That(early.IsSuccessStatusCode, Is.False, "one PBS still locked");
+            Assert.That(second.Body?.Data?.IsArmed, Is.True);
+            Assert.That(created.StatusCode, Is.EqualTo(HttpStatusCode.OK));
         });
     }
 

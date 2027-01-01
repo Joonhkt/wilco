@@ -62,6 +62,132 @@ public sealed class ContainerConversionIntegrationTests
         await AllGoesWellAsync();
     }
 
+    /// <summary>Another container that took the number after the copy keeps its name and its start at boot.</summary>
+    [Test]
+    public async Task ConvertContainer_WhenAnotherContainerTookTheNumberBeforeTheSwap_ShouldNotTouchIt()
+    {
+        var storage = await BackupStorageAsync();
+        JobDto? started = null;
+        GuestSummary? ct = null;
+        // Any other container that the rules let through.
+        foreach (var candidate in (await ContainersAsync()).Where(c => c.VmId != _Ct.VmId && !c.IsTemplate))
+        {
+            var config = _Factory.FakePveState.Guest(candidate.Node, "lxc", candidate.VmId).Config;
+            _Factory.FakePveState.OnWrite = (method, path) =>
+            {
+                if (method == "POST" && path.EndsWith("/lxc", StringComparison.Ordinal))
+                {
+                    config["hostname"] = "autre-conteneur";
+                    config["onboot"] = "1";
+                    config["net0"] = "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:99:99:99,ip=dhcp,type=veth";
+                }
+
+                return WriteFault.None;
+            };
+            using var response = await _Client.PostAsJsonAsync($"{Root(candidate)}/container/convert",
+                new ConvertContainerRequest { ConfirmName = candidate.Name, BackupStorage = storage, StopFirst = true }, ApiFactory.Json);
+            if (!response.IsSuccessStatusCode)
+                continue;
+            started = (await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!.Job;
+            ct = candidate;
+            break;
+        }
+
+        Assert.That(started, Is.Not.Null, "un second conteneur convertible");
+        var job = await WaitJobAsync(started!.Id);
+        _Factory.FakePveState.OnWrite = null;
+        var after = _Factory.FakePveState.Guest(ct!.Node, "lxc", ct.VmId).Config;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(after["hostname"], Is.EqualTo("autre-conteneur"), string.Join("; ", job.Steps.Select(s => $"{s.Label}: {s.State} {s.Message}")));
+            Assert.That(after["onboot"], Is.EqualTo("1"));
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok));
+        });
+    }
+
+    /// <summary>
+    ///     A container started again after its backup keeps its name (what was written since is not in the copy); a conversion that fails leaves
+    ///     the container running, as it was.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ConvertContainer_WhenStartedAgainOrFailedAfterTheBackup_ShouldLeaveTheOriginalAsItWas(bool startedAgain)
+    {
+        var storage = await BackupStorageAsync();
+        var state = _Factory.FakePveState;
+        JobDto? started = null;
+        FakeGuest? fake = null;
+        GuestSummary? ct = null;
+        using var pve = _Factory.CreateFakePveClient();
+        foreach (var candidate in (await ContainersAsync()).Where(c => c.VmId != _Ct.VmId && !c.IsTemplate))
+        {
+            fake = state.Guest(candidate.Node, "lxc", candidate.VmId);
+            if (fake.Status != "running")
+                await pve.PostAsync($"api2/json/nodes/{candidate.Node}/lxc/{candidate.VmId}/status/start", null);
+            for (var i = 0; i < 50 && fake.Status != "running"; i++)
+                await Task.Delay(100);
+            state.OnWrite = (method, path) =>
+            {
+                if (method != "POST" || !path.EndsWith("/lxc", StringComparison.Ordinal))
+                    return WriteFault.None;
+                if (!startedAgain)
+                    return WriteFault.Refused;
+                // Started by somebody during the restore, then stopped: only its task tells it. Both are over before the restore goes on: a late stop
+                // would hit the next case, whose container would then stay off as if someone had chosen it.
+                PressAndSee(pve, candidate, fake, "start", "running");
+                PressAndSee(pve, candidate, fake, "stop", "stopped");
+                return WriteFault.None;
+            };
+            using var response = await _Client.PostAsJsonAsync($"{Root(candidate)}/container/convert",
+                new ConvertContainerRequest { ConfirmName = candidate.Name, BackupStorage = storage, StopFirst = true }, ApiFactory.Json);
+            if (!response.IsSuccessStatusCode)
+                continue;
+            started = (await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!.Job;
+            ct = candidate;
+            break;
+        }
+
+        Assert.That(started, Is.Not.Null, "un second conteneur convertible");
+        var job = await WaitJobAsync(started!.Id);
+        state.OnWrite = null;
+        for (var i = 0; i < 50 && fake!.Status != "running"; i++)
+            await Task.Delay(100);
+
+        Assert.Multiple(() =>
+        {
+            var said = string.Join("; ", job.Steps.Select(s => $"{s.Label}: {s.State} {s.Message}"));
+            Assert.That(fake!.Config["hostname"], Is.EqualTo(ct!.Name), said);
+            Assert.That(fake.Status, Is.EqualTo("running"), "remis en marche : " + said);
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok), said);
+        });
+    }
+
+    /// <summary>Button pressed in Proxmox, then its status read until the task is done (the fake Proxmox only moves on when it is read).</summary>
+    private static void PressAndSee(HttpClient pve, GuestSummary container, FakeGuest fake, string action, string status)
+    {
+        var path = $"api2/json/nodes/{container.Node}/lxc/{container.VmId}/status";
+        pve.PostAsync($"{path}/{action}", null).GetAwaiter().GetResult().Dispose();
+        for (var i = 0; i < 500 && fake.Status != status; i++)
+        {
+            Thread.Sleep(20);
+            pve.GetAsync($"{path}/current").GetAwaiter().GetResult().Dispose();
+        }
+    }
+
+    /// <summary>A backup made by wilco never applies the retention of the storage: it removes no other backup.</summary>
+    [Test]
+    public async Task Backup_WhenAskedOnAVm_ShouldNeverRemoveTheOlderOnes()
+    {
+        var storage = await BackupStorageAsync();
+        _Factory.FakePveState.VzdumpForms.Clear();
+
+        using var response = await _Client.PostAsJsonAsync($"{Root(_Vm)}/backups", new BackupRequest { Storage = storage }, ApiFactory.Json);
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), BodyOf(response));
+        Assert.That(_Factory.FakePveState.VzdumpForms.Single().GetValueOrDefault("remove"), Is.EqualTo("0"));
+    }
+
     private async Task RulesRefuseAsync()
     {
         var storage = await BackupStorageAsync();
@@ -151,6 +277,7 @@ public sealed class ContainerConversionIntegrationTests
         var wasUnprivileged = fake.Config.GetValueOrDefault("unprivileged") == "1";
         var name = fake.Config["hostname"];
         var known = (await ContainersAsync()).Select(c => c.VmId).ToHashSet();
+        _Factory.FakePveState.VzdumpForms.Clear();
 
         using var response = await _Client.PostAsJsonAsync($"{Root(_Ct)}/container/convert", new ConvertContainerRequest { ConfirmName = _Ct.Name, BackupStorage = storage, StopFirst = true }, ApiFactory.Json);
         var started = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
@@ -171,6 +298,9 @@ public sealed class ContainerConversionIntegrationTests
             Assert.That(fake.Config["onboot"], Is.EqualTo("0"), "et ne démarre plus au boot");
             Assert.That(fake.Status, Is.EqualTo("stopped"), "arrêté, jamais supprimé");
             Assert.That(audit, Does.Contain("1/4").And.Contain("2/4").And.Contain("4/4"), "chaque geste de la chaîne est audité");
+            var form = _Factory.FakePveState.VzdumpForms.Single();
+            Assert.That(form.GetValueOrDefault("remove"), Is.EqualTo("0"), "aucune autre sauvegarde retirée");
+            Assert.That(form.GetValueOrDefault("notes-template"), Is.Not.EqualTo($"wilco-conversion-{created.VmId}"), "marque propre à cet essai, jamais celle d'un essai précédent");
         });
     }
 }

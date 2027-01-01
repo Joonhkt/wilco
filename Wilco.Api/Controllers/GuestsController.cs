@@ -127,7 +127,7 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
 
     /// <summary>
     ///     Opens a VNC console (or, with <c>?mode=Terminal</c>, the guest's terminal: termproxy): single-use session, to be connected by WebSocket on /api/console/{sessionId} within 60 s. Exempt
-    ///     from arming (ArmingExemptions), audited. <c>aiConversation</c> (terminal ready): the person's conversation from which a
+    ///     from arming (ArmingExemptions), signed on a production armed by passkey, audited. <c>aiConversation</c> (terminal ready): the person's conversation from which a
     ///     command will be typed without Enter, noted in the audit.
     /// </summary>
     /// <response code="200">Session and VNC password.</response>
@@ -148,6 +148,35 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
             throw ApiException.Validation(F(Messages.AiCommand_WrongTarget, vmId));
         return Ok(ApiResponse<ConsoleTicketDto>.Ok(await guests.OpenConsoleAsync(datacenterId, vmId, mode, users.Current, ct, aiConversation)));
     }
+
+    /// <summary>
+    ///     Challenge to open the screen or the terminal of a VM of a production under "Production arming by passkey": the passkey signs these only.
+    ///     Without data: nothing to sign, they open.
+    /// </summary>
+    /// <response code="200">Challenge.</response>
+    /// <response code="403">No active passkey for this person.</response>
+    [NotByToken]
+    [HttpPost("console/passkey/challenge")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ConsoleVm)]
+    [Function(Capabilities.VmConsole, Check = FunctionCheck.Guest)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto?>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto?>>> ConsolePasskeyChallengeAsync(string datacenterId, int vmId,
+        [FromBody] ConsolePasskeyRequest request, [FromServices] IPasskeyService passkeys, [FromServices] IInventoryService inventory, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyChallengeDto?>.Ok(await passkeys.ConsoleChallengeAsync(users.Current, await inventory.FindGuestAsync(datacenterId, vmId, ct),
+            request.Modes, ct)));
+
+    /// <summary>Answer of the passkey: the signed screen or terminal opens for "Signed consoles and files: duration"; nothing is armed.</summary>
+    /// <response code="200">End of the signature.</response>
+    [NotByToken]
+    [HttpPost("console/passkey")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ConsoleVm)]
+    [Function(Capabilities.VmConsole, Check = FunctionCheck.Guest)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyOpeningDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyOpeningDto>>> ConsolePasskeyAsync(string datacenterId, int vmId, [FromBody] PasskeyResponseRequest request,
+        [FromServices] IPasskeyService passkeys, [FromServices] IInventoryService inventory, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyOpeningDto>.Ok(await passkeys.OpenAsync(users.Current, await inventory.FindGuestAsync(datacenterId, vmId, ct), false, request, ct)));
 
     /// <summary>Enables / disables automatic start.</summary>
     /// <response code="200">Changed.</response>
@@ -552,15 +581,21 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
     }
 
     /// <summary>Removes a network card: the netN line deleted from the configuration.</summary>
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="vmId">VM or container.</param>
+    /// <param name="key">Card (net0…).</param>
+    /// <param name="mac">MAC address of the card shown (optional).</param>
+    /// <param name="ct">Cancellation.</param>
     /// <response code="200">Done.</response>
     /// <response code="404">Card absent from the machine.</response>
+    /// <response code="409">Another card than the one shown.</response>
     [HttpDelete("network/{key}")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ConfigureVm)]
     [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<OperationResult>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<OperationResult>>> RemoveNetworkAsync(string datacenterId, int vmId, string key, CancellationToken ct) =>
-        await QueuedAsync(datacenterId, vmId, AuditActions.NetworkRemove, (user, token) => guests.RemoveNetworkAsync(datacenterId, vmId, key, user, token), ct);
+    public async Task<ActionResult<ApiResponse<OperationResult>>> RemoveNetworkAsync(string datacenterId, int vmId, string key, [FromQuery] string? mac, CancellationToken ct) =>
+        await QueuedAsync(datacenterId, vmId, AuditActions.NetworkRemove, (user, token) => guests.RemoveNetworkAsync(datacenterId, vmId, key, user, token, mac), ct);
 
     /// <summary>Options of a container: swap, DNS, domain, IPv6 of net0, features, console; only what changes is written.</summary>
     /// <response code="200">Done.</response>
@@ -655,8 +690,10 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
     /// <response code="409">VM stopped, container or template.</response>
     [HttpPost("agent/password")]
     [EnableRateLimiting("strict")]
-    [Authorize(Roles = UserRoles.ConfigureVm)]
-    [Function(Capabilities.VmConfig, Check = FunctionCheck.Guest)]
+    // It opens the VM, as root perhaps: "VM command" function.
+    [Authorize(Roles = UserRoles.GuestCommand)]
+    [NeedsCommandsGrant]
+    [Function(Capabilities.VmCommand, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<OperationResult>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<OperationResult>>> SetUserPasswordAsync(string datacenterId, int vmId, [FromBody] GuestPasswordRequest request,
         CancellationToken ct) =>
@@ -730,6 +767,7 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
     /// <summary>Rolls back to a snapshot (irreversible: typing the VM name required).</summary>
     /// <response code="200">Task started.</response>
     /// <response code="400">Confirmation missing or incorrect (CONFIRMATION_REQUIRED).</response>
+    /// <response code="409">Another snapshot has this name since (<c>created</c>: when the one shown was taken).</response>
     [HttpPost("snapshots/{snapshot}/rollback")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.SnapshotVm)]
@@ -741,15 +779,16 @@ public sealed class GuestsController(IGuestOperationsService guests, INewVmServi
 
     /// <summary>Deletes a snapshot (irreversible: typing the VM name required).</summary>
     /// <response code="200">Task started.</response>
+    /// <response code="409">Another snapshot has this name since (<c>created</c>: when the one shown was taken).</response>
     [HttpDelete("snapshots/{snapshot}")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.DeleteSnapshotVm)]
     [Function(Capabilities.VmSnapshotsDelete, Check = FunctionCheck.Guest)]
     [ProducesResponseType(typeof(ApiResponse<OperationResult>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<OperationResult>>> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot,
-        [FromQuery] string confirmName, CancellationToken ct) =>
+        [FromQuery] string confirmName, CancellationToken ct, [FromQuery] DateTimeOffset? created = null) =>
         await QueuedAsync(datacenterId, vmId, AuditActions.SnapshotDelete,
-            (user, token) => guests.DeleteSnapshotAsync(datacenterId, vmId, snapshot, confirmName, user, token), ct);
+            (user, token) => guests.DeleteSnapshotAsync(datacenterId, vmId, snapshot, confirmName, user, token, created), ct);
 
     /// <summary>Firewall of the VM (Firewall tab of the page): enabled or not, policies, rules.</summary>
     /// <response code="200">Firewall.</response>

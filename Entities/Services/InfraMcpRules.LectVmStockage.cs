@@ -96,13 +96,16 @@ public static partial class InfraMcpRules
 
     private static bool IsScalar(object value) =>
         // DateOnly: "01/11/2026" in the caller's language, never field by field.
-        value is string or bool or DateTimeOffset or DateTime or DateOnly or TimeOnly or TimeSpan or Guid or LocalText || value.GetType().IsPrimitive || value.GetType().IsEnum || value is decimal;
+        value is string or bool or DateTimeOffset or DateTime or DateOnly or TimeOnly or TimeSpan or Guid or LocalText or MoveCheck || value.GetType().IsPrimitive || value.GetType().IsEnum || value is decimal;
 
     private static string ScalarText(object value, string? name) =>
         value switch
         {
             string code when name is not null && CodeLabel(name, code) is { } label => label,
             bool b => LectYesNo(b),
+            // Yes, yes but, no: with its reasons in plain sentences, never their codes.
+            MoveCheck { Reasons.Count: > 0 } check => Words.Labeled(ValueText(check.Verdict), string.Join(' ', check.Reasons.Select(MoveTexts.Sentence))),
+            MoveCheck check => ValueText(check.Verdict),
             Enum e => ValueText(e),
             DateTimeOffset at => DisplayFormat.DateTime(at),
             DateTime at => DisplayFormat.DateTime(new DateTimeOffset(at)),

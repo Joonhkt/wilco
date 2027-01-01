@@ -64,6 +64,25 @@ public static class RightsListRules
         return null;
     }
 
+    /// <summary>"Alice Martin (alice)": the login next to the displayed name, which an account chooses by itself; the name alone when it is the login.</summary>
+    public static string WithLogin(UserDto user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        return WithLogin(user.DisplayName, user.Login);
+    }
+
+    /// <summary>Same for a name and a login read apart; no login: the name alone.</summary>
+    public static string WithLogin(string name, string? login) =>
+        string.IsNullOrEmpty(login) || string.Equals(name, login, StringComparison.OrdinalIgnoreCase) ? name : $"{name} ({login})";
+
+    /// <summary>Same for a person known by its identifier ("user:7" or "7"); not a local account: the name alone.</summary>
+    public static string WithLogin(IReadOnlyList<UserDto> users, string id, string name)
+    {
+        const string local = "user:";
+        var key = id.StartsWith(local, StringComparison.Ordinal) ? id[local.Length..] : id;
+        return users.FirstOrDefault(u => u.Id == key) is { } user ? WithLogin(user) : name;
+    }
+
     /// <summary>Members of the chosen group; none when it is no longer in the list (reloading the groups failed).</summary>
     public static HashSet<string> GroupMembers(IReadOnlyList<GroupDto> groups, string id)
     {

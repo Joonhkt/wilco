@@ -55,6 +55,12 @@ public interface IRelocationService
 
     /// <summary>Reminder email for the kept VMs that reached their date, to whoever moved them (in their language); returns the number of emails.</summary>
     Task<int> SendRemindersAsync(CancellationToken ct);
+
+    /// <summary>
+    ///     Moves that nothing runs any more (job cancelled, cut by a restart): each one gets its end and says what to look at. The copy may go on in
+    ///     Proxmox, or be half made: such a move never keeps its original, nothing is offered to be deleted.
+    /// </summary>
+    Task SettleAsync(CancellationToken ct);
 }
 
 internal sealed partial class RelocationService(
@@ -69,6 +75,7 @@ internal sealed partial class RelocationService(
     IArmingService arming,
     IAccessContext access,
     IRelocationStore store,
+    IGuestStopStore stops,
     ISettingsService settings,
     IAuditService audit,
     INotificationService notifications,
@@ -77,6 +84,9 @@ internal sealed partial class RelocationService(
     MaintenanceRegistry maintenances,
     ILogger<RelocationService> logger) : IRelocationService
 {
+    /// <summary>One launch at a time: between the check "this VM is not moving" and the job known by its row, no other move may start.</summary>
+    private static readonly SemaphoreSlim _Launch = new(1, 1);
+
     // ============================================================================ outils
 
     private static string SingleDatacenter(IReadOnlyList<GuestTarget> targets)
@@ -85,7 +95,13 @@ internal sealed partial class RelocationService(
         return ids.Count == 1 ? ids[0] : throw ApiException.Validation(Messages.Error_BulkMigration_OneDatacenter);
     }
 
-    private sealed record GuestPlan(GuestContext Context, IReadOnlyDictionary<string, string> Raw);
+    /// <summary>Starts, restores... of a VM that the nodes <paramref name="Nodes" /> remembered at <paramref name="At" /> (UPIDs).</summary>
+    private sealed record Runs(DateTimeOffset At, IReadOnlySet<string> Nodes, IReadOnlySet<string> Tasks);
+
+    /// <param name="Context">VM and its place.</param>
+    /// <param name="Raw">Configuration of its next start.</param>
+    /// <param name="Moved">Configuration that Proxmox copies.</param>
+    private sealed record GuestPlan(GuestContext Context, IReadOnlyDictionary<string, string> Raw, IReadOnlyDictionary<string, string> Moved);
 
     private sealed record Route(DatacenterRecord Record, (string Source, string Target)? Pbs, RelocationDestinationDto Destination);
 
@@ -98,8 +114,9 @@ internal sealed partial class RelocationService(
         IReadOnlyList<GuestPlan> Guests,
         RelocationPlanDto Plan);
 
-    /// <summary>A network card on arrival: wanted bridge and tag, new address and its network.</summary>
-    private sealed record NicPlan(string Key, string SourceBridge, string TargetBridge, int? TargetTag, string? NewIp, string? Network, string? Gateway);
+    /// <summary>A network card on arrival: wanted bridge and tag, new address and its network, or the address it keeps.</summary>
+    private sealed record NicPlan(string Key, string SourceBridge, string TargetBridge, int? TargetTag, string? NewIp, string? Network, string? Gateway,
+        string? KeptIp = null);
 
     /// <summary>The move of a VM in progress: how far it is, to resume after an error.</summary>
     private sealed class Attempt(
@@ -123,6 +140,9 @@ internal sealed partial class RelocationService(
         /// <summary>Number of the VM on arrival.</summary>
         public int TargetVmId { get; } = targetVmId;
         public RelocationMode Mode { get; } = mode;
+
+        /// <summary>Step that follows the move, also once it is resumed.</summary>
+        public JobStepContext? Followed { get; set; }
         public string? Node { get; set; } = node;
         public string Storage { get; } = storage;
         public IReadOnlyList<NicPlan> Nics { get; } = nics;
@@ -130,8 +150,37 @@ internal sealed partial class RelocationService(
         public AppUser User { get; } = user;
         public bool WasRunning { get; set; }
         public bool Copied { get; set; }
+
+        /// <summary>Last copy sent (UPID): its outcome is asked before sending another one.</summary>
+        public string? CopyTask { get; set; }
+
+        /// <summary>This move shut the original down, and did not start it again since.</summary>
+        public bool Stopped { get; set; }
+
+        /// <summary>The original as read at the start of the move: it alone is started again.</summary>
+        public GuestIdentity? Original { get; set; }
+
+        /// <summary>Why the original was left stopped: nothing proved that its number is still its own.</summary>
+        public string? Unproven { get; set; }
+
+        /// <summary>Backup of the original sent and not seen ended (UPID): the original stays stopped until its end.</summary>
+        public string? BackupTask { get; set; }
+
+        /// <summary>A copy was asked, and nothing proves that it left nothing: the VM that has its number on arrival may be that copy.</summary>
+        public bool Ordered { get; set; }
+
+        /// <summary>The answer to the copy was lost: it may be running.</summary>
+        public bool CopyLost { get; set; }
+
+        /// <summary>The copy was seen whole on arrival (same machine, every disk), original stopped: a later failure keeps the original.</summary>
+        public bool Whole { get; set; }
+
+        /// <summary>When the copy was last seen whole, the original not started since that copy: a later start of the original counts from there.</summary>
+        public DateTimeOffset? ComparedAt { get; set; }
+
+        /// <summary>What the original had already run when its copy was taken.</summary>
+        public Runs? Before { get; set; }
         public bool Failed { get; set; }
-        public string? Volume { get; set; }
     }
 }
 
@@ -146,6 +195,7 @@ internal sealed class RelocationReminderScheduler(IRelocationService relocations
             try
             {
                 await Task.Delay(TimeSpan.FromMinutes(Math.Max(1, settings.GetInteger(OperationsSettings.RelocationReminderPollMinutes))), time, stoppingToken);
+                await relocations.SettleAsync(stoppingToken);
                 var sent = await relocations.SendRemindersAsync(stoppingToken);
                 if (sent > 0)
                     logger.LogInformation("Déménager : {Count} rappel(s) envoyé(s)", sent);

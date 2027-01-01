@@ -3,6 +3,7 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
@@ -138,6 +139,7 @@ internal sealed class LoadReportService(
         if (datacenter is not null && chosen.Count == 0)
             throw ApiException.NotFound(string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Error_Datacenter_NotFound, datacenter));
 
+        await EnsureNodeAsync(chosen, node, ct);
         var context = Context(timeframe, cf, node);
         var maxGuests = MaxGuests();
         var inputs = new List<LoadDatacenterInput>();
@@ -196,6 +198,33 @@ internal sealed class LoadReportService(
             logger.LogDebug("Rapport de charge : inventaire de {Datacenter} illisible, instantané servi : {Message}", dc.Name, ex.Message);
             return input;
         }
+    }
+
+    /// <summary>
+    ///     A node asked for exists on one of these datacenters: each text would otherwise make a view of its own, kept and read again. Inventory
+    ///     unreadable: it cannot be told, the report says so itself.
+    /// </summary>
+    private async Task EnsureNodeAsync(IReadOnlyList<DatacenterRecord> chosen, string? node, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(node))
+            return;
+        if (ProxmoxValidator.NodeName(node) is { } invalid)
+            throw ApiException.Validation(invalid);
+        foreach (var dc in chosen)
+        {
+            try
+            {
+                var nodes = (await inventory.GetDashboardAsync(dc.Id, false, ct))?.Nodes;
+                if (nodes is null or { Count: 0 } || nodes.Any(n => n.DatacenterId == dc.Id && n.Name == node))
+                    return;
+            }
+            catch (ApiException)
+            {
+                return;
+            }
+        }
+
+        throw ApiException.NotFound(string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Dist_Node_Unknown, node));
     }
 
     private int MaxGuests() => (int)Math.Max(1, settings.GetInteger(ApiTokenSettings.McpHistoryMaxGuests));

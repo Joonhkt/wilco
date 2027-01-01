@@ -115,6 +115,29 @@ public sealed class ReplacedGuestTests
         await setup.Guests.Received(1).PowerAsync("dc1", 101, PowerAction.Reboot, Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>No trace of the creation: only a snapshot from before the schedule proves that the number still holds the chosen VM.</summary>
+    [TestCase(-1, true)]
+    [TestCase(1, false)]
+    public async Task RunChainAsync_WhenTheCreationIsUnknown_ShouldGoBackOnlyWithASnapshotFromBeforeTheSchedule(int hours, bool goesBack)
+    {
+        var setup = new RunnerSetup();
+        var last = new SnapshotDto { Name = "last", Created = _Noted.AddHours(hours) };
+        setup.Guests.GetCreationAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestCreation(null, null));
+        setup.Guests.RollbackSnapshotAsync("dc1", 101, "last", Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new OperationResult());
+        var run = setup.Run(_Noted) with
+        {
+            Steps = [new ActionStepDto { Kind = ActionStepKind.RollbackLast }], LastSnapshots = new Dictionary<int, SnapshotsAtStart> { [101] = new(last, last.Created) }
+        };
+
+        async Task RunAsync() => await setup.Runner.RunChainAsync(run, setup.User, 101, "t", Context([]), CancellationToken.None);
+
+        if (goesBack)
+            await RunAsync();
+        else
+            await Assert.ThatAsync(() => RunAsync(), Throws.InstanceOf<ApiException>().With.Message.EqualTo(Messages.ActionPlanner_Vm_Unproved));
+        await setup.Guests.Received(goesBack ? 1 : 0).RollbackSnapshotAsync("dc1", 101, "last", Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+    }
+
     [Test]
     public async Task ReplacedAsync_WhenTheCreationIsKeptInMemory_ShouldReadItAgain()
     {
@@ -157,7 +180,7 @@ public sealed class ReplacedGuestTests
             var settings = Substitute.For<ISettingsService>();
             settings.GetInteger(InventaireSettings.ReusedNumberMarginSeconds).Returns(60);
             Runner = new ActionPlanRunner(inventory, Guests, Substitute.For<IGuestPackagesService>(), Substitute.For<IMaintenanceService>(),
-                Substitute.For<INodeHardwareService>(), Substitute.For<IToolsService>(), Substitute.For<INodeSshService>(), Substitute.For<INodeTuningService>(),
+                Substitute.For<INodeHardwareService>(), Substitute.For<IToolsService>(), Substitute.For<INodeTuningService>(),
                 Substitute.For<IHostBackupService>(), Substitute.For<IClusterPowerService>(), Substitute.For<IClusterNodeOpsService>(), Substitute.For<ICephSetupService>(),
                 Substitute.For<IPbsService>(), Substitute.For<IDockerService>(), Substitute.For<IDatacenterActionsService>(), Substitute.For<IPbsHostService>(),
                 Substitute.For<ITaskTracker>(), Substitute.For<IJobRunner>(), Substitute.For<IArmingService>(), Substitute.For<IPbsServerRepository>(),

@@ -38,6 +38,10 @@ RUN apt-get update \
 COPY --from=build --chown=root:root --chmod=755 /out/ /opt/wilco-connecteur/
 COPY --chown=root:root --chmod=755 deploy/connecteur/lxc/wilco-connecteur /usr/local/bin/wilco-connecteur
 COPY --chown=root:root --chmod=644 deploy/connecteur/lxc/wilco-connecteur.service /etc/systemd/system/wilco-connecteur.service
+# "pct exec" only looks in /sbin, /bin, /usr/sbin and /usr/bin: the command must be there too. The network belongs to ifupdown: waiting for
+# systemd-networkd, enabled by the Debian presets at the first start, would hold the service back for two minutes.
 RUN printf '%s\n' "${VERSION}" > /opt/wilco-connecteur/VERSION \
+    && ln -s /usr/local/bin/wilco-connecteur /usr/bin/wilco-connecteur \
+    && systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
     && systemctl enable wilco-connecteur.service
 CMD ["/sbin/init"]

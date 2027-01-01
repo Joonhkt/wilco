@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using Wilco.Services;
 using Wilco.Shared.Components;
+using Wilco.Shared.Components.Proxmox;
 using static Entities.Localization.Text;
 using Flag = Entities.Services.ServicesTile;
 using View = Entities.Services.ServicesView;
@@ -31,6 +32,11 @@ public sealed partial class ServicesReport
     /// <summary>"List" display: one row per service (otherwise the cards), kept for the person.</summary>
     private bool _List;
 
+    /// <summary>The badges say the severity of the vulnerability, kept for the person.</summary>
+    private bool _Severity = true;
+
+    private GuestPackagesDialog? _PackagesDialog;
+
     /// <summary>Period for new and gone services (24 h by default), kept for the person.</summary>
     private ServicePeriod _Period = ServicePeriod.Default;
 
@@ -54,10 +60,16 @@ public sealed partial class ServicesReport
                 _List = true;
                 StateHasChanged();
             }
+
+            if (await _Js.InvokeAsync<string?>("uiPrefs.get", ServiceListRules.SeverityPreference) == ServiceListRules.HiddenValue)
+            {
+                _Severity = false;
+                StateHasChanged();
+            }
         }
         catch (JSException)
         {
-            // Unreadable preference: the cards.
+            // Unreadable preference: the cards, with the severity.
         }
 
         try
@@ -102,6 +114,7 @@ public sealed partial class ServicesReport
         _LoadedKey = RefreshKey;
         _Types = ServiceCategories.ParseTypes(await _Settings.GetTextAsync(ServicesSettings.CustomTypes));
         _RefreshHours = await _Settings.GetIntegerAsync(ServicesSettings.RefreshHours);
+        await _Access.EnsureLoadedAsync();
         try
         {
             await LoadAsync();
@@ -395,13 +408,32 @@ public sealed partial class ServicesReport
         _SortColumn = column;
     }
 
+    /// <summary>The window that updates this software on its VM.</summary>
+    private async Task OpenUpdateAsync(string datacenterId, int vmId, string package, FixDto fix)
+    {
+        if (_PackagesDialog is not null)
+            await _PackagesDialog.OpenForPackageAsync([new GuestTarget { DatacenterId = datacenterId, VmId = vmId }], package, fix.Version, fix.Packages, fix.Fixed);
+    }
+
     /// <summary>"Cards" or "List": choice saved for the person (interface preferences).</summary>
-    private async Task ShowDisplayAsync(bool list)
+    private Task ShowDisplayAsync(bool list)
     {
         _List = list;
+        return SavePreferenceAsync(ServiceListRules.DisplayPreference, list ? ServiceListRules.ListValue : "");
+    }
+
+    /// <summary>"Vulnerability severity": on the badges or not, choice saved for the person.</summary>
+    private Task ShowSeverityAsync(bool shown)
+    {
+        _Severity = shown;
+        return SavePreferenceAsync(ServiceListRules.SeverityPreference, shown ? "" : ServiceListRules.HiddenValue);
+    }
+
+    private async Task SavePreferenceAsync(string key, string value)
+    {
         try
         {
-            await _Js.TryVoidAsync("uiPrefs.set", ServiceListRules.DisplayPreference, list ? ServiceListRules.ListValue : "");
+            await _Js.TryVoidAsync("uiPrefs.set", key, value);
         }
         catch (JSException)
         {

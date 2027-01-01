@@ -71,6 +71,7 @@ The table roughly follows {app}'s pages: connection to Proxmox, services and pac
 | “Unreadable answer from Proxmox “…”” | Unexpected answer (version, proxy). | `docker compose logs api`; report it with the version. |
 | Datacenter “unreachable” | Network, DNS or port 8006 closed from `api`. | `docker compose exec api curl -k https://<node>:8006/api2/json/version` (401 = the network goes through). |
 | Datacenter “slow, not read” (home, Inventory, reports, MCP) | No answer within the [set wait](parametres.md#connexion-a-proxmox) (10 s); the other datacenters are shown without waiting for it. | Reload later: the read goes on in the background. If this Proxmox is always slow, raise “Wait for a datacenter before calling it slow”. |
+| The API restarts in a loop, its log says “another … core uses this database” | Another {app} runs on the same database: two at a time is refused. | Stop the other one (`docker compose down` in its folder); this one then starts by itself. An older {app}, without this check, is not stopped if it starts afterwards. |
 | Health: “Checks not done” | Missing right or API endpoint. | Read the reason shown. |
 
 ## NFS in a container {#nfs-conteneur}

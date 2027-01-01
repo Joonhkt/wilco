@@ -205,6 +205,7 @@
 
     public async Task ShowAsync(CephOsdDto osd, CephOsdAction mode)
     {
+        _Opening++;
         _Busy = false;
         (_Osd, _Mode, _Ready, _Busy, _Info, _Error, _Ignore, _Blocked) = (osd, mode, false, false, null, null, false, false);
         StateHasChanged();
@@ -212,13 +213,17 @@
         await LoadAsync();
     }
 
+    /// <summary>Changes at each opening: the same OSD can be opened again for another action.</summary>
+    private int _Opening;
+
     private async Task LoadAsync()
     {
         if (_Osd is not { } osd)
             return;
         _Error = null;
+        var opening = _Opening;
         var response = await _Api.GetCephOsdActionAsync(Datacenter.Id, osd.Id);
-        if (_Osd?.Id != osd.Id)
+        if (_Osd?.Id != osd.Id || opening != _Opening)
             return;
         (_Info, _Error) = (response.Data, response.Error);
         StateHasChanged();
@@ -234,6 +239,7 @@
         if (_Osd is not { } osd)
             return;
         _Busy = true;
+        var opening = _Opening;
         var typed = _TargetCard?.Typed ?? "";
         var job = _Mode switch
         {
@@ -245,11 +251,16 @@
             CephOsdAction.In => await _Runner.RunClientInFormAsync(() => _Api.InCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title),
             _ => await _Runner.RunClientInFormAsync(() => _Api.RestartCephOsdAsync(Datacenter.Id, osd.Id, _Ignore), Title)
         };
-        _Busy = false;
-        if (job is null)
-            return;
-        await CloseAsync();
-        await OnLaunched.InvokeAsync(job);
+        // Opened again meanwhile: the new window stays, the page follows the job.
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (job is not null)
+                await CloseAsync();
+        }
+
+        if (job is not null)
+            await OnLaunched.InvokeAsync(job);
     }
 
     private Task CloseAsync() => _Dialog.CloseAsync();

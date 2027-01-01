@@ -39,8 +39,8 @@ Already armed, the window says “armed until 15:42” and the action starts dir
 
 - Arming lasts 30 min by default and only applies to you. The duration is set in Settings › Security.
 - A **test** datacenter is armed by default.
-- An API/MCP key never arms. It only writes in production if a person grants its arming request ([Claude Code](labo-mcp.md#armement)).
-- An automation key can also receive a **mandate**, to act alone on an object group for 30 days by default and 90 at most ([My account](compte.md#mandat)).
+- An API/MCP key never arms. It only writes in production if a person grants its arming request, with their passkey if the production is armed that way ([Claude Code](labo-mcp.md#armement)).
+- An automation key can also receive a **mandate**, to act alone on an object group for 30 days by default and 90 at most. It is given with a 4-digit code, never on a production armed by passkey, and never covers an action that opens root access ([My account](compte.md#mandat)).
 - If {app} is unavailable or compromised, follow the [Break-glass](secours.md) page.
 
 ## Roles and functions {#roles-et-fonctions}
@@ -83,7 +83,7 @@ Each datacenter and each PBS is declared **Production** or **Test**. Here is wha
 
 - **In production**, you arm for yourself only, and it is logged. An API restart locks everything again.
 - **An operation started while armed** keeps the arming for its own writes, until it ends and for 24 h at most ([setting](parametres.md)). The person who started it can retry it, repair the HA service of a step or resume it after an API restart without arming again.
-- An operation that is stopped, finished or disarmed loses this arming.
+- An operation that is stopped, finished or disarmed loses this arming. If you disarm before or after an API restart, resuming it asks for arming again.
 - **Without arming**, three actions remain possible because they have no effect on the VM: the **console**, a **VM backup** (outside stop mode) and a **node backup** to the PBS ([its configuration](datacenters.md#sauvegarde-de-lhote)).
 - Any other write to Proxmox is refused. The datacenter's protection is **read again on every write**.
 
@@ -107,7 +107,7 @@ You always confirm in a single place, and the riskier the action, the more you a
 
 ## VNC console {#console-vnc}
 
-The console requires the “VM console” function, without arming, and each opening is logged. Your browser never talks directly to Proxmox.
+The console requires the “VM console” function, without arming, and each opening is logged. If production is armed by passkey, opening it is signed ([Passkeys](compte.md#passkeys)). Your browser never talks directly to Proxmox.
 
 - The session is single use, for you only. It must be opened within 60 s and lasts 8 h at most.
 - Your permissions are checked again every 5 min. If you lose them, the console closes and says why.
@@ -193,10 +193,13 @@ When you add a datacenter, you choose how {app} recognises the Proxmox certifica
 | Cluster CA (recommended) | Any certificate signed by the pasted CA: all nodes, renewed certificates included. |
 | Pinned fingerprint | This certificate only. |
 | Verify | A certificate recognised by the container, with the right name. |
-| Do not verify | Any certificate: isolated lab only. |
+
+A certificate that nothing recognises is refused. A datacenter or a PBS saved with the former "Do not verify" mode no longer answers until its fingerprint is accepted: Health › **Infrastructure** opens its form, compare the fingerprint, then **Pin and test again** and save. The token secret is not asked again.
 
 With [fallback URLs](premiers-pas.md#url-de-secours), a change is only sent elsewhere if it could not leave.
 
 ## Audit
 
 The log keeps every action, successful or not, and every refusal (*AccessDenied*). The correlation ID links everything an action triggered ([Tasks, operations, audit](taches-audit.md)).
+
+If the log can no longer be written (database full or down), every action that changes something is refused before it starts, including orders to Proxmox, consoles and showing a secret. Disarming, revoking, signing in and signing out remain possible.

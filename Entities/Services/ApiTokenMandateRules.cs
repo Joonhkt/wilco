@@ -36,7 +36,7 @@ public static class ApiTokenMandateRules
     ///     Exact request stated in the code mail (key, arming request, actions, group, datacenters, duration), values sorted: the code
     ///     gives only that mandate.
     /// </summary>
-    public static string CodePurpose(long tokenId, long? requestId, IEnumerable<string> gestures, string groupId, IEnumerable<string> datacenterIds, int days) =>
+    public static string Purpose(long tokenId, long? requestId, IEnumerable<string> gestures, string groupId, IEnumerable<string> datacenterIds, int days) =>
         string.Join('|', "mandate", tokenId.ToString(System.Globalization.CultureInfo.InvariantCulture),
             requestId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
             string.Join(',', gestures.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)), groupId,
@@ -145,10 +145,10 @@ public static class ApiTokenMandateRules
             ? AccessRules.AllowsGuest(groupGrants, capability, datacenterId, id, pool)
             : AccessScope.Of(groupGrants, capability).CoversDatacenter(datacenterId));
 
-    /// <summary>Actions offered: all those a key can request, with those whose function the key has nowhere grayed out.</summary>
+    /// <summary>Actions offered: all those a key can request, except those that open root (<see cref="TokenArmingRules.OpensRoot" />), with those whose function the key has nowhere grayed out.</summary>
     public static IReadOnlyList<ApiTokenMandateGestureDto> Offered(IReadOnlyCollection<AccessGrant> key) =>
     [
-        .. TokenArmingRules.Gestures.DistinctBy(g => g.Id).Select(g => new ApiTokenMandateGestureDto(g.Id, Title(g.Label),
+        .. TokenArmingRules.Gestures.DistinctBy(g => g.Id).Where(g => !TokenArmingRules.OpensRoot(g.Id)).Select(g => new ApiTokenMandateGestureDto(g.Id, Title(g.Label),
             TokenArmingRules.Capability(g.Id) is { } capability && key.Any(k => k.Capability == capability)))
     ];
 
@@ -181,7 +181,7 @@ public static class ApiTokenMandateRules
         return string.Join(' ', words);
     }
 
-    /// <summary>"ci-deploy may do on its own: Start, Stop, on dev, until 14/12/2026, without asking for the code again. Each use is logged."</summary>
+    /// <summary>"ci-deploy may do on its own: Start, Stop, on dev, until 14/12/2026, without asking for approval again. Each use is logged."</summary>
     public static string Sentence(string token, IEnumerable<string> gestures, string group, DateTimeOffset endsAt) =>
         string.Format(CultureInfo.CurrentCulture, Messages.Mandate_Sentence, token,
             string.Join(", ", gestures.Select(g => TokenArmingRules.FindGesture(g)?.Label is { } label ? Phrase(label) : g)), group,
@@ -197,6 +197,7 @@ public static class ApiTokenMandateRules
         return fall switch
         {
             ApiTokenMandateFall.KeyRevoked => AuditDetail.Of(nameof(Messages.Mandate_Fall_KeyRevoked)),
+            ApiTokenMandateFall.Unsigned => AuditDetail.Of(nameof(Messages.Mandate_Fall_Unsigned)),
             ApiTokenMandateFall.GroupGone => AuditDetail.Of(nameof(Messages.Mandate_Fall_GroupGone)),
             ApiTokenMandateFall.KeyNarrowed => AuditDetail.Of(nameof(Messages.Mandate_Fall_KeyNarrowed), gesture, group),
             _ => AuditDetail.Of(nameof(Messages.Mandate_Fall_GiverLost), gesture, group)

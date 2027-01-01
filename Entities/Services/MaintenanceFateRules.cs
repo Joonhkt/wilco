@@ -89,15 +89,15 @@ public static class MaintenanceFateRules
 
     /// <summary>
     ///     Is a blocked VM still waiting for a choice before "Run"? Yes if nothing is chosen and the maintenance would not start
-    ///     ("Leave: blocks" by default) or the question is asked; a choice made, even "Leave", no longer waits.
+    ///     or the question is asked; a choice made, even "Leave", no longer waits.
     /// </summary>
-    public static bool Pending(MaintenanceBlockerOutcome outcome, bool blockChosen) =>
-        outcome == MaintenanceBlockerOutcome.Asked || (outcome == MaintenanceBlockerOutcome.Blocks && !blockChosen);
+    public static bool Pending(MaintenanceBlockerOutcome outcome) =>
+        outcome is MaintenanceBlockerOutcome.Asked or MaintenanceBlockerOutcome.Blocks;
 
     /// <summary>
     ///     Does a "To decide" line stay open (never collapsed into "Nothing to decide")? Those of <see cref="Pending" />, and a VM
     ///     that will stay by default, evacuation incomplete: the question is shown, "Test, then launch" does not wait for it.
     /// </summary>
-    public static bool Unanswered(MaintenanceBlockerOutcome outcome, bool blockChosen) =>
-        Pending(outcome, blockChosen) || outcome == MaintenanceBlockerOutcome.StaysPartial;
+    public static bool Unanswered(MaintenanceBlockerOutcome outcome) =>
+        Pending(outcome) || outcome == MaintenanceBlockerOutcome.StaysPartial;
 }

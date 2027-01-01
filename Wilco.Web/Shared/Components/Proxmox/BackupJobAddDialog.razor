@@ -66,7 +66,7 @@
     {
         var when = BackupJobRules.Schedule(job.Schedule);
         if (job.NextRun is { } next)
-            when = T("{0}, prochain : {1}", when, T("{0:ddd d MMM} à {0:HH:mm}", next.ToLocalTime()));
+            when = T("{0}, prochain : {1}", when, DisplayFormat.NextRun(next));
         var names = ObjectList.Below(_Guests.Select(g => g.Name));
         return _Guests.Count == 1
             ? T("Sauvegardée au prochain passage de « {1} » ({2}) : {0}", names, name, when)

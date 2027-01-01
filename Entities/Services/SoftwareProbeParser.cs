@@ -88,7 +88,8 @@ public static class SoftwareProbeParser
         WindowsBuild? windows = null;
         var hotFixes = new HashSet<string>(StringComparer.Ordinal);
         var seen = false;
-        foreach (var raw in (text ?? "").Split('\n'))
+        // These lines come from the VM: a character that the database refuses would lose the reading of all the others.
+        foreach (var raw in TextRules.Storable(text ?? "").Split('\n'))
         {
             var line = raw.TrimEnd('\r');
             var equal = line.IndexOf('=', StringComparison.Ordinal);
@@ -194,7 +195,7 @@ public static class SoftwareProbeParser
             sourceVersion = version;
         }
 
-        return new InstalledPackage(Clip(name), Clip(version), source.Length > 0 ? source : null, sourceVersion.Length > 0 ? sourceVersion : null);
+        return new InstalledPackage(Clip(name), Clip(version), source.Length > 0 ? Clip(source) : null, sourceVersion.Length > 0 ? Clip(sourceVersion) : null);
     }
 
     /// <summary>"openssl-3.0.7-27.el9.src.rpm" → "openssl": the name before the last two hyphens (version, release).</summary>

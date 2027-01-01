@@ -97,7 +97,7 @@ public sealed class SignInSourcesIntegrationTests(string mode)
         Authorize(Token("local:admin", "admin", [UserRoles.DevOps]));
         var saved = await _Client.PutAsJsonAsync("/api/signin-methods/directory", new DirectorySettingsRequest
         {
-            Server = "ldap://127.0.0.1:9", BindUser = "cn=svc,dc=l3,dc=local", Password = "Lecture-1", BaseDn = "dc=l3,dc=local",
+            Server = "ldap://annuaire.invalid", BindUser = "cn=svc,dc=l3,dc=local", Password = "Lecture-1", BaseDn = "dc=l3,dc=local",
             LoginWith = DirectoryLoginField.Username
         });
         Authorize(Token("service:web", "web", [UserRoles.WilcoWeb]));

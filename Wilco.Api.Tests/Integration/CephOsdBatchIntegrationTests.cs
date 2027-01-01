@@ -60,6 +60,56 @@ public sealed class CephOsdBatchIntegrationTests
         });
     }
 
+    /// <summary>Each disk of the batch is the one that was chosen, not only its /dev name: read again just before its creation.</summary>
+    [Test]
+    public async Task AddOsds_WhenAnotherDiskTookTheNameSinceTheRequest_ShouldNotUseIt()
+    {
+        var dc = await SetUpAsync();
+        using var pve = _Factory.CreateFakePveClient();
+        var disks = await pve.GetStringAsync("api2/json/nodes/pve-node-02/disks/list");
+        var plan = await GetAsync<CephSetupPlanDto>($"/api/datacenters/{dc.Id}/ceph/setup");
+        var serial = plan.Nodes.Single(n => n.Name == "pve-node-02").FreeDisks.Single(d => d.DevPath == "/dev/sdc").Serial!;
+        _Factory.FakePveState.OnWrite = (_, path) =>
+        {
+            if (path.EndsWith("/flags/norebalance", StringComparison.Ordinal))
+                _Factory.Network.Tamper("/nodes/pve-node-02/disks/list", disks.Replace(serial, "AUTRE-1", StringComparison.Ordinal));
+            return WriteFault.None;
+        };
+
+        var job = await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/osds", new CephOsdBatchRequest
+        {
+            Disks = [new CephDiskRef { Node = "pve-node-01", DevPath = "/dev/sdd" }, new CephDiskRef { Node = "pve-node-02", DevPath = "/dev/sdc" }]
+        });
+        var done = await WaitAsync(job.Id);
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.CephOsd}&datacenterId={dc.Id}");
+        _Factory.FakePveState.OnWrite = null;
+        _Factory.Network.Untamper("/nodes/pve-node-02/disks/list");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.Steps.Single(s => s.Label == "OSD sur pve-node-02 sdc").State, Is.EqualTo(JobState.Error), Steps(done));
+            Assert.That(audit.Items.Where(e => e.Success).Select(e => e.Details), Has.None.Contains("osd-create sdc"));
+        });
+    }
+
+    /// <summary>The name shown now belongs to another disk: refused at the request, nothing starts.</summary>
+    [Test]
+    public async Task AddOsds_WhenTheDiskIsNoLongerTheOneShown_ShouldRefuse()
+    {
+        var dc = await SetUpAsync();
+
+        using var refused = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/ceph/osds", new CephOsdBatchRequest
+        {
+            Disks = [new CephDiskRef { Node = "pve-node-01", DevPath = "/dev/sdc", Serial = "MONTRE-1" }]
+        }, ApiFactory.Json);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(await refused.Content.ReadAsStringAsync(), Does.Contain("sdc"));
+        });
+    }
+
     [Test]
     public async Task AddOsds_WhenTheDiskListFailsOnceAfterACreation_ShouldRetryAndFinish()
     {
@@ -129,7 +179,7 @@ public sealed class CephOsdBatchIntegrationTests
             await Task.Delay(200);
         var used = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/ceph/osds",
             new CephOsdBatchRequest { Disks = [new CephDiskRef { Node = "pve-node-01", DevPath = "/dev/nvme1n1" }] }, ApiFactory.Json);
-        var jobs = await GetAsync<IReadOnlyList<JobDto>>("/api/jobs");
+        var jobs = (await GetAsync<IReadOnlyList<JobDto>>("/api/jobs")).Where(j => j.DatacenterId == dc.Id);
         var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.CephOsd}&datacenterId={dc.Id}");
         var flags = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.CephFlag}&datacenterId={dc.Id}");
 

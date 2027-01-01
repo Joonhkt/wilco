@@ -9,6 +9,7 @@ using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
@@ -38,8 +39,10 @@ internal sealed class ReverseProxyAccountService(
     IReverseProxyStore store,
     IReverseProxyWriteService sites,
     IReverseProxyService proxies,
+    ProxyModules modules,
     IGuestServicesService services,
     IInventoryService inventory,
+    INetworkService network,
     IProxmoxClientFactory clients,
     IGuestCommandService guestCommands,
     IGuestCommandShell commandShell,
@@ -139,8 +142,17 @@ internal sealed class ReverseProxyAccountService(
             // Test of the read (HAProxy: SSH of the read account, cat of the file), then of the write (key, sudo, proxy file).
             if (failure is null && plan.PutsRead && await proxies.ReadNowAsync(proxyId, ct) is { State: not ReverseProxyReadState.Read } reading)
                 failure = F(Messages.ProxyAgent_ReadVerifyFailed, vm, plan.ReadUser, reading.Error ?? "?");
-            if (failure is null && step is ReverseProxyAccountStep.Write or ReverseProxyAccountStep.ReadWrite && await sites.OptionsAsync(proxyId, null, ct) is { Writable: false } options)
+            if (failure is null && step is ReverseProxyAccountStep.Write or ReverseProxyAccountStep.ReadWrite && await sites.OptionsAsync(proxyId, null, user, ct) is { Writable: false } options)
                 failure = F(Messages.ProxyAgent_VerifyFailed, vm, plan.User, options.WhyNot ?? "?");
+            // Then an order that is not wilco's, on each account set up: refused, otherwise another line with this key is left there.
+            foreach (var write in new[] { false, true })
+            {
+                var account = write ? plan.User : plan.ReadUser;
+                if (failure is null && (write ? step is ReverseProxyAccountStep.Write or ReverseProxyAccountStep.ReadWrite : plan.PutsRead && (step == ReverseProxyAccountStep.Read || account != plan.User))
+                                    && await sites.CheckKeyAsync(proxyId, write, user, ct) is { } open)
+                    failure = F(Messages.ProxyAgent_VerifyFailed, vm, account, open);
+            }
+
             done = true;
         }
         catch (ApiException ex) when (!done)
@@ -235,6 +247,9 @@ internal sealed class ReverseProxyAccountService(
         var user = settings.GetText(ReverseProxySettings.WriteUser).Trim();
         var readUser = proxy.Kind == ReverseProxyKind.HaProxy ? (proxy.Username ?? ReverseProxySites.DefaultUser).Trim() : "";
         var empty = new Plan(proxy, step, user, readUser, null, null, null);
+        // The accounts set up here are those of the client of wilco itself, which this proxy no longer has: nothing is run in its VM.
+        if (step != ReverseProxyAccountStep.RemoveWrite && await modules.PlaceOfAsync(AppUser.System, proxy, RecordUse.Read, ct) is not null)
+            return empty with { Reason = F(Messages.Docker_NotByModule, proxy.Name) };
         // Traefik for reading: its API, nothing to install (its static configuration and its restart stay manual, "API open" help).
         if (step == ReverseProxyAccountStep.Read && proxy.Kind != ReverseProxyKind.HaProxy)
             return empty with { Reason = F(Messages.ProxyAgent_TraefikApi, proxy.Name), ApiRead = true };
@@ -255,8 +270,14 @@ internal sealed class ReverseProxyAccountService(
                                                    && !ReverseProxyValidator.IsTraefikStaticConfigPath(traefikConfig))
             return empty with { Reason = F(Messages.ProxyAgent_TraefikPathRefused, proxy.Name, traefikConfig) };
         var host = ReverseProxySites.Host(proxy.Address);
-        var owners = (await services.GetAllAsync(ct)).SelectMany(d => d.Guests.Where(g => string.Equals(g.Address, host, StringComparison.OrdinalIgnoreCase))
+        var read = await services.GetAllAsync(ct);
+        var owners = read.SelectMany(d => d.Guests.Where(g => string.Equals(g.Address, host, StringComparison.OrdinalIgnoreCase))
             .Select(g => (d.DatacenterId, g.VmId))).Distinct().ToList();
+        // The services are those of the running VMs: the address of a stopped one, or not read yet, is in the Network report.
+        if (owners.Count == 0)
+            foreach (var datacenter in read)
+                owners.AddRange((await network.GetGuestIpsAsync(datacenter.DatacenterId, ct))
+                    .Where(g => string.Equals(GuestServiceRules.ServiceAddress(g.Ips), host, StringComparison.OrdinalIgnoreCase)).Select(g => (datacenter.DatacenterId, g.VmId)));
         if (owners.Count == 0)
             return empty with { Reason = ReverseProxyAgentRules.Reason(ReverseProxyAgentRefusal.NoVm, proxy.Name, "", user), Paste = true };
         // Several VMs (overlapping client networks, several datacenters): nothing is run; only the seen VMs are named.

@@ -297,8 +297,14 @@ public sealed record PbsOwnerAlertDto
     public string? DatacenterId { get; init; }
     public string? DatacenterName { get; init; }
 
-    /// <summary>Fix command (proxmox-backup-client change-owner), to run with an account that has Datastore.Modify.</summary>
+    /// <summary>Fix command (proxmox-backup-client change-owner), to run with an account that has Datastore.Modify; empty if <see cref="Contested" />.</summary>
     public required string ChangeOwnerCommand { get; init; }
+
+    /// <summary>
+    ///     Why the owner must not be changed: another datacenter writes this VM number (or may) into the same space, and its backups would go to
+    ///     the retention of this one. Null: the group is known to belong to this VM.
+    /// </summary>
+    public string? Contested { get; init; }
 
     /// <summary>Confirmed by the recent failure of a vzdump task on the PVE side.</summary>
     public bool ConfirmedByTask { get; init; }
@@ -458,6 +464,12 @@ public sealed record GuestPbsGroupDto
 
     /// <summary>Other datacenters that write to the same namespace and have a VM with the same VMID (mixed backups).</summary>
     public IReadOnlyList<string> Collisions { get; init; } = [];
+
+    /// <summary>
+    ///     Other datacenters that write to the same namespace, even without a VM with this VMID today: the group may keep the backups of a VM
+    ///     that they have deleted, nothing is deleted with the VM.
+    /// </summary>
+    public IReadOnlyList<string> SharedWith { get; init; } = [];
 
     public string? Error { get; init; }
 }

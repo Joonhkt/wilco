@@ -84,7 +84,7 @@ else
                     }
                     else
                     {
-                        <JobStateBadge State="job.State" Failed="job.Failed"/>
+                        <JobStateBadge State="job.State" Failed="job.Failed" Passed="JobRules.OnlyPassed(job)"/>
                     }
                     <span>@job.Title</span>
                     <span class="text-muted small ms-auto" title="@(job.IsFinished ? T("Étapes réussies sur le total") : T("Étapes terminées sur le total"))">@(job.IsFinished ? job.Succeeded : job.Done) / @job.StepTotal@(job.IsFinished && job.Failed > 0 ? T(" réussies") : "")</span>
@@ -424,7 +424,7 @@ else
     private bool CanAskIt(LaboEnvironmentDto env, DateTimeOffset now) =>
         LaboLifetime.CanAskIt(env.ExtensionsLeft, LaboUi.CapReachedReason(env, _Accueil!.ExtensionCapDays, now) is not null) && !(_IsAdmin && !_Access.IsViewingAs);
 
-    private OperationTarget Target => new(_Accueil!.Datacenter!, T("environnement « {0} » ({1})", _Env!.Name, Words.N(_Env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true);
+    private OperationTarget Target(PasskeyPlan plan) => new(_Accueil!.Datacenter!, T("environnement « {0} » ({1})", _Env!.Name, Words.N(_Env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true, Passkey: plan);
 
     // Dates of the tooltips and cards, in local time.
     private static string Short(DateTimeOffset? at) => at?.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.CurrentCulture) ?? "—";
@@ -501,7 +501,7 @@ else
     }
 
     // Computed on click: a running job advances through SignalR.
-    private string JobText() => _Job is null ? "" : ClipboardText.Job(_Job, JobDetailDialog.ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+    private string JobText() => _Job is null ? "" : JobStateBadge.CopyText(_Job);
 
     private RenderFragment StartButton(LaboEnvironmentDto env, bool ready, bool canStart, int vmCount) => __builder =>
     {
@@ -513,20 +513,28 @@ else
         </DisabledReason>
     };
 
-    private async Task<bool> RunAsync(ConfirmDialogRequest? confirm, Func<Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null,
+    /// <summary>
+    ///     The action goes to the environment it was confirmed for; false when it failed, or when the page shows another environment since
+    ///     (its answer is then not for this page).
+    /// </summary>
+    private async Task<bool> RunAsync(PasskeyPlan plan, ConfirmDialogRequest? confirm, Func<string, Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null,
         bool started = false)
     {
-        var result = await _Runner.RunLaboAsync(confirm, Target, call, label, icon, started);
-        if (result is null)
+        var id = Id;
+        var result = await _Runner.RunLaboAsync(confirm, Target(plan), () => call(id), label, icon, started);
+        if (result is null || id != Id)
             return false;
         // The response to an action does not read the snapshots again: the displayed list stays until the new reading, without a 3 s gap.
         _Env = LaboRules.KeepAddresses(_Env, result.PersonalSnapshots.Count == 0 && _Env is { PersonalSnapshots.Count: > 0 } before && before.Id == result.Id
             ? result with { PersonalSnapshots = before.PersonalSnapshots }
             : result);
-        _Job = result.JobId is null ? null : (await _Api.GetLaboJobAsync(Id)).Data;
+        var job = result.JobId is null ? null : (await _Api.GetLaboJobAsync(id)).Data;
+        if (id != Id)
+            return false;
+        _Job = job;
         if (result.JobId is null)
             await LoadAsync();
-        return true;
+        return id == Id;
     }
 
     /// <summary>
@@ -606,7 +614,7 @@ else
             @foreach (var step in job.Steps)
             {
                 <li class="labo-step labo-step-@step.State.ToString().ToLowerInvariant()">
-                    <JobStateBadge State="step.State"/> <span>@step.Label</span>
+                    <JobStateBadge State="step.State" Passed="JobRules.WasPassed(step)"/> <span>@step.Label</span>
                     @if (!string.IsNullOrWhiteSpace(step.Message))
                     {
                         <span class="labo-step-message">@step.Message</span>
@@ -625,6 +633,22 @@ else
 
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
+
+    private async Task OnceAsync(Func<Task> send)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            await send();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
 
     private async Task PowerAsync(LaboPowerAction action)
     {
@@ -647,7 +671,7 @@ else
                     T("Redémarrer"), Icon: icon),
                 _ => null
             };
-            var done = await RunAsync(confirm, () => _Api.LaboPowerAsync(Id, action), action switch
+            var done = await RunAsync(PasskeyPlan.ForLaboPower(action, env), confirm, id => _Api.LaboPowerAsync(id, action), action switch
             {
                 LaboPowerAction.Start => T("Démarrer {0}", env.Name),
                 LaboPowerAction.Shutdown => T("Éteindre {0}", env.Name),
@@ -663,19 +687,19 @@ else
     }
 
     private Task ResetAsync() =>
-        RunAsync(new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", _Env!.Name),
+        OnceAsync(() => RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Rollback, _Env!), new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", _Env!.Name),
                 _Env.Vms.Count == 1
                     ? T("La VM revient à son état propre du {0:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", _Env.CleanAt?.ToLocalTime())
                     : T("Les {0} VM reviennent à leur état propre du {1:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", _Env.Vms.Count, _Env.CleanAt?.ToLocalTime()),
                 T("Revenir à l'état propre"), Danger: true, Icon: CommandIcons.CleanState),
-            () => _Api.LaboResetAsync(Id), T("État propre de {0}", _Env.Name));
+            id => _Api.LaboResetAsync(id), T("État propre de {0}", _Env.Name)));
 
     private Task PromoteAsync() =>
-        RunAsync(new ConfirmDialogRequest(T("Garder l'état actuel de {0} comme état propre ?", _Env!.Name),
+        OnceAsync(() => RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Snapshot, _Env!), new ConfirmDialogRequest(T("Garder l'état actuel de {0} comme état propre ?", _Env!.Name),
                 _Accueil!.Settings.SnapshotWithRam
                     ? T("L'ancien état propre est remplacé par l'état actuel des VM (avec la RAM des VM allumées) : un retour à l'état propre reviendra désormais ici.")
                     : T("L'ancien état propre est remplacé par l'état actuel des VM : un retour à l'état propre reviendra désormais ici."), T("Garder l'état actuel"), Icon: CommandIcons.KeepState),
-            () => _Api.LaboPromoteAsync(Id), T("Nouvel état propre de {0}", _Env.Name));
+            id => _Api.LaboPromoteAsync(id), T("Nouvel état propre de {0}", _Env.Name)));
 
     private static bool IsEnter(KeyboardEventArgs e) => e.Key == "Enter";
 
@@ -691,7 +715,7 @@ else
             _FormError = LaboValidator.SnapshotName(name) ?? LaboValidator.SnapshotNameTaken(name, _Env?.PersonalSnapshots.Select(x => x.Name) ?? []);
             if (_FormError is not null)
                 return;
-            if (await RunAsync(null, () => _Api.LaboCreateSnapshotAsync(Id, name!), T("Snapshot « {0} »", name), CommandIcons.Snapshot))
+            if (await RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Snapshot, _Env!), null, id => _Api.LaboCreateSnapshotAsync(id, name!), T("Snapshot « {0} »", name), CommandIcons.Snapshot))
                 _SnapshotName = null;
         }
         finally
@@ -701,14 +725,14 @@ else
     }
 
     private Task RestoreAsync(string name) =>
-        RunAsync(new ConfirmDialogRequest(T("Revenir au snapshot « {0} » ?", name), _Env?.Vms.Count == 1 ? T("La VM revient à ce snapshot : ce qui a changé depuis est perdu.") : T("Les VM reviennent à ce snapshot : ce qui a changé depuis est perdu."), T("Revenir"), Danger: true,
+        OnceAsync(() => RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Rollback, _Env!), new ConfirmDialogRequest(T("Revenir au snapshot « {0} » ?", name), _Env?.Vms.Count == 1 ? T("La VM revient à ce snapshot : ce qui a changé depuis est perdu.") : T("Les VM reviennent à ce snapshot : ce qui a changé depuis est perdu."), T("Revenir"), Danger: true,
                 Icon: CommandIcons.Rollback),
-            () => _Api.LaboRestoreSnapshotAsync(Id, name), T("Snapshot « {0} »", name));
+            id => _Api.LaboRestoreSnapshotAsync(id, name), T("Snapshot « {0} »", name)));
 
     private Task DeleteSnapshotAsync(string name) =>
-        RunAsync(new ConfirmDialogRequest(T("Supprimer le snapshot « {0} » ?", name), T("Le snapshot disparaît de toutes les VM de l'environnement."), T("Supprimer"), Danger: true,
+        OnceAsync(() => RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.SnapshotDelete, _Env!), new ConfirmDialogRequest(T("Supprimer le snapshot « {0} » ?", name), T("Le snapshot disparaît de toutes les VM de l'environnement."), T("Supprimer"), Danger: true,
                 Icon: CommandIcons.Delete),
-            () => _Api.LaboDeleteSnapshotAsync(Id, name), T("Supprimer le snapshot « {0} »", name));
+            id => _Api.LaboDeleteSnapshotAsync(id, name), T("Supprimer le snapshot « {0} »", name)));
 
     /// <summary>Tooltip of a "+N d" button: the date the API will actually set, and the ceiling if it shortens it.</summary>
     private string ExtendTitle(LaboEnvironmentDto env, int days, DateTimeOffset now)
@@ -724,13 +748,13 @@ else
     {
         var env = _Env!;
         var settings = _Accueil!.Settings;
-        return RunAsync(new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(days)),
+        return OnceAsync(() => RunAsync(PasskeyPlan.ForLaboExtension(env), new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(days)),
                 LaboUi.ExtendNote(env, days, _Accueil.ExtensionCapDays, settings.GraceDays, DateTimeOffset.UtcNow) + " " +
                 (env.ExtensionsLeft > 0
                     ? T("Il restera {0} en libre-service ; au-delà, une prolongation se demande aux administrateurs.", Words.N(env.ExtensionsLeft - 1, T("prolongation"), T("prolongations")))
                     : T("Prolongation hors libre-service, faite par un administrateur.")) +
                 (LaboUi.AdminCapNote(_IsAdmin && !_Access.IsViewingAs, _Accueil.ExtensionCapDays) is { Length: > 0 } adminCap ? " " + adminCap : ""), T("Prolonger"), Icon: CommandIcons.Extend),
-            () => _Api.LaboExtendAsync(Id, days), T("Prolonger {0}", env.Name));
+            id => _Api.LaboExtendAsync(id, days), T("Prolonger {0}", env.Name)));
     }
 
     private async Task RequestExtensionAsync()
@@ -738,29 +762,34 @@ else
         _ReasonError = LaboValidator.ExtensionReason(_Reason);
         if (_ReasonError is not null)
             return;
+        var id = Id;
+        var reason = _Reason.Trim();
         if (!await _Dialogs.ConfirmAsync(T("Demander une prolongation de {0} aux administrateurs ?", _Env!.Name),
                 T("La demande part aux destinataires de la messagerie (mail, ticket Odoo et Teams selon les intégrations réglées). Un administrateur l'accorde ou la refuse ; vous êtes prévenu {0}.",
                     _Access.Current is { MailToVerify: false } ? T("par mail") : T("dans votre cloche")),
                 T("Envoyer la demande"), icon: CommandIcons.RequestExtension))
             return;
         _Requesting = true;
-        var response = await _Api.RequestLaboExtensionAsync(Id, new LaboExtensionRequestCreate { Reason = _Reason.Trim() });
+        var response = await _Api.RequestLaboExtensionAsync(id, new LaboExtensionRequestCreate { Reason = reason });
         _Requesting = false;
         if (response.Data is { } request)
         {
-            _Reason = "";
+            if (id == Id)
+                _Reason = "";
             _Toasts.ShowSuccess(request.TicketReference is { } ticket ? T("Demande envoyée aux administrateurs (ticket n° {0})", ticket) : T("Demande envoyée aux administrateurs"));
             await LoadAsync();
         }
-        else
+        else if (id == Id)
             _ReasonError = response.Error?.Message;
+        else
+            _Toasts.ShowError(response.Error, T("Envoyer la demande"));
     }
 
-    private Task SkipShutdownAsync() => RunAsync(null, () => _Api.LaboSkipShutdownAsync(Id), T("Pas ce soir"));
+    private Task SkipShutdownAsync() => RunAsync(PasskeyPlan.ForCode(OperationCodes.LaboGestures.SkipShutdown), null, id => _Api.LaboSkipShutdownAsync(id), T("Pas ce soir"));
 
     private Task SetNoteAsync(string? note) =>
         (note?.Trim() ?? "") == (_Env?.Note ?? "") ? Task.CompletedTask
-        : RunAsync(null, () => _Api.LaboSetNoteAsync(Id, new LaboNoteRequest { Note = note?.Trim() }), T("Note"));
+        : RunAsync(PasskeyPlan.ForCode(OperationCodes.LaboGestures.Note), null, id => _Api.LaboSetNoteAsync(id, new LaboNoteRequest { Note = note?.Trim() }), T("Note"));
 
     /// <summary>Options being sent: both boxes stay grayed out (a second send would be silently dropped).</summary>
     private bool _SettingOptions;
@@ -773,7 +802,7 @@ else
         _SettingOptions = true;
         try
         {
-            if (!await RunAsync(null, () => _Api.LaboSetOptionsAsync(Id, new LaboOptionsRequest { AutoShutdown = autoShutdown, NightlyReset = nightlyReset }), T("Options")))
+            if (!await RunAsync(PasskeyPlan.ForCode(OperationCodes.LaboGestures.Note), null, id => _Api.LaboSetOptionsAsync(id, new LaboOptionsRequest { AutoShutdown = autoShutdown, NightlyReset = nightlyReset }), T("Options")))
                 _OptionsKey++;
         }
         finally
@@ -790,10 +819,10 @@ else
         _Sending = true;
         try
         {
-            if (await RunAsync(new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » ?", _Env!.Name),
+            if (await RunAsync(PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Delete, _Env!), new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » ?", _Env!.Name),
                         _Env.Vms.Count == 1 ? T("Sa VM et ses disques sont supprimés de Proxmox. C'est définitif.") : T("Ses {0} VM et leurs disques sont supprimés de Proxmox. C'est définitif.", _Env.Vms.Count), T("Supprimer"), Danger: true,
                         Icon: CommandIcons.Delete, HeavyTargetName: _Env.Name),
-                    () => _Api.DeleteLaboEnvironmentAsync(Id), T("Suppression de {0}", _Env.Name)))
+                    id => _Api.DeleteLaboEnvironmentAsync(id), T("Suppression de {0}", _Env.Name)))
                 _Navigation.NavigateTo("/lab");
         }
         finally
@@ -806,7 +835,11 @@ else
     {
         if (_Credentials.Remove(vm.VmId))
             return;
-        var response = await _Api.GetLaboCredentialsAsync(Id, vm.VmId);
+        var id = Id;
+        var response = await _Api.GetLaboCredentialsAsync(id, vm.VmId);
+        // Password of an environment left meanwhile: never kept under the VM number of the next one.
+        if (id != Id)
+            return;
         if (response.Data is { } credentials)
             _Credentials[vm.VmId] = credentials;
         else
@@ -828,7 +861,8 @@ else
             if (!_OpeningRdp.Add(vm.VmId))
                 return;
             _RdpLinks.Remove(vm.VmId);
-            var response = await _Api.OpenLaboGuacamoleAsync(Id, vm.VmId);
+            var id = Id;
+            var response = await _Api.OpenLaboGuacamoleAsync(id, vm.VmId);
             _OpeningRdp.Remove(vm.VmId);
             if (response.Data is not { } link)
             {
@@ -838,7 +872,7 @@ else
 
             if (await _Js.InvokeAsync<bool>("openInNewTab", link.Url))
                 _Toasts.ShowSuccess(T("{0} s'ouvre dans Guacamole (compte « {1} »)", vm.Name, link.Account));
-            else
+            else if (id == Id)
                 _RdpLinks[vm.VmId] = link;
         }
         finally

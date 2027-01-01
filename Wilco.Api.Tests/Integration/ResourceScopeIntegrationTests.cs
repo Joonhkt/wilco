@@ -363,6 +363,10 @@ public sealed class ResourceScopeIntegrationTests
     /// <summary>VMA backup of Zoé's VM (written by the admin): its original disks are those of the VM, outside their groups except ceph-vm.</summary>
     private async Task<(GuestSummary Guest, BackupDto Backup)> BackupOfHerVmAsync()
     {
+        // The storage keeps three of them for each VM: the other tests of the class made some.
+        _Factory.FakePveState.ForgetBackups(_VmId);
+        // The file name carries the second: two tests in the same one would write the same name.
+        await Task.Delay(TimeSpan.FromSeconds(1));
         var started = await SendAsync<OperationResult>(_Admin, HttpMethod.Post, $"{Guest}/backups", new BackupRequest { Storage = "nfs-backup" });
         for (var attempt = 0; attempt < 100 && (await GetAsync<IReadOnlyList<TaskDto>>(_Admin, "/api/tasks/tracked")).FirstOrDefault(t => t.Upid == started.Upid) is not { IsFinished: true }; attempt++)
             await Task.Delay(200);
@@ -451,6 +455,32 @@ public sealed class ResourceScopeIntegrationTests
         finally
         {
             fake.Config.Remove("meta");
+        }
+    }
+
+    /// <summary>A second datacenter that writes on the same storage: the number alone does not say whose backup it is, she sees none.</summary>
+    [Test]
+    public async Task Backups_WhenAnotherDatacenterWritesToTheSameStorage_ShouldHideThemFromHerAndNotFromTheWholeDatacenter()
+    {
+        var (guest, backup) = await BackupOfHerVmAsync();
+        var second = await SendAsync<DatacenterDto>(_Admin, HttpMethod.Post, "/api/datacenters", ApiFactory.FakeDatacenter("Metz bis", DatacenterProtection.Test));
+        try
+        {
+            var hers = await GetAsync<GuestBackupsDto>(_Zoe, $"{Guest}/backups");
+            var all = await GetAsync<GuestBackupsDto>(_Admin, $"{Guest}/backups");
+            var (status, _) = await PostAsync(_Zoe, $"{Guest}/backups/restore",
+                new RestoreRequest { VolId = backup.VolId, Storage = "ceph-vm", ConfirmName = guest.Name, StopFirst = true });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(hers.Backups.Select(b => b.VolId), Does.Not.Contain(backup.VolId));
+                Assert.That(all.Backups.Select(b => b.VolId), Does.Contain(backup.VolId));
+                Assert.That(status, Is.EqualTo(HttpStatusCode.NotFound));
+            });
+        }
+        finally
+        {
+            await _Admin.DeleteAsync($"/api/datacenters/{second.Id}");
         }
     }
 
@@ -885,6 +915,45 @@ public sealed class ResourceScopeIntegrationTests
         });
     }
 
+    /// <summary>A compose file is root in the VM: a copy asks the same right on its destination as the creation of a stack.</summary>
+    [Test]
+    public async Task DockerCopy_WhenTheCallerMayConfigureButNotRunCommands_ShouldBeRefusedLikeACreation()
+    {
+        var configures = Client("local:config-only", "config-only", [UserRoles.Proxmox]);
+        var docker = $"/api/datacenters/{_Dc.Id}/guests/{_VmId}/docker/stacks";
+        const string compose = "services:\n  x:\n    image: y\n";
+
+        var copy = await PostAsync(configures, $"{docker}/copy", new DockerStackCopyRequest
+        {
+            FromDatacenterId = _Dc.Id, FromVmId = 999_999, Stack = "outils", Name = "outils", Compose = compose, Env = ""
+        });
+        var creation = await PostAsync(configures, docker, new { Name = "outils", Compose = compose, Env = "" });
+
+        Assert.That(creation.Status, Is.EqualTo(HttpStatusCode.Forbidden));
+        Assert.That(copy.Status, Is.EqualTo(HttpStatusCode.Forbidden), copy.Message);
+    }
+
+    /// <summary>The files of the folder say what runs in the VM: another folder asks for the right of a command, before anything else is read.</summary>
+    [Test]
+    public async Task DockerFolder_WhenTheCallerMayConfigureButNotRunCommands_ShouldStayTheOneOfTheSettings()
+    {
+        var configures = Client("local:config-only", "config-only", [UserRoles.Proxmox]);
+        var url = $"{Guest}/docker";
+        // An address that is not one of the VM: the same folder goes on to this refusal, nothing is connected.
+        DockerHostRequest To(string folder) => new() { Address = "192.0.2.77", User = "wilco", StacksDir = folder };
+
+        using var same = await configures.PutAsJsonAsync(url, To("/opt/stacks/"));
+        using var other = await configures.PutAsJsonAsync(url, To("/srv/other"));
+        var agent = await PostAsync(configures, $"{url}/agent-key", new DockerAgentKeyRequest { User = "wilco", Step = DockerAccessStep.ReadWrite, StacksDir = "/srv/other" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(same.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(other.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(agent.Status, Is.EqualTo(HttpStatusCode.Forbidden), agent.Message);
+        });
+    }
+
     private async Task<BulkMigrateRequest> BulkAsync(string node) =>
         new() { Targets = [new GuestTarget { DatacenterId = _Dc.Id, VmId = _VmId, Name = (await GetAsync<GuestDetailDto>(_Admin, Guest)).Summary.Name }], TargetNode = node };
 
@@ -908,6 +977,35 @@ public sealed class ResourceScopeIntegrationTests
             Assert.That(zoe, Is.EqualTo(unknown), "groupe sans nœud : nœud étranger = nœud inexistant, sans job");
             Assert.That(mia, Is.EqualTo(unknown), "membre d'un nœud : un autre nœud refusé de même");
             Assert.That(single, Is.EqualTo(unknown), "migration seule d'un membre de nœud");
+        });
+    }
+
+    [Test]
+    public async Task BulkMigrate_WhenTheTargetStorageIsOutsideHerGroups_ShouldAnswerForbiddenAndAuditBeforeAnyJob()
+    {
+        var (status, message) = await PostAsync(_Zoe, "/api/guests/bulk-migrate",
+            await BulkAsync(global::Entities.Services.ResourceScopeRules.AutoNodeAlias) with { TargetStorage = "local-lot-zoe" });
+
+        var denied = await DeniedAsync("local-lot-zoe");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(message, Does.Contain("local-lot-zoe"));
+            Assert.That(denied, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task CheckIp_WhenTheNodeIsOutsideHerGroups_ShouldAnswerForbiddenWithoutPingingFromIt()
+    {
+        using var foreign = await _Mia.GetAsync($"{NewVm}/check?vnet=v200&octet=77&node={_OtherNode}");
+        using var own = await _Mia.GetAsync($"{NewVm}/check?vnet=v200&octet=77&node={_MiaNode}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(foreign.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(own.StatusCode, Is.EqualTo(HttpStatusCode.OK));
         });
     }
 

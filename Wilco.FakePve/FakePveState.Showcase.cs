@@ -472,7 +472,7 @@ public sealed partial class FakePveState
     }
 
     /// <summary>Finished task of the history, in the Proxmox UPID format.</summary>
-    private void History(string node, string type, int? vmId, string user, DateTimeOffset start, TimeSpan duration, string exitStatus, params string[] log)
+    internal void History(string node, string type, int? vmId, string user, DateTimeOffset start, TimeSpan duration, string exitStatus, params string[] log)
     {
         var pid = ++_Pid;
         var id = vmId?.ToString(CultureInfo.InvariantCulture) ?? "";

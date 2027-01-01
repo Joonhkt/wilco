@@ -70,19 +70,30 @@ internal sealed partial class RightsService
         // New address: to be verified by a code (My account); set after the guards, which save a pending request with this context.
         if (!string.Equals(email, row.Email, StringComparison.OrdinalIgnoreCase))
             row.EmailVerifiedAt = null;
+        var previous = row.Email;
         row.Login = request.Login;
         row.DisplayName = request.DisplayName;
         row.Email = email;
         row.Enabled = request.Enabled;
-        await db.SaveChangesAsync(ct);
-        // Account disabled: its API tokens are revoked (reactivating it does not make them valid again).
-        var revoked = disabled ? await RevokeTokensAsync(db, row.Id, CancellationToken.None) : 0;
+        // Account disabled: its API tokens are revoked in the same transaction (reactivating it does not make them valid again).
+        var revoked = 0;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.SaveChangesAsync(ct);
+            if (disabled)
+                revoked = await RevokeTokensAsync(db, row.Id, ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        if (disabled)
+            DropPasskeyScopes(row.Id);
         var details = AuditDetail.Of(nameof(Messages.Rights_Audit_UserState), row.Login, row.Enabled)
                       + (disabled ? "; " + AuditDetail.Of(nameof(Messages.Rights_Audit_TokensRevoked), revoked) : null) + gained + approval?.Note;
         if (disabled || gained is not null)
             await AuditAdminGestureAsync(user, AuditActions.UserUpdate, AuditEntityTypes.User, row.Id, row.DisplayName, details, CancellationToken.None);
         else
             await AuditAsync(user, AuditActions.UserUpdate, AuditEntityTypes.User, row.Id, row.DisplayName, details);
+        await alerts.TellPreviousAddressAsync(row, previous, user);
         return ToDto(row, await db.GroupMembers.AsNoTracking().Where(m => m.UserId == id).ToListAsync(ct));
     }
 
@@ -154,17 +165,19 @@ internal sealed partial class RightsService
             throw await RefusedAsync(user, AuditActions.UserDelete, AuditEntityTypes.User, row.Id, row.DisplayName, Messages.Error_User_Self);
         await GateAsync(db, user, approval, state => state.WithoutUser(row.Id), Pending(AdminGesture.UserDelete, PrincipalType.User, row.Id, row.DisplayName, null), ct);
 
+        int revoked;
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
             await db.RoleAssignments.Where(a => a.PrincipalType == PrincipalType.User && a.PrincipalId == id).ExecuteDeleteAsync(ct);
             db.Users.Remove(row);
             await db.SaveChangesAsync(ct);
+            revoked = await RevokeTokensAsync(db, row.Id, ct);
             await transaction.CommitAsync(ct);
         }
 
-        // Account deleted: the rest (tokens revoked, audit) goes to completion, even if the request is cut.
+        // Account deleted: the rest (passkey scopes, audit) goes to completion, even if the request is cut.
+        DropPasskeyScopes(row.Id);
         await CloseRevocationsOfAsync(db, PrincipalType.User, row.Id, user, CancellationToken.None);
-        var revoked = await RevokeTokensAsync(db, row.Id, CancellationToken.None);
         await ForgetNotificationsAsync(db, UserPrincipalPrefix + row.Id);
         await AuditAdminGestureAsync(user, AuditActions.UserDelete, AuditEntityTypes.User, row.Id, row.DisplayName, AuditDetail.Of(nameof(Messages.Rights_Audit_UserDeleted), row.Login, revoked) + approval?.Note,
             CancellationToken.None);
@@ -183,11 +196,10 @@ internal sealed partial class RightsService
         }
     }
 
-    /// <summary>Still valid API tokens of the account revoked (disabled, deleted); their number.</summary>
+    /// <summary>Still valid API tokens of the account revoked (disabled, deleted), in the transaction of the change; their number.</summary>
     private Task<int> RevokeTokensAsync(WilcoDbContext db, string userId, CancellationToken ct)
     {
         var owner = UserPrincipalPrefix + userId;
-        DropPasskeyScopes(userId);
         var now = time.GetUtcNow();
         return db.ApiTokens.Where(t => t.OwnerId == owner && t.RevokedAt == null).ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
     }

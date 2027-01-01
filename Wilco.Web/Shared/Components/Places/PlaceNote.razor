@@ -1,0 +1,13 @@
+@* A key or a server in one line: it works (true), it does not (false), not known yet (null). *@
+<div class="net-access-result @(IsGood switch { true => "net-access-ok", false => "net-access-ko", _ => "place-wait" })" role="status">
+    <i class="bi @(IsGood switch { true => "bi-check-circle", false => "bi-exclamation-triangle", _ => "bi-hourglass-split" })" aria-hidden="true"></i>
+    <span><PlaceText Text="@Text"/></span>
+</div>
+
+@code {
+    [Parameter]
+    public bool? IsGood { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = "";
+}

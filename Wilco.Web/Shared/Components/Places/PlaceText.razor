@@ -1,0 +1,20 @@
+@* Sentence with its words in bold, and those between ` as a path. *@
+@{
+    var parts = Text.Split('`');
+}
+@for (var i = 0; i < parts.Length; i++)
+{
+    @if (i % 2 == 1)
+    {
+        <code>@parts[i]</code>
+    }
+    else
+    {
+        @Strong(parts[i])
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = "";
+}

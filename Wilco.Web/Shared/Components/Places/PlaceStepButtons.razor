@@ -1,0 +1,53 @@
+@inject AccessState _Access
+
+@* The buttons of PlaceStepBody, after the one that closes the window. *@
+@switch (Place.Step)
+{
+    case PlaceStep.Print:
+        <button type="button" class="btn btn-primary" disabled="@Off" @onclick="() => OnAgreed.InvokeAsync(Place.Print)">
+            @if (Place.IsBusy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            <span>@T("C'est la bonne")<span class="place-wide">@T("empreinte")</span></span>
+        </button>
+        break;
+    case PlaceStep.Key:
+        <PlaceCheckAgain Place="Place"/>
+        break;
+    case PlaceStep.NewKey:
+        <button type="button" class="btn btn-primary" disabled="@Off" @onclick="Place.UseKeyAsync">
+            @if (Place.IsBusy)
+            {
+                <LoadingSpinner Inline/>
+            }
+            else
+            {
+                <i class="bi bi-key" aria-hidden="true"></i>
+            }
+            <span>@T("Utiliser la nouvelle")<span class="place-wide">@T("clé")</span></span>
+        </button>
+        break;
+    case PlaceStep.OldLines:
+        <button type="button" class="btn @ActionTones.ConfirmButton(ActionTone.Green)" @onclick="OnEnd"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Terminer")</button>
+        break;
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceSession Place { get; set; } = null!;
+
+    /// <summary>The person compared the fingerprint.</summary>
+    [Parameter]
+    public EventCallback<PlacePrintDto> OnAgreed { get; set; }
+
+    /// <summary>The old lines were read.</summary>
+    [Parameter]
+    public EventCallback OnEnd { get; set; }
+
+    private bool Off => Place.IsBusy || _Access.IsViewingAs;
+}

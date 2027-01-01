@@ -2,6 +2,7 @@
 using System.Net.Http.Json;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.Api.Auth;
@@ -379,6 +380,26 @@ public sealed class ToolsIntegrationTests
             Assert.That(audit.Select(a => a.EntityId), Has.Some.EqualTo("112"), "redémarrage audité");
             Assert.That(guest.OsType, Is.EqualTo("l26"));
             Assert.That(guest.Summary.Status, Is.EqualTo("running"));
+        });
+    }
+
+    /// <summary>Proxmox ends the restart task at the stop: a VM that does not start again is a failure, and Health keeps it.</summary>
+    [Test]
+    public async Task OsType_WhenTheVmDoesNotComeBackFromItsReboot_ShouldFailTheStepAndNoteTheVm()
+    {
+        (await _Client.PutAsJsonAsync($"/api/settings/{OperationsSettings.ShutdownTimeoutSeconds.Key}", new SettingUpdateRequest { Value = "10" })).EnsureSuccessStatusCode();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        _Factory.FakePveState.StartTaskFailures.Add(112);
+
+        var job = await ApplyAsync(dc.Id, ToolIds.OsType, new ToolApplyRequest { Items = [new ToolTarget { VmId = 112 }], Option = true });
+        var reboot = job.Steps.Single(s => s.Phase == 1);
+        var notes = await _Factory.Services.GetRequiredService<IGuestStopStore>().PendingAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reboot.State, Is.EqualTo(JobState.Error), reboot.Message);
+            Assert.That(reboot.Message, Does.Contain("n'est pas revenue en marche"));
+            Assert.That(notes.Select(n => n.VmId), Is.EqualTo(new[] { 112 }));
         });
     }
 

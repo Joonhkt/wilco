@@ -58,12 +58,12 @@ public sealed class MigrationStorageRulesTests
             ("DefaultTarget_WhenSourceStorageIsMissingOnTheNode_ShouldPreferTheSharedStorage", DefaultTarget_WhenSourceStorageIsMissingOnTheNode_ShouldPreferTheSharedStorage),
             ("DefaultTarget_WhenSourceStorageExistsOnTheNode_ShouldKeepTheSameStorage", DefaultTarget_WhenSourceStorageExistsOnTheNode_ShouldKeepTheSameStorage),
             ("SharedMovesRefusal_WhenNothingToMove_ShouldRefuse", SharedMovesRefusal_WhenNothingToMove_ShouldRefuse),
+            ("SharedMovesRefusal_WhenTheVmRuns_ShouldRefuseItsTpmState", SharedMovesRefusal_WhenTheVmRuns_ShouldRefuseItsTpmState),
             ("DefaultTarget_WhenRunningZfsAndNodeHasFreerNfsAndCeph_ShouldPickCeph", DefaultTarget_WhenRunningZfsAndNodeHasFreerNfsAndCeph_ShouldPickCeph),
             ("DefaultTarget_WhenSameNameExistsOnTheNode_ShouldBeNull", DefaultTarget_WhenSameNameExistsOnTheNode_ShouldBeNull),
             ("Snapshots_WhenNoDiskIsReferencedInASnapshot_ShouldBeEmpty", Snapshots_WhenNoDiskIsReferencedInASnapshot_ShouldBeEmpty),
-            ("SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration (true, false, true)", () => SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration(true, false, true)),
-            ("SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration (false, true, true)", () => SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration(false, true, true)),
-            ("SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration (false, false, false)", () => SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration(false, false, false)),
+            ("SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldOnlyBlockTheRunningVm (true, true)", () => SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldOnlyBlockTheRunningVm(true, true)),
+            ("SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldOnlyBlockTheRunningVm (false, false)", () => SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldOnlyBlockTheRunningVm(false, false)),
             ("SnapshotsBlock_WhenNoSnapshot_ShouldNotBlock", SnapshotsBlock_WhenNoSnapshot_ShouldNotBlock));
 
         void Snapshots_WhenLocalDisksAreReferencedInSnapshots_ShouldListThemOnceSkippingCdromAndRamState()
@@ -169,8 +169,8 @@ public sealed class MigrationStorageRulesTests
         void SnapshotsBlock_WhenTheStorageCannotMoveItsSnapshots_ShouldBlockAStoppedVmToo() =>
             Assert.Multiple(() =>
             {
-                Assert.That(MigrationStorageRules.SnapshotsBlock(["s1"], running: false, sharedStorage: false, stuck: true), Is.True);
-                Assert.That(MigrationStorageRules.SnapshotsBlock([], running: false, sharedStorage: false, stuck: true), Is.False, "rien à supprimer");
+                Assert.That(MigrationStorageRules.SnapshotsBlock(["s1"], running: false, stuck: true), Is.True);
+                Assert.That(MigrationStorageRules.SnapshotsBlock([], running: false, stuck: true), Is.False, "rien à supprimer");
             });
 
         void DefaultTarget_WhenRunningWithoutSharedStorage_ShouldPreferLocalOfTheSourceType()
@@ -194,7 +194,7 @@ public sealed class MigrationStorageRulesTests
         void SharedMovesRefusal_WhenTargetLacksRoomForSharedAndCopiedLocalDisks_ShouldRefuse() =>
             Assert.That(MigrationStorageRules.SharedMovesRefusal(_Disks, ["local-zfs"], "pve1", ["local-zfs", "ceph-vm"],
                 [new DiskMoveItem { Disk = "scsi0", TargetStorage = "local-zfs" }], [Storage("local-zfs", "pve1", "images", 100, 30)],
-                new Dictionary<string, string> { ["local-zfs"] = "local-zfs" }), Does.StartWith("Pas assez de place"));
+                new Dictionary<string, string> { ["local-zfs"] = "local-zfs" }, true), Does.StartWith("Pas assez de place"));
 
         void DefaultTarget_WhenRunningWithoutCeph_ShouldPreferSharedNfsOverLocalOfAnotherType()
         {
@@ -211,11 +211,11 @@ public sealed class MigrationStorageRulesTests
 
         void SharedMovesRefusal_WhenSharedDiskGoesToALocalStorageOfTheTarget_ShouldAccept() =>
             Assert.That(MigrationStorageRules.SharedMovesRefusal(_Disks, ["local-zfs"], "pve3", ["local-zfs", "ceph-vm"],
-                [new DiskMoveItem { Disk = "scsi0", TargetStorage = "local-zfs" }], _Storages, null), Is.Null);
+                [new DiskMoveItem { Disk = "scsi0", TargetStorage = "local-zfs" }], _Storages, null, true), Is.Null);
 
         void SharedMovesRefusal_WhenMoveIsNotPossible_ShouldSayWhy(string disk, string storage, string expected) =>
             Assert.That(MigrationStorageRules.SharedMovesRefusal(_Disks, ["local-zfs"], "pve3", ["local-zfs", "ceph-vm"],
-                [new DiskMoveItem { Disk = disk, TargetStorage = storage }], _Storages, null), Does.Contain(expected));
+                [new DiskMoveItem { Disk = disk, TargetStorage = storage }], _Storages, null, true), Does.Contain(expected));
 
         void TargetStorageValue_WhenEveryLocalStorageGoesToTheSameOne_ShouldSendOneId() =>
             Assert.That(MigrationStorageRules.TargetStorageValue(new Dictionary<string, string> { ["local-zfs"] = "local-lvm", ["zfs-2"] = "local-lvm" },
@@ -234,8 +234,18 @@ public sealed class MigrationStorageRulesTests
         void DefaultTarget_WhenSourceStorageExistsOnTheNode_ShouldKeepTheSameStorage() =>
             Assert.That(MigrationStorageRules.DefaultTarget("pve3", ["local-zfs"], _Storages, "images"), Is.Null);
 
+        void SharedMovesRefusal_WhenTheVmRuns_ShouldRefuseItsTpmState()
+        {
+            var tpm = new GuestDisk { Key = "tpmstate0", Storage = "ceph-vm", Movable = true, SizeBytes = 4 << 20 };
+            string? Refusal(bool running) => MigrationStorageRules.SharedMovesRefusal([.. _Disks, tpm], ["local-zfs"], "pve3", ["local-zfs", "ceph-vm"],
+                [new DiskMoveItem { Disk = "tpmstate0", TargetStorage = "local-zfs" }], _Storages, null, running);
+
+            Assert.That(Refusal(true), Does.Contain("tpmstate0").And.Contain("VM arrêtée"));
+            Assert.That(Refusal(false), Is.Null);
+        }
+
         void SharedMovesRefusal_WhenNothingToMove_ShouldRefuse() =>
-            Assert.That(MigrationStorageRules.SharedMovesRefusal(_Disks, [], "pve3", ["local-zfs"], [], _Storages, null), Is.EqualTo("Aucun disque à déplacer."));
+            Assert.That(MigrationStorageRules.SharedMovesRefusal(_Disks, [], "pve3", ["local-zfs"], [], _Storages, null, true), Is.EqualTo("Aucun disque à déplacer."));
 
         void DefaultTarget_WhenRunningZfsAndNodeHasFreerNfsAndCeph_ShouldPickCeph() =>
             Assert.That(MigrationStorageRules.DefaultTarget("dst", ["zfs_local"], _ZfsToNfs, "images"), Is.EqualTo("ceph-vm"));
@@ -246,14 +256,14 @@ public sealed class MigrationStorageRulesTests
         void Snapshots_WhenNoDiskIsReferencedInASnapshot_ShouldBeEmpty() =>
             Assert.That(MigrationStorageRules.Snapshots([new PveLocalDisk { VolId = "local-zfs:vm-100-disk-0" }]), Is.Empty);
 
-        void SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldBlockLiveOrSharedStorageMigration(bool running, bool sharedStorage, bool blocked) =>
-            Assert.That(MigrationStorageRules.SnapshotsBlock(["avant-maj"], running, sharedStorage), Is.EqualTo(blocked));
+        void SnapshotsBlock_WhenALocalDiskHasASnapshot_ShouldOnlyBlockTheRunningVm(bool running, bool blocked) =>
+            Assert.That(MigrationStorageRules.SnapshotsBlock(["avant-maj"], running), Is.EqualTo(blocked));
 
         void SnapshotsBlock_WhenNoSnapshot_ShouldNotBlock() =>
-            Assert.That(MigrationStorageRules.SnapshotsBlock([], running: true, sharedStorage: true), Is.False);
+            Assert.That(MigrationStorageRules.SnapshotsBlock([], running: true), Is.False);
 
         void SnapshotsBlock_WhenATemplateHasNoSnapshots_ShouldNeverBlockItsOfflineMigration() =>
-            Assert.That(MigrationStorageRules.SnapshotsBlock([], running: false, sharedStorage: false), Is.False, "un modèle n'a pas de snapshot (Proxmox le refuse) : rien à supprimer ni à proposer");
+            Assert.That(MigrationStorageRules.SnapshotsBlock([], running: false), Is.False, "un modèle n'a pas de snapshot (Proxmox le refuse) : rien à supprimer ni à proposer");
     }
 
     private static readonly GuestDisk[] _Disks =

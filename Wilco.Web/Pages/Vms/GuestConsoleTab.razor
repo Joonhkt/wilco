@@ -8,8 +8,8 @@
 @*
     Embedded console, automatic: the best one first (container: xterm.js terminal; VM: noVNC VNC, or serial terminal if
     its display is the serial port), then the other mode if opening fails (ConsoleModeRules). The stream goes through the interface and the API
-    (never directly from the browser to Proxmox); opening without arming, even in production (ArmingExemptions allow list of
-    the API), audited.
+    (never directly from the browser to Proxmox); opening without arming, signed by passkey on a production armed that way,
+    audited.
 *@
 @if (Guest.Allows(Capabilities.VmConsole))
 {
@@ -33,8 +33,8 @@
                     <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="CtrlAltDelAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Envoyer Ctrl+Alt+Suppr")">
                         <i class="bi bi-keyboard" aria-hidden="true"></i> @T("Ctrl+Alt+Suppr")
                     </button>
-                    <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="TypeClipboardAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Envoyer le texte du presse-papiers en frappes clavier, sans Entrée")">
-                        <i class="bi bi-clipboard" aria-hidden="true"></i> @T("Taper")
+                    <button class="btn btn-outline-secondary btn-sm btn-cmd" data-console-type @onclick="TypeClipboardAsync" disabled="@(State != ConsoleState.Connected)" title="@_Vnc.PasteHint" aria-label="@_Vnc.PasteHint">
+                        <i class="bi bi-clipboard" aria-hidden="true"></i> @T("Coller")
                     </button>
                     <button class="btn btn-outline-secondary btn-sm btn-cmd" @onclick="CaptureAsync" disabled="@(State != ConsoleState.Connected)" title="@T("Télécharger l'écran en PNG")">
                         <i class="bi bi-camera" aria-hidden="true"></i> @T("Capture")
@@ -281,9 +281,26 @@ else
         try
         {
             ConsoleMode? failed = null;
-            foreach (var mode in ConsoleModeRules.Order(Guest.Summary.Type, Guest.HasSerial, Guest.VgaIsSerial, forced))
+            var modes = ConsoleModeRules.Order(Guest.Summary.Type, Guest.HasSerial, Guest.VgaIsSerial, forced);
+            foreach (var mode in modes)
             {
                 var verdict = await TryAsync(mode, generation);
+                // Production armed by passkey: one signature for the modes tried here, then the same mode again.
+                if (generation == _Generation && _OpenError?.Code == ApiErrorCodes.DatacenterLocked)
+                {
+                    _OpenError = await PasskeyBrowser.SignOpeningAsync(_Js, _Api.PasskeyConsoleChallengeAsync(Datacenter.Id, Guest.Summary.VmId,
+                        new ConsolePasskeyRequest { Modes = modes }), r => _Api.PasskeyConsoleAsync(Datacenter.Id, Guest.Summary.VmId, r));
+                    if (generation == _Generation && _OpenError is null)
+                        verdict = await TryAsync(mode, generation);
+                    else if (generation == _Generation)
+                    {
+                        // Not signed: no other mode would open either.
+                        failed = mode;
+                        await AbandonAsync(mode);
+                        break;
+                    }
+                }
+
                 if (generation != _Generation)
                     return;
                 if (verdict == ConsoleAttempt.Ready)
@@ -359,7 +376,7 @@ else
         }
 
         if (vnc)
-            await _Vnc.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged);
+            await _Vnc.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged, response.Data.Keyboard);
         else
             await _Terminal.ConnectAsync(_Term, response.Data.SessionId, StateHasChanged, prefill);
 
@@ -414,12 +431,8 @@ else
             _Toasts.ShowWarning(T("Rien à capturer : l'écran n'est pas encore affiché."));
     }
 
-    /// <summary>"Type": the clipboard is sent as keystrokes to the VNC screen, without Enter.</summary>
-    private async Task TypeClipboardAsync()
-    {
-        if (!await _Vnc.TypeClipboardAsync())
-            _Toasts.ShowWarning(T("Presse-papiers vide ou illisible : autorisez sa lecture dans le navigateur."));
-    }
+    /// <summary>"Paste": the last copied text is typed into the VNC screen, without Enter.</summary>
+    private Task TypeClipboardAsync(MouseEventArgs click) => _Vnc.TypeClipboardAsync(_Toasts, click);
 
     private Task FullscreenAsync() => _Mode == ConsoleMode.Terminal ? _Terminal.FullscreenAsync(_Frame) : _Vnc.FullscreenAsync(_Frame);
 

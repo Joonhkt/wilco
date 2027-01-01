@@ -90,7 +90,7 @@ internal sealed partial class LaboService
             throw ApiException.Forbidden(F(Messages.Error_Labo_DatacenterNotAllowed, datacenter.Name));
         }
 
-        var live = await LiveGuestsAsync(datacenter, ct);
+        var live = await LiveGuestsAsync(datacenter, ct, strict: true);
         var templates = await RetainedTemplatesAsync(settings, ct, live);
         var visible = await VisibleTemplatesAsync(templates.Select(t => t.Dto.VmId), access, ct);
         var (modelId, modelName, specs, memoryMb, size) = await ResolveContentAsync(request, templates, visible, access, ct);
@@ -98,8 +98,8 @@ internal sealed partial class LaboService
         if (LaboLifetime.CheckInitialDays(settings, quota, request.Days) is { } lifetimeError)
             throw ApiException.Validation(lifetimeError);
 
-        LaboEnvironmentRow env;
-        string? replacedId = null;
+        LaboEnvironmentRow? env = null;
+        LaboEnvironmentRow? replaced = null;
         IReadOnlyList<string> placement;
         IReadOnlyList<string> vmNames;
         await _CreationGate.WaitAsync(ct);
@@ -109,10 +109,10 @@ internal sealed partial class LaboService
             var all = await db.LaboEnvironments.AsNoTracking().Where(e => e.OwnerId == user.Id).ToListAsync(ct);
             // "Start again": the person's failed creation, replaced by this one (neither its name nor its quota counts against them).
             if (!string.IsNullOrEmpty(request.ReplacesEnvironmentId))
-                replacedId = all.FirstOrDefault(e => e.Id == request.ReplacesEnvironmentId && e.State == LaboState.Failed)?.Id
-                             ?? throw ApiException.InvalidState(Messages.Error_Labo_RetryNotFailed);
-            var mine = all.Where(e => e.State != LaboState.Deleting && e.Id != replacedId).ToList();
-            if (all.Any(e => e.Name == request.Name && e.Id != replacedId))
+                replaced = all.FirstOrDefault(e => e.Id == request.ReplacesEnvironmentId && e.State == LaboState.Failed)
+                           ?? throw ApiException.InvalidState(Messages.Error_Labo_RetryNotFailed);
+            var mine = all.Where(e => e.State != LaboState.Deleting && e.Id != replaced?.Id).ToList();
+            if (all.Any(e => e.Name == request.Name && e.Id != replaced?.Id))
                 throw ApiException.Conflict(F(Messages.Error_Labo_NameExists, request.Name));
             if (LaboRules.CheckQuota(quota, mine.Count, mine.Sum(e => e.MemoryMb), memoryMb, request.Days) is { } quotaError)
                 throw ApiException.Validation(quotaError);
@@ -154,6 +154,9 @@ internal sealed partial class LaboService
                 LastAutoShutdownAt = now,
                 LastNightlyResetAt = now
             };
+            // The name is unique per person: the one replaced leaves it to the new one, until its deletion.
+            if (replaced?.Name == env.Name)
+                await UpdateEnvironmentAsync(replaced.Id, e => e.Name = NameAside(replaced), CancellationToken.None);
             if (!await InsertEnvironmentAsync(env, settings, ct))
             {
                 // VLAN range exhausted: clear refusal (409), traced in the audit like a safeguard refusal.
@@ -168,6 +171,13 @@ internal sealed partial class LaboService
             var taken = await TakenVmNamesAsync(db, live, ct);
             vmNames = LaboRules.VmNames(env.OwnerName, env.Name, specs.Count, taken, await OwnerPrefixAsync(db, env.OwnerId, env.OwnerName, ct));
             _ReservedNames[env.Id] = vmNames;
+        }
+        catch (Exception) when (env is not null)
+        {
+            await using (var db = await contexts.CreateDbContextAsync(CancellationToken.None))
+                await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteDeleteAsync(CancellationToken.None);
+            await GiveNameBackAsync(replaced);
+            throw;
         }
         finally
         {
@@ -191,8 +201,9 @@ internal sealed partial class LaboService
             // proxy timeout): no VM has started, the environment does not stay "being created" without a job, its names and IPs reserved.
             _ReservedNames.TryRemove(env.Id, out _);
             _ReservedIps.TryRemove(env.Id, out _);
-            await using var db = await contexts.CreateDbContextAsync(CancellationToken.None);
-            await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteDeleteAsync(CancellationToken.None);
+            await using (var db = await contexts.CreateDbContextAsync(CancellationToken.None))
+                await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteDeleteAsync(CancellationToken.None);
+            await GiveNameBackAsync(replaced);
             throw;
         }
 
@@ -203,19 +214,37 @@ internal sealed partial class LaboService
             + (addressing is null ? null : AuditDetail.Of(nameof(Messages.AuditText_Labo_CreatedIps), string.Join(", ", AddressesOf(addressing))))
             + (env.AppVersion is { } appVersion ? AuditDetail.Of(nameof(Messages.AuditText_Labo_CreatedVersion), appVersion) : null), job: job);
         // The failed environment disappears at the time of the new creation; a refusal here does not undo the started creation (its card remains deletable).
-        if (replacedId is not null)
+        if (replaced is not null)
         {
             try
             {
-                await DeleteAsync(replacedId, user, access, ct);
+                await DeleteAsync(replaced.Id, user, access, ct);
             }
             catch (ApiException ex)
             {
-                logger.LogWarning("Environnement {Id} en échec : suppression après « Recommencer » refusée ({Reason})", replacedId, ex.Message);
+                logger.LogWarning("Environnement {Id} en échec : suppression après « Recommencer » refusée ({Reason})", replaced.Id, ex.Message);
             }
         }
 
         return (await ToDtoAsync(env, [], new Dictionary<int, GuestSummary>(), settings, withSnapshots: false, ct)) with { JobId = job.Id, OperationNumber = job.OperationNumber };
+    }
+
+    /// <summary>Name set aside: "~" is refused in a name that a person chooses.</summary>
+    private static string NameAside(LaboEnvironmentRow replaced) => $"{(replaced.Name.Length > 33 ? replaced.Name[..33] : replaced.Name)}~{replaced.Id[..6]}";
+
+    /// <summary>Nothing was created: the failed environment is found again under its name. Best effort, it stays deletable whatever its name.</summary>
+    private async Task GiveNameBackAsync(LaboEnvironmentRow? replaced)
+    {
+        if (replaced is null)
+            return;
+        try
+        {
+            await UpdateEnvironmentAsync(replaced.Id, e => e.Name = replaced.Name, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Labo : environnement en échec {Id} non remis sous son nom", replaced.Id);
+        }
     }
 
     /// <summary>What the environment will contain: a blueprint (allowed profile, all its templates visible) or a VM from a visible template.</summary>
@@ -466,7 +495,8 @@ internal sealed partial class LaboService
                         settings.Storage, node, user, ct);
                     return (vmId, result.Upid);
                 }
-                catch (ApiException ex)
+                // No answer: the VM may be there. Its row stays, the deletion of the environment finds the VM by its name.
+                catch (ApiException ex) when (SurelyNotCloned(ex))
                 {
                     await using var db = await contexts.CreateDbContextAsync(CancellationToken.None);
                     await db.LaboVms.Where(v => v.EnvironmentId == env.Id && v.VmId == vmId).ExecuteDeleteAsync(CancellationToken.None);
@@ -481,6 +511,10 @@ internal sealed partial class LaboService
             }
         }
     }
+
+    /// <summary>Refused, by wilco or by Proxmox: nothing was started. No answer, or a proxy that lost it (502, 504, 596 to 599): it is not known.</summary>
+    internal static bool SurelyNotCloned(ApiException error) =>
+        error is not UnknownOutcomeException and not ProxmoxApiException { ProxmoxStatus: null or 502 or 504 or (>= 596 and <= 599) };
 
     /// <summary>
     ///     Waits for the end of the first boot: the QEMU agent answers "agent ping" (POST, hence through the write client; the arming is

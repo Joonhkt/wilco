@@ -19,7 +19,7 @@ public sealed record JobStep(string Label, Func<CancellationToken, Task<string?>
         : this(label, static _ => Task.FromResult<string?>(null), onSuccess) => Run = run;
 
     /// <summary>Execution with context (replaces <see cref="Execute" /> when given).</summary>
-    public Func<JobStepContext, CancellationToken, Task<string?>>? Run { get; }
+    public Func<JobStepContext, CancellationToken, Task<string?>>? Run { get; init; }
 
     /// <summary>
     ///     Closing step (check, summary): started only when all the other steps of its subtask are finished, whatever
@@ -43,6 +43,12 @@ public sealed record JobStep(string Label, Func<CancellationToken, Task<string?>
     public bool Always { get; init; }
 
     /// <summary>
+    ///     Gives back what the job had set (noout removed, HA maintenance left, backups turned on again): like an <see cref="Always" /> closing, it
+    ///     still writes when the API key that started the job was revoked in the meantime.
+    /// </summary>
+    public bool GivesBack { get; init; }
+
+    /// <summary>
     ///     Step tied to the previous one of its subtask: run even after a job interruption if the previous one succeeded (creation of an
     ///     OSD just after its deletion: never one without the other).
     /// </summary>
@@ -53,6 +59,12 @@ public sealed record JobStep(string Label, Func<CancellationToken, Task<string?>
     ///     read and classified), or null to keep that of the task.
     /// </summary>
     public Func<string?, CancellationToken, Task<string?>>? Explain { get; init; }
+
+    /// <summary>
+    ///     Skipped because its precondition failed, it runs once "Retry the task" made that precondition succeed (start of a restored VM). Only for
+    ///     a step that stays right whatever the closings already did; one skipped by a person never runs.
+    /// </summary>
+    public bool FollowsRetry { get; init; }
 
     /// <summary>
     ///     Never replayed by "Fixed, try again" (<see cref="IJobRunner.RetryPhaseAsync" />): step that would fail identically
@@ -139,6 +151,12 @@ public sealed record JobManualAction(string Instruction, string? Command = null,
 
     /// <summary>"Done" re-reads the observation and is refused as long as nothing is observed (destructive action: deletion, OSD creation).</summary>
     public bool DoneMustBeSeen { get; init; }
+
+    /// <summary>
+    ///     "Done" is refused with this reason as long as there is one (work followed by wilco and still running); null: accepted. Unlike
+    ///     <see cref="Detect" />, its end never answers instead of the person, who must read how it ended.
+    /// </summary>
+    public Func<string?>? NotYet { get; init; }
 
     /// <summary>Green light before a "by hand" subtask (<see cref="JobPhase.Gate" />): the button says "Start the step".</summary>
     public bool Gate { get; init; }

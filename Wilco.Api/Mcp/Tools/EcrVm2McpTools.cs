@@ -32,7 +32,7 @@ internal sealed class EcrVm2McpTools(
 {
     private const string Moves = "Disks to move, each written disk=storage (e.g. scsi1=ceph; see get_guest_disk_storages).";
     private const string Pos = "Rule position, from 0 (see get_guest_firewall).";
-    private const string Digest = "Digest read with the rules (get_guest_firewall): refused if they changed since. Omit to skip the check.";
+    private const string Digest = "Digest read with the rules (get_guest_firewall): refused if they changed since.";
     private const string RelocationId = "Relocation id (see get_relocation_kept).";
 
     private readonly IGuestLockWaiter _Locks = locks;
@@ -164,6 +164,7 @@ internal sealed class EcrVm2McpTools(
     public Task<string> UpdateGuestFirewallRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description(Pos)] [Range(0, 9999)] int pos,
+        [Description(Digest)] [Required] [MaxLength(64)] string digest,
         [Description("in, out or group.")] [AllowedValues("in", "out", "group")] string? type = null,
         [Description("ACCEPT, DROP, REJECT, or a security group name (type group).")] [MaxLength(64)] string? action = null,
         [Description("Rule enabled.")] bool? enabled = null,
@@ -174,8 +175,7 @@ internal sealed class EcrVm2McpTools(
         [Description("Destination port(s).")] [MaxLength(128)] string? dport = null,
         [Description("Interface: net0, net1...")] [MaxLength(16)] string? iface = null,
         [Description("Comment.")] [MaxLength(256)] string? comment = null,
-        [Description("New position (0: top).")] [Range(0, 9999)] int? moveTo = null,
-        [Description(Digest)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description("New position (0: top).")] [Range(0, 9999)] int? moveTo = null, CancellationToken ct = default) =>
         OperationAsync(datacenter, vmId, TokenArmingRules.Firewall, AuditActions.Firewall, async (guest, user, token) =>
             {
                 var current = (await guests.GetFirewallAsync(guest.Datacenter.Id, vmId, token)).Rules.FirstOrDefault(r => r.Pos == pos)
@@ -193,9 +193,10 @@ internal sealed class EcrVm2McpTools(
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description(Pos)] [Range(0, 9999)] int pos,
         [Description(Typed)] [Required] [MaxLength(64)] string confirmName,
-        [Description(Digest)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(Digest)] [Required] [MaxLength(64)] string digest,
+        CancellationToken ct = default) =>
         OperationAsync(datacenter, vmId, TokenArmingRules.Firewall, AuditActions.Firewall,
-            (guest, user, token) => guests.DeleteFirewallRuleAsync(guest.Datacenter.Id, vmId, pos, TextRules.NullIfBlank(digest), user, token),
+            (guest, user, token) => guests.DeleteFirewallRuleAsync(guest.Datacenter.Id, vmId, pos, digest, user, token),
             guest => Format(Messages.Mcp_EcrVm_FirewallRule, guest, pos.ToString(C)), ct, before: guest => Confirm(guest, confirmName));
 
     // ------------------------------------------------------------------ disks and migration

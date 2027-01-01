@@ -93,7 +93,9 @@ internal sealed partial class GuestOperationsService
     public Task<BulkPowerResult> BulkReduceMemoryAsync(BulkMemoryRequest request, AppUser user, CancellationToken ct)
     {
         var wanted = request.Items.GroupBy(i => (i.DatacenterId, i.VmId)).ToDictionary(g => g.Key, g => g.First().MemoryMb);
-        var targets = request.Items.Select(i => new GuestTarget { DatacenterId = i.DatacenterId, VmId = i.VmId }).DistinctBy(t => (t.DatacenterId, t.VmId)).ToList();
+        var targets = request.Items.Select(i => new GuestTarget { DatacenterId = i.DatacenterId, VmId = i.VmId, Name = i.Name }).DistinctBy(t => (t.DatacenterId, t.VmId)).ToList();
+        if (request.RestartNow)
+            RequireShown(targets);
         return RunBulkAsync(targets, async (target, token) =>
         {
             var memoryMb = wanted[(target.DatacenterId, target.VmId)];

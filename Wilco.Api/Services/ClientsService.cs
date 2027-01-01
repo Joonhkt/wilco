@@ -60,6 +60,9 @@ public interface IClientsService
     /// </summary>
     Task<ConsoleTicketDto> OpenConsoleAsync(string code, int vmId, AppUser user, EffectiveAccessDto access, CancellationToken ct);
 
+    /// <summary>VM whose console this person may open now from the page of the client: same checks as <see cref="OpenConsoleAsync" />, nothing opened.</summary>
+    Task<GuestContext> ConsoleGuestAsync(string code, int vmId, AppUser user, EffectiveAccessDto access, CancellationToken ct);
+
     /// <summary>Arming of the client's datacenter for the caller (client profiles do not have the general arming).</summary>
     Task<ArmingStatusDto> GetArmingAsync(string code, AppUser user, EffectiveAccessDto access, CancellationToken ct);
 
@@ -102,6 +105,9 @@ internal sealed partial class ClientsService(
     ILogger<ClientsService> logger,
     IPartnersService? partners = null) : IClientsService
 {
+    /// <summary>Readings of a page run at the same time, each one its own calls to Proxmox: never one per VM at once.</summary>
+    private int ParallelReads => (int)Math.Max(1, settings.GetInteger(OperationsSettings.BulkParallelism));
+
     // =========================================================================================== Overview of the application
 
     public async Task<AccueilClientsDto> GetAccueilAsync(EffectiveAccessDto access, CancellationToken ct)
@@ -112,7 +118,7 @@ internal sealed partial class ClientsService(
 
         var monitorsTask = ReadMonitorsAsync(ct);
         var tasksTask = ReadSemaphoreTasksAsync(candidates, ct);
-        var states = (await Task.WhenAll(candidates.Select(c => c.DatacenterId).Distinct(StringComparer.Ordinal).Select(id => ReadDatacenterAsync(id, ct))))
+        var states = (await BoundedParallel.MapAsync(candidates.Select(c => c.DatacenterId).Distinct(StringComparer.Ordinal), ParallelReads, id => ReadDatacenterAsync(id, ct), ct))
             .ToDictionary(s => s.DatacenterId, StringComparer.Ordinal);
         var monitors = await monitorsTask;
         var tasks = await tasksTask;
@@ -133,7 +139,7 @@ internal sealed partial class ClientsService(
                 // Checks (beta): on the whole client only, never in partial view.
                 Checks = x.Context.View.Partial ? null : checkSummaries.GetValueOrDefault(x.Client.Code),
                 // Same version as the Checks tab: that of the registry, otherwise the one read on the environment.
-                AppVersion = x.Client.AppVersion ?? checkSummaries.GetValueOrDefault(x.Client.Code)?.InstalledVersion
+                AppVersion = x.Context.View.Partial ? null : x.Client.AppVersion ?? checkSummaries.GetValueOrDefault(x.Client.Code)?.InstalledVersion
             })
             // Volume almost full: one more alert, counted everywhere like the others (pill, Alerts page, ring).
             .Select(s => s with { Alerts = [.. s.Alerts, .. s.Checks?.FullDisks ?? []] })
@@ -163,9 +169,9 @@ internal sealed partial class ClientsService(
         IReadOnlyList<ClientSummaryDto> clients = accueil.Clients;
         if (withStops)
         {
-            clients = await Task.WhenAll(accueil.Clients.Select(async c => c.Alerts.Any(a => a.Kind == ClientAlertKind.VmStopped)
+            clients = await BoundedParallel.MapAsync(accueil.Clients, ParallelReads, async c => c.Alerts.Any(a => a.Kind == ClientAlertKind.VmStopped)
                 ? c with { Alerts = await WithStopsAsync(c.Alerts, await datacenters.GetAsync(c.DatacenterId, ct), ct) }
-                : c));
+                : c, ct);
         }
 
         return new ClientAlertsDto
@@ -200,8 +206,11 @@ internal sealed partial class ClientsService(
                                      || (guests.TryGetValue(c.DatacenterId, out var list)
                                          && ClientRules.View(access.Grants, c, ClientRules.PoolGuests(list, c).Select(g => g.VmId)).Visible))
                 // Contact of the record, and that of its Semaphore environment (Ctrl+K "Céline" finds their client even without a contact entered).
-                .Select(c => new ClientChoiceDto(c.Code, c.Name, c.DatacenterName, c.Active, ClientRules.Contacts(c.Contact, checksStore.Environment(c.Code).Contact),
-                    c.DatacenterId, c.Pool, ClientRules.SearchKeywords(checksStore.Get(c.Code))))
+                // Never through a few of its VMs: these say who and what the whole client is.
+                .Select(c => partial.Contains(c)
+                    ? new ClientChoiceDto(c.Code, c.Name, c.DatacenterName, c.Active, null, c.DatacenterId, c.Pool)
+                    : new ClientChoiceDto(c.Code, c.Name, c.DatacenterName, c.Active, ClientRules.Contacts(c.Contact, checksStore.Environment(c.Code).Contact),
+                        c.DatacenterId, c.Pool, ClientRules.SearchKeywords(checksStore.Get(c.Code))))
         ];
     }
 
@@ -212,7 +221,7 @@ internal sealed partial class ClientsService(
         return new ClientSummaryDto
         {
             Code = client.Code, Name = client.Name, DatacenterId = client.DatacenterId, DatacenterName = dc.Datacenter?.Name ?? client.DatacenterName,
-            Pool = client.Pool, AppVersion = client.AppVersion, VmRunning = context.Vms.Count(v => v.IsRunning), VmTotal = context.Vms.Count,
+            Pool = client.Pool, AppVersion = context.View.Partial ? null : client.AppVersion, VmRunning = context.Vms.Count(v => v.IsRunning), VmTotal = context.Vms.Count,
             Alerts = Alerts(context, clientMonitors), LastUpdate = update is null ? null : ClientRules.At(update), LastUpdateTemplate = update?.TemplateName,
             Uptime = monitors.Monitors is null ? null : ClientRules.Uptime(clientMonitors), Error = dc.Error, Partial = context.View.Partial
         };
@@ -234,7 +243,7 @@ internal sealed partial class ClientsService(
         var canAccess = Allows(grants, Capabilities.ClientsAccess, client, context.View);
         var guacamoleBase = settings.GetText(ClientsOperatorSettings.GuacamoleUrl);
         var guacamoleLink = settings.GetText(ClientsOperatorSettings.GuacamoleLink);
-        var withFacts = await Task.WhenAll(context.Vms.Select(vm => VmFactsAsync(vm, dc.Datacenter, client, canAccess, guacamoleBase, guacamoleLink, access, ct)));
+        var withFacts = await BoundedParallel.MapAsync(context.Vms, ParallelReads, vm => VmFactsAsync(vm, dc.Datacenter, client, canAccess, guacamoleBase, guacamoleLink, access, ct), ct);
         // Environment and role stored in wilco; role not saved: that of the tags.
         var classes = partners is null ? null : await partners.GetClassesAsync(client.DatacenterId, ct);
         withFacts = [.. withFacts.Select(v => classes?.GetValueOrDefault(v.VmId) is var c
@@ -248,10 +257,10 @@ internal sealed partial class ClientsService(
         var canOperateWhole = wholeClient && ClientRules.CoversClient(grants, Capabilities.ClientsOperate, client);
         return new ClientDetailDto
         {
-            Client = client,
+            Client = ClientRules.Shown(client, context.View.Partial),
             Datacenter = dc.Datacenter?.ToRef() ?? new DatacenterRef(client.DatacenterId, client.DatacenterName ?? client.DatacenterId, DatacenterProtection.Production),
             Vms = withFacts,
-            Partner = partners is null ? null : await partners.PartnerOfAsync(client.Code, ct),
+            Partner = partners is null || context.View.Partial ? null : await partners.PartnerOfAsync(client.Code, ct),
             Alerts = await WithStopsAsync(Alerts(context, clientMonitors), dc.Datacenter, ct),
             LastUpdate = update is null ? null : ClientRules.At(update),
             LastUpdateTemplate = update?.TemplateName,
@@ -267,12 +276,12 @@ internal sealed partial class ClientsService(
             CanRunOperations = !client.IsDestroyed && IsClientDatacenter(dc.Datacenter)
                                && (ClientRules.CoversClient(grants, Capabilities.ClientsOperate, client) || ClientRules.CoversClient(grants, Capabilities.ClientsUpdate, client)),
             CanDestroy = !client.IsDestroyed && IsClientDatacenter(dc.Datacenter) && ClientRules.CoversClient(grants, Capabilities.ClientsDestroy, client),
-            DeployRun = await LastDeployAsync(client, ct),
+            DeployRun = context.View.Partial ? null : await LastDeployAsync(client, ct),
             CanRecoverDeploy = client.DeployState != ClientDeployState.None
                                && AccessRules.Allows(grants, Capabilities.ClientsDeploy, ScopeType.Datacenter, client.DatacenterId, client.DatacenterId),
             CanLevel2 = canLevel2,
-            Lock = await locks.FindAsync(client, dc.Datacenter, ct),
-            Unfollowed = await locks.UnfollowedAsync(client, ct),
+            Lock = ClientLockRules.Shown(await locks.FindAsync(client, dc.Datacenter, ct), context.View.Partial),
+            Unfollowed = context.View.Partial ? [] : await locks.UnfollowedAsync(client, ct),
             Failles = ClientFaillesRules.Build(withFacts, await vulnerabilities.GetGuestRisksAsync(client.DatacenterId, [.. withFacts.Select(v => v.VmId)], ct),
                 AccessRules.Allows(grants, Capabilities.Infrastructure, ScopeType.Datacenter, client.DatacenterId, client.DatacenterId)),
             Totals = ClientOperatorRules.Totals(withFacts),
@@ -437,7 +446,7 @@ internal sealed partial class ClientsService(
         {
             try
             {
-                foreach (var tasks in await Task.WhenAll(vmIds.Select(id => guests.GetGuestTasksAsync(dc.Datacenter.Id, id, ct))))
+                foreach (var tasks in await BoundedParallel.MapAsync(vmIds, ParallelReads, id => guests.GetGuestTasksAsync(dc.Datacenter.Id, id, ct), ct))
                     proxmoxLines.AddRange(tasks.Select(t => ProxmoxEntry(t, names, automatic)));
             }
             catch (ApiException ex)
@@ -593,8 +602,7 @@ internal sealed partial class ClientsService(
     public async Task<ClientDto> FindSeenAsync(string code, EffectiveAccessDto access, CancellationToken ct)
     {
         var client = await FindVisibleAsync(code, access, ct);
-        await ViewAsync(client, access, ct);
-        return client;
+        return ClientRules.Shown(client, (await ViewAsync(client, access, ct)).View.Partial);
     }
 
     public async Task<ClientDto> FindSeenWholeAsync(string code, EffectiveAccessDto access, CancellationToken ct)
@@ -716,7 +724,7 @@ internal sealed partial class ClientsService(
     {
         if (datacenter is null || !alerts.Any(a => a is { Kind: ClientAlertKind.VmStopped, VmId: not null }))
             return alerts;
-        return await Task.WhenAll(alerts.Select(async alert =>
+        return await BoundedParallel.MapAsync(alerts, ParallelReads, async alert =>
         {
             if (alert is not { Kind: ClientAlertKind.VmStopped, VmId: { } vmId })
                 return alert;
@@ -731,7 +739,7 @@ internal sealed partial class ClientsService(
                 logger.LogDebug("Tâches de la VM {VmId} illisibles : {Message}", vmId, ex.Message);
                 return alert;
             }
-        }));
+        }, ct);
     }
 
     private IReadOnlyList<ClientAlertDto> Alerts(ClientContext context, IReadOnlyList<UptimeMonitorDto> monitors) =>
@@ -833,7 +841,7 @@ internal sealed partial class ClientsService(
     /// <summary>Creation date in Proxmox of each VM that has one (meta ctime); an unreadable VM has none (all its audit remains).</summary>
     private async Task<IReadOnlyDictionary<int, DateTimeOffset>> CreatedAtAsync(string datacenterId, IReadOnlyList<int> vmIds, CancellationToken ct)
     {
-        var read = await Task.WhenAll(vmIds.Select(async id =>
+        var read = await BoundedParallel.MapAsync(vmIds, ParallelReads, async id =>
         {
             try
             {
@@ -844,7 +852,7 @@ internal sealed partial class ClientsService(
                 logger.LogDebug("Création de la VM {VmId} illisible : tout son audit reste ({Message})", id, ex.Message);
                 return (Id: id, At: (DateTimeOffset?)null);
             }
-        }));
+        }, ct);
         return read.Where(r => r.At is not null).ToDictionary(r => r.Id, r => r.At!.Value);
     }
 
@@ -884,8 +892,7 @@ internal sealed partial class ClientsService(
             Success = task.State switch
             {
                 TaskState.Running => null,
-                TaskState.Ok or TaskState.Warning => true,
-                _ => false
+                _ => TaskExitRules.Succeeded(task.State, task.ExitStatus)
             },
             Status = task.ExitStatus,
             VmId = vmId,
@@ -900,7 +907,7 @@ internal sealed partial class ClientsService(
         Source = ClientHistorySource.Semaphore,
         Title = run.Label,
         Detail = ClientHistoryLines.Outcome(run.Status, run.StartedAt, run.EndedAt, now),
-        Hint = Lines(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_History_SemaphoreTaskFromApp, run.TaskId),
+        Hint = Lines(run.LaunchUnknown ? null : string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_History_SemaphoreTaskFromApp, run.TaskId),
             ClientOperationRules.DisplayLine(run.Values), run.Reason, run.Message),
         User = PersonNames.Display(run.UserEmail),
         Success = run.Status switch
@@ -911,7 +918,7 @@ internal sealed partial class ClientsService(
             _ => null
         },
         Status = ConnectorText.TaskStatus(run.Status),
-        SemaphoreTaskId = run.TaskId
+        SemaphoreTaskId = run.LaunchUnknown ? null : run.TaskId
     };
 
     private static ClientHistoryEntryDto SemaphoreEntry(SemaphoreTaskDto task, string automatic, DateTimeOffset now) => new()

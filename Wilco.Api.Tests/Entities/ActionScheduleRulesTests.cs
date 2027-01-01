@@ -19,6 +19,11 @@ public sealed class ActionScheduleRulesTests
         When = new ActionScheduleWhen { Repeat = ActionRepeat.Weekly, Time = new TimeOnly(22, 0), Days = [DayOfWeek.Tuesday] }
     };
 
+    /// <summary>Nothing chosen yet: says what is missing, not "the data sent is invalid".</summary>
+    [Test]
+    public void Validate_WhenNoDatacenterIsChosen_ShouldAskForIt() =>
+        Assert.That(ActionScheduleRules.Validate(Valid() with { DatacenterId = "" }, _Now), Is.EqualTo("Choisissez un datacenter."));
+
     [Test]
     public void AllRules()
     {
@@ -169,6 +174,11 @@ public sealed class ActionScheduleRulesTests
                 var once = new ActionScheduleWhen { Repeat = ActionRepeat.Once };
                 Assert.That(ActionScheduleRules.CanToggleActive(new ActionScheduleDto { Active = false, LastOutcome = ActionRunOutcome.Started, When = once }), Is.False);
                 Assert.That(ActionScheduleRules.CanToggleActive(new ActionScheduleDto { Active = false, When = once }), Is.True);
+                // Ran, given a later time, then paused: it still has a time to come.
+                var later = new ActionScheduleDto { Active = false, LastOutcome = ActionRunOutcome.Started, LastRunAt = _Now, When = once with { RunAt = _Now.AddDays(1) } };
+                Assert.That((ActionScheduleRules.State(later), ActionScheduleRules.CanToggleActive(later)), Is.EqualTo((ActionScheduleState.Paused, true)));
+                var done = later with { When = once with { RunAt = _Now.AddSeconds(-5) } };
+                Assert.That(ActionScheduleRules.State(done), Is.EqualTo(ActionScheduleState.Done));
             });
 
         void Occurrences_WhenDailyOverAWeek_ShouldReturnSeven()
@@ -388,6 +398,10 @@ public sealed class ActionPassageStateTests
     [TestCase(JobState.Error, ActionPassageState.Failed)]
     [TestCase(JobState.Ok, ActionPassageState.Succeeded)]
     [TestCase(JobState.Running, ActionPassageState.Running)]
+    [TestCase(JobState.Interrupted, ActionPassageState.Interrupted)]
+    [TestCase(JobState.Cancelled, ActionPassageState.Interrupted)]
+    [TestCase(JobState.Skipped, ActionPassageState.Interrupted)]
+    [TestCase(JobState.Waiting, ActionPassageState.Waiting)]
     public void PassageState_WhenAJobStateIsKnown_ShouldNotConfuseWarningWithFailure(JobState job, ActionPassageState expected) =>
         Assert.That(ActionScheduleRules.PassageState(new ActionAgendaItemDto { Outcome = ActionRunOutcome.Started, JobState = job }), Is.EqualTo(expected));
 

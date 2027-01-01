@@ -3,14 +3,20 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using Wilco.Api.Connectors;
 using Wilco.Api.Data;
 using Wilco.Api.Services;
 using Wilco.FakePve;
@@ -336,8 +342,12 @@ public sealed class ClientsOperationsIntegrationTests
         var result = await SendAsync<ClientDeployResultDto>(_Operator, HttpMethod.Post, "/api/clients-deploy",
             new ClientDeployRequest { Code = "gamma", Name = "Gamma Conseil", Values = values, ConfirmCode = "gamma" });
         var detail = await FollowAsync(_Operator, "gamma", result.Run.Id);
+        // The background tracking can close the task first: its record is activated, then the end is audited, just after.
+        async Task<List<AuditEntryDto>> EndedAsync() => [.. (await AuditAsync(AuditActions.ClientRunEnd)).Where(a => a.EntityId == "gamma")];
+        var ended = await EndedAsync();
+        for (var watch = Stopwatch.StartNew(); ended.Count == 0 && watch.Elapsed < TimeSpan.FromSeconds(30); ended = await EndedAsync())
+            await Task.Delay(100);
         var client = (await GetAsync<IReadOnlyList<ClientDto>>(_Operator, "/api/clients-registry")).Single(c => c.Code == "gamma");
-        var ended = (await AuditAsync(AuditActions.ClientRunEnd)).Where(a => a.EntityId == "gamma").ToList();
 
         Assert.Multiple(async () =>
         {
@@ -360,6 +370,46 @@ public sealed class ClientsOperationsIntegrationTests
             Assert.That((await AuditAsync(AuditActions.ClientDeploy)).Any(a => a.EntityId == "gamma" && a.Success && a.Details!.Contains("gamma-app-01 (5160)", StringComparison.Ordinal)),
                 Is.True);
         });
+    }
+
+    [Test]
+    public async Task Deploy_WhenAKeyAsksOnProduction_ShouldWaitForThePerson()
+    {
+        var key = (await SendAsync<ApiTokenCreatedDto>(_Operator, HttpMethod.Post, "/api/me/tokens", new ApiTokenCreateRequest
+        {
+            Name = "deploiement", Scope = global::Entities.Services.ApiTokenScopes.WriteAll
+        })).Token;
+        var request = new ClientDeployRequest
+        {
+            Code = "oscar", Name = "Oscar Conseil", Values = new Dictionary<string, string?> { ["app_version"] = "1.3.0", ["taille"] = "M" }, ConfirmCode = "oscar"
+        };
+        using var api = _Factory.CreateClient();
+        api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        var byApi = await api.PostAsJsonAsync("/api/clients-deploy", request, ApiFactory.Json);
+
+        var http = _Factory.CreateClient();
+        await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
+        {
+            Endpoint = new Uri(http.BaseAddress!, "/mcp"), TransportMode = HttpTransportMode.StreamableHttp,
+            AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = "Bearer " + key }
+        }, http, NullLoggerFactory.Instance, ownsHttpClient: true));
+        var arguments = new Dictionary<string, object?>
+        {
+            ["code"] = "oscar", ["name"] = "Oscar Conseil", ["values"] = new[] { "app_version=1.3.0", "taille=M" }, ["confirmName"] = "oscar"
+        };
+        var preview = Text(await mcp.CallToolAsync("deploy_client_deploy", arguments));
+        arguments["previewId"] = Regex.Match(preview, "previewId[ =:]+([0-9a-f]{12})").Groups[1].Value;
+        var asked = Text(await mcp.CallToolAsync("deploy_client_deploy", arguments));
+        var clients = await GetAsync<IReadOnlyList<ClientDto>>(_Operator, "/api/clients-registry");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(byApi.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(asked, Does.StartWith("Rien n'est fait").And.Contain($"/arming/{_Metz.Id}/"), preview);
+            Assert.That(clients.Select(c => c.Code), Does.Not.Contain("oscar"), "rien n'est créé avant l'accord");
+        });
+
+        static string Text(CallToolResult result) => string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
     }
 
     // ------------------------------------------------------------------------------------------- Destruction
@@ -427,7 +477,66 @@ public sealed class ClientsOperationsIntegrationTests
         });
     }
 
+    [Test]
+    public async Task StopRun_WhenTheTaskIsAlreadyOverInSemaphore_ShouldStopNothingAndRecordItsEnd()
+    {
+        var run = await RestartAcmeAsync();
+        await UpdateRunAsync(run.Id, run.ProjectId, run.TaskId);
+
+        using var stop = await _SupportAcme.PostAsync($"/api/clients/acme/runs/{run.Id}/stop", null);
+        var error = await ErrorAsync(stop);
+
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        var row = await db.ClientRuns.AsNoTracking().SingleAsync(r => r.Id == run.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stop.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), error?.Message);
+            Assert.That(row is { Status: SemaphoreTaskStatus.Success, EndedAt: not null }, Is.True, "its real end, not a stop");
+        });
+    }
+
+    [Test]
+    public async Task StopRun_WhenThePlanWaitsForItsConfirmation_ShouldRejectIt()
+    {
+        var semaphore = _Factory.Services.GetRequiredService<ISemaphoreClient>();
+        var template = (await semaphore.GetTemplatesAsync(FakeSemaphoreState.InfraProject, CancellationToken.None)).First(t => t.App == "tofu");
+        var plan = await semaphore.StartPlanTaskAsync(FakeSemaphoreState.InfraProject, template.Id, """{"client_code":"acme","client_cc":10}""", CancellationToken.None);
+        while (!plan.AwaitsConfirmation)
+        {
+            await Task.Delay(50);
+            plan = await semaphore.GetTaskAsync(FakeSemaphoreState.InfraProject, plan.Id, CancellationToken.None);
+        }
+
+        var run = await RestartAcmeAsync();
+        await UpdateRunAsync(run.Id, FakeSemaphoreState.InfraProject, plan.Id);
+
+        await SendAsync<ClientRunDto>(_SupportAcme, HttpMethod.Post, $"/api/clients/acme/runs/{run.Id}/stop", null);
+        var detail = await FollowAsync(_SupportAcme, "acme", run.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(detail.Run.Status, Is.EqualTo(SemaphoreTaskStatus.Stopped));
+            Assert.That(detail.Output.Select(l => l.Output), Has.None.Contains("stopped by user"), "rejected: a stop would leave it stopping for ever");
+        });
+    }
+
     // ------------------------------------------------------------------------------------------- Outils
+
+    /// <summary>A restart of acme, launched then followed to its end.</summary>
+    private async Task<ClientRunDto> RestartAcmeAsync()
+    {
+        var run = await SendAsync<ClientRunDto>(_SupportAcme, HttpMethod.Post, $"/api/clients/acme/operations/{Restart.Id}",
+            new ClientOperationLaunchRequest { ConfirmCode = "acme" });
+        return (await FollowAsync(_SupportAcme, "acme", run.Id)).Run;
+    }
+
+    /// <summary>The row as wilco had it before the end of its task.</summary>
+    private async Task UpdateRunAsync(long id, int project, int task)
+    {
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        await db.ClientRuns.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.ProjectId, project).SetProperty(r => r.TaskId, task)
+            .SetProperty(r => r.Status, SemaphoreTaskStatus.Running).SetProperty(r => r.EndedAt, (DateTimeOffset?)null));
+    }
 
     /// <summary>"Redémarrer le service de l'application": a maintenance operation, without parameter, client code retyped.</summary>
     private ClientOperationDto Restart => _Catalog.First(o => o.TemplateName == "Redémarrer le service de l'application");

@@ -177,9 +177,12 @@ internal sealed class ApiTokenService(
     /// <summary>Owner's roles carried by the key (column of the row).</summary>
     private static string[] RowRoles(ApiTokenRow row) => row.Roles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    /// <summary>Creation; <paramref name="scope" /> null: renewed token from before, it keeps "All my rights".</summary>
+    /// <summary>
+    ///     Creation; <paramref name="scope" /> null: renewed token from before, it keeps "All my rights". <paramref name="renews" />: token replaced,
+    ///     revoked in the same transaction as the new one is added; already revoked meanwhile, no new one is created.
+    /// </summary>
     private async Task<ApiTokenCreatedDto> CreateCoreAsync(AccessInputs owner, string? ownerName, ApiTokenCreateRequest request, string? scope, AppUser user,
-        CancellationToken ct, IReadOnlyList<string>? perimeter = null, bool perimeterChecked = false, bool renewal = false)
+        CancellationToken ct, IReadOnlyList<string>? perimeter = null, bool perimeterChecked = false, long? renews = null)
     {
         if (!settings.GetBoolean(ApiTokenSettings.Enabled))
             throw ApiException.Forbidden(Messages.Error_ApiToken_Disabled);
@@ -218,7 +221,8 @@ internal sealed class ApiTokenService(
             Hash = ApiTokenRules.Hash(token),
             Hint = ApiTokenRules.Hint(token),
             Roles = string.Join(',', ApiTokenRules.Scope(owner.PrincipalId, owner.TokenRoles)),
-            Groups = string.Join(',', owner.Groups.Distinct(StringComparer.Ordinal)),
+            // A name that holds the separator would be read back as several groups: left out.
+            Groups = string.Join(',', owner.Groups.Where(g => !g.Contains(',', StringComparison.Ordinal)).Distinct(StringComparer.Ordinal)),
             Scope = scope,
             Perimeter = groups,
             AllowedIps = ApiTokenIps.Normalize(request.AllowedIps, out _),
@@ -231,12 +235,19 @@ internal sealed class ApiTokenService(
             await using var db = await contexts.CreateDbContextAsync(ct);
             // Creation: unique name among the person's active keys, a second send is refused, never one key too many (renewal
             // keeps the name of the old one and goes through a confirmation).
-            List<ApiTokenRow> names = renewal ? [] : await db.ApiTokens.AsNoTracking().Where(t => t.OwnerId == owner.PrincipalId && t.RevokedAt == null).ToListAsync(ct);
+            List<ApiTokenRow> names = renews is not null ? [] : await db.ApiTokens.AsNoTracking().Where(t => t.OwnerId == owner.PrincipalId && t.RevokedAt == null).ToListAsync(ct);
             if (names.Any(t => string.Equals(t.Name, row.Name, StringComparison.OrdinalIgnoreCase)
                                && ApiTokenRules.Status(ExpiresAt(t), t.RevokedAt, now) == ApiTokenStatus.Active))
                 throw ApiException.Conflict(Messages.Error_ApiToken_NameTaken);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            if (renews is { } old && !await TryRevokeAsync(db, old, ct))
+                throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
             db.ApiTokens.Add(row);
             await db.SaveChangesAsync(ct);
+            // Known together with the revocation: a job of the old token goes on under the new one, without a moment where it looks revoked.
+            if (renews is { } renewed)
+                await db.ApiTokens.Where(t => t.Id == renewed).ExecuteUpdateAsync(set => set.SetProperty(t => t.RenewedAs, row.Id), ct);
+            await transaction.CommitAsync(ct);
         }
         finally
         {
@@ -389,13 +400,16 @@ internal sealed class ApiTokenService(
         return access.Grants.Select(g => g.Capability).ToHashSet(StringComparer.Ordinal);
     }
 
+    /// <summary>Revokes this token if it still is active, in one statement: false if a revocation or a renewal came first.</summary>
+    private async Task<bool> TryRevokeAsync(WilcoDbContext db, long id, CancellationToken ct) =>
+        await db.ApiTokens.Where(t => t.Id == id && t.RevokedAt == null).ExecuteUpdateAsync(set => set.SetProperty(t => t.RevokedAt, time.GetUtcNow()), ct) > 0;
+
     public async Task RevokeAsync(long id, AppUser user, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var row = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == id && t.OwnerId == user.Id && t.RevokedAt == null, ct)
-                  ?? throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
-        row.RevokedAt = time.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        var row = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id && t.OwnerId == user.Id && t.RevokedAt == null, ct);
+        if (row is null || !await TryRevokeAsync(db, id, ct))
+            throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
         await audit.LogAsync(user, AuditActions.ApiTokenRevoke, AuditEntityTypes.User, user.Id,
             new AuditContext { EntityName = row.Name, Detail = AuditDetail.Of(nameof(Messages.AuditText_Token_Revoked), row.Name, row.Hint) });
         Raise(() => Messages.Notif_Engine_ApiTokenRevoked, row);
@@ -427,14 +441,17 @@ internal sealed class ApiTokenService(
     public async Task<int> RevokeAllAsync(string ownerId, AppUser user, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var rows = await db.ApiTokens.Where(t => t.OwnerId == ownerId && t.RevokedAt == null).ToListAsync(ct);
-        if (rows.Count == 0)
-            return 0;
+        var rows = new List<ApiTokenRow>();
+        // Read again until none is left: a token renewed meanwhile has given another one, revoked too.
+        while (await db.ApiTokens.AsNoTracking().Where(t => t.OwnerId == ownerId && t.RevokedAt == null).ToListAsync(ct) is { Count: > 0 } active)
+        {
+            foreach (var row in active)
+            {
+                if (await TryRevokeAsync(db, row.Id, ct))
+                    rows.Add(row);
+            }
+        }
 
-        var now = time.GetUtcNow();
-        foreach (var row in rows)
-            row.RevokedAt = now;
-        await db.SaveChangesAsync(ct);
         foreach (var row in rows)
         {
             await audit.LogAsync(user, AuditActions.ApiTokenRevoke, AuditEntityTypes.User, ownerId,
@@ -456,15 +473,13 @@ internal sealed class ApiTokenService(
                   ?? throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
         }
 
-        // The new one first (same checks as a creation): a refusal leaves the old one as is.
+        // Same checks as a creation: a refusal leaves the old one as is.
         // Same rights as the old one (a token from before stays "All my rights"); the intersection on use removes those the person has lost.
         var created = await CreateCoreAsync(owner, ownerName,
             new ApiTokenCreateRequest
             {
                 Name = old.Name, Days = ApiTokenRules.RenewDays(old.CreatedAt, old.ExpiresAt, MaxDays(owner.PrincipalId)), AllowedIps = old.AllowedIps
-            }, old.Scope, user, ct, AccessRules.PerimeterOf(old.Perimeter), perimeterChecked: true, renewal: true);
-        await using (var db = await contexts.CreateDbContextAsync(ct))
-            await db.ApiTokens.Where(t => t.Id == old.Id && t.RevokedAt == null).ExecuteUpdateAsync(set => set.SetProperty(t => t.RevokedAt, time.GetUtcNow()), ct);
+            }, old.Scope, user, ct, AccessRules.PerimeterOf(old.Perimeter), perimeterChecked: true, renews: old.Id);
         await audit.LogAsync(user, AuditActions.ApiTokenRevoke, AuditEntityTypes.User, user.Id,
             new AuditContext { EntityName = old.Name, Detail = AuditDetail.Of(nameof(Messages.AuditText_Token_Renewed), old.Name, old.Hint, created.Info.Hint) });
         if (await MoveSchedulesAsync(user.Id, old.Id, created.Info.Id) is > 0 and var moved)
@@ -534,10 +549,9 @@ internal sealed class ApiTokenService(
     public async Task RevokeAnyAsync(long id, AppUser user, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var row = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == id && t.RevokedAt == null, ct)
-                  ?? throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
-        row.RevokedAt = time.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        var row = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id && t.RevokedAt == null, ct);
+        if (row is null || !await TryRevokeAsync(db, id, ct))
+            throw ApiException.NotFound(Messages.Error_ApiToken_NotFound);
         await audit.LogAsync(user, AuditActions.ApiTokenRevoke, AuditEntityTypes.User, row.OwnerId,
             new AuditContext { EntityName = row.OwnerLogin, Detail = AuditDetail.Of(nameof(Messages.AuditText_Token_RevokedByAdmin), row.Name, row.Hint, row.OwnerLogin) });
         Raise(() => Messages.Notif_Engine_ApiTokenRevoked, row);
@@ -595,6 +609,8 @@ internal sealed class ApiTokenService(
         var claims = new List<Claim>
         {
             new("oid", row.OwnerId),
+            // A MCP session belongs to the key that opened it. The person is read from "oid", always first (AppUser.ResolveId).
+            new(ClaimTypes.NameIdentifier, AppUser.ArmingIdOf(row.OwnerId, row.Id)),
             new("preferred_username", row.OwnerLogin),
             new(ClaimTypes.Name, row.OwnerLogin),
             new(TokenIdClaim, row.Id.ToString(CultureInfo.InvariantCulture))

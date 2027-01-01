@@ -83,6 +83,8 @@ internal sealed partial class ClientsService
             }
 
             await RequireClientDatacenterAsync(user, client, null, ct);
+            // Reserved for the time of the launch, like the operations of the page.
+            using var reservation = sequences.TryReserve(client.Code) ?? throw await RefuseAsync(LaunchRefusal(client));
             var rows = await RunRowsAsync(client.Code, ct);
             var deploys = ClientDeployRecovery.Deploys(rows.Select(r => r.ToDto()));
             var state = ClientDeployRecovery.State(client, deploys);
@@ -97,19 +99,26 @@ internal sealed partial class ClientsService
             if (ClientOperationValidator.Values(operation.Parameters, request.Values) is { } invalid)
                 throw ApiException.Validation(invalid);
             await EnsureConfirmedAsync(user, client, datacenter, operation, request.ConfirmCode, AuditActions.ClientDeployRetry);
+            // Like every action on the client: nothing during an operation in progress (destruction, Proxmox task).
+            await EnsureUnlockedAsync(user, client, datacenter, AuditActions.ClientDeployRetry, operation.Label, ct);
+            try
+            {
+                await EnsureOwnNumbersAsync(client, datacenter, operation.ProjectId, environment, ct);
+            }
+            catch (ApiException refusal)
+            {
+                throw await RefuseAsync(refusal);
+            }
 
             // Same variables as at the first launch: the client's environment (read again by Semaphore, never recomputed) and the parameters.
             var values = ClientOperationRules.Display(operation.Parameters, request.Values);
             var variables = ClientOperationRules.Variables(operation.Parameters, client.Code, client.Name, request.Values, request.ConfirmCode);
             var task = await StartAsync(user, client, datacenter, AuditActions.ClientDeployRetry, operation, environment, variables, values, null, CancellationToken.None);
             var run = await RecordRunAsync(client, datacenter, ClientRunKind.Deploy, operation, task, environment, user, values, null, CancellationToken.None);
-            await RememberNumberAsync(run, await audit.LogAsync(user, AuditActions.ClientDeployRetry, AuditEntityTypes.Client, client.Code, new AuditContext
-            {
-                EntityName = client.Name, Datacenter = datacenter,
-                Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_DeployRetry), deploys.Count + 1, deploys[0].TaskId, ConnectorText.TaskStatus(deploys[0].Status),
-                             operation.Label, operation.TemplateName, client.SemaphoreEnvironmentName ?? client.Code, environment, task.Id)
-                         + (values.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + ClientOperationRules.DisplayLine(values))
-            }));
+            await TraceLaunchAsync(user, AuditActions.ClientDeployRetry, client, datacenter, operation.TemplateName, task, run,
+                AuditDetail.Of(nameof(Messages.AuditText_Client_DeployRetry), deploys.Count + 1, deploys[0].TaskId, ConnectorText.TaskStatus(deploys[0].Status),
+                    operation.Label, operation.TemplateName, client.SemaphoreEnvironmentName ?? client.Code, environment, task.Id)
+                + (values.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + ClientOperationRules.DisplayLine(values)));
             return new ClientDeployResultDto { Client = client with { DeployState = ClientDeployState.Running }, Run = run.ToDto(canStop: true) };
         }
         finally
@@ -136,6 +145,8 @@ internal sealed partial class ClientsService
                 return refusal;
             }
 
+            // Nothing removed while a task of the client is being launched.
+            using var reservation = sequences.TryReserve(client.Code) ?? throw await RefuseAsync(LaunchRefusal(client));
             var rows = await RunRowsAsync(client.Code, ct);
             var deploys = ClientDeployRecovery.Deploys(rows.Select(r => r.ToDto()));
             var state = ClientDeployRecovery.State(client, deploys);
@@ -219,10 +230,11 @@ internal sealed partial class ClientsService
         CancellationToken ct)
     {
         var client = await registry.FindAsync(code, ct) ?? throw NotFound(code);
-        var datacenter = await RequireDatacenterAsync(client, ct);
-        if (AccessRules.Allows(access.Grants, Capabilities.ClientsDeploy, ScopeType.Datacenter, datacenter.Id, datacenter.Id))
-            return (client, datacenter);
-        var denied = await DeniedAsync(user, client, null, string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_Denied, datacenter.Name));
+        // The right before the datacenter: one removed since would otherwise answer differently for a real code than for a made-up one.
+        if (AccessRules.Allows(access.Grants, Capabilities.ClientsDeploy, ScopeType.Datacenter, client.DatacenterId, client.DatacenterId))
+            return (client, await RequireDatacenterAsync(client, ct));
+        var name = (await datacenters.GetAsync(client.DatacenterId, ct))?.Name ?? client.DatacenterName ?? client.DatacenterId;
+        var denied = await DeniedAsync(user, client, null, string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_Denied, name));
         // Refusal recorded; to whoever does not see the client, the same answer as a made-up code (neither its existence nor its datacenter).
         throw ClientRules.CoversClient(access.Grants, Capabilities.ClientsView, client) ? denied : NotFound(code);
     }

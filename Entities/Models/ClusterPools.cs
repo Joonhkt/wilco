@@ -33,4 +33,10 @@ public sealed record PoolRequest
     public IReadOnlyList<int> VmIds { get; init; } = [];
 
     public IReadOnlyList<string> Storages { get; init; } = [];
+
+    /// <summary>VMs that the pool held when the window was opened: those that came in or left since stay as they are. Null: the wanted list applies as is.</summary>
+    public IReadOnlyList<int>? SeenVmIds { get; init; }
+
+    /// <summary>Storages that the pool held when the window was opened (same rule as <see cref="SeenVmIds" />).</summary>
+    public IReadOnlyList<string>? SeenStorages { get; init; }
 }

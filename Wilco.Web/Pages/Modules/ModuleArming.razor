@@ -1,0 +1,57 @@
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+
+@*
+    What the API asks for before a decision on a module (accept, remove, link a server): one signature where a passkey is asked, otherwise the arming of the first
+    production, offered here as in the other windows once the API said that it is missing.
+*@
+@if (_Target is { } target)
+{
+    <OperationTargetCard @ref="_Card" Target="target" ReadyChanged="ReadyAsync"/>
+}
+
+@code {
+    private OperationTarget? _Target;
+    private OperationTargetCard? _Card;
+    private bool _Ready;
+
+    /// <summary>The decision, once armed.</summary>
+    [Parameter, EditorRequired]
+    public string Scope { get; set; } = "";
+
+    /// <summary>The datacenter or the backup server that the API asks to arm; null: the first production.</summary>
+    [Parameter]
+    public string? Server { get; set; }
+
+    /// <summary><see cref="IsMissing" /> may have changed.</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    /// <summary>The production is to be armed first.</summary>
+    public bool IsMissing => _Target is not null && !_Ready;
+
+    /// <summary>For a window that opens again.</summary>
+    public void Forget() => (_Target, _Ready) = (null, false);
+
+    /// <summary>Null: it did not leave, and what is shown here says what to do.</summary>
+    public async Task<ApiResponse<T>?> SendAsync<T>(Func<Task<ApiResponse<T>>> write)
+    {
+        if (_Card is not null && !await _Card.ArmAsync())
+            return null;
+        var answer = await ModuleSigning.SendAsync(_Api, _Js, write);
+        return answer.Error?.Code == ApiErrorCodes.DatacenterLocked && _Target is null && await OfferAsync() ? null : answer;
+    }
+
+    private async Task<bool> OfferAsync()
+    {
+        _Target = await ModuleSigning.ToArmAsync(_Api, Scope, Server);
+        StateHasChanged();
+        return _Target is not null;
+    }
+
+    private async Task ReadyAsync(bool ready)
+    {
+        _Ready = ready;
+        await OnChanged.InvokeAsync();
+    }
+}

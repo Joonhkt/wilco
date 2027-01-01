@@ -2,6 +2,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Entities.Models;
+using Entities.Services;
 using Entities.Resources;
 using Entities.Settings;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -99,13 +100,85 @@ public sealed class ClusterOpsIntegrationTests
     }
 
     [Test]
+    public async Task Read_WhenAVmIsPausedOrUnknown_ShouldCountItAsRunningUnlessItsNodeIsOff()
+    {
+        var dc = await SetUpAsync(null);
+        var state = _Factory.FakePveState;
+        FakeGuest Fake(GuestSummary guest) => state.Guest(guest.Node, guest.Type == GuestType.Lxc ? "lxc" : "qemu", guest.VmId);
+        var guests = (await GetAsync<DashboardDto>($"/api/dashboard?datacenterId={dc.Id}")).Guests.Where(g => g.IsRunning).ToList();
+        var cut = guests.First(g => g.Node == "pve-node-02");
+        var on = guests.Where(g => g.Node != cut.Node).Take(2).ToList();
+        state.NodeCommand(cut.Node, "shutdown");
+        Fake(on[0]).Status = "paused";
+        Fake(on[1]).Status = "unknown";
+        Fake(cut).Status = "unknown";
+
+        var read = (await GetAsync<ClusterPowerDto>(Url(dc.Id))).Guests.Select(g => g.VmId).ToList();
+
+        Assert.That((read.Contains(on[0].VmId), read.Contains(on[1].VmId), read.Contains(cut.VmId)), Is.EqualTo((true, true, false)));
+    }
+
+    [Test]
     public async Task Start_WhenANodeStaysOff_ShouldGoOnAsSoonAsQuorateAndSayItIsAbsent()
     {
         var dc = await SetUpAsync(null);
+        var before = _Factory.FakePveState.RunningGuests();
         var off = await WaitAsync((await PostAsync<JobDto>($"{Url(dc.Id)}/shutdown")).Id);
         var nodes = _Factory.FakePveState.NodeStates().Select(n => n.Name).Order(StringComparer.Ordinal).ToList();
         foreach (var name in nodes.Take(2))
             _Factory.FakePveState.PowerOn(name);
+        var stranded = before.Intersect(_Factory.FakePveState.GuestsOn(nodes[2])).ToList();
+
+        var on = await WaitAsync((await PostAsync<JobDto>($"{Url(dc.Id)}/start")).Id);
+        var after = await GetAsync<ClusterPowerDto>(Url(dc.Id));
+
+        // The missing node is powered on later: a second start takes the VMs kept.
+        _Factory.FakePveState.PowerOn(nodes[2]);
+        var second = await WaitAsync((await PostAsync<JobDto>($"{Url(dc.Id)}/start")).Id);
+        var end = await GetAsync<ClusterPowerDto>(Url(dc.Id));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(off.State, Is.EqualTo(JobState.Ok), Summary(off));
+            Assert.That(on.State, Is.Not.EqualTo(JobState.Error), Summary(on));
+            Assert.That(on.Steps.Select(st => st.Message ?? ""), Has.Some.Contains(nodes[2]).And.Some.Contains("absent"), Summary(on));
+            Assert.That(_Factory.FakePveState.CephFlags().Where(f => (int)f["value"]! == 1), Is.Empty, "flags retirés malgré le nœud absent");
+            Assert.That(stranded, Is.Not.Empty, "des VM sur le nœud absent");
+            Assert.That(after.StoppedAt, Is.Not.Null, "des VM restent à relancer");
+            Assert.That(after.Guests.Select(g => g.VmId), Is.EquivalentTo(stranded), "gardées : celles du nœud absent seulement");
+            Assert.That((after.CephFlags.Count, after.HaDisarmed), Is.EqualTo((0, false)), "déjà faits, plus à refaire");
+            Assert.That(after.StartBlocked, Is.Null);
+            Assert.That(on.Steps[^1].Message, Does.Contain((before.Count - stranded.Count).ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .And.Not.Contain($" {before.Count} VM"), "compte les VM vraiment en marche");
+            Assert.That(second.State, Is.EqualTo(JobState.Ok), Summary(second));
+            Assert.That(_Factory.FakePveState.RunningGuests(), Is.SupersetOf(before));
+            Assert.That(end.StoppedAt, Is.Null, "tout est relancé : arrêt oublié");
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Start_WhenAnotherVmTookTheNumberOfAKeptOne_ShouldNotStartItAndSayIt(bool sameName)
+    {
+        var dc = await SetUpAsync(null);
+        var state = _Factory.FakePveState;
+        var off = await WaitAsync((await PostAsync<JobDto>($"{Url(dc.Id)}/shutdown")).Id);
+        var kept = (await GetAsync<ClusterPowerDto>(Url(dc.Id))).Guests.First(g => g.Type == GuestType.Qemu);
+        var newName = sameName ? kept.Name : "another-vm";
+        foreach (var (name, _) in state.NodeStates())
+            state.PowerOn(name);
+        state.RemoveVmForTest(kept.VmId);
+        using (var pve = _Factory.CreateFakePveClient())
+        using (var form = new FormUrlEncodedContent(new Dictionary<string, string>
+               {
+                   ["vmid"] = kept.VmId.ToString(System.Globalization.CultureInfo.InvariantCulture), ["name"] = newName, ["memory"] = "1024", ["cores"] = "1",
+                   ["scsi0"] = "ceph-vm:8"
+               }))
+        {
+            using var created = await pve.PostAsync($"api2/json/nodes/{kept.Node}/qemu", form);
+            Assert.That(created.IsSuccessStatusCode, Is.True, await created.Content.ReadAsStringAsync());
+            await Task.Delay(1500);
+        }
 
         var on = await WaitAsync((await PostAsync<JobDto>($"{Url(dc.Id)}/start")).Id);
         var after = await GetAsync<ClusterPowerDto>(Url(dc.Id));
@@ -113,10 +186,10 @@ public sealed class ClusterOpsIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(off.State, Is.EqualTo(JobState.Ok), Summary(off));
-            Assert.That(on.State, Is.Not.EqualTo(JobState.Error), Summary(on));
-            Assert.That(on.Steps.Select(st => st.Message), Has.Some.Contains(nodes[2]).And.Some.Contains("absent"), Summary(on));
-            Assert.That(_Factory.FakePveState.CephFlags().Where(f => (int)f["value"]! == 1), Is.Empty, "flags retirés malgré le nœud absent");
-            Assert.That(after.StoppedAt, Is.Null);
+            Assert.That(state.RunningGuests(), Does.Not.Contain(kept.VmId), "une autre machine porte ce numéro : jamais démarrée");
+            Assert.That(on.Steps.Select(s => s.Message ?? ""), Has.Some.Contains(newName), Summary(on));
+            // Same name: only the markers tell them apart, the shutdown stays offered and the person decides.
+            Assert.That(after.StoppedAt, sameName ? Is.Not.Null : Is.Null, "rien d'autre à relancer");
         });
     }
 
@@ -147,6 +220,94 @@ public sealed class ClusterOpsIntegrationTests
             Assert.That(body?.Error?.Message, Does.Contain($"({vmId})").And.Contain("Proxmox"));
             Assert.That(_Factory.FakePveState.RunningGuests(), Does.Contain(vmId), "rien d'arrêté");
         });
+    }
+
+    [Test]
+    public async Task Shutdown_WhenANetworkChangeIsPendingOnANode_ShouldRefuseNameItAndStopNothing()
+    {
+        // Proxmox applies the change when the node comes back, without any automatic rollback.
+        var dc = await SetUpAsync(null);
+        var running = _Factory.FakePveState.RunningGuests();
+        var node = _Factory.FakePveState.NodeStates()[^1].Name;
+        _Factory.FakePveState.AddPendingNetworkForTest(node);
+
+        using var refused = await _Client.PostAsync($"{Url(dc.Id)}/shutdown", null);
+        var body = await refused.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), body?.Error?.Message ?? "lancé");
+            Assert.That(body?.Error?.Message, Does.Contain(node).And.Contain("réseau"));
+            Assert.That(_Factory.FakePveState.RunningGuests(), Is.EquivalentTo(running), "aucune VM arrêtée");
+        });
+    }
+
+    [Test]
+    public async Task Shutdown_WhenAVmDoesNotStop_ShouldAskBeforeTouchingCephOrTheNodes()
+    {
+        var dc = await SetUpAsync(null);
+        var guest = (await GetAsync<ClusterPowerDto>(Url(dc.Id))).Guests.First(g => g.Type == GuestType.Qemu);
+        _Factory.FakePveState.FailPower(guest.VmId, 99, 99);
+
+        var job = await PostAsync<JobDto>($"{Url(dc.Id)}/shutdown");
+        var asked = await WaitAsync(job.Id);
+        var question = asked.Steps.FirstOrDefault(s => s is { State: JobState.Waiting, Manual: not null });
+        var paused = _Factory.FakePveState.CephFlags().Any(f => (int)f["value"]! == 1);
+        var online = _Factory.FakePveState.NodeStates().Count(n => n.Online);
+        if (question is not null)
+            await PostAsync<JobDto>($"/api/jobs/{job.Id}/steps/{question.Index}/manual", new JobManualRequest { Resolution = JobManualResolution.Done, Choice = "stop" });
+        var ended = await WaitAsync(job.Id, untilFinished: question is not null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(question?.Manual?.Instruction, Does.Contain(guest.Name), Summary(asked));
+            Assert.That((paused, online), Is.EqualTo((false, _Factory.FakePveState.NodeStates().Count)), "ni Ceph en pause ni nœud éteint avant la réponse");
+            Assert.That(_Factory.FakePveState.NodeStates().Select(n => n.Online), Is.All.True, "réponse « arrêter là » : aucun nœud éteint");
+            Assert.That(ended.State, Is.Not.EqualTo(JobState.Ok), Summary(ended));
+        });
+    }
+
+    [Test]
+    public async Task Shutdown_WhenTheIdentityOfAVmCannotBeRead_ShouldLeaveItRunningAndNameIt()
+    {
+        var dc = await SetUpAsync(null);
+        var guest = (await GetAsync<ClusterPowerDto>(Url(dc.Id))).Guests.First(g => g.Type == GuestType.Qemu);
+        _Factory.Network.Tamper($"/qemu/{guest.VmId}/config", "unreadable");
+
+        var job = await PostAsync<JobDto>($"{Url(dc.Id)}/shutdown");
+        var asked = await WaitAsync(job.Id);
+        var question = asked.Steps.FirstOrDefault(s => s is { State: JobState.Waiting, Manual: not null });
+        if (question is not null)
+            await PostAsync<JobDto>($"/api/jobs/{job.Id}/steps/{question.Index}/manual", new JobManualRequest { Resolution = JobManualResolution.Done, Choice = "stop" });
+        await WaitAsync(job.Id, untilFinished: question is not null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(question?.Manual?.Instruction, Does.Contain(guest.Name), Summary(asked));
+            Assert.That(_Factory.FakePveState.RunningGuests(), Is.EqualTo(new[] { guest.VmId }), "the others are stopped, this one never is");
+        });
+    }
+
+    [Test]
+    public async Task Launch_WhenAnotherClusterOperationIsBeingLaunched_ShouldRefuseTheStopAndTheRemoval()
+    {
+        var dc = await SetUpAsync(null);
+        var registry = _Api.Services.GetRequiredService<MaintenanceRegistry>();
+        var node = _Factory.FakePveState.NodeStates()[^1].Name;
+        Assert.That(registry.TryReserve(dc.Id), Is.True);
+
+        using var removal = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/node-removal/{node}", new NodeRemovalRequest { Confirm = node }, ApiFactory.Json);
+        using var stop = await _Client.PostAsJsonAsync($"{Url(dc.Id)}/shutdown", new { }, ApiFactory.Json);
+        var texts = new[] { await removal.Content.ReadAsStringAsync(), await stop.Content.ReadAsStringAsync() };
+        registry.Release(dc.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((removal.StatusCode, stop.StatusCode), Is.EqualTo((HttpStatusCode.Conflict, HttpStatusCode.Conflict)));
+            Assert.That(texts, Is.All.Contain("cours de lancement"));
+            Assert.That(registry.TryReserve(dc.Id), Is.True, "la réservation d'un autre n'est pas rendue à sa place");
+        });
+        registry.Release(dc.Id);
     }
 
     [Test]
@@ -186,6 +347,32 @@ public sealed class ClusterOpsIntegrationTests
             Assert.That((forgotten.HaDisarmed, haAfter), Is.EqualTo((false, "armed")), "« Oublier l'arrêt » réarme la HA, jamais laissée désarmée");
             Assert.That(nothing.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "rien à oublier");
             Assert.That(audit.Items.Where(a => a.Success).Select(a => a.Details), Has.Some.Contains("Oubli de l'arrêt complet"));
+        });
+    }
+
+    /// <summary>Task of the flags stopped by hand: the flags are not set, no node may power off.</summary>
+    [Test]
+    public async Task Shutdown_WhenTheCephFlagsTaskIsInterrupted_ShouldNotPowerOffTheNodes()
+    {
+        var dc = await SetUpAsync(null);
+        _Factory.FakePveState.EndsAs["cephsetflags"] = "interrupted by signal";
+
+        var job = await PostAsync<JobDto>($"{Url(dc.Id)}/shutdown");
+        var stopped = await WaitAsync(job.Id);
+        var online = _Factory.FakePveState.NodeStates().Select(n => n.Online).ToList();
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.CephFlag}&datacenterId={dc.Id}&pageSize=50");
+        _Factory.FakePveState.EndsAs.Clear();
+        if (!stopped.IsFinished)
+            await _Client.PostAsJsonAsync($"/api/jobs/{job.Id}/cancel", new { }, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopped.State, Is.Not.EqualTo(JobState.Ok), Summary(stopped));
+            Assert.That(online, Is.All.True, "aucun nœud éteint sans les drapeaux : " + Summary(stopped));
+            Assert.That(_Factory.FakePveState.CephFlag("norebalance"), Is.Zero);
+            Assert.That(audit.Items, Is.Not.Empty);
+            Assert.That(audit.Items.Where(a => a.Success), Is.Empty, "une tâche interrompue n'est pas une réussite au journal");
+            Assert.That(audit.Items.Select(AuditDisplay.Status), Has.Some.EqualTo(AuditEntryStatus.Interrupted));
         });
     }
 
@@ -237,7 +424,7 @@ public sealed class ClusterOpsIntegrationTests
         var request = new NodeJoinRequest { Name = spare, Address = address, Link1 = "172.27.1.4", Password = "s3cret-root" };
         var ready = await PostAsync<NodeJoinPreviewDto>(JoinUrl(dc.Id, "preview"), request);
         var noPassword = await _Client.PostAsJsonAsync(JoinUrl(dc.Id, null), request with { Password = null }, ApiFactory.Json);
-        var job = await PostAsync<JobDto>(JoinUrl(dc.Id, null), request);
+        var job = await PostAsync<JobDto>(JoinUrl(dc.Id, null), request with { HostKey = ready.HostKey });
         var done = await WaitAsync(job.Id);
         var nodes = _Factory.FakePveState.NodeStates();
         var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.NodeAdd}&datacenterId={dc.Id}&pageSize=50");

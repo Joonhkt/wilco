@@ -49,6 +49,9 @@ public sealed record ProxmoxConnection
         : TokenId.Length == 0 ? ""
         : Kind == EndpointKind.Pbs ? $"PBSAPIToken={TokenId}:{TokenSecret}" : $"PVEAPIToken={TokenId}={TokenSecret}";
 
+    /// <summary>Its token has no secret here (kept by a module alone, or not typed again yet): a request would only be refused over there.</summary>
+    public bool LacksSecret => Session is null && TokenId.Length > 0 && TokenSecret.Length == 0;
+
     /// <summary>Node to put in task paths: a PBS designates itself as "localhost".</summary>
     public string TaskNode(string upidNode) => Kind == EndpointKind.Pbs ? "localhost" : upidNode;
 
@@ -57,6 +60,13 @@ public sealed record ProxmoxConnection
 
     /// <summary>Entry URLs in attempt order: the main one, then the fallback URLs.</summary>
     public IReadOnlyList<string> EntryUrls => [ApiUrl, .. FallbackUrls];
+
+    /// <summary>Addresses entered by a person: <see cref="EntryUrls" /> without the cluster members added by the connector.</summary>
+    public IReadOnlyList<string> EnteredUrls
+    {
+        get => field ?? EntryUrls;
+        init;
+    }
 
     public Uri BaseAddress => BaseAddressOf(ApiUrl);
 

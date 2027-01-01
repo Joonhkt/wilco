@@ -14,7 +14,7 @@ public sealed partial class BandeauArmementTests : Support.E2EPageTest
     [OneTimeSetUp]
     public async Task FindProductionAsync()
     {
-        _Dc = await _Api.ProductionAsync() ?? throw new IgnoreException("aucun datacenter de production sur la pile locale.");
+        _Dc = await ArmementApi.ProductionAsync();
     }
 
     [SetUp]
@@ -130,7 +130,7 @@ public sealed partial class BandeauArmementTests : Support.E2EPageTest
         await ClickUntilVisibleAsync(Page.GetByRole(AriaRole.Button, new() { Name = "Redémarrer", Exact = true }).First,
             dialog.GetByRole(AriaRole.Button, new() { Name = "Armer", Exact = true }));
         await dialog.GetByRole(AriaRole.Button, new() { Name = "Armer", Exact = true }).ClickAsync();
-        await Expect(dialog.GetByText("Ta passkey signe :")).ToBeVisibleAsync();
+        await Expect(dialog.GetByText("Votre passkey signe :")).ToBeVisibleAsync();
 
         await sign.ClickAsync();
         await Expect(sign).ToBeHiddenAsync();

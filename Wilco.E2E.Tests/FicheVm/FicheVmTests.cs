@@ -27,12 +27,8 @@ public sealed class FicheVmTests : Support.E2EPageTest
     {
         try
         {
-            using var list = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-            var dc = list.RootElement.GetProperty("data").EnumerateArray()
-                .FirstOrDefault(d => d.GetProperty("protection").GetString() == "Production" && d.GetProperty("kind").GetString() == "Pve");
-            if (dc.ValueKind != JsonValueKind.Object)
-                throw new IgnoreException("aucun datacenter Proxmox de production sur la pile locale.");
-            _Dc = dc.GetProperty("id").GetString()!;
+            var main = await Support.StackApi.MainAsync();
+            _Dc = main.Id;
             using var guest = JsonDocument.Parse(await _Http.GetStringAsync($"datacenters/{_Dc}/guests/{VmId}"));
             _VmName = guest.RootElement.GetProperty("data").GetProperty("summary").GetProperty("name").GetString()!;
         }
@@ -67,8 +63,9 @@ public sealed class FicheVmTests : Support.E2EPageTest
         await Expect(Page.GetByRole(AriaRole.Heading, new() { Name = _VmName })).ToBeVisibleAsync();
         foreach (var tab in new[] { "Résumé", "Console", "Snapshots", "Pare-feu", "Tâches" })
             await Expect(Page.GetByRole(AriaRole.Tab, new() { Name = tab }).First).ToBeVisibleAsync();
-        foreach (var button in new[] { "Démarrer", "Éteindre", "Redémarrer", "Snapshot", "Migrer" })
+        foreach (var button in new[] { "Démarrer", "Éteindre", "Redémarrer", "Migrer" })
             await Expect(Page.GetByRole(AriaRole.Button, new() { Name = button, Exact = true })).ToBeVisibleAsync();
+        await Expect(TakeSnapshot).ToBeVisibleAsync();
         Assert.That(ConsoleErrors, Is.Empty);
     }
 
@@ -141,7 +138,7 @@ public sealed class FicheVmTests : Support.E2EPageTest
         await OpenSheetAsync();
         var name = "e2e-u12-" + Guid.NewGuid().ToString("N")[..6];
 
-        await Page.GetByRole(AriaRole.Button, new() { Name = "Snapshot", Exact = true }).ClickAsync();
+        await TakeSnapshot.ClickAsync();
         await Page.Locator("#snap-name").FillAsync(name);
         await Page.GetByRole(AriaRole.Button, new() { Name = "Créer" }).ClickAsync();
         var confirm = Page.Locator("dialog[open]");
@@ -167,6 +164,9 @@ public sealed class FicheVmTests : Support.E2EPageTest
         await Expect(Page.GetByText(_VmName).First).ToBeVisibleAsync();
         Assert.That(ConsoleErrors, Is.Empty);
     }
+
+    /// <summary>"Snapshot" of the header: the recent tasks have a button of the same name.</summary>
+    private ILocator TakeSnapshot => Page.GetByTitle("Prendre un snapshot : onglet Snapshots, nom à taper");
 
     private async Task OpenSheetAsync()
     {

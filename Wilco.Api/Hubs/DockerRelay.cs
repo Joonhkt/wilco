@@ -28,7 +28,7 @@ internal static class DockerRelay
     public const string Path = "/api/docker/ws/{sessionId}";
 
     public static void MapDockerRelay(this WebApplication app) =>
-        app.Map(Path, HandleAsync).RequireRelayAuthorization(UserRoles.ConsoleVm);
+        app.Map(Path, HandleAsync).RequireRelayAuthorization(UserRoles.DockerSession);
 
     private static async Task HandleAsync(HttpContext http, string sessionId, IDockerService docker, ICurrentUserAccessor users, ISettingsService settings,
         IAccessResolver access, IInventoryService inventory, TimeProvider time, ILoggerFactory loggers, IExternalPresence presence)
@@ -73,11 +73,12 @@ internal static class DockerRelay
         var listen = new StrongBox<Task>(Task.CompletedTask);
         logger.LogInformation("Docker {Verb} ouvert : {Target} sur {Vm} par {User}", session.Command.Verb, session.Command.Name, session.VmName, user.Email);
 
-        // Rights rechecked as for the console ("VM console" function on this VM, active account, registered datacenter): a removal
+        // Rights rechecked as for the console (function that opened the session on this VM, active account, registered datacenter): a removal
         // closes the terminal or the logs at the next recheck, with its reason.
         var inputs = http.Items[WilcoClaimsTransformation.AccessInputsItem] as AccessInputs;
         using var watch = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        var watchdog = ConsoleWatchdog.WatchAsync(token => ConsoleRelay.CheckAsync(inputs, session.DatacenterId, session.VmId, access, inventory, logger, token, presence: presence),
+        var watchdog = ConsoleWatchdog.WatchAsync(token => ConsoleRelay.CheckAsync(inputs, session.DatacenterId, session.VmId, access, inventory, logger, token, presence: presence,
+                function: session.Function),
             max, TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(SecuritySettings.ConsoleRightsCheckSeconds))), time, watch.Token);
         var guard = GuardAsync();
         async Task GuardAsync()

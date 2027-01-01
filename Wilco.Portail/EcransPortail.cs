@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using Wilco.Contrats;
 
 namespace Wilco.Portail;
@@ -34,7 +35,6 @@ public static class EcransPortail
 
     private const string Cookie = "portail-session";
     private const string PolitiqueGestes = "gestes";
-    private const string PolitiqueConnexion = "connexion";
     private const string PolitiquePages = "pages";
 
     private static readonly Dictionary<string, string> _Messages = new(StringComparer.Ordinal)
@@ -82,7 +82,7 @@ public static class EcransPortail
         builder.Services.AddSingleton<IFournisseurIdentite>(new FournisseurDemo(demo));
         builder.Services.TryAddSingleton<AnnuairePortail>();
         builder.Services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, OptionsAnnuaire>();
-        builder.Services.AddDataProtection().SetApplicationName("wilco-portail").PersistKeysToFileSystem(Directory.CreateDirectory(reglages.DossierSession));
+        builder.Services.AddDataProtection().SetApplicationName("wilco-portail").PersistKeysToFileSystem(DossierSession(reglages.DossierSession));
         builder.Services.AddAntiforgery(o =>
         {
             o.Cookie.Name = "portail-csrf";
@@ -151,7 +151,9 @@ public static class EcransPortail
             o.Scope.Add("openid");
             o.Scope.Add("profile");
             o.Scope.Add("email");
-            o.CallbackPath = "/signin-oidc";
+            // Signing keys and token exchange: only at the addresses the directory announces, never elsewhere on its behalf.
+            o.BackchannelHttpHandler = new SocketsHttpHandler { AllowAutoRedirect = false };
+            o.CallbackPath = LimiteConnexion.RetourAnnuaire;
             o.SignedOutCallbackPath = "/signout-callback-oidc";
             o.SignedOutRedirectUri = "/signin?m=sortie";
             o.CorrelationCookie.SameSite = SameSiteMode.Lax;
@@ -159,6 +161,7 @@ public static class EcransPortail
             o.NonceCookie.SameSite = SameSiteMode.Lax;
             o.NonceCookie.SecurePolicy = CookieSecurePolicy.Always;
             o.TokenValidationParameters.NameClaimType = "name";
+            o.TokenValidationParameters.ValidAlgorithms = [SecurityAlgorithms.RsaSha256, SecurityAlgorithms.RsaSsaPssSha256, SecurityAlgorithms.EcdsaSha256];
             o.Events.OnTokenValidated = c =>
             {
                 var acces = c.HttpContext.RequestServices.GetRequiredService<AnnuairePortail>().Config?.Acces ?? [];
@@ -189,16 +192,34 @@ public static class EcransPortail
             o.AddPolicy(PolitiquePages, http => http.User.Identity?.IsAuthenticated == true && http.User.FindFirstValue(ClaimTypes.NameIdentifier) is { } personne
                 ? RateLimitPartition.GetFixedWindowLimiter(personne, _ => new FixedWindowRateLimiterOptions { PermitLimit = reglages.PagesParMinute, Window = TimeSpan.FromMinutes(1) })
                 : RateLimitPartition.GetNoLimiter(""));
-            // Per visitor; without a trusted proxy set, the address forwarded by a private proxy counts, under a common cap.
-            var proxysRegles = LimiteConnexion.ProxysRegles(reglages.ProxysDeConfiance);
-            o.AddPolicy(PolitiqueConnexion, http => RateLimitPartition.GetFixedWindowLimiter(
-                LimiteConnexion.Cle(http.Connection.RemoteIpAddress, http.Request.Headers["X-Forwarded-For"].ToString(), proxysRegles),
-                _ => new FixedWindowRateLimiterOptions { PermitLimit = LimiteConnexion.ParVisiteur, Window = TimeSpan.FromMinutes(1) }));
-            if (!proxysRegles)
-                o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(http => LimiteConnexion.EstConnexion(http.Request.Path.Value)
-                    ? RateLimitPartition.GetFixedWindowLimiter("connexion-commune", _ => new FixedWindowRateLimiterOptions { PermitLimit = LimiteConnexion.Commune, Window = TimeSpan.FromMinutes(1) })
-                    : RateLimitPartition.GetNoLimiter("libre"));
         });
+    }
+
+    /// <summary>Folder of the session keys, for the portal only: whoever reads them can write a valid session cookie.</summary>
+    private static DirectoryInfo DossierSession(string chemin)
+    {
+        var dossier = Directory.CreateDirectory(chemin);
+        MagasinPortail.ReserverAuPortail(chemin, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return dossier;
+    }
+
+    /// <summary>
+    ///     Sends the person to the directory; if its published configuration cannot be read (outage, network), to <paramref name="sinon" />
+    ///     rather than to an error page.
+    /// </summary>
+    private static async Task<IResult> VersAnnuaireAsync(ILogger journal, HttpContext http, Func<Task> envoyer, string sinon)
+    {
+        try
+        {
+            await envoyer();
+            return Results.Empty;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException
+                                   && !http.RequestAborted.IsCancellationRequested && !http.Response.HasStarted)
+        {
+            journal.LogWarning("Annuaire des clients injoignable ({Raison})", ex.Message);
+            return Results.Redirect(sinon);
+        }
     }
 
     /// <summary>Plugs in the screens; <paramref name="verifierPorts" /> is true with the real listeners: isolates /sync (link port) from the screens (their port).</summary>
@@ -256,6 +277,17 @@ public static class EcransPortail
         var annuairePortail = app.Services.GetRequiredService<AnnuairePortail>();
         var cacheOidc = app.Services.GetRequiredService<IOptionsMonitorCache<OpenIdConnectOptions>>();
         annuairePortail.Change += () => cacheOidc.TryRemove(SchemaAnnuaire);
+        // Login limit before the authentication: the return from the directory is handled there, without reaching a route.
+        var limite = LimiteConnexion.Limiteur(reglages.ProxysDeConfiance);
+        app.Lifetime.ApplicationStopped.Register(limite.Dispose);
+        app.Use(async (http, suite) =>
+        {
+            using var place = limite.AttemptAcquire(http);
+            if (place.IsAcquired)
+                await suite();
+            else
+                http.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        });
         app.UseAuthentication();
         app.UseAuthorization();
         app.UseRateLimiter();
@@ -289,15 +321,16 @@ public static class EcransPortail
         app.MapPost("/connexion", () => Results.Redirect("/signin", permanent: true, preserveMethod: true)).DisableAntiforgery();
         app.MapPost("/deconnexion", () => Results.Redirect("/signout", permanent: true, preserveMethod: true)).DisableAntiforgery();
 
-        app.MapGet("/signin", (HttpContext http, IAntiforgery anti, IFournisseurIdentite idp, AnnuairePortail annuaire, string? m) =>
+        app.MapGet("/signin", async (HttpContext http, IAntiforgery anti, IFournisseurIdentite idp, AnnuairePortail annuaire, string? m) =>
             AnnuairePortail.Mode(annuaire.Config, reglages) switch
             {
                 // After a refusal or a logout: never an automatic login again (the directory keeps its session), a button.
                 ModeConnexion.Annuaire when Message(m) is { } texte => Page(PagesPortail.ConnexionAnnuaire(texte)),
-                ModeConnexion.Annuaire => Results.Challenge(new AuthenticationProperties { RedirectUri = "/signin/choose" }, [SchemaAnnuaire]),
+                ModeConnexion.Annuaire => await VersAnnuaireAsync(app.Logger, http,
+                    () => http.ChallengeAsync(SchemaAnnuaire, new AuthenticationProperties { RedirectUri = "/signin/choose" }), "/signin?m=echec"),
                 ModeConnexion.Demo => Page(PagesPortail.Connexion(idp.Proposer(), Jeton(http, anti), Message(m))),
                 _ => Page(PagesPortail.ConnexionIndisponible(Message(m))),
-            }).RequireRateLimiting(PolitiqueConnexion);
+            });
 
         app.MapPost("/signin", async (HttpContext http, IAntiforgery anti, IFournisseurIdentite idp, AnnuairePortail annuaire) =>
         {
@@ -313,7 +346,7 @@ public static class EcransPortail
             await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
                 RevendicationsPortail.Principal(id, CookieAuthenticationDefaults.AuthenticationScheme, http.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow()));
             return Results.Redirect("/");
-        }).RequireRateLimiting(PolitiqueConnexion).DisableAntiforgery();
+        }).DisableAntiforgery();
 
         app.MapGet("/signin/choose", async (HttpContext http, IAntiforgery anti, MagasinPortail magasin) =>
         {
@@ -332,7 +365,7 @@ public static class EcransPortail
                             ? (PrefixeChoixPartenaire + c.Client, (magasin.LireVuesPartenaire(c.Client).Select(v => v.Vue.NomPartenaire).FirstOrDefault(n => n is not null) ?? c.Client) + " (partenaire)")
                             : (c.Client, magasin.LireVue(c.Client)?.Vue.Nom ?? c.Client))], Jeton(http, anti)));
             }
-        }).RequireRateLimiting(PolitiqueConnexion);
+        });
 
         app.MapPost("/signin/choose", async (HttpContext http, IAntiforgery anti) =>
         {
@@ -346,7 +379,7 @@ public static class EcransPortail
             return personne.Clients.FirstOrDefault(c => string.Equals(c.Partenaire ? PrefixeChoixPartenaire + c.Client : c.Client, valeur, StringComparison.Ordinal)) is { } choisi
                 ? await OuvrirAsync(http, personne, choisi)
                 : Results.Redirect("/signin/choose");
-        }).RequireRateLimiting(PolitiqueConnexion).DisableAntiforgery();
+        }).DisableAntiforgery();
 
         app.MapPost("/signout", async (HttpContext http, IAntiforgery anti, AnnuairePortail annuaire, MagasinPortail magasin, TimeProvider horloge) =>
         {
@@ -362,7 +395,8 @@ public static class EcransPortail
             await http.SignOutAsync(SchemaChoix);
             // Directory: its session is closed too (return through /signout-callback-oidc, then "You are logged out").
             return AnnuairePortail.Mode(annuaire.Config, reglages) == ModeConnexion.Annuaire
-                ? Results.SignOut(new AuthenticationProperties { RedirectUri = "/signin?m=sortie" }, [SchemaAnnuaire])
+                ? await VersAnnuaireAsync(app.Logger, http,
+                    () => http.SignOutAsync(SchemaAnnuaire, new AuthenticationProperties { RedirectUri = "/signin?m=sortie" }), "/signin?m=sortie")
                 : Results.Redirect("/signin");
         }).RequireRateLimiting(PolitiquePages).DisableAntiforgery();
 
@@ -441,6 +475,7 @@ public static class EcransPortail
             var confirmation = m == ModeRestauration.SurPlace ? form["confirmation"].ToString().Trim() : null;
             if (m == ModeRestauration.SurPlace && !string.Equals(confirmation, serveur.Nom, StringComparison.Ordinal))
                 return Results.Redirect(Vers("confirmation"));
+            // "demarrer": page opened before the box went away; the core refuses it and says why.
             // A single restore in progress per server, check and write together (double submit: never two copies).
             var demande = magasin.DemanderUneFois(vue.Client, id, GestePortail.Restaurer, identite.Personne, horloge.GetUtcNow(),
                 new Restauration(choisie, m, form["demarrer"].ToString() == "1" && m == ModeRestauration.ACote, confirmation), out var deja);

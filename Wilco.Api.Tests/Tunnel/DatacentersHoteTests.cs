@@ -57,6 +57,28 @@ public sealed class DatacentersHoteTests
     }
 
     [Test]
+    public void Ajouter_WhenTheDatacenterIsAlreadyServed_ShouldKeepItsNodesItsSshKeyAndItsKind()
+    {
+        var (ajout, _) = DatacentersHote.LireAjout(_Labo);
+        var racine = JsonNode.Parse("""
+            {"Connecteur":{"Datacenters":[{"Id":"pve-demo","Nom":"Ancien","Nature":"Pbs","fichierCleSsh":"/etc/ssh.pem",
+             "Noeuds":[{"Nom":"pve1","Adresse":"192.0.2.11","EmpreinteSsh":"SHA256:a"}]}]}}
+            """)!.AsObject();
+
+        var suite = DatacentersHote.Ajouter(racine, ajout!, "/s");
+        using var flux = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(suite.ToJsonString()));
+        var datacenter = new ConfigurationBuilder().AddJsonStream(flux).Build().GetSection("Connecteur").Get<OptionsHote>()!.Datacenters.Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(datacenter.Nom, Is.EqualTo("Labo"));
+            Assert.That(datacenter.Nature, Is.EqualTo(EndpointKind.Pbs));
+            Assert.That(datacenter.FichierCleSsh, Is.EqualTo("/etc/ssh.pem"));
+            Assert.That(datacenter.Noeuds.Select(n => (n.Nom, n.EmpreinteSsh)), Is.EqualTo(new[] { ("pve1", "SHA256:a") }));
+        });
+    }
+
+    [Test]
     public void Executer_WhenAddedThenRemoved_ShouldWriteTheSecretOnlyToItsFileThenEraseIt()
     {
         var dossier = Directory.CreateTempSubdirectory("wilco-dc-").FullName;

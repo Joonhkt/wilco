@@ -130,6 +130,29 @@ public sealed class CorosyncLinksIntegrationTests
     }
 
     [Test]
+    public async Task Edit_WhenTheAnswerOfAWriteIsLost_ShouldPutThatNodeBackToo()
+    {
+        var (factory, client, url) = await SetUpAsync();
+        using var __ = client;
+        var link1 = (await GetAsync(client, url)).Links.Single(l => l.Number == 1).Addresses;
+        var nodes = link1.Keys.Order(StringComparer.Ordinal).ToList();
+        factory.FakePveState.LoseSshAnswer.Add((nodes[1], "corosync-link-edit"));
+
+        var job = await WaitAsync(client, Started(await PostAsync(client, $"{url}/edit", new CorosyncLinkEditRequest
+        {
+            Link = 1, Addresses = new() { [nodes[0]] = "172.27.1.21", [nodes[1]] = "172.27.1.22" }, Confirm = Cluster
+        })));
+        var after = (await GetAsync(client, url)).Links.Single(l => l.Number == 1).Addresses;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok), Summary(job));
+            Assert.That(after, Is.EqualTo(link1), "le nœud écrit sans réponse revient aussi : " + Summary(job));
+            Assert.That(Summary(job), Does.Contain(nodes[1] + " → " + link1[nodes[1]]));
+        });
+    }
+
+    [Test]
     public async Task Edit_WhenInterruptedBetweenTwoNodes_ShouldPutTheChangedNodesBack()
     {
         var (factory, client, url) = await SetUpAsync();

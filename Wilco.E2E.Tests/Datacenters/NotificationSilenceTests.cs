@@ -21,8 +21,7 @@ public sealed class NotificationSilenceTests : Support.E2EPageTest
     [Test]
     public async Task Silence_WhenTheCriticalBoxIsCheckedOrNot_ShouldStoreItWithTheSilenceAndShowIt()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var id = body.GetProperty("data")[0].GetProperty("id").GetString()!;
+        var id = (await Support.StackApi.MainAsync()).Id;
         var url = $"datacenters/{id}/notifications-silence";
         try
         {

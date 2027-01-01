@@ -45,6 +45,7 @@
 .ap-state-on { background: var(--success-bg); color: var(--success-text); }
 .ap-state-off { background: var(--bg-secondary); color: var(--text-muted); }
 .ap-state-bad { background: var(--danger-bg); color: var(--danger-text); }
+.ap-state-warn { background: var(--warning-bg); color: var(--warning-text); }
 
 .ap-legend-item { display: inline-flex; align-items: center; gap: 0.3rem; margin-right: 0.75rem; }
 .ap-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }

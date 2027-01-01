@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -151,12 +152,45 @@ public sealed class MaintenanceScheduleIntegrationTests
         var left = await ListAsync(client);
         var audit = await GetAsync<AuditPage>(client, $"/api/audit?action={AuditActions.MaintenanceSchedule}");
         var jobs = await GetAsync<IReadOnlyList<JobDto>>(client, "/api/jobs");
+        var listed = (await GetAsync<IReadOnlyList<ActionScheduleDto>>(client, "/api/action-planner")).Single(s => s.Source == ActionScheduleSource.Maintenance);
+        await using var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        var row = await db.ScheduledMaintenances.AsNoTracking().SingleAsync();
         Assert.Multiple(() =>
         {
+            Assert.That(listed.LastJobState, Is.Not.Null, "the list says what the maintenance became");
+            Assert.That(row.JobId(), Is.EqualTo(jobs.Single(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id).Id), "the row keeps its job");
+            Assert.That(left.Single().Maintenance.Operations, Is.EqualTo(MaintenanceOperations.Evacuate), "the request is still read");
             Assert.That(left.Select(l => l.State), Is.EqualTo(new[] { ScheduledMaintenanceState.Done }), "devenue un job, gardée « Faite »");
             Assert.That(audit.Items.Count(e => e.Success), Is.EqualTo(2), "programmée, puis lancée à l'heure dite");
             Assert.That(audit.Items.Any(e => e.Details!.Contains("heure programmée", StringComparison.Ordinal)), Is.True);
             Assert.That(jobs.Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.True, "le job de maintenance a démarré");
+        });
+    }
+
+    [Test]
+    public async Task RunDue_WhenTheNumberOfAChosenVmNowCarriesAnotherOne_ShouldNotStartAndNameIt()
+    {
+        var client = _Client;
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var vm = (await GetAsync<DashboardDto>(client, $"/api/dashboard?datacenterId={dc.Id}")).Guests.First(g => g.Type == GuestType.Qemu && g.IsRunning && g.Node == Node);
+        var response = await client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/maintenance/{Node}/schedule", new MaintenanceScheduleRequest
+        {
+            Maintenance = new MaintenanceRequest { Operations = MaintenanceOperations.Evacuate, ShutdownVmIds = [vm.VmId] }, RunAt = DateTimeOffset.UtcNow.AddSeconds(2)
+        }, ApiFactory.Json);
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        // The VM is deleted, another one is created under the same number before the time.
+        _Factory.FakePveState.Guest(Node, "qemu", vm.VmId).Config["meta"] = $"creation-qemu=9.0.2,ctime={DateTimeOffset.UtcNow.AddSeconds(1).ToUnixTimeSeconds()}";
+        _Clock.Advance(TimeSpan.FromSeconds(2.5));
+
+        await _Api.Services.GetRequiredService<IMaintenanceScheduleService>().RunDueAsync(CancellationToken.None);
+
+        var left = (await ListAsync(client)).Single();
+        var jobs = await GetAsync<IReadOnlyList<JobDto>>(client, "/api/jobs");
+        Assert.Multiple(() =>
+        {
+            Assert.That(left.State, Is.EqualTo(ScheduledMaintenanceState.Failed));
+            Assert.That(left.Message, Does.Contain($"{vm.Name} ({vm.VmId})"));
+            Assert.That(jobs.Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.False);
         });
     }
 
@@ -263,6 +297,7 @@ public sealed class MaintenanceScheduleIntegrationTests
         }, ApiFactory.Json);
         await schedules.RunDueAsync(CancellationToken.None);
         var during = await ListAsync(client);
+        var shown = (await GetAsync<IReadOnlyList<ActionScheduleDto>>(client, "/api/action-planner")).Single(s => s.Source == ActionScheduleSource.Maintenance);
         // Still "running" long after its time (API stopped during the launch): marked interrupted, not restarted.
         await UpdateAsync(_Api, scheduled.Id, DateTimeOffset.UtcNow.AddHours(-3), ScheduledMaintenanceState.Running);
         await schedules.RunDueAsync(CancellationToken.None);
@@ -274,6 +309,7 @@ public sealed class MaintenanceScheduleIntegrationTests
             Assert.That(cancel.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
             Assert.That(replace.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "pas de 500 ni de doublon");
             Assert.That(during.Single().State, Is.EqualTo(ScheduledMaintenanceState.Running), "réservée : jamais relancée");
+            Assert.That(global::Entities.Services.ActionScheduleRules.State(shown), Is.EqualTo(ActionScheduleState.Scheduled), "being started, not paused");
             Assert.That(after.Single().State, Is.EqualTo(ScheduledMaintenanceState.Failed));
             Assert.That(jobs.Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.False);
         });
@@ -351,6 +387,59 @@ public sealed class MaintenanceScheduleIntegrationTests
     }
 
     [Test]
+    public async Task RunDue_WhenScheduledByAKey_ShouldStartUnderTheKeyAndNotItsPersonAlone()
+    {
+        await using var factory = new ApiFactory();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        using var made = await client.PostAsJsonAsync("/api/me/tokens",
+            new ApiTokenCreateRequest { Name = "plan", Days = 7, Scope = global::Entities.Services.ApiTokenScopes.WriteAll }, ApiFactory.Json);
+        var key = (await made.Content.ReadFromJsonAsync<ApiResponse<ApiTokenCreatedDto>>(ApiFactory.Json))!.Data!.Info.Id;
+        await ScheduleAsync(client, dc.Id, DateTimeOffset.UtcNow.AddSeconds(2));
+        await using (var db = await factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+        {
+            var row = await db.ScheduledMaintenances.SingleAsync();
+            var inputs = System.Text.Json.JsonSerializer.Deserialize<Wilco.Api.Auth.AccessInputs>(row.AccessJson, ApiFactory.Json)!;
+            row.AccessJson = System.Text.Json.JsonSerializer.Serialize(inputs with { KeyId = key }, ApiFactory.Json);
+            await db.SaveChangesAsync();
+        }
+
+        var maintenance = Substitute.For<IMaintenanceService>();
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        await ActivatorUtilities.CreateInstance<MaintenanceScheduleService>(factory.Services, maintenance).RunDueAsync(CancellationToken.None);
+
+        var start = maintenance.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IMaintenanceService.StartAsync));
+        Assert.That(((Wilco.Api.Auth.AppUser)start.GetArguments()[3]!).TokenId, Is.EqualTo((long?)key));
+    }
+
+    /// <summary>The API stops right after the launch: the row already says it was started, and keeps its job.</summary>
+    [Test]
+    public async Task RunDue_WhenTheApiStopsJustAfterTheLaunch_ShouldStillNoteItStarted()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        await ScheduleAsync(_Client, dc.Id, DateTimeOffset.UtcNow.AddSeconds(2));
+        _Clock.Advance(TimeSpan.FromSeconds(2.5));
+        using var stop = new CancellationTokenSource();
+        var maintenance = Substitute.For<IMaintenanceService>();
+        maintenance.StartAsync("", "", new MaintenanceRequest(), null!, CancellationToken.None).ReturnsForAnyArgs(_ =>
+        {
+            stop.Cancel();
+            return Task.FromResult(new JobDto { Id = "job-1", Title = "Maintenance", Tool = ToolIds.Maintenance, DatacenterId = dc.Id, DatacenterName = dc.Name, RequestedBy = "alice@x" });
+        });
+
+        await ActivatorUtilities.CreateInstance<MaintenanceScheduleService>(_Api.Services, maintenance).RunDueAsync(stop.Token);
+
+        await using var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        var row = await db.ScheduledMaintenances.AsNoTracking().SingleAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.State, Is.EqualTo(ScheduledMaintenanceState.Done));
+            Assert.That(row.JobId(), Is.EqualTo("job-1"));
+        });
+    }
+
+    [Test]
     public async Task RunDue_WhenTheLaunchIsRefused_ShouldDisarmAndAuditTheRefusalOnce()
     {
         var client = _Client;
@@ -400,6 +489,117 @@ public sealed class MaintenanceScheduleIntegrationTests
             Assert.That(jobs.Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.True);
             Assert.That(after.Arming.IsArmed, Is.False, "l'armement donné au lancement reste au job seul");
         });
+    }
+
+    [Test]
+    public async Task RunDue_WhenItsRowWasChangedSinceItWasScheduled_ShouldNotStartAndAskToScheduleItAgain()
+    {
+        var client = _Client;
+        var dc = await ApiFactory.CreateDatacenterAsync(client);
+        await client.ArmAsync(dc.Id);
+        var scheduled = await ScheduleAsync(client, dc.Id, DateTimeOffset.UtcNow.AddSeconds(2));
+        await using (var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.ScheduledMaintenances.Where(s => s.Id == scheduled.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.RequestJson, x => x.RequestJson + " "));
+        _Clock.Advance(TimeSpan.FromSeconds(2.5));
+
+        await _Api.Services.GetRequiredService<IMaintenanceScheduleService>().RunDueAsync(CancellationToken.None);
+
+        var left = (await ListAsync(client)).Single();
+        Assert.That((left.State, left.Message), Is.EqualTo((ScheduledMaintenanceState.Failed, Messages.Maintenance_Schedule_ToSave)));
+        Assert.That((await GetAsync<IReadOnlyList<JobDto>>(client, "/api/jobs")).Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.False);
+    }
+
+    /// <summary>Its author gone, or its datacenter a production since: refused before anything touches the node, the others of the same author with it, and said once.</summary>
+    [TestCase(DatacenterProtection.Test, true)]
+    [TestCase(DatacenterProtection.Production, true)]
+    [TestCase(DatacenterProtection.Test, false)]
+    public async Task RunDue_WhenNobodyAnswersForItAnyMore_ShouldRefuseThemAllAndTellOnce(DatacenterProtection protection, bool authorGone)
+    {
+        var client = _Client;
+        var dc = await ApiFactory.CreateDatacenterAsync(client, protection);
+        await client.ArmAsync(dc.Id);
+        await ScheduleAsync(client, dc.Id, DateTimeOffset.UtcNow.AddSeconds(2));
+        await ScheduleAsync(client, dc.Id, DateTimeOffset.UtcNow.AddHours(1));
+        await using (var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+        {
+            var seals = _Api.Services.GetRequiredService<ScheduleSeals>();
+            foreach (var (row, title) in (await db.ScheduledMaintenances.OrderBy(s => s.RunAt).ToListAsync()).Zip(["Vider ce soir", "Remettre demain"]))
+            {
+                row.Title = title;
+                if (authorGone)
+                {
+                    var inputs = System.Text.Json.JsonSerializer.Deserialize<Wilco.Api.Auth.AccessInputs>(row.AccessJson, ApiFactory.Json)!;
+                    row.UserId = global::Entities.Services.AccountRules.LocalPrefix + "parti";
+                    row.AccessJson = System.Text.Json.JsonSerializer.Serialize(inputs with { PrincipalId = row.UserId }, ApiFactory.Json);
+                }
+
+                seals.Seal(row, ScheduleArmedBy.Code);
+            }
+
+            await db.SaveChangesAsync();
+            if (!authorGone)
+                await db.Endpoints.Where(e => e.Id == dc.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.Protection, DatacenterProtection.Production));
+        }
+
+        var scheduler = _Api.Services.GetRequiredService<IMaintenanceScheduleService>();
+        _Clock.Advance(TimeSpan.FromSeconds(2.5));
+        await scheduler.RunDueAsync(CancellationToken.None);
+        _Clock.Advance(TimeSpan.FromHours(1));
+        await scheduler.RunDueAsync(CancellationToken.None);
+
+        var left = await ListAsync(client);
+        var prefix = authorGone ? "admin:plan-author:" : "tasks:plan-guest:";
+        var bell = (await GetAsync<BellDto>(client, "/api/bell")).Items.Where(i => i.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(i => i.Title).ToList();
+        var jobs = await GetAsync<IReadOnlyList<JobDto>>(client, "/api/jobs");
+        Assert.Multiple(() =>
+        {
+            Assert.That(left.Select(l => l.State), Is.EqualTo(new[] { ScheduledMaintenanceState.Failed, ScheduledMaintenanceState.Failed }));
+            Assert.That(left[1].Message, Is.EqualTo(Messages.Maintenance_Schedule_ToSave));
+            Assert.That(jobs.Any(j => j.Tool == ToolIds.Maintenance && j.DatacenterId == dc.Id), Is.False, "le nœud n'a pas été touché");
+            Assert.That(bell, Has.Count.EqualTo(1), "une seule ligne : " + string.Join(" | ", bell));
+            Assert.That(string.Concat(bell), Does.Contain("Vider ce soir").And.Contain("Remettre demain"));
+        });
+    }
+
+    /// <summary>
+    ///     A plan (same operation code) and a manual maintenance did the same thing on the same node at the same time: the schedule gives the state of its
+    ///     own job. Started by an older version, its row has no job: the manual one is still never taken for it. Its job purged: nothing is claimed.
+    /// </summary>
+    [TestCase(true, true, JobState.Error)]
+    [TestCase(true, false, null)]
+    [TestCase(false, true, JobState.Error)]
+    public async Task List_WhenAPlanAndAManualMaintenanceRanOnTheSameNode_ShouldGiveTheStateOfItsOwnJob(bool kept, bool stillThere, JobState? expected)
+    {
+        var client = _Client;
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var scheduled = await ScheduleAsync(client, dc.Id, DateTimeOffset.UtcNow.AddHours(8));
+        var runAt = DateTimeOffset.UtcNow.AddMinutes(-10);
+        await UpdateAsync(_Api, scheduled.Id, runAt, ScheduledMaintenanceState.Done);
+        await using (var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+        {
+            JobRow Ran(string id, string number, int seconds, JobState state) => new()
+            {
+                Id = id, Tool = ToolIds.Maintenance, Title = scheduled.Title, DatacenterId = dc.Id, StartedAt = runAt.AddSeconds(seconds), EndedAt = runAt.AddMinutes(5),
+                State = state, OperationNumber = number
+            };
+            db.Jobs.Add(Ran("manual", "23971.26C-901", 1, JobState.Ok));
+            if (kept)
+            {
+                // Before its own job, as the plan was first: node and time alone would take it.
+                db.Jobs.Add(Ran("plan", "23871.26C-902", 2, JobState.Ok));
+                var json = ScheduledMaintenanceRow.WithJob((await db.ScheduledMaintenances.AsNoTracking().SingleAsync()).RequestJson, "own");
+                await db.ScheduledMaintenances.ExecuteUpdateAsync(s => s.SetProperty(x => x.RequestJson, json));
+            }
+
+            if (stillThere)
+                db.Jobs.Add(Ran("own", "23871.26C-903", 3, JobState.Error));
+            await db.SaveChangesAsync();
+        }
+
+        var listed = (await ListAsync(client)).Single();
+        var planner = (await GetAsync<IReadOnlyList<ActionScheduleDto>>(client, "/api/action-planner")).Single(s => s.Source == ActionScheduleSource.Maintenance);
+
+        Assert.That((listed.LastJobState, planner.LastJobState), Is.EqualTo((expected, expected)));
     }
 
     private static async Task UpdateAsync(WebApplicationFactory<Program> factory, int id, DateTimeOffset runAt, ScheduledMaintenanceState state)

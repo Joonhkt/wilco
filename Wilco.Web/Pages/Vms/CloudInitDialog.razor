@@ -23,8 +23,12 @@
         {
             var ci = _CloudInit;
             <p class="ci-sub">@T("Appliqué au prochain démarrage · lecteur {0}{1}", ci.Drive, (ci.Storage is { } storage ? T(" sur {0}", storage) : ""))</p>
+            @if (!SetsAccess)
+            {
+                <p class="ci-sub">@T("Compte, mot de passe et clés SSH : il faut la fonction « {0} ».", Messages.Function_VmCommand)</p>
+            }
 
-            <fieldset class="ci-group ci-pair">
+            <fieldset class="ci-group ci-pair" disabled="@(!SetsAccess)">
                 <legend>@T("Compte")</legend>
                 <label class="ci-field">@T("Utilisateur")
                     <input class="form-control" @bind="_User" @bind:event="oninput" maxlength="32" autocomplete="off" spellcheck="false"/>
@@ -46,7 +50,7 @@
 
             @if (!ci.Windows)
             {
-                <fieldset class="ci-group">
+                <fieldset class="ci-group" disabled="@(!SetsAccess)">
                     <legend>@T("Clés SSH")</legend>
                     <div class="ci-keys">
                         @foreach (var key in _Keys)
@@ -209,7 +213,7 @@
             }
         }
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.PasskeyAny(Guest.Summary, AuditActions.CloudInit, AuditActions.CloudInitKey))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: PasskeyPlan.ForCloudInit(Guest.Summary.VmId, Guest.Summary.Node, Request(), _UserDataInfo?.Storage))" ReadyChanged="@(ready => _Ready = ready)"/>
         @if (_CloudInit is not null)
         {
             <div class="ci-options">
@@ -255,7 +259,15 @@
     private CloudInitDumpDto? _Dump;
 
     /// <summary>Window closed: typed password, user-data and generated configuration (Windows password in clear text) forgotten.</summary>
-    private void ForgetSecrets() => (_Dump, _Password, _UserData, _Pasted) = (null, null, null, "");
+    private void ForgetSecrets()
+    {
+        // The answer of a reading still running is dropped too.
+        _Openings.Next();
+        (_Dump, _Password, _UserData, _Pasted) = (null, null, null, "");
+    }
+
+    // Each opening and each closing takes a number: an answer that comes after is dropped.
+    private readonly RequestSequence _Openings = new();
     private const string _UserDataPlaceholder = "#cloud-config\npackages:\n  - htop";
     private CloudInitUserDataDto? _UserDataInfo;
     /// <summary>Pasted user-data: null, unchanged (not being entered).</summary>
@@ -269,6 +281,9 @@
 
     [Parameter, EditorRequired]
     public DatacenterRef Datacenter { get; set; } = null!;
+
+    /// <summary>The account, the password and the SSH keys let somebody into the VM: "VM command" on top of "Configuration".</summary>
+    private bool SetsAccess => Guest.Allows(Capabilities.VmCommand);
 
     /// <summary>Saved: the page reads its tile again.</summary>
     [Parameter]
@@ -380,6 +395,7 @@
 
     public async Task ShowAsync()
     {
+        var opening = _Openings.Next();
         _Busy = false;
         (_CloudInit, _Error, _Dump, _Password, _TeamMenu, _Pasting, _Pasted, _Reboot, _Regenerate) = (null, null, null, null, false, false, "", false, true);
         (_UserDataInfo, _UserData, _UserDataStorage, _UserDataRemoved) = (null, null, null, false);
@@ -388,7 +404,10 @@
         if (_TargetCard is not null)
             await _TargetCard.ResetAsync();
         var read = await _Api.GetCloudInitAsync(Datacenter.Id, Guest.Summary.VmId);
-        _Team = (await _Api.GetCloudInitKeysAsync()).Data ?? [];
+        var team = (await _Api.GetCloudInitKeysAsync()).Data ?? [];
+        if (!_Openings.IsCurrent(opening))
+            return;
+        _Team = team;
         if (read.Data is not { } ci)
         {
             _Error = read.Error;
@@ -397,13 +416,20 @@
 
         _CloudInit = ci;
         if (!ci.Windows && Guest.Allows(Capabilities.VmConfig))
-            _UserDataInfo = (await _Api.GetCloudInitUserDataAsync(Datacenter.Id, Guest.Summary.VmId)).Data;
+        {
+            var userData = (await _Api.GetCloudInitUserDataAsync(Datacenter.Id, Guest.Summary.VmId)).Data;
+            if (!_Openings.IsCurrent(opening))
+                return;
+            _UserDataInfo = userData;
+        }
+
         // Values proposed (Settings) when the VM has none yet; team keys ticked by default, added to a VM without a key.
-        _User = ci.User.Length > 0 ? ci.User : ci.Windows ? T("Administrator") : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUser);
+        // Without "VM command", who comes into the VM stays as it is: nothing is proposed.
+        _User = ci.User.Length > 0 || !SetsAccess ? ci.User : ci.Windows ? T("Administrator") : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUser);
         _Dns = ci.Dns.Length > 0 ? ci.Dns : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitDns);
         _Domain = ci.SearchDomain.Length > 0 ? ci.SearchDomain : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitDomain);
         _Upgrade = ci.User.Length > 0 ? ci.Upgrade : await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUpgrade) != "false";
-        _Keys = ci.Keys.Count > 0 || ci.Windows ? [.. ci.Keys] : [.. _Team.Where(t => t.Default).Select(t => CloudInitRules.ParseKey(t.Line)).OfType<CloudInitKeyDto>()];
+        _Keys = ci.Keys.Count > 0 || ci.Windows || !SetsAccess ? [.. ci.Keys] : [.. _Team.Where(t => t.Default).Select(t => CloudInitRules.ParseKey(t.Line)).OfType<CloudInitKeyDto>()];
         _Nics = [.. ci.Nics.Select(n => new Nic { Key = n.Key, Bridge = n.Bridge, Vnet = n.Vnet, Mode = n.Mode, Address = n.Address, Gateway = n.Gateway })];
         _Proposed = ci with { User = _User.Trim(), Dns = _Dns, SearchDomain = _Domain.Trim(), Upgrade = _Upgrade, Keys = [.. _Keys] };
     }
@@ -439,7 +465,11 @@
             return;
         }
 
+        var opening = _Openings.Current;
         var response = await _Api.DumpCloudInitAsync(Datacenter.Id, Guest.Summary.VmId);
+        // Closed meanwhile: the generated configuration holds the password, it is not kept.
+        if (!_Openings.IsCurrent(opening))
+            return;
         _ActionError = response.Success ? null : response.Error;
         _Dump = response.Data;
         _DumpTab = "user-data";
@@ -457,12 +487,15 @@
             return;
         _Busy = true;
         _ActionError = null;
+        var opening = _Openings.Current;
         var result = await _Runner.RunInFormAsync(() => _Api.SetCloudInitAsync(Datacenter.Id, Guest.Summary.VmId, Request()), T("Cloud-init — {0}", Guest.Summary.Name),
-            onError: error => _ActionError = error);
-        _Busy = false;
+            onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        var shown = _Openings.IsCurrent(opening);
+        if (shown)
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (shown && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

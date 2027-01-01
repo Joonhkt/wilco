@@ -1,5 +1,5 @@
+using Entities.Models;
 using Entities.Resources;
-
 namespace Entities.Services;
 
 /// <summary>
@@ -31,5 +31,16 @@ public static partial class InfraMcpRules
     {
         ArgumentNullException.ThrowIfNull(report);
         return LectGeneric(report, limit);
+    }
+
+    private sealed record MaintenanceScheduleRow(int Id, string DatacenterId, string DatacenterName, string Node, string Title, DateTimeOffset RunAt, DateTimeOffset CreatedAt,
+        string RequestedBy, string State, string? Message, MaintenanceRequest Maintenance);
+
+    /// <summary>Scheduled maintenances. A started one gives the state of its job, as in the planner; "Started" when that job is not known.</summary>
+    public static string MaintenanceSchedules(IReadOnlyList<ScheduledMaintenanceDto> schedules, int limit)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        return NodeReport(schedules.Select(s => new MaintenanceScheduleRow(s.Id, s.DatacenterId, s.DatacenterName, s.Node, s.Title, s.RunAt, s.CreatedAt, s.RequestedBy,
+            s is { State: ScheduledMaintenanceState.Done, LastJobState: { } job } ? JobShown(job, s.LastJobOnlyPassed) : ValueText(s.State), s.Message, s.Maintenance)).ToList(), limit);
     }
 }

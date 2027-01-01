@@ -1,0 +1,9 @@
+<div class="dk-command">
+    <code class="dk-command-text">@Text</code>
+    <CopyButton Text="@Text"/>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = "";
+}

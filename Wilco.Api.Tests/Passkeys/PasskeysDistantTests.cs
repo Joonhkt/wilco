@@ -90,6 +90,30 @@ public sealed class PasskeysDistantTests
         });
     }
 
+    // "No job" and a job named "\0" have the same signed bytes: a scope of a person must not become that of a job.
+    [Test]
+    public async Task VerifierAsync_WhenTheJobIsTheMarkOfNoJob_ShouldRefuseTheScope()
+    {
+        using var armement = Armement();
+        var ordre = Ordre(Preuve(Portee()) with { Job = "\0" });
+
+        var refus = await armement.VerifierAsync(ordre with { Emetteur = ordre.Emetteur with { Job = "\0" } }, Reboot(104), CancellationToken.None);
+
+        Assert.That(refus?.Code, Is.EqualTo(CodesPasskey.PorteeRefusee));
+    }
+
+    // Nonce of a free length: its end could pass for the beginning of the scope.
+    [TestCase(31)]
+    [TestCase(33)]
+    public async Task VerifierAsync_WhenTheNonceIsNot32Bytes_ShouldRefuseTheSignature(int octets)
+    {
+        using var armement = Armement();
+
+        var refus = await armement.VerifierAsync(Ordre(Preuve(Portee(), octets: octets)), Reboot(104), CancellationToken.None);
+
+        Assert.That(refus?.Code, Is.EqualTo(CodesPasskey.SignatureRefusee));
+    }
+
     // Proof from another connector, or write outside the signed actions.
     [Test]
     public async Task VerifierAsync_WhenProofIsForAnotherConnectorOrGesture_ShouldRefuse()
@@ -339,9 +363,9 @@ public sealed class PasskeysDistantTests
         new(connecteur, "dc-prod", Alice, gestes ?? [Redemarrer], [], nombre, DateTimeOffset.UtcNow.AddMinutes(30), job);
 
     /// <summary>Simulated proof: the simulated passkey returns the challenge as is (<see cref="VerificateurSimule" />).</summary>
-    internal static PreuvePasskey Preuve(PorteePasskey portee, string passkey = "pk-alice")
+    internal static PreuvePasskey Preuve(PorteePasskey portee, string passkey = "pk-alice", int octets = 32)
     {
-        var d = RandomNumberGenerator.GetBytes(32);
+        var d = RandomNumberGenerator.GetBytes(octets);
         var options = new JsonObject { ["simule"] = true, ["challenge"] = ReponsePasskey.B64(PorteePasskey.Defi(d, portee)) }.ToJsonString();
         return new PreuvePortee(portee, ReponsePasskey.B64(d), options, Reponse(passkey, options)).Contrat();
     }

@@ -14,7 +14,7 @@ public static class GuestTaskHistory
     {
         ArgumentNullException.ThrowIfNull(tasks);
         var list = tasks.ToList();
-        var destroyed = list.Where(t => t.State is TaskState.Ok or TaskState.Warning && IsDestroy(t.Type)).MaxBy(t => t.StartedAt);
+        var destroyed = list.Where(t => IsSuccessfulDestroy(t)).MaxBy(t => t.StartedAt);
         return destroyed is null ? list : list.Where(t => t.StartedAt > destroyed.StartedAt && t.Upid != destroyed.Upid);
     }
 
@@ -41,7 +41,7 @@ public static class GuestTaskHistory
         ArgumentNullException.ThrowIfNull(tasks);
         ArgumentNullException.ThrowIfNull(currentName);
         var list = tasks.ToList();
-        var destroyed = list.Where(t => t.State is TaskState.Ok or TaskState.Warning && IsDestroy(t.Type) && t.TargetId is not null)
+        var destroyed = list.Where(t => IsSuccessfulDestroy(t) && t.TargetId is not null)
             .GroupBy(t => (t.DatacenterId, t.TargetId!))
             .ToDictionary(g => g.Key, g => g.Max(t => t.StartedAt));
         return list.Select(t => t.TargetId is { } id && destroyed.TryGetValue((t.DatacenterId, id), out var at) && t.StartedAt <= at
@@ -107,11 +107,29 @@ public static class GuestTaskHistory
             .Max();
     }
 
+    /// <summary>
+    ///     The last rollback to a snapshot did not finish and nothing has replaced or used the disks since (rollback, restore, start, stop): they may be
+    ///     from two different dates. Read from the tasks of ONE VM; its lock no longer says it once removed.
+    /// </summary>
+    public static bool RollbackHalfway(IEnumerable<TaskDto> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        var last = tasks.Where(t => t.IsFinished && (IsRollback(t.Type) || (_SettlesDisks.Contains(t.Type) && TaskExitRules.Succeeded(t.State, t.ExitStatus))))
+            .MaxBy(t => t.StartedAt);
+        return last is not null && IsRollback(last.Type) && !TaskExitRules.Succeeded(last.State, last.ExitStatus);
+    }
+
+    private static bool IsRollback(string type) => type is "qmrollback" or "vzrollback";
+
+    /// <summary>Done after a failed rollback, these tasks leave nothing to warn about: the disks were replaced, or the VM has already run on them.</summary>
+    private static readonly HashSet<string> _SettlesDisks = new(
+        ["qmrestore", "vzrestore", "qmstart", "vzstart", "qmstop", "vzstop", "qmshutdown", "vzshutdown", "qmreboot", "vzreboot"], StringComparer.Ordinal);
+
     /// <summary>Successful "Deletion" of a VM: it bounds the life of this VMID.</summary>
     public static bool IsSuccessfulDestroy(TaskDto task)
     {
         ArgumentNullException.ThrowIfNull(task);
-        return task.State is TaskState.Ok or TaskState.Warning && IsDestroy(task.Type);
+        return TaskExitRules.Succeeded(task.State, task.ExitStatus) && IsDestroy(task.Type);
     }
 
     /// <summary>Proxmox types of a VM or container deletion.</summary>

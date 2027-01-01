@@ -283,10 +283,19 @@ public static partial class DockerOutput
     public static IReadOnlyList<DockerContainerDto> WithImages(IReadOnlyList<DockerContainerDto> containers, IReadOnlyDictionary<string, DateTimeOffset> images) =>
         [.. containers.Select(c => (images.TryGetValue(c.Image.Contains('@', StringComparison.Ordinal) ? c.Image : ImageKey(c.Image), out var d) || images.TryGetValue(c.Image, out d)) ? c with { ImageCreatedAt = d } : c)];
 
-    /// <summary>Containers from <c>docker ps -a --format '{{json .}}'</c>, sorted by stack then by name.</summary>
+    /// <summary>The docker command found no Docker running: its message before Docker 29, then since.</summary>
+    public static bool IsStopped(IEnumerable<string> lines) =>
+        lines.Any(l => l.Contains("cannot connect to the docker daemon", StringComparison.OrdinalIgnoreCase)
+                       || l.Contains("failed to connect to the docker api", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    ///     Containers from <c>docker ps -a --format '{{json .}}'</c>, sorted by stack then by name. Those of wilco are known by the title of
+    ///     their image or the label of a module; the core with all its stack, since nothing marks its database.
+    /// </summary>
     public static IReadOnlyList<DockerContainerDto> Containers(string? text)
     {
         var list = new List<DockerContainerDto>();
+        var cores = new HashSet<string>(StringComparer.Ordinal);
         EachJsonLine(text, root =>
         {
             var id = Text(root, "ID");
@@ -294,16 +303,20 @@ public static partial class DockerOutput
             if (id.Length == 0 || name.Length == 0)
                 return;
             var labels = Labels(Text(root, "Labels"));
+            var title = labels.GetValueOrDefault("org.opencontainers.image.title") ?? "";
+            if (title == Constants.Product.Id + " API" && labels.GetValueOrDefault(ProjectLabel) is { Length: > 0 } core)
+                cores.Add(core);
             list.Add(new DockerContainerDto
             {
                 Id = id.Length > 12 ? id[..12] : id, Name = name, Image = Text(root, "Image"), State = Text(root, "State").ToLowerInvariant(),
                 Status = Text(root, "Status"), Ports = Ports(Text(root, "Ports")), Stack = labels.GetValueOrDefault(ProjectLabel) is { Length: > 0 } p ? p : null,
                 Service = labels.GetValueOrDefault(ServiceLabel) is { Length: > 0 } s ? s : null,
-                CreatedAt = DockerDate(Text(root, "CreatedAt"))
+                CreatedAt = DockerDate(Text(root, "CreatedAt")),
+                IsWilco = title == Constants.Product.Id || title.StartsWith(Constants.Product.Id + " ", StringComparison.Ordinal) || labels.ContainsKey("wilco.module")
             });
         });
 
-        return [.. list.OrderBy(c => c.Stack ?? "￿", StringComparer.Ordinal).ThenBy(c => c.Name, StringComparer.Ordinal)];
+        return [.. list.Select(c => c.Stack is { } stack && cores.Contains(stack) ? c with { IsWilco = true } : c).OrderBy(c => c.Stack ?? "￿", StringComparer.Ordinal).ThenBy(c => c.Name, StringComparer.Ordinal)];
     }
 
     /// <summary>Compose label of the project of a container.</summary>

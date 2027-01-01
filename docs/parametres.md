@@ -59,7 +59,7 @@ Vous trouverez ici les limites des actions sur les VM, des actions groupées de 
 | Déplacements en parallèle (maximum) | `operations.migrations.parallele-max` | 10 à la fois | 1 à 50 | Plafond des déplacements simultanés d'une opération. |
 | VM au plus dans une action groupée | `operations.actions-groupees.max-vm` | 50 VM | 1 à 500 | VM sélectionnables au plus pour une action groupée de l'inventaire. |
 | Actions groupées en parallèle | `operations.actions-groupees.parallele` | 5 à la fois | 1 à 20 | VM traitées en même temps par une action groupée. |
-| Arrêt propre d'une VM : délai | `operations.arret.delai` | 180 s | 10 à 3600 | Temps laissé à une VM pour s'éteindre proprement ; au-delà, la tâche échoue et la VM reste allumée. |
+| Arrêt propre d'une VM : délai | `operations.arret.delai` | 180 s | 10 à 3600 | Temps laissé à une VM pour s'éteindre proprement ; au-delà, la tâche échoue et la VM reste allumée. Même délai pour la revoir en marche après un redémarrage. |
 | Lecture des adresses IP d'une VM : délai | `operations.agent.delai` | 5 s | 1 à 60 | Temps laissé à l'agent QEMU pour donner les IP d'une VM à l'ouverture de sa fiche. |
 | Liste des sauvegardes d'une VM : délai par stockage | `operations.sauvegardes.delai-liste` | 120 s | 10 à 900 | Temps laissé à Proxmox pour lister un stockage de sauvegarde (onglet Sauvegardes). |
 | Liste des sauvegardes d'une VM : durée gardée | `operations.sauvegardes.cache-liste` | 30 s | 0 à 600 | Durée de réutilisation de la liste des sauvegardes (et des dossiers d'une sauvegarde parcourue) lue sur Proxmox : une seule lecture sert la fiche, ses onglets et les autres personnes. Vidée après une sauvegarde, une restauration ou une suppression. 0 : relue à chaque affichage. |
@@ -123,6 +123,7 @@ Vous trouverez ici les limites des actions sur les VM, des actions groupées de 
 | Services : datacenters lus | `operations.services.datacenters` | `*` | 400 caractères au plus | Datacenters dont les services des VM sont lus (noms séparés par des virgules, * pour tous, vide : aucun). |
 | Services : relecture | `operations.services.intervalle` | 24 h | 1 à 168 | Intervalle de la lecture de toutes les VM, en fond ; une nouvelle VM est lue dès qu'elle apparaît. |
 | Paquets : mises à jour en attente | `operations.paquets.en-attente` | 24 h | 1 à 720 | Intervalle de la lecture des mises à jour en attente de chaque VM (apt list --upgradable, dnf check-update), faite avec ses logiciels. |
+| Paquets : coupure acceptée pendant une mise à jour | `operations.paquets.suivi.coupure` | 15 min | 1 à 240 | Temps sans pouvoir relire la sortie d'une mise à jour (nœud ou tunnel coupé, agent QEMU qui redémarre) avant d'arrêter le suivi ; la mise à jour, elle, continue dans la VM. |
 | Windows Update : attente de l'agent | `operations.paquets.windows.attente-agent` | 20 min | 1 à 120 | Après un redémarrage demandé par Windows, attente de l'agent QEMU au plus ; au-delà, le suivi s'arrête en le disant (rien n'est annulé). |
 | Windows Update : redémarrages au plus | `operations.paquets.windows.redemarrages` | 3 redémarrages | 0 à 10 | Redémarrages faits au plus par une mise à jour Windows (case « Redémarrer à la fin si nécessaire » cochée), avant de laisser la suite. |
 | Windows Update : durée totale | `operations.paquets.windows.duree` | 3 h | 1 à 24 | Durée au plus d'une mise à jour Windows, redémarrages compris ; au-delà, le suivi s'arrête en le disant. |
@@ -279,6 +280,7 @@ Vous trouverez ici les limites des actions sur les VM, des actions groupées de 
 | SDN : changements non appliqués signalés après | `sdn.sante.non-applique` | 24 h | 1 à 720 | Délai après lequel des changements SDN enregistrés mais pas appliqués passent en alerte dans la Santé. |
 | SDN : IP libres sous lesquelles un sous-réseau passe en orange | `sdn.sous-reseaux.libres-seuil` | 10 % | 0 à 100 | Part d'adresses libres d'un sous-réseau (onglet Sous-réseaux) sous laquelle la colonne Libres passe en orange. |
 | Stockage : attente de l'accès depuis chaque nœud | `stockage.ajout.attente` | 60 s | 5 à 900 | Délai pour qu'un stockage ajouté soit actif sur chaque nœud, puis le contrôle du nœud échoue. |
+| Stockage : garde d'une clé de chiffrement générée | `stockage.ajout.cle` | 30 min | 5 à 1440 | Durée pendant laquelle la personne qui a ajouté le stockage peut recevoir de nouveau la clé si la réponse s'est perdue ; ensuite la clé est effacée du coffre. |
 | Stockage : validité de l'aperçu d'une purge | `stockage.purge.apercu` | 15 min | 1 à 240 | Délai pendant lequel l'aperçu d'une purge peut être lancé ; ensuite la fenêtre doit être rouverte pour relire les sauvegardes. |
 | Nouvelle VM : pas des vCPU | `operations.nouvelle-vm.pas-vcpu` | 2 vCPU | 1 à 16 | vCPU ajoutés ou retirés par les flèches + / − d'une VM (1 pour un LXC). |
 | Nouvelle VM : RAM en un clic | `operations.nouvelle-vm.ram-choix` | `2,4,8,16,32,64,128` | 100 caractères au plus | Tailles de RAM proposées en pastilles pour une VM, en Go, séparées par des virgules (saisie libre à côté). |
@@ -420,6 +422,7 @@ Si un datacenter ou un PBS répond lentement, commencez ici. Ce groupe règle le
 | Délai d'un datacenter avant de le dire lent | `proxmox.delai.lent` | 10 s | 1 à 300 | Lectures de plusieurs datacenters à la fois (accueil, Inventaire, rapports, MCP) : au-delà, le datacenter est dit « lent, non lu » et les autres s'affichent sans l'attendre. Une écriture n'est jamais coupée. |
 | Appel à Proxmox noté lent | `proxmox.journal.appel-lent` | 5 s | 1 à 300 | Au-delà, l'appel (chemin, nœud d'entrée, durée) est écrit en avertissement dans le journal de l'API. |
 | Délai du test de connexion | `proxmox.delai.test` | 15 s | 2 à 120 | Temps laissé au bouton Tester d'un datacenter ou d'un PBS. |
+| Ajout d'un Proxmox : autre {app} actif | `proxmox.ajout.autre-wilco` | 24 h | 1 à 720 | Un autre {app} y a agi depuis moins de temps : l'ajout demande une confirmation. Au-delà, un avertissement. |
 | Droits du jeton : délai d'une lecture | `proxmox.droits.delai` | 6 s | 2 à 60 | Temps laissé à chaque lecture de « Vérifier les droits » ; au-delà, le droit est affiché « Non vérifié » sans bloquer les autres. |
 | Droits du jeton : lectures en parallèle | `proxmox.droits.lectures-paralleles` | 4 lectures | 1 à 16 | Chemins lus en même temps par « Vérifier les droits » (quelques processus seulement répondent sur un nœud Proxmox). |
 | Droits du jeton : chemins profonds lus | `proxmox.droits.chemins-max` | 40 chemins | 0 à 500 | Chemins plus profonds que les nœuds et stockages (VM, zones SDN, pools) où une ACL existe, lus par « Vérifier les droits ». |
@@ -459,6 +462,7 @@ Ce groupe protège l'accès et les gestes sensibles : armement ([Sécurité](sec
 | Code à recopier pour armer | `securite.armement.code` | Activé | — | Code à 4 chiffres à recopier pour armer la production. Désactivé : un simple clic. |
 | Validité du code d'armement | `securite.armement.code-validite` | 120 s | 30 à 900 | Temps pour recopier le code ; au-delà, ou après trop d'erreurs, un nouveau code s'affiche. |
 | Erreurs permises sur le code d'armement | `securite.armement.code-essais` | 3 essais | 1 à 10 | Codes faux acceptés avant qu'un nouveau code soit tiré. |
+| Codes d'armement faux par clé et par jour | `securite.armement.code-essais-jour` | 10 essais | 1 à 100 | Codes faux acceptés sur 24 h pour une même clé MCP, même si un bon code est saisi entre-temps ; au-delà, seul le lien de la demande arme. |
 | Mémoire des droits effectifs | `securite.droits.cache` | 30 s | 1 à 600 | Mémoire des droits calculés d'une personne (groupes venus du fournisseur). |
 | Validité d'une demande de retrait d'admin | `securite.droits.retrait-admin` | 24 h | 1 à 168 | Temps laissé à un autre admin pour confirmer le retrait d'un rôle d'admin ; au-delà, la demande expire et le rôle reste. Une demande d'accès n'expire pas : seul le lien de son mail cesse de servir. |
 | VM lues par l'assistant des droits | `securite.droits.assistant-vm` | 40 | 1 à 500 | Nombre de VM d'un pool dont l'assistant « Donner des droits » lit la configuration (stockages, réseaux, ISO) pour proposer ce qu'il lui faut ; au-delà, les autres sont ignorées. |
@@ -478,6 +482,7 @@ Ce groupe protège l'accès et les gestes sensibles : armement ([Sécurité](sec
 | Durée maximale d'une console | `securite.console.duree-max` | 480 min | 1 à 1440 | Une console de VM se ferme au bout de ce temps (la rouvrir suffit). Vaut pour les consoles ouvertes ensuite. |
 | Revérification des droits pendant une console | `securite.console.reverification` | 300 s | 1 à 3600 | Intervalle de revérification des droits pendant une console ; un retrait la ferme. |
 | Validité d'une ouverture de console | `securite.console.validite-ouverture` | 60 s | 10 à 300 | Temps laissé au navigateur pour se connecter à la console demandée (session à usage unique, personnelle). |
+| Consoles et fichiers signés : durée | `securite.console.passkey-minutes` | 60 min | 1 à 480 | Une signature permet de rouvrir le même écran, le même terminal ou les mêmes fichiers pendant ce temps ; ensuite, l'écran et le terminal se ferment. |
 | Shell d'un nœud : taille d'une saisie | `securite.shell.saisie` | 64 Ko | 4 à 1024 | Taille maximale d'un message du navigateur vers le shell d'un nœud (collage) ; au-delà, la session est fermée. |
 | Shell d'un nœud : fermeture sans saisie | `securite.shell.inactivite` | 30 min | 1 à 1440 | Un shell ouvert par la clé de maintenance se ferme après ce temps sans aucune saisie. |
 | Shell d'un nœud : sessions par personne | `securite.shell.simultanes` | 3 sessions | 1 à 20 | Shells ouverts en même temps par la clé de maintenance, par personne ; au-delà, l'ouverture est refusée. |
@@ -523,7 +528,7 @@ Ce groupe protège l'accès et les gestes sensibles : armement ([Sécurité](sec
 | Attente d'une demande d'armement d'une clé | `securite.jetons.armement-attente` | 10 min | 1 à 240 | Sans réponse dans ce délai, la demande tombe et l'agent le voit. |
 | Durée d'un armement accordé à une clé | `securite.jetons.armement-duree` | 15 min | 1 à 240 | Durée maximale de l'accord, pour cette clé et ses seuls gestes ; une durée demandée plus courte est gardée. |
 | Durée proposée d'un mandat de clé | `securite.jetons.mandat-duree` | 30 jours | 1 à 3650 | Durée proposée dans « Donner un mandat » (Mon compte › Clés API/MCP). |
-| Durée maximale d'un mandat de clé | `securite.jetons.mandat-duree-max` | 90 jours | 1 à 3650 | Un mandat ne dure jamais plus longtemps ; il se renouvelle avec le code. |
+| Durée maximale d'un mandat de clé | `securite.jetons.mandat-duree-max` | 90 jours | 1 à 3650 | Un mandat ne dure jamais plus longtemps ; il se renouvelle avec la passkey. |
 | Rappel avant la fin d'un mandat | `securite.jetons.mandat-rappel` | 3 jours | 1 à 60 | La personne de la clé est prévenue une fois, ce délai avant la fin (cloche, et mail selon ses choix). |
 | Taille maximale d'un fichier de configuration importé | `securite.configuration.import-max` | 50 Mo | 1 à 2048 | Au-delà, le fichier est refusé avant toute lecture ; chaque fichier du paquet est aussi borné, une fois décompressé. |
 | Sauvegardes automatiques gardées avant un import de la base | `securite.configuration.sauvegardes-gardees` | 3 | 1 à 50 | Une sauvegarde de toute la base est faite avant chaque remplacement ; au-delà de ce nombre, les plus anciennes sont effacées. |
@@ -535,11 +540,11 @@ Ce groupe protège l'accès et les gestes sensibles : armement ([Sécurité](sec
 | Décalage d'horloge toléré | `securite.zone.decalage-horloge` | 5 s | 0 à 60 | Avance permise de l'horloge du cœur sur celle du connecteur. **Redémarrage requis.** |
 | Taille maximale d'un ordre | `securite.zone.charge-max` | 256 Ko | 16 à 4096 | Un ordre plus gros est refusé par le connecteur. **Redémarrage requis.** |
 | Numéros d'ordre retenus | `securite.zone.numeros-max` | 100000 numéros | 1000 à 1000000 | Numéros gardés par le connecteur contre le rejeu ; au-delà, il refuse plutôt que d'oublier. **Redémarrage requis.** |
-| Console en prod : passkey du jour | `securite.zone.console-passkey` | Désactivé | — | La console d'une VM de production n'est plus dispensée d'armement (passkey touchée une fois par jour) ; désactivé, elle reste sans armement. |
+| Consoles et fichiers en prod : passkey | `securite.zone.console-passkey` | Activé | — | Ouvrir l'écran ou le terminal d'une VM de production, ou les fichiers d'une de ses sauvegardes, se signe avec une passkey. Sans effet tant que « Armement de la prod par passkey » est désactivé. |
 | Poussée vers le portail | `securite.portail.poussee` | 2 s | 1 à 60 | Intervalle entre deux envois de la vue des clients au portail ; les demandes des clients remontent au même rythme. |
 | Vue complète vers le portail | `securite.portail.vue-complete` | 10 min | 1 à 1440 | Même sans changement, la vue entière repart au portail au plus tard après ce délai (« Allumé depuis » reste à jour). |
 | Validité d'une demande du portail | `securite.portail.validite-demande` | 10 min | 1 à 1440 | Une demande d'un client plus ancienne (lien coupé trop longtemps) est refusée plutôt qu'exécutée en retard. |
-| Gestes permis aux clients | `securite.portail.gestes` | Démarrer, Arrêter, Redémarrer | — | Gestes qu'un client peut demander depuis le portail ; rien de coché : aucun. Le connecteur relit le sien. |
+| Gestes permis aux clients | `securite.portail.gestes` | Démarrer, Arrêter, Redémarrer | — | Gestes qu'un client peut demander depuis le portail ; rien de coché : aucun. Un connecteur distant lit le sien, vide par défaut. |
 | Sauvegardes montrées aux clients | `securite.portail.sauvegardes` | 5 | 1 à 20 | Nombre de sauvegardes récentes de chaque serveur que le portail montre (et que le client peut restaurer). |
 | Relecture de la capacité des serveurs | `securite.portail.capacite` | 60 min | 10 à 1440 | CPU max et RAM max sur 24 h et sur 30 jours de chaque serveur montré au portail : relus au plus à ce rythme, jamais à chaque vue. |
 | Relecture de la date de création des serveurs | `securite.portail.creation` | 30 min | 5 à 1440 | Le portail ne propose que les sauvegardes faites depuis la création du serveur (n° de VM repris) : date relue au plus à ce rythme, et dès que le serveur change de nom ou de pool. |
@@ -567,7 +572,7 @@ Ce groupe protège l'accès et les gestes sensibles : armement ([Sécurité](sec
 | Vérification de la chaîne d'audit | `securite.etat.chaine` | 10 min | 1 à 1440 | La chaîne d'audit est relue au plus souvent à cet intervalle (la page et la Santé en lisent le dernier résultat). |
 | Rafraîchissement de la page État | `securite.etat.rafraichir` | 10 s | 2 à 300 | La page État de {app} se relit toute seule à cet intervalle. |
 | Armement de la prod par passkey | `securite.zone.armement-passkey` | Désactivé | — | Armer un datacenter de production se signe avec une passkey, pour une portée précise (gestes, nombre, 30 min) ; le code à 4 chiffres reste pour le test et le labo. |
-| Portée passkey d'une programmation | `securite.zone.passkey-programmation-jours` | 30 j | 1 à 365 | Durée la plus longue qu'une passkey peut signer pour un job programmé, une récurrence ou une clé API/MCP (série bornée) ; au-delà, signer à nouveau. |
+| Portée passkey d'une programmation | `securite.zone.passkey-programmation-jours` | 30 j | 1 à 365 | Durée la plus longue qu'une passkey peut signer pour une clé API/MCP, ou pour une programmation derrière un connecteur distant ; au-delà, signer à nouveau. Les autres programmations n'ont pas de fin. |
 | Coupure du connecteur distant | `securite.zone.passkey-hors-ligne-minutes` | 60 min | 5 à 10080 | Après une coupure du tunnel plus longue, le connecteur distant refuse les portées passkey vues avant : elles se signent à nouveau. |
 | Écritures par opération d'une clé ou d'un job | `securite.zone.passkey-ordres-par-operation` | 200 écritures | 1 à 10000 | Le connecteur distant compte lui-même les écritures de chaque opération d'une clé API/MCP ou d'un lancement de job sous passkey ; au-delà, refusées. |
 | Services redémarrables dans une VM | `securite.zone.services-vm` | (vide) | 1000 caractères au plus | Services qu'un geste peut redémarrer dans une VM : clé=service Linux|service Windows, séparés par « ; » (application=monservice|MonService) ; vide : aucun. |
@@ -1186,7 +1191,7 @@ Ce groupe règle la fréquence de rafraîchissement, la taille des listes et les
 
 ### Observabilité
 
-Ce groupe relie {app} à Loki, Prometheus et Grafana ([Mesures et Prometheus](metriques.md)). Trois cartes précèdent les réglages : Loki (secret et test), Prometheus (jeton de collecte) et Grafana (envoi des quatre tableaux fournis). Le secret de Loki et le jeton de Grafana vont au coffre du connecteur, jamais dans un paramètre ni dans une réponse de l'API.
+Ce groupe relie {app} à Loki, Prometheus et Grafana ([Mesures et Prometheus](metriques.md)). Trois cartes précèdent les réglages : Loki (secret et test), Prometheus (jeton de collecte) et Grafana (envoi des quatre tableaux fournis). Le secret de Loki et le jeton de Grafana vont au coffre du connecteur, jamais dans un paramètre ni dans une réponse de l'API. Changer l'adresse de Loki, de Prometheus ou de Grafana efface le secret saisi pour l'ancienne.
 
 | Paramètre | Clé | Défaut | Bornes | Effet |
 |---|---|---|---|---|

@@ -171,6 +171,9 @@ else
     [CascadingParameter]
     private Task<AuthenticationState>? _AuthenticationState { get; set; }
 
+    /// <summary>Last reading asked: an older answer never replaces a newer one.</summary>
+    private int _Reads;
+
     /// <summary>Pending requests, oldest first (API order).</summary>
     private IReadOnlyList<LaboExtensionRequestDto> Pending => _Requests?.Where(r => r.State == LaboExtensionState.Pending).ToList() ?? [];
 
@@ -188,9 +191,13 @@ else
     // extension and the reminder delay come with each request: no reading of the lab settings (reserved for its administration).
     private async Task LoadAsync()
     {
+        var read = ++_Reads;
         var response = await _Api.GetLaboExtensionRequestsAsync(false);
+        if (read != _Reads)
+            return;
+        // A new reading that fails keeps the list displayed, the error is added above.
         _Error = response.Error;
-        _Requests = response.Data;
+        _Requests = response.Data ?? _Requests;
     }
 
     /// <summary>CSV of what is displayed: the pending requests then the history, with their decision.</summary>

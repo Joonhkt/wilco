@@ -45,6 +45,14 @@ public sealed class TextRulesTests
     }
 
     [Test]
+    public void Cut_WhenTheCutFallsInsideAPair_ShouldLeaveThePairOut() =>
+        Assert.Multiple(() =>
+        {
+            Assert.That(TextRules.Cut("ab\uD83D\uDE00cd", 3), Is.EqualTo("ab"));
+            Assert.That(TextRules.CutOrNull("ab\uD83D\uDE00cd", 4), Is.EqualTo("ab\uD83D\uDE00"));
+        });
+
+    [Test]
     public void SafeCut_WhenTheCutFallsInsideAPair_ShouldKeepThePairWhole() =>
         Assert.Multiple(() =>
         {

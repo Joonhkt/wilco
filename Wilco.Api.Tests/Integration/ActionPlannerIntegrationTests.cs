@@ -10,6 +10,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -220,6 +221,72 @@ public sealed class ActionPlannerIntegrationTests
     }
 
     [Test]
+    public async Task Resume_WhenSomebodyEditsItMeanwhile_ShouldRefuseAndLeaveTheirVersion()
+    {
+        await using var setup = await SetupAsync();
+        var created = await setup.Planner.CreateAsync(setup.Request(), _Alice, null, CancellationToken.None);
+        await setup.Planner.SetActiveAsync(created.Id, false, _Alice, null, CancellationToken.None);
+        var edited = setup.Request() with { Name = "Autre contenu", Steps = [new ActionStepDto { Kind = ActionStepKind.ForceStop }], Active = false };
+        var contexts = await BeforeWriteContexts.CreateAsync(setup.Contexts, "action_schedules",
+            () => setup.Planner.UpdateAsync(created.Id, edited, _Alice, null, CancellationToken.None));
+
+        await Assert.ThatAsync(() => setup.PlannerWith(contexts).SetActiveAsync(created.Id, true, _Bob, null, CancellationToken.None),
+            Throws.InstanceOf<ApiException>().With.Property(nameof(ApiException.StatusCode)).EqualTo(StatusCodes.Status409Conflict));
+        var row = await setup.RowAsync(created.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(contexts.Acted, Is.True);
+            Assert.That(row.Name, Is.EqualTo("Autre contenu"));
+            Assert.That(row.Active, Is.False);
+            Assert.That(row.UserId, Is.EqualTo("alice"));
+        });
+    }
+
+    [Test]
+    public async Task Pause_WhenSomebodyEditsItMeanwhile_ShouldPauseWithoutGivingBackTheFormerAuthor()
+    {
+        await using var setup = await SetupAsync();
+        var created = await setup.Planner.CreateAsync(setup.Request(), _Alice, null, CancellationToken.None);
+        var contexts = await BeforeWriteContexts.CreateAsync(setup.Contexts, "action_schedules",
+            () => setup.Planner.UpdateAsync(created.Id, setup.Request(), _Bob, null, CancellationToken.None));
+
+        await setup.PlannerWith(contexts).SetActiveAsync(created.Id, false, _Alice, null, CancellationToken.None);
+        var row = await setup.RowAsync(created.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(contexts.Acted, Is.True);
+            Assert.That(row.Active, Is.False);
+            Assert.That(row.UserId, Is.EqualTo("bob"));
+        });
+    }
+
+    [Test]
+    public async Task ForgetGuests_WhenSomebodyChoosesOtherVmsMeanwhile_ShouldKeepTheirChoice()
+    {
+        await using var setup = await SetupAsync();
+        var id = await setup.InsertAsync(setup.DatacenterId);
+        var contexts = await BeforeWriteContexts.CreateAsync(setup.Contexts, "action_schedules", async () =>
+        {
+            await using var db = await setup.Contexts.CreateDbContextAsync();
+            await db.ActionSchedules.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.VmIdsJson, "[4242]")
+                .SetProperty(x => x.TargetsSetAt, DateTimeOffset.UtcNow).SetProperty(x => x.UpdatedAt, DateTimeOffset.UtcNow));
+        });
+
+        await ActivatorUtilities.CreateInstance<ActionScheduleGuests>(setup.Factory.Services, contexts)
+            .ForgetGuestsAsync(setup.DatacenterId, [setup.VmId], DateTimeOffset.UtcNow.AddHours(1), CancellationToken.None);
+        var row = await setup.RowAsync(id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(contexts.Acted, Is.True);
+            Assert.That(row.VmIdsJson, Is.EqualTo("[4242]"));
+            Assert.That(row.Active, Is.True);
+        });
+    }
+
+    [Test]
     public async Task RunDue_WhenModifiedSinceRead_ShouldNotLaunchTheOldContent()
     {
         await using var setup = await SetupAsync();
@@ -276,6 +343,40 @@ public sealed class ActionPlannerIntegrationTests
         });
     }
 
+    /// <summary>"Started" is not an outcome: the list gives the state of the last job, as it is now; nothing once this job is purged.</summary>
+    [TestCase(JobState.Ok, false)]
+    [TestCase(JobState.Ok, true)]
+    [TestCase(JobState.Error, false)]
+    [TestCase(JobState.Warning, false)]
+    [TestCase(JobState.Running, false)]
+    [TestCase(null, false)]
+    public async Task List_WhenAScheduleRan_ShouldGiveTheStateOfItsJob(JobState? state, bool passed)
+    {
+        await using var setup = await SetupAsync();
+        var id = await setup.InsertAsync(setup.DatacenterId, DateTimeOffset.UtcNow.AddMinutes(-2));
+        var never = await setup.InsertAsync(setup.DatacenterId);
+        var job = new JobDto
+        {
+            Id = Guid.NewGuid().ToString("N"), Title = "t", Tool = ToolIds.ActionPlanner, DatacenterId = setup.DatacenterId, DatacenterName = "DC", RequestedBy = "alice@x",
+            State = state ?? JobState.Ok, StartedAt = DateTimeOffset.UtcNow, EndedAt = state is JobState.Running ? null : DateTimeOffset.UtcNow,
+            Steps = [new JobStepDto { Index = 0, Label = "web-01", State = passed ? JobState.Skipped : state ?? JobState.Ok, Passed = passed }]
+        };
+        if (state is not null)
+            await setup.Factory.Services.GetRequiredService<IJobRepository>().SaveAsync(job, CancellationToken.None);
+        setup.Runner.LaunchAsync(Arg.Any<ActionPlanRun>(), Arg.Any<CancellationToken>()).Returns(new ActionPlanLaunch(job, null));
+        await setup.Planner.RunDueAsync(CancellationToken.None);
+
+        var list = await setup.Planner.ListAsync(setup.DatacenterId, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(list.Single(s => s.Id == id).LastJobId, Is.EqualTo(job.Id));
+            Assert.That(list.Single(s => s.Id == id).LastJobState, Is.EqualTo(state));
+            Assert.That(list.Single(s => s.Id == id).LastJobOnlyPassed, Is.EqualTo(passed));
+            Assert.That(list.Single(s => s.Id == never).LastJobState, Is.Null);
+        });
+    }
+
     [Test]
     public async Task Agenda_WhenBoundsHaveALocalOffset_ShouldNotFail()
     {
@@ -307,6 +408,27 @@ public sealed class ActionPlannerIntegrationTests
             Assert.That(past[0].Message, Is.EqualTo("pas armé"));
             Assert.That(past[0].At, Is.EqualTo(runs[0].DueAt));
         });
+    }
+
+    [Test]
+    public async Task RunDue_WhenARunStartedByHandAlreadyPassedTheSetTime_ShouldRefuseThisOne()
+    {
+        await using var setup = await SetupAsync();
+        var due = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var done = await setup.InsertAsync(setup.DatacenterId, due);
+        await setup.AddRunAsync(done, due.AddSeconds(30), "job-by-hand");
+        var earlier = await setup.InsertAsync(setup.DatacenterId, due);
+        await setup.AddRunAsync(earlier, due.AddHours(-1), "job-before");
+        var refusedOnly = await setup.InsertAsync(setup.DatacenterId, due);
+        await setup.AddRunAsync(refusedOnly, due.AddSeconds(30));
+
+        await setup.Planner.RunDueAsync(CancellationToken.None);
+        var runs = await setup.RunsAsync(done);
+
+        await setup.Runner.DidNotReceive().LaunchAsync(Arg.Is<ActionPlanRun>(r => r.ScheduleId == done), Arg.Any<CancellationToken>());
+        await setup.Runner.Received(1).LaunchAsync(Arg.Is<ActionPlanRun>(r => r.ScheduleId == earlier), Arg.Any<CancellationToken>());
+        await setup.Runner.Received(1).LaunchAsync(Arg.Is<ActionPlanRun>(r => r.ScheduleId == refusedOnly), Arg.Any<CancellationToken>());
+        Assert.That(runs.Single(r => r.JobId is null).Message, Is.EqualTo(global::Entities.Resources.Messages.ActionPlanner_Refused_JustRan));
     }
 
     [Test]
@@ -429,6 +551,26 @@ public sealed class ActionPlannerIntegrationTests
         });
     }
 
+    /// <summary>A stop between the two writes must never leave the new sequence with the signature of the old one.</summary>
+    [Test]
+    public async Task UpdateAsync_WhenTheScheduleWasSigned_ShouldForgetTheOldProofBeforeSavingTheNewSequence()
+    {
+        await using var setup = await SetupAsync();
+        var id = await setup.InsertAsync(setup.DatacenterId);
+        string? nameWhenForgotten = null;
+        var passkeys = Substitute.For<IPasskeyService>();
+        passkeys.ForgetJobAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async _ => nameWhenForgotten ??= (await setup.RowAsync(id)).Name);
+        var planner = ActivatorUtilities.CreateInstance<ActionPlannerService>(setup.Factory.Services, setup.Access, setup.Runner, passkeys);
+
+        await planner.UpdateAsync(id, setup.Request() with { Name = "Autre séquence", Steps = [new ActionStepDto { Kind = ActionStepKind.ForceStop }] }, _Alice, null, CancellationToken.None);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(nameWhenForgotten, Is.EqualTo("Autre"));
+            Assert.That((await setup.RowAsync(id)).Name, Is.EqualTo("Autre séquence"));
+        });
+    }
+
     [Test]
     public async Task CreateAndUpdate_WhenAnotherScheduleHitsTheSameVmAtTheSameMinute_ShouldWarnWithoutRefusing()
     {
@@ -514,6 +656,12 @@ public sealed class ActionPlannerIntegrationTests
     private sealed record Setup(ApiFactory Factory, ActionPlannerService Planner, IActionPlanRunner Runner, IAccessContext Access, string DatacenterId, int VmId)
         : IAsyncDisposable
     {
+        public IDbContextFactory<WilcoDbContext> Contexts => Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>();
+
+        /// <summary>Same service on contexts where somebody else acts in between.</summary>
+        public ActionPlannerService PlannerWith(IDbContextFactory<WilcoDbContext> contexts) =>
+            ActivatorUtilities.CreateInstance<ActionPlannerService>(Factory.Services, contexts, Access, Runner);
+
         public ActionScheduleRequest Request(ActionScheduleWhen? when = null) => new()
         {
             DatacenterId = DatacenterId, Name = "Nuit", VmIds = [VmId], Steps = [new ActionStepDto { Kind = ActionStepKind.Reboot }],
@@ -543,10 +691,13 @@ public sealed class ActionPlannerIntegrationTests
             return row.Id;
         }
 
-        public async Task AddRunAsync(int id, DateTimeOffset at)
+        public async Task AddRunAsync(int id, DateTimeOffset at, string? jobId = null)
         {
             await using var db = await Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
-            db.ActionScheduleRuns.Add(new ActionScheduleRunRow { ScheduleId = id, DueAt = at, RanAt = at, Outcome = ActionRunOutcome.Refused, Message = "ancien" });
+            db.ActionScheduleRuns.Add(new ActionScheduleRunRow
+            {
+                ScheduleId = id, DueAt = at, RanAt = at, JobId = jobId, Outcome = jobId is null ? ActionRunOutcome.Refused : ActionRunOutcome.Started, Message = "ancien"
+            });
             await db.SaveChangesAsync();
         }
 

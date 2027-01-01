@@ -14,8 +14,9 @@ namespace Wilco.Api.Services;
 
 /// <summary>
 ///     Mandates of the API/MCP keys ("Time-limited mandate"): a key used by an automation does
-///     some actions on a group of objects, for N days, without asking for the code again. Given with the 4-digit code (by e-mail and in the
-///     person's bell, never in the window) by a signed-in person (never by a key) whose arming covers the group: the
+///     some actions on a group of objects, for N days, without asking for approval again. Given with the 4-digit code (by e-mail and in the
+///     person's bell, never in the window; this exact mandate, once) by a signed-in person (never by a key) whose arming covers the group;
+///     never for an action that opens root, nor on a production armed by passkey: the
 ///     person of the key (My account), or a person who can decide on an arming request of the key (request page), like
 ///     "Allow". Each use audited; drops as soon as the key is revoked or reduced, the person who gave it loses an action or
 ///     the arming on the group, or at its end; reminder before the end.
@@ -38,7 +39,7 @@ public interface IApiTokenMandates
 
     /// <summary>
     ///     Step 1 verified (actions, group, duration; never more than the key, never more than me, my arming covers the group): the code is sent
-    ///     by e-mail and in my bell; the response never carries it.
+    ///     by e-mail and in my bell; the response never carries it. None on a production armed by passkey: only a signed scope arms there.
     /// </summary>
     Task<ApiTokenMandateChallengeDto> ChallengeAsync(MandateGiver giver, ApiTokenMandateCreate request, CancellationToken ct);
 
@@ -189,7 +190,8 @@ internal sealed class ApiTokenMandateService(
         var row = new ApiTokenMandateRow
         {
             TokenId = tokenId, Gestures = TokenArmingRules.Join(prepared.Gestures), GroupId = prepared.GroupId, GroupName = prepared.GroupName,
-            GiverId = user.Id, GiverLogin = user.Email, StartsAt = now, EndsAt = now.AddDays(prepared.Days),
+            GiverId = user.Id, GiverLogin = user.Email,
+            Signed = prepared.Datacenters.Any(d => d.Protection == DatacenterProtection.Production), StartsAt = now, EndsAt = now.AddDays(prepared.Days),
             GiverAccessJson = JsonSerializer.Serialize(giver.Inputs ?? new AccessInputs(user.Id, user.Email, user.Roles, []))
         };
         await _CreateGate.WaitAsync(ct);
@@ -232,10 +234,21 @@ internal sealed class ApiTokenMandateService(
         row.RevokedAt = now;
         row.RevokedBy = user.Email;
         await db.SaveChangesAsync(ct);
+        await CutOpenedAsync(token);
         await audit.LogAsync(user, AuditActions.ApiTokenMandateWithdraw, AuditEntityTypes.User, user.Id, new AuditContext
         {
             EntityName = token.Name, Detail = AuditDetail.Of(nameof(Messages.AuditText_Mandate_Withdrawn), row.Id, token.Name)
         });
+    }
+
+    /// <summary>
+    ///     What the mandate had already opened (tool in progress, job started under it) ends with it: the next write goes through the veto again,
+    ///     where another mandate or a current approval of the key still counts.
+    /// </summary>
+    private async Task CutOpenedAsync(ApiTokenRow token)
+    {
+        foreach (var datacenter in await datacenters.GetAllAsync(CancellationToken.None))
+            arming.Disarm(AppUser.ArmingIdOf(token.OwnerId, token.Id), datacenter);
     }
 
     public async Task<bool> CoversAsync(AppUser user, DatacenterRecord datacenter, string gesture, int? vmId, CancellationToken ct) =>
@@ -265,8 +278,9 @@ internal sealed class ApiTokenMandateService(
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(datacenter);
-        // Production armed by passkey: the code no longer arms there, nor does a mandate given with the code (even given before it was turned on).
-        if (user.TokenId is not { } tokenId || datacenter.Kind != EndpointKind.Pve || PasskeyArmed(datacenter))
+        // Production armed by passkey: only a signed scope arms there, never a mandate (even given before it was turned on). Action that opens root:
+        // never, even in a mandate given when it was still offered.
+        if (user.TokenId is not { } tokenId || datacenter.Kind != EndpointKind.Pve || PasskeyArmed(datacenter) || TokenArmingRules.OpensRoot(gesture))
             return null;
         var now = time.GetUtcNow();
         List<ApiTokenMandateRow> rows;
@@ -380,6 +394,8 @@ internal sealed class ApiTokenMandateService(
                         .SetProperty(m => m.RevokedBy, AppUser.System.Email), CancellationToken.None) == 0)
                 return true;
 
+        if (token is not null)
+            await CutOpenedAsync(token);
         var name = token?.Name ?? "?";
         await audit.LogAsync(AppUser.System, AuditActions.ApiTokenMandateFall, AuditEntityTypes.Security, AuditEntity(row.TokenId), new AuditContext
         {
@@ -409,7 +425,7 @@ internal sealed class ApiTokenMandateService(
     }
 
     /// <summary>Step 1 verified: my active key, known actions, a group that touches a datacenter; the key, I and my arming cover it.</summary>
-    /// <summary>Production armed by passkey ("Production arming by passkey"): the 4-digit code no longer arms there, no mandate applies there.</summary>
+    /// <summary>Production armed by passkey ("Production arming by passkey"): only a signed scope arms there, no mandate applies there.</summary>
     private bool PasskeyArmed(DatacenterRecord datacenter) =>
         datacenter.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey);
 
@@ -428,6 +444,8 @@ internal sealed class ApiTokenMandateService(
             throw ApiException.Validation(F(Messages.Mandate_Error_Days, ApiTokenMandateRules.MaxDays(MaxDays)));
         if (gestures.FirstOrDefault(g => TokenArmingRules.FindGesture(g) is null || TokenArmingRules.Capability(g) is null) is { } unknown)
             throw ApiException.Validation(F(Messages.Mandate_Error_UnknownGesture, unknown));
+        if (gestures.FirstOrDefault(TokenArmingRules.OpensRoot) is { } root)
+            throw ApiException.Validation(F(Messages.Mandate_Error_RootGesture, Label(root)));
 
         var groups = await resolver.ObjectGroupsAsync(ct);
         if (!groups.TryGetValue(request.GroupId ?? "", out var group))
@@ -543,7 +561,7 @@ internal sealed class ApiTokenMandateService(
     private long DefaultDays => settings.GetInteger(ApiTokenSettings.MandateDays);
 
     private static string Purpose(MandateGiver giver, Prepared prepared) =>
-        ApiTokenMandateRules.CodePurpose(prepared.Token.Id, giver.RequestId, prepared.Gestures, prepared.GroupId, prepared.Datacenters.Select(d => d.Id),
+        ApiTokenMandateRules.Purpose(prepared.Token.Id, giver.RequestId, prepared.Gestures, prepared.GroupId, prepared.Datacenters.Select(d => d.Id),
             prepared.Days);
     private long MaxDays => settings.GetInteger(ApiTokenSettings.MandateMaxDays);
 

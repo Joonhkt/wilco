@@ -103,6 +103,9 @@
     private readonly Dictionary<string, string> _Values = new(StringComparer.Ordinal);
     private AppInstallPlanDto? _Plan;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
 
@@ -134,10 +137,15 @@
 
     private bool CanLaunch => CanInstall && _Choices?.PasskeyBlocked != true && (_Choices?.SignedPlan != true || _Plan is not null);
 
+    // Each choice (opening, template, value) takes a number: what was asked for the previous one is dropped.
+    private readonly RequestSequence _Choice = new();
+
     private string Value(AppTemplateParameter parameter) => _Values.TryGetValue(parameter.Name, out var v) ? v : parameter.Default ?? "";
 
     public async Task ShowAsync()
     {
+        var opening = _Openings.Next();
+        _Choice.Next();
         _Busy = false;
         (_Error, _Choices, _Key, _Plan) = (null, null, "", null);
         _Values.Clear();
@@ -146,6 +154,8 @@
         if (_TargetCard is not null)
             await _TargetCard.ResetAsync();
         var response = await _Api.GetAppInstallChoicesAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Error = response.Success ? null : response.Error;
         _Choices = response.Data ?? new AppInstallChoicesDto();
         _Options = [.. _Choices.Templates.Select(t => new SelectOption<string>(t.Key, t.Name))];
@@ -158,6 +168,7 @@
     {
         _Values[name] = value?.ToString() ?? "";
         _Plan = null;
+        _Choice.Next();
     }
 
     private Task SelectAsync(string key)
@@ -165,6 +176,7 @@
         _Key = key;
         _Values.Clear();
         _Plan = null;
+        _Choice.Next();
         return Task.CompletedTask;
     }
 
@@ -182,7 +194,17 @@
             return;
         _Busy = true;
         _Error = null;
+        var (opening, choice) = (_Openings.Current, _Choice.Current);
         var response = await _Api.PlanAppInstallAsync(Request(template));
+        if (!_Openings.IsCurrent(opening))
+            return;
+        // Plan of values changed since: not the one that would be signed.
+        if (!_Choice.IsCurrent(choice))
+        {
+            _Busy = false;
+            return;
+        }
+
         _Plan = response.Success ? response.Data : null;
         _Error = response.Success ? null : response.Error;
         _Busy = false;
@@ -196,8 +218,12 @@
             return;
         _Busy = true;
         _Error = null;
+        var opening = _Openings.Current;
         var request = Request(template);
-        var job = await _Runner.RunClientInFormAsync(() => _Api.InstallAppAsync(request), T("Installer {0}", template.Name), null, error => _Error = error);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.InstallAppAsync(request), T("Installer {0}", template.Name), null,
+            error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (!_Openings.IsCurrent(opening))
+            return;
         // A plan is only used once: refused, it has to be prepared again.
         if (job is null)
             _Plan = null;

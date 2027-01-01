@@ -165,7 +165,7 @@ public sealed record NodeStatusDto
     public string? CpuModel { get; init; }
     public int Sockets { get; init; }
 
-    /// <summary>Physical cores per socket (Proxmox cpuinfo.cores).</summary>
+    /// <summary>Physical cores of the node, all sockets together (Proxmox cpuinfo.cores is already the sum).</summary>
     public int Cores { get; init; }
 
     /// <summary>Processeurs logiques (threads).</summary>
@@ -319,6 +319,9 @@ public sealed record NodeInterfaceDto
 
     /// <summary>Mode of a bond (802.3ad, active-backup…) and its members.</summary>
     public string? BondMode { get; init; }
+
+    /// <summary>Preferred member of an "active-backup" bond (bond-primary).</summary>
+    public string? BondPrimary { get; init; }
 
     public IReadOnlyList<string> Slaves { get; init; } = [];
     public string? HashPolicy { get; init; }

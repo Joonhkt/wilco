@@ -35,7 +35,7 @@
                 </ul>
                 @if (_Action is not null && _Checked.Count > 0)
                 {
-                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Words.N(_Checked.Count, T("VM"), T("VM@@pluriel")), Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower)))"
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Words.N(_Checked.Count, T("VM"), T("VM@@pluriel")), Passkey: BulkPowerAsk.Passkey(_Action.Value, Checked)))"
                                          ReadyChanged="@(ready => _Ready = ready)"/>
                 }
             }

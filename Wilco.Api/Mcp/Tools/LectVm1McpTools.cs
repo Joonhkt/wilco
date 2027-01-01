@@ -131,7 +131,7 @@ internal sealed class LectVm1McpTools(
         [Description(VmIdHelp)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description("Stack name.")] [Required] [MaxLength(128)] string stack,
         [Description("Maximum number of compose lines (default 100, at most 500).")] [Range(1, InfraMcpRules.MaxLimit)] int? limit = null, CancellationToken ct = default) =>
-        ReadGuestAsync(datacenter, vmId, async dc => InfraMcpRules.DockerStackFiles(await docker.GetFilesAsync(dc, vmId, stack.Trim(), ct), InfraMcpRules.Limit(limit)), ct);
+        ReadGuestAsync(datacenter, vmId, async dc => InfraMcpRules.DockerStackFiles(await docker.GetFilesAsync(dc, vmId, stack.Trim(), Gate.User, ct), InfraMcpRules.Limit(limit)), ct);
 
     [McpServerTool(Name = "get_docker_stack_previous", Title = "Get the previous version of a Docker stack", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Services and images kept before the last update of a Docker stack (what 'revert' would pin), with date and person; nothing if none.")]
@@ -156,7 +156,7 @@ internal sealed class LectVm1McpTools(
         [Description(VmIdHelp)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description("Stack name.")] [Required] [MaxLength(128)] string stack,
         [Description("Maximum number of compose lines (default 100, at most 500).")] [Range(1, InfraMcpRules.MaxLimit)] int? limit = null, CancellationToken ct = default) =>
-        ReadGuestAsync(datacenter, vmId, async dc => InfraMcpRules.DockerApplied(await docker.GetAppliedAsync(dc, vmId, stack.Trim(), ct), InfraMcpRules.Limit(limit)), ct);
+        ReadGuestAsync(datacenter, vmId, async dc => InfraMcpRules.DockerApplied(await docker.GetAppliedAsync(dc, vmId, stack.Trim(), Gate.User, ct), InfraMcpRules.Limit(limit)), ct);
 
     [McpServerTool(Name = "get_guest_backup_volume_content", Title = "Get the configuration saved in a backup", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("What a backup of a VM holds: name, CPU, RAM, OS type, disks and network cards, read from the backup file (volume id from list_guest_backups).")]

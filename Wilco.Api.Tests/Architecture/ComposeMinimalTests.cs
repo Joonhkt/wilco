@@ -17,7 +17,7 @@ public sealed partial class ComposeMinimalTests
         "WILCO_PORT", "WILCO_HTTP_PORT", "WILCO_TUNNEL_PORT", "WILCO_PORTAIL_PORT", "WILCO_BIND", "WILCO_VERSION", "WILCO_REGISTRY", "WILCO_EDITION",
         "WILCO_CONNECTEUR_IMAGE", "WILCO_API_IMAGE", "WILCO_WEB_IMAGE", "WILCO_PORTAIL_IMAGE", "WILCO_API_MEMOIRE", "WILCO_API_PROCESSUS",
         "WILCO_WEB_MEMOIRE", "WILCO_WEB_PROCESSUS", "WILCO_PORTAIL_MEMOIRE", "WILCO_PORTAIL_PROCESSUS", "WILCO_PORTAIL_PROXYS", "WILCO_WS_ORIGINES",
-        "WILCO_SCRIPTS_AUTO"
+        "WILCO_SCRIPTS_AUTO", "WILCO_POSTGRES_MEMOIRE", "WILCO_JOURNAUX_TAILLE", "WILCO_JOURNAUX_FICHIERS"
     ];
 
     private static readonly string[] _AllowedProfiles = ["demo", "demo-connexion", "connecteur"];
@@ -63,6 +63,32 @@ public sealed partial class ComposeMinimalTests
             .ToList();
 
         Assert.That(fichiers, Is.EqualTo(new[] { "docker-compose.yml" }), "un seul compose : les variantes sont des profils");
+    }
+
+    // "docker compose run --rm api modules take-back …" gives its words to the program, as ModuleWayBackIntegrationTests does.
+    [Test]
+    public void Api_WhenItIsGivenACommand_ShouldHandItToTheProgram()
+    {
+        var api = (YamlMappingNode)_Services["api"];
+
+        Assert.That((Champ(api, "entrypoint"), Champ(api, "command")), Is.EqualTo(((YamlNode?)null, (YamlNode?)null)));
+        Assert.That(ReadSource(Path.Combine(_Root, "Wilco.Api", "Dockerfile")), Does.Contain("ENTRYPOINT [\"dotnet\", \"Wilco.Api.dll\"]"));
+    }
+
+    // Same command in the images of the C# and Rust versions: the recipe names the program of neither.
+    [TestCase("enroler")]
+    [TestCase("datacenter")]
+    [TestCase("maj")]
+    public void Connecteur_WhenAToolIsStarted_ShouldUseTheCommandCommonToBothVersions(string outil)
+    {
+        var image = ReadSource(Path.Combine(_Root, "Wilco.Connecteur.Host", "Dockerfile"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Liste(Champ((YamlMappingNode)_Services[outil], "entrypoint")), Is.EqualTo(new[] { "/usr/bin/wilco-connecteur", outil }));
+            Assert.That(image[image.IndexOf(" AS final", StringComparison.Ordinal)..image.IndexOf("USER app", StringComparison.Ordinal)],
+                Does.Contain("> /usr/bin/wilco-connecteur").And.Contain("chmod 755 /usr/bin/wilco-connecteur"));
+        });
     }
 
     [Test]

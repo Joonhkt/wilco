@@ -55,6 +55,8 @@ internal sealed class CoffreTransfert(IDbContextFactory<WilcoDbContext> contexts
     private string Ranger(CleSecret cle, string colonne)
     {
         var secret = encryption.Decrypt(colonne);
+        if (coffre.Lire(cle) is { Length: > 0 } kept && kept != secret)
+            logger.LogWarning("Coffre : {Cle} avait un autre secret, remplacé par celui de la base : à ressaisir si ce n'est pas le bon", cle);
         coffre.Ecrire(cle, secret);
         if (coffre.Lire(cle) != secret)
             throw new InvalidOperationException($"Coffre : relecture différente pour {cle}, base laissée intacte.");
@@ -116,7 +118,7 @@ internal sealed class CoffreTransfert(IDbContextFactory<WilcoDbContext> contexts
         foreach (var endpoint in await db.Endpoints.Select(e => e.Id).ToListAsync(ct))
             cles.Add(CleSecret.DuPointAcces(endpoint));
         foreach (var card in await db.NodeManagementCards.Select(c => new { c.DatacenterId, c.Node }).ToListAsync(ct))
-            cles.Add(CleSecret.DeLaCarte(card.DatacenterId, card.Node));
+            cles.AddRange([CleSecret.DeLaCarte(card.DatacenterId, card.Node), CleSecret.DeLAdresseDeLaCarte(card.DatacenterId, card.Node)]);
         foreach (var colonne in _Integrations)
             cles.AddRange(await colonne.ClesAsync(db, ct));
         return [.. cles.DistinctBy(c => c.Texte, StringComparer.Ordinal)];
@@ -139,8 +141,9 @@ internal sealed class CoffreTransfert(IDbContextFactory<WilcoDbContext> contexts
             (r, v) => r.PrivateKey = v),
         new ColonneSecrete<SettingRow>(SecretsIntegrations.Ia, db => db.AppSettings.Where(s => s.Key == AiKeyStore.RowKey || s.Key == SecretsIntegrations.LokiRow), r => r.Key, r => r.Value,
             (r, v) => r.Value = v),
-        // Prometheus access token (same column, other row).
-        new ColonneSecrete<SettingRow>(SecretsIntegrations.Settings, db => db.AppSettings.Where(s => s.Key == Modules.Prometheus.PrometheusKeyStore.RowKey || s.Key == Modules.Grafana.GrafanaTokenStore.RowKey), r => r.Key,
+        // Prometheus and Grafana access tokens, secret of the client directory (same column, other rows).
+        new ColonneSecrete<SettingRow>(SecretsIntegrations.Settings, db => db.AppSettings.Where(s => s.Key == Modules.Prometheus.PrometheusKeyStore.RowKey
+                || s.Key == Modules.Grafana.GrafanaTokenStore.RowKey || s.Key == Portail.Annuaire.ClientDirectoryProvisioner.SecretRow), r => r.Key,
             r => r.Value, (r, v) => r.Value = v)
     ];
 
@@ -172,7 +175,8 @@ internal sealed class CoffreTransfert(IDbContextFactory<WilcoDbContext> contexts
         }
 
         public async Task<IEnumerable<CleSecret>> ClesAsync(WilcoDbContext db, CancellationToken ct) =>
-            (await Lignes(db).ToListAsync(ct)).Select(row => SecretsIntegrations.Cle(Nom, Id(row)));
+            // Null column: no secret, removed on purpose; one left in an older copy never comes back.
+            (await Lignes(db).ToListAsync(ct)).Where(row => Valeur(row) is not null).Select(row => SecretsIntegrations.Cle(Nom, Id(row)));
 
         public async Task<int> RetourAsync(WilcoDbContext db, Func<CleSecret, string?> recopier, CancellationToken ct)
         {

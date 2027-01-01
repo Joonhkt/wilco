@@ -104,7 +104,7 @@ L'état propre est pris après le premier démarrage, avec la RAM.
 
 - **Revenir à l'état propre** y remet toutes les VM de l'environnement. Vos snapshots perso restent.
 - **Faire de l'état actuel l'état propre** le remplace par ce que vous avez maintenant.
-- **État propre chaque nuit** fait ce retour chaque nuit, puis éteint les VM.
+- **État propre chaque nuit** fait ce retour chaque nuit, puis éteint les VM. Au-delà d'une heure de retard ({app} arrêté, par exemple), le retour est sauté : votre travail de la journée n'est jamais effacé.
 
 ### Snapshots perso
 
@@ -119,11 +119,11 @@ Les VM s'arrêtent chaque soir à 20 h, **week-end compris**.
 
 ### Durée de vie, prolongations et demande aux administrateurs
 
-- À l'expiration, les VM sont éteintes. Sans prolongation, l'environnement est **supprimé automatiquement** 7 jours plus tard.
+- À l'expiration, les VM sont éteintes. Sans prolongation, l'environnement est **supprimé automatiquement** 7 jours plus tard. Un environnement dont la création a échoué a le même délai, compté depuis l'avis envoyé à son propriétaire.
 - **Prolonger** ajoute 1, 3 ou 7 jours, ou la durée réglée (30 jours d'office). Vous avez deux prolongations en libre-service, quelle que soit leur durée. Un environnement expiré redevient utilisable.
 - La durée totale, comptée depuis la création, ne dépasse jamais le maximum de votre profil. Cela vaut aussi pour un administrateur, sauf si « Labo : prolongation d'un admin sans plafond de durée » est activé.
 - Au-delà, **Demander aux administrateurs** envoie votre motif. La réponse arrive par mail et dans votre cloche.
-- Vous recevez un rappel 3 jours avant l'expiration, à l'expiration et la veille de la suppression, dans votre cloche et par les canaux que vous avez choisis.
+- Vous recevez un rappel 3 jours avant l'expiration, à l'expiration et la veille de la suppression, dans votre cloche et par les canaux que vous avez choisis. Les jours avant la suppression comptent à partir du message d'expiration : tant qu'il n'est pas parti, rien n'est supprimé.
 
 ### Demandes de prolongation {#demandes-de-prolongation}
 
@@ -157,7 +157,7 @@ Chaque profil a son quota. Voici les valeurs d'office ; celles qui font foi pour
 
 ## Datacenter de production
 
-Si le labo est sur un datacenter de production, il faut l'armer avant d'agir. Votre première action le propose : vous recopiez un code, et le datacenter est armé pour vous pendant 30 minutes. **Armé jusqu'à HH:MM** le désarme.
+Si le labo est sur un datacenter de production, il faut l'armer avant d'agir. Votre première action le propose : vous recopiez un code, et le datacenter est armé pour vous pendant 30 minutes. **Armé jusqu'à HH:MM** le désarme. Cet armement ne vaut que pour le labo : il n'ouvre pas les autres VM du datacenter.
 
 ## Messages fréquents
 

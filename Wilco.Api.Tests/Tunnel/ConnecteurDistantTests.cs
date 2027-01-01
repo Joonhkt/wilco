@@ -88,6 +88,62 @@ public sealed class ConnecteurDistantTests
         await AttendreFinAsync(serviceB);
     }
 
+    // The connector forgets an outcome after a while and no order lasts for ever: an old unknown one is not asked again at each connection.
+    [TestCase(1, true)]
+    [TestCase(11, false)]
+    public async Task ServirAsync_WhenAnOrderStayedUnknown_ShouldAskItsOutcomeOnlyAsLongAsItMayExist(int heures, bool demandee)
+    {
+        await using var premiere = await TunnelPaire.OuvrirAsync();
+        await using var seconde = await TunnelPaire.OuvrirAsync();
+        var horloge = new Horloge();
+        var distant = new ConnecteurDistant("prod1", horloge, NullLogger<ConnecteurDistant>.Instance);
+        using var fin = new CancellationTokenSource();
+        var service = distant.ServirAsync(premiere.Coeur, TunnelPaire.Bonjour, fin.Token);
+        var envoi = distant.ExecuterAsync(TunnelPaire.Signer(Clone(30), TimeSpan.FromSeconds(60)), null, CancellationToken.None);
+        await premiere.Connecteur.RecevoirAsync(CancellationToken.None);
+        await fin.CancelAsync();
+        await AttendreFinAsync(service);
+        Assert.That((await envoi.WaitAsync(_Limite)).Code, Is.EqualTo(CodesTunnel.IssueInconnue));
+
+        horloge.Decalage = TimeSpan.FromHours(heures);
+        using var fin2 = new CancellationTokenSource();
+        var service2 = distant.ServirAsync(seconde.Coeur, TunnelPaire.Bonjour, fin2.Token);
+        // A fresh order marks the end of what the opening sends.
+        _ = distant.ExecuterAsync(TunnelPaire.Signer(new Lecture("version", []), TimeSpan.FromHours(20)), null, fin2.Token);
+        var recues = new List<TypeTrame>();
+        while (await seconde.Connecteur.RecevoirAsync(CancellationToken.None) is { } trame)
+        {
+            recues.Add(trame.Type);
+            if (recues.Contains(TypeTrame.Ordre) && (!demandee || recues.Contains(TypeTrame.DemandeIssue)))
+                break;
+        }
+
+        await fin2.CancelAsync();
+        await AttendreFinAsync(service2);
+        Assert.That(recues.Contains(TypeTrame.DemandeIssue), Is.EqualTo(demandee));
+    }
+
+    // Removed between its admission and the opening of its link: refused there, before any order.
+    [Test]
+    public async Task ServirAsync_WhenTheConnectorIsNoLongerAdmitted_ShouldCloseTheLink()
+    {
+        await using var paire = await TunnelPaire.OuvrirAsync();
+        var distant = new ConnecteurDistant("prod1", TimeProvider.System, NullLogger<ConnecteurDistant>.Instance);
+
+        var service = distant.ServirAsync(paire.Coeur, TunnelPaire.Bonjour, CancellationToken.None, admis: () => false);
+
+        Assert.That(await paire.Connecteur.RecevoirAsync(CancellationToken.None).WaitAsync(_Limite), Is.Null);
+        await service.WaitAsync(_Limite);
+        Assert.That(distant.Connecte, Is.False);
+    }
+
+    private sealed class Horloge : TimeProvider
+    {
+        public TimeSpan Decalage { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Decalage;
+    }
+
     [Test]
     public async Task ExecuterAsync_WhenReadSent_ShouldNotKeepItsDataInFlight()
     {
@@ -165,7 +221,7 @@ public sealed class ConnecteurDistantTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(ConnecteurDistant.DelaiExecution(new CommandeNoeud("upgrade", "pve1", [], delai)), Is.EqualTo(TimeSpan.FromSeconds(attendu)));
+            Assert.That(ConnecteurDistant.DelaiExecution(new CommandeNoeud("upgrade", "pve1", [], DelaiSecondes: delai)), Is.EqualTo(TimeSpan.FromSeconds(attendu)));
             Assert.That(ConnecteurDistant.DelaiExecution(Clone(delai)), Is.EqualTo(TimeSpan.FromSeconds(attendu)));
             Assert.That(ConnecteurDistant.DelaiExecution(new OuvrirFlux(NatureFlux.Telechargement, "x", 3, delai)), Is.EqualTo(TimeSpan.FromSeconds(attendu)));
         });
@@ -183,6 +239,19 @@ public sealed class ConnecteurDistantTests
             Assert.That(refus.StatusCode, Is.Not.EqualTo(403));
             Assert.That(refus.StatusCode, Is.EqualTo(409));
         });
+    }
+
+    /// <summary>A connector published before the shared script reads 256 KiB at most: said as it is, never as a bare code.</summary>
+    [TestCase("self-update", true)]
+    [TestCase("net-apply", false)]
+    public void Refus_WhenTheConnectorIsTooOldForTheScript_ShouldAskToUpdateIt(string commande, bool attendu)
+    {
+        var corps = new CommandeNoeud(commande, "pve1", [], null, 60, new ContenuEnvoye(3, "text/plain", 300_000));
+
+        var refus = EmetteurOrdres.Refus(new Resultat("o1", StatutResultat.Refuse, CodesVeto.HorsCatalogue, null, null, null, null, 0), Datacenter(), corps);
+
+        Assert.That(refus.StatusCode, Is.EqualTo(403));
+        Assert.That(refus.Message.Contains("trop ancien", StringComparison.Ordinal) && refus.Message.Contains("Prod 1", StringComparison.Ordinal), Is.EqualTo(attendu), refus.Message);
     }
 
     [Test]

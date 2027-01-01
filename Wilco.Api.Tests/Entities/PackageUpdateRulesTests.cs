@@ -255,7 +255,7 @@ public sealed class PackageUpdateRulesTests
                 Assert.That(PackageUpdateRules.AgentBusy(null), Is.False);
                 Assert.That(PackageUpdateRules.CommandFailure(75, stderr, "code 75"), Is.EqualTo((Messages.Packages_Vm_AgentBusy, true)));
                 Assert.That(NodeSshRules.NodeScript(), Does.Contain(stderr).And.Not.Contain("apt et dnf seulement"), "la vraie raison");
-                Assert.That(NodeSshRules.WindowsHelpers, Does.Contain("grep -q '^ostype: *w'"), "Windows reconnu par son type, sans l'agent");
+                Assert.That(NodeScriptParts.WindowsHelpers, Does.Contain("grep -q '^ostype: *w'"), "Windows reconnu par son type, sans l'agent");
             });
         }
 

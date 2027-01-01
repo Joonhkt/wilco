@@ -178,7 +178,7 @@ internal sealed class BackupsLateFix(IInventoryService inventory, IGuestOperatio
             .Concat(skipped).OfType<string>());
         return ready.Count == 0
             ? (new HealthFixDiagnosis(skipped.Count > 0 ? cause : HealthFixService.CauseOf(context.Finding), Blocker: skipped.Count > 0 ? cause : Messages.Sante_Fix_Backup_Nothing), ready)
-            : (new HealthFixDiagnosis(cause, Messages.Sante_Fix_Backup_Gesture, "bi-cloud-upload", names), ready);
+            : (new HealthFixDiagnosis(cause, Messages.Sante_Fix_Backup_Gesture, "bi-cloud-upload", names, Shown: HealthFixShown.Guests(ready.Select(g => g.VmId))), ready);
     }
 
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
@@ -193,6 +193,7 @@ internal sealed class BackupsLateFix(IInventoryService inventory, IGuestOperatio
         var (diagnosis, ready) = await PlanAsync(context, ct);
         if (ready.Count == 0)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
+        HealthFixShown.Ensure(context, diagnosis);
         return await HealthFixRuns.EachAsync(ready, g => g.Name, g => guests.BackupAsync(context.TargetId, g.VmId, new BackupRequest(), context.User, ct));
     }
 }
@@ -228,6 +229,12 @@ internal sealed class ReplicationRunFix(IGuestOperationsService guests, ISetting
         StaleSnapshot? stale = null;
         foreach (var job in jobs)
         {
+            if (job.Removing)
+            {
+                skipped.Add(string.Format(CultureInfo.CurrentCulture, Messages.Replication_Removing, job.Id));
+                continue;
+            }
+
             switch (BackupFixRules.ReplicationBlock(job.Error))
             {
                 case BackupFixRules.Block.StaleSnapshot:
@@ -265,7 +272,8 @@ internal sealed class ReplicationRunFix(IGuestOperationsService guests, ISetting
         return ready.Count == 0
             ? (new HealthFixDiagnosis(skipped.Count > 0 ? cause : HealthFixService.CauseOf(context.Finding),
                 Blocker: skipped.Count > 0 ? cause : Messages.Sante_Fix_Replication_Nothing), ready, null)
-            : (new HealthFixDiagnosis(cause, Messages.Sante_Fix_Replication_Gesture, "bi-arrow-repeat", names), ready, null);
+            : (new HealthFixDiagnosis(cause, Messages.Sante_Fix_Replication_Gesture, "bi-arrow-repeat", names, Shown: string.Join(',', ready.Select(j => $"{j.Id}>{j.Target}"))),
+                ready, null);
     }
 
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
@@ -282,6 +290,7 @@ internal sealed class ReplicationRunFix(IGuestOperationsService guests, ISetting
             return await DeleteSnapshotAsync(context, stale, ct);
         if (ready.Count == 0)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
+        HealthFixShown.Ensure(context, diagnosis);
         return await HealthFixRuns.EachAsync(ready, j => j.Id, j => guests.ReplicateNowAsync(context.TargetId, j.VmId, j.Id, context.User, ct));
     }
 
@@ -321,10 +330,13 @@ internal sealed class HaErrorFix(IInventoryService inventory, IGuestOperationsSe
         var node = (await inventory.GetNodesAsync(datacenter, ct)).FirstOrDefault(n => n.Name == guest.Node);
         if (node is { Online: false })
         {
+            // Off because somebody works on it: not offered, as the button would refuse it.
+            if (hardware.StartRefusal(context.TargetId, node.Name) is { Length: > 0 } held)
+                return (new HealthFixDiagnosis(cause, Blocker: held), guest, null);
             var card = await hardware.GetAsync(context.TargetId, node.Name, ct);
             return card is { Card: not null, Read: true, CanPowerOn: true }
                 ? (new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Ha_NodeDown, sid, node.Name), Messages.Sante_Fix_PowerOn_Gesture,
-                    "bi-power", node.Name), guest, node.Name)
+                    "bi-power", node.Name, Shown: $"power-on:{node.Name}"), guest, node.Name)
                 : (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Ha_NodeDownNoCard, sid, node.Name)), guest, null);
         }
 
@@ -332,7 +344,7 @@ internal sealed class HaErrorFix(IInventoryService inventory, IGuestOperationsSe
         var why = await LastStartFailureAsync(datacenter, guest, ct);
         var text = string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Ha_Cause, guest.Name, sid) + await WarningsAsync(datacenter, guest, sid, ct);
         return (new HealthFixDiagnosis(why.Length == 0 ? text : $"{why} {text}", Messages.Sante_Fix_Ha_Gesture,
-            "bi-shield-check", $"{guest.Name} ({sid})"), guest, null);
+            "bi-shield-check", $"{guest.Name} ({sid})", Shown: $"repair:{HealthFixShown.Guests([guest.VmId])}:{guest.Name}"), guest, null);
     }
 
     /// <summary>"The VM starts" (stopped, state started) and "failback active", read on the resource; nothing if it cannot be read.</summary>
@@ -387,6 +399,8 @@ internal sealed class HaErrorFix(IInventoryService inventory, IGuestOperationsSe
         var (diagnosis, guest, powerOn) = await PlanAsync(context, ct);
         if (diagnosis.Blocker is not null || guest is null)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
+        // A node that went down (or came back) since the window was opened: another action than the one shown.
+        HealthFixShown.Ensure(context, diagnosis);
         if (powerOn is not null)
         {
             await hardware.PowerOnAsync(context.TargetId, powerOn, context.User, ct);
@@ -466,7 +480,7 @@ internal sealed class BackupFleecingFix(IInventoryService inventory, IClusterCon
         if (BackupFixRules.FleecingChoice(job, all, nodes, storages) is not { } storage)
             return (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Fleecing_NoChoice, job.Id, job.FleecingStorage)), job, null);
         return (new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Fleecing_Cause, job.Id, job.FleecingStorage, storage),
-            Messages.Sante_Fix_Fleecing_Gesture, "bi-hdd-stack", $"{job.Id} : {storage}"), job, storage);
+            Messages.Sante_Fix_Fleecing_Gesture, "bi-hdd-stack", $"{job.Id} : {storage}", Shown: storage), job, storage);
     }
 
     private static bool IsAddNode(HealthFixContext context) => context.Shown?.StartsWith(BackupFixRules.AddNodeChoice, StringComparison.Ordinal) == true;
@@ -575,6 +589,7 @@ internal sealed class BackupFleecingFix(IInventoryService inventory, IClusterCon
         var (diagnosis, job, storage) = await PlanAsync(context, ct);
         if (job is null || storage is null)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
+        HealthFixShown.Ensure(context, diagnosis);
         await config.SaveBackupJobAsync(context.TargetId, job.Id, ClusterConfigParsers.Request(job) with { FleecingStorage = storage }, context.User, ct);
         return new OperationResult();
     }

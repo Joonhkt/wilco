@@ -119,13 +119,16 @@ These actions affect every node. They are at the bottom of the **Administration 
 
 **Full shutdown** prepares for a power cut:
 
-1. The VMs stop in the reverse of the Proxmox startup order, including HA VMs and paused VMs. A forced stop is flagged.
+1. The VMs stop in the reverse of the Proxmox startup order, including HA VMs and paused VMs. A forced stop is flagged. A VM whose configuration could not be read at the launch keeps running, and the job says so.
 2. Ceph goes into maintenance: nothing moves or is written during the cut.
 3. The nodes shut down one after the other. The one through which {app} reaches Proxmox goes last.
+
+If a VM is still running after step 1, {app} names it and asks before going further: **Power off anyway** or **Stop here**. Without an answer, the nodes are powered off once the time shown has passed.
 
 To start again, power the nodes on, then click **Full shutdown** › **Bring back up**. {app} waits for quorum, ends the Ceph maintenance and starts the VMs again in startup order.
 
 - If the shutdown did not finish, you can choose **Resume the shutdown**, **Bring back up** or **Forget the shutdown**. The last one removes the Ceph flags the shutdown had set.
+- A VM that could not start again (node still off, start refused) stays kept and is named at the end. Run **Bring back up** again once its node is back, or choose **Forget the shutdown**. If another VM now has its number, even under the same name, it is neither stopped nor started.
 - With Proxmox 9.1 or later, the shutdown also disarms HA before powering the nodes off, only if they are all online. Otherwise it says so and waits for the HA agents. **Bring back up** and **Forget the shutdown** arm it again.
 
 ### SSH key script {#script-de-la-cle-ssh}
@@ -169,7 +172,7 @@ If the key reaches no node of the datacenter, the window gives the installation 
 | Ceph | The [Ceph page](ceph.md), if Ceph is installed. |
 | SDN | Zones, VNets and subnets ([details](#sdn)). |
 | Storage | Storages, with their type, content, usage and state ([details](#stockages)). |
-| Pools | Resource pools, for example one per customer or per project. A VM added to a pool leaves the old one. A pool that has members cannot be deleted. |
+| Pools | Resource pools, for example one per customer or per project. A VM added to a pool leaves the old one. Only what you change is saved: a VM that joined the pool while the window was open stays in it. A pool that has members cannot be deleted. |
 | Mappings | **PCI** and **USB** mappings. **New mapping** asks for one device per node. It is greyed out while the token lacks `Mapping.Modify`. |
 | HA | Manager, groups, rules and resources ([details](#ha)). |
 | Replication | ZFS replication jobs ([details](#replication)). |
@@ -192,7 +195,11 @@ The address follows the tab, for example `?tab=nodes`, `sdn` or `backups`: you c
 - The **⋯** menu of a VNet offers **Addresses**: the reserved addresses, those of the VMs and the gateways. You can reserve an address there, and release only those reserved by hand. An external IPAM (NetBox, phpIPAM) is managed in its own tool.
 - It also offers **Firewall**, for the forward rules (Proxmox 8.3 or later).
 - A zone can be limited to some **Nodes**: if none is checked, it exists on all of them. It can use a DNS server declared in Proxmox, and the **DNS zone** is then mandatory.
-- Deleting a VNet first tells you how many VMs and containers are connected to it.
+- **Apply** and **New VNet** reload the network of every node. They are refused, with the name of the node, while a node has pending network changes or is waiting for “Keep”, and during an alignment of the names or a maintenance.
+- A VNet with VMs or containers connected to it cannot be deleted: the list is shown, connect them elsewhere first.
+- **Apply** counts these VMs again: it is refused, with their name, if one of them would lose its VNet (deleted, or missing on its node), or if its cards cannot be read.
+- **New VNet** is refused while other SDN changes are waiting: they would leave with it. **Discard the changes** is refused if the list is no longer the one shown.
+- In a Simple or EVPN zone, a subnet that overlaps a network of the nodes is refused: the nodes carry the gateway of these zones and would lose their route.
 - Without `SDN.Audit`, the token cannot read the SDN. Without `SDN.Allocate`, it cannot create anything there. The tab says which right is missing.
 
 ### Storages {#stockages}
@@ -211,13 +218,15 @@ Right-click a row for the other actions:
 - **Remove from Proxmox** only removes the declaration: the data stays. It is refused while a VM has a disk or an ISO on it.
 - Disabling a storage, or taking a content or a node away from it, is refused if VMs depend on it. The list of VMs is given.
 - If scheduled backups target this storage, a warning names them: they will fail at every run.
-- **Prune by the retention rule** first shows what will be deleted, then asks for the storage name. Protected backups and the last one of each VM stay. Pruning is refused without a rule, with nothing to delete, or if a VM would lose all its backups.
+- **Prune by the retention rule** first shows what will be deleted, then asks for the storage name. Protected backups and the last one of each VM stay. Pruning is refused without a rule, with nothing to delete, or if a VM would lose all its backups. It is also refused when another datacenter writes on this storage, or may write on it and cannot be read.
 
 #### Encrypted PBS {#pbs-chiffre}
 
 When you add a PBS, you can encrypt its backups: **Generate a key** or **Send a key**. The default is **None**. A master key is possible under **Advanced settings**.
 
-**A generated key is shown only once, and {app} never keeps it.** Download or copy it before you check “I have saved this key”. Encrypted backups then carry a purple padlock.
+**A generated key is shown only once.** Download or copy it before you check “I have saved this key”. Encrypted backups then carry a purple padlock.
+
+If the answer was lost (connection cut), {app} keeps the key for 30 minutes, for you only (`stockage.ajout.cle`). Run the same addition again to receive it; it is then erased.
 
 ### HA {#ha}
 
@@ -258,6 +267,7 @@ When you add a PBS, you can encrypt its backups: **Generate a key** or **Send a 
 
 - A scheduled backup takes **All** the VMs except those you exclude, **Chosen** VMs, or **A pool**. A VM deleted since then stays listed as “not found”.
 - If you choose nothing, the mode and the compression are those of `vzdump.conf` on the node.
+- If the backup changed since the window was opened, saving is refused: open it again.
 - **More options** sets the retention, the maximum rate, the notification and the catch-up of a missed run.
 - If Proxmox already sends a mail for this job, **Stop Proxmox's mail** saves you from receiving it twice.
 - **No backup for more than 24 h** lists the VMs that are late and offers **Back up now**.
@@ -326,7 +336,7 @@ A node's page (`/datacenters/<datacenter>/nodes/<node>`) lets you watch it and w
 
 ### Shell {#shell}
 
-**Shell** opens a root terminal of the node inside {app}. It requires arming and the “Node maintenance” right. Opening and closing are logged.
+**Shell** opens a root terminal of the node inside {app}. It requires arming and the “Node maintenance” right. Opening and closing are logged. As long as the [SSH fingerprint](integrations.md) of the node is not ticked, it goes through Proxmox.
 
 - **Save** keeps the text of the session in a .log file. A pager such as `less` leaves only the screen shown: add `--no-pager`, for example `journalctl --no-pager -u pveproxy`.
 - The shell is refused if the token is not in the pam realm. If Proxmox only shows “login:”, sign in by hand.
@@ -356,7 +366,7 @@ The web console of the [IPMI](#materiel-de-lhote) (iDRAC, iLO) reaches the node 
 | Services | Proxmox services first; diagnostic commands. |
 | Updates | Restart required, new kernel, packages (installed → available). |
 | Certificates | Expiry, fingerprint, **subscription** (key never shown). |
-| Vulnerabilities | Vulnerabilities in the node's packages, like a VM's Software tab (for those who see the whole datacenter). |
+| Vulnerabilities | Vulnerabilities in the node's packages, like a VM's Software tab, and their [update](rapports.md#failles-hote) (for those who see the whole datacenter). |
 | Tasks | Recent tasks (50). |
 
 ### Node network {#reseau-du-noeud}
@@ -367,11 +377,15 @@ In the **Network** tab, **Create** adds a bridge, a bond or a VLAN. The pencil a
 2. Click **Apply**. The banner counts the seconds.
 3. Click **Keep** if all is well, or **Revert now**.
 
-- Without **Keep** within 90 s (`noeuds.reseau.retour`), the node restores the previous configuration by itself, even if {app} no longer reaches it. **Keep** is refused if {app} no longer reaches the node.
-- If the network fails to reload, the previous configuration comes back at once.
+- Without **Keep** within 90 s (`noeuds.reseau.retour`), the node restores the previous configuration by itself, even if {app} no longer reaches it. **Keep** is refused if {app} no longer reaches the node, or if the node has lost its cluster or the quorum.
+- If the network fails to reload, the previous configuration comes back at once. If the answer of the node is lost, the automatic rollback stays in place and its time is given.
+- **Keep** and **Revert now** wait for the end of the network reload. **Keep** is refused while the change is still pending on the node.
+- **Apply** and **Discard the changes** are refused if the pending changes are no longer the ones shown, or during an SDN operation.
+- If the addresses of the cluster or the cards of a VM cannot be read, the change or the removal is refused, saying what is missing.
 - The management interface, its ports, the cards of its bond and the interface of its VLAN can never be removed. Changing them asks you to confirm that you can reach the console of the node. The management address cannot be emptied.
 - An impossible change is refused with the reason: port already used, interface still in use, bridge with VMs connected or second gateway, for example.
-- **Apply** is greyed out without a maintenance key, with a script that is too old, or if another node of the datacenter is waiting for “Keep”.
+- **Apply** is greyed out without a maintenance key, with a script that is too old, or if another node of the datacenter is waiting for “Keep”. It also is while VMs under HA are active on the node, because Proxmox would restart it before the automatic return: click **Evacuate**, then wait about 10 minutes. **Align names** and the MTU fix follow the same rule.
+- A change left pending would be applied by Proxmox when the node starts, without automatic rollback. So {app} refuses to restart or power off that node (maintenance, firmware, full shutdown, removal from the cluster, **Stop** through IPMI) until it is applied or discarded, or if the network of the node cannot be read.
 
 ### Disks {#disques}
 
@@ -411,9 +425,9 @@ The new node is read and set up through the [SSH key](integrations.md#cle-ssh-de
 
 | Step | What it does |
 |---|---|
-| Access | Give the name and address of the node, the address of the second Corosync link if the cluster has two, and the IPMI if you wish. **Check** verifies the SSH key, the name, the version, that the node is empty, the quorum and the Corosync network. If the key is missing, the command to paste is given. |
+| Access | Give the name and address of the node, the address of the second Corosync link if the cluster has two, and the IPMI if you wish. **Check** verifies the SSH key, the name, the version, that the node is empty, the quorum and the Corosync network. If the key is missing, the command to paste is given. Compare the **SSH fingerprint** of the node and tick it to continue. |
 | Checks | The [health points of the node](sante.md#hotes) are counted. **Fix** shows what changes, then does it. **Fix all** chains them after showing a list, except the packages, confirmed separately. Renaming the cards restarts the node. |
-| Network | The network of the model node is copied: bond, VLANs and MTU. The address and the gateway of the node do not change. After **Apply**, the node goes back to its previous configuration by itself after **2 min** (`hotes.nouveau.reseau.retour`), unless you click **Keep**. **Skip the network** skips the step. |
+| Network | The network of the model node is copied: bond, VLANs and MTU. The address and the gateway of the node do not change, nor does its fixed IPv6 address; an interface to change whose IPv6 is automatic is refused. After **Apply**, the node goes back to its previous configuration by itself after **2 min** (`hotes.nouveau.reseau.retour`), unless you click **Keep**. **Skip the network** skips the step. |
 | Cluster | **Join** asks for the root password of a member, never kept. The settings [after joining](#apres-l-entree) come next. |
 | Hardware | IPMI (iDRAC, iLO, Redfish) and firmware: [Host hardware](#materiel-de-lhote). |
 
@@ -425,9 +439,9 @@ The new node is read and set up through the [SSH key](integrations.md#cle-ssh-de
 
 - You can create the Ceph OSDs on the free NVMe and SSD disks, and take the Ceph site, the PBS storages and the firewall from the model.
 - You can also set NTP, the Linux accounts of the `@pam` users, the Prometheus exporter and the CPU governor.
-- **Root 2FA** shows its QR code **only once**. The code from your phone confirms it.
+- **Root 2FA** shows its QR code **only once**. The code from your phone confirms it. Only an Infra admin can do it.
 - **HA test** migrates a running VM to the node, then brings it back.
-- Each action done has its **Undo**, in reverse order.
+- Each action done has its **Undo**, in reverse order. The one of the firewall is refused if the copied rules have changed on the node since.
 - If the process stops after joining the cluster, **Resume**, on the page of the operation, goes on without running `pvecm add` again.
 
 ### Set up the host {#configurer-lhote}
@@ -467,13 +481,13 @@ The **IPMI** window shows the host as seen by its management card, outside Proxm
 - The window compares the installed versions with the latest ones in the **firmware catalog** of the [Settings](parametres.md). It covers the BIOS, the card, the RAID, the disks and the network.
 - **Update** works on an empty node, one firmware at a time. The node then restarts if a firmware requires it.
 - **Empty then update** is for a node with running VMs. It is a full [node maintenance](#maintenance-dun-noeud), including the return of the VMs. It is refused if another maintenance is running on the cluster.
-- Everything requires arming. The update is refused if the restart would lose the quorum.
+- Everything requires arming. The update is refused if the restart would lose the quorum or if Ceph could not take the stop, and during another cluster operation (maintenance, full shutdown, removal of a node, other firmware).
 
 #### Start, stop, force restart {#alimentation}
 
 - **Start** powers on a node that is off.
-- **Stop** shuts it down cleanly. The node must be empty and the cluster must keep its quorum.
-- **Force restart** power-cycles a frozen host: on according to its card, but offline for Proxmox. You have to type its name. It is refused if the host still answers Proxmox, is missing from the node list or still has running VMs.
+- **Stop** shuts it down cleanly. The node must be empty, the cluster must keep its quorum and Ceph must accept the stop. It is refused if the quorum cannot be checked, if {app} is still installing packages on the node, and during another cluster operation. A node on its way down already counts as off, even if Proxmox still shows it online.
+- **Force restart** power-cycles a frozen host: on according to its card, but offline for Proxmox. You have to type its name. It is refused if the host still answers Proxmox, is missing from the node list, still has running VMs, or is in maintenance or having its firmware updated.
 - These three actions require arming and are logged, refusals included.
 
 #### Reading the hardware {#lire-le-materiel}
@@ -507,8 +521,8 @@ When a node is evacuated:
 
 - **It is final**: to come back, the node must be reinstalled. For an absence of a few hours, use **Maintenance**.
 - {app} does everything, whether the node is online or dead: HA, VMs, Ceph, storages, shutdown and `pvecm delnode`.
-- It is refused if the quorum would be lost, if Ceph would be too small without its OSDs, if a scheduled backup is limited to this node, or if another operation is running on the datacenter.
-- If the node is dead, a VM on local ZFS replicated to an online node restarts on its replica.
+- It is refused if the quorum would be lost or cannot be read, with the node only stopped as well as once removed, if Ceph would be too small without its OSDs, if a scheduled backup is limited to this node, or if another operation is running on the datacenter.
+- If the node is dead and a VM has a replicated copy on another node, the removal waits: {app} says where the copy is and which commands to type, and erases nothing. First check that the dead node is off and will not start again: otherwise the VM would run twice.
 - During the removal, any VM migration is refused.
 
 ## Links and CLI equivalent {#liens-et-equivalent-cli}

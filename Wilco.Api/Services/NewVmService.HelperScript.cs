@@ -15,7 +15,7 @@ namespace Wilco.Api.Services;
 
 /// <summary>
 ///     "New LXC" through a Helper-Scripts script: script of the kept catalog, modified values (name, IP of the VNet
-///     from which the number comes, node, storage, size), launched as a job on the node through the maintenance SSH key ("helper-lxc" command:
+///     from which the number comes or fixed address on a bridge, node, storage, size), launched as a job on the node through the maintenance SSH key ("helper-lxc" command:
 ///     arming veto, audit with the script version), output followed live, then the container verified.
 /// </summary>
 internal sealed partial class NewVmService
@@ -39,6 +39,10 @@ internal sealed partial class NewVmService
             throw ApiException.Validation(F(Messages.HelperScript_Memory, defaults.MemoryGbMax));
         if (request.DiskGb < NewLxcRules.MinRootGb || request.DiskGb > defaults.DiskGbMax)
             throw ApiException.Validation(F(Messages.NewVm_Refusal_Disk, NewLxcRules.MinRootGb, defaults.DiskGbMax));
+        var onBridge = !string.IsNullOrEmpty(request.Bridge);
+        if (onBridge && (HelperScriptRules.BridgeRefusal(request.Ip, request.Gateway)
+                         ?? ProxmoxValidator.NewLxcBridge(request.Bridge, null, request.Ip, request.Gateway)) is { } bridgeError)
+            throw ApiException.Validation(bridgeError);
         var script = (await helperScripts.GetAsync(ct)).Scripts.FirstOrDefault(s => s.Slug == request.Slug)
                      ?? throw ApiException.Validation(Messages.HelperScript_NotFound);
 
@@ -48,7 +52,7 @@ internal sealed partial class NewVmService
             throw ApiException.Forbidden(F(Messages.Roles_Error_FunctionDenied, FunctionCatalog.Find(Capabilities.VmCreate)?.Label ?? Capabilities.VmCreate,
                 F(Messages.Roles_Scope_Datacenter, datacenter.Name)));
         // Refusal without arming right at the request: no reservation or ping before.
-        await clients.EnsureArmedAsync(datacenter, user, ct);
+        await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.HelperScript), ct);
         var node = (await NodesAsync(datacenter, ct)).FirstOrDefault(n => n.Name == request.Node)
                    ?? throw ApiException.Validation(Messages.NewVm_Error_NodeNotFound);
         if (NewVmRules.NodeRefusal(node, container: true) is { } nodeRefusal)
@@ -66,14 +70,28 @@ internal sealed partial class NewVmService
         await ssh.EnsureJoinedAsync(datacenter, node.Name, ct);
 
         var name = request.Name.Trim();
-        var (vnet, vmId) = await ReserveIpAsync(datacenter, request.Vnet, request.Octet, node.Name, defaults, user, ct);
+        string bridge, address, gateway;
+        int vmId;
+        int? addressNumber = null;
+        if (onBridge)
+        {
+            (bridge, address, gateway) = (request.Bridge!, request.Ip!.Trim(), request.Gateway!.Trim());
+            await EnsureBridgeAsync(datacenter, node.Name, bridge, ct);
+            (vmId, addressNumber) = await ReserveOnBridgeAsync(datacenter, address, node.Name, user, ct);
+        }
+        else
+        {
+            (var vnet, vmId) = await ReserveIpAsync(datacenter, request.Vnet, request.Octet, node.Name, defaults, user, ct);
+            bridge = vnet.Name;
+            (address, gateway) = NewVmRules.StaticAddress(vnet, request.Octet);
+        }
+
         var started = false;
         try
         {
-            var (address, gateway) = NewVmRules.StaticAddress(vnet, request.Octet);
             var minutes = (int)Math.Clamp(settings.GetInteger(HelperScriptsSettings.MaxMinutes), 1, HelperScriptRules.MaxMinutesLimit);
             var argument = HelperScriptRules.Argument(new HelperScriptLaunch(script.Script, vmId, name, request.Cores, request.MemoryMb, request.DiskGb,
-                               target.Storage, templateStorage.Storage, vnet.Name, address, gateway, minutes))
+                               target.Storage, templateStorage.Storage, bridge, address, gateway, minutes))
                            ?? throw ApiException.Validation(Messages.HelperScript_Refused);
             var steps = new List<JobStep>
             {
@@ -89,8 +107,9 @@ internal sealed partial class NewVmService
                         _Reserved.TryRemove((datacenter.Id, vmId), out _);
                     }
 
+                    // What the script of the node says of it, with the last error of the public script; otherwise why it was not reached.
                     if (!run.Success)
-                        throw ApiException.InvalidState(run.Error ?? "");
+                        throw ApiException.InvalidState(run.Stderr.Length > 0 ? run.Stderr : run.Error ?? "");
                     var version = HelperScriptRules.Version(run.Output) ?? "?";
                     logger.LogInformation("Script Helper-Scripts {Script} (version {Version}) lancé sur {Node} : conteneur {VmId}", script.Script, version, node.Name, vmId);
                     await context.ReportAsync(F(Messages.HelperScript_Done, version, script.Updated ?? "?"));
@@ -101,12 +120,18 @@ internal sealed partial class NewVmService
             var job = await jobs.StartAsync(ToolIds.HelperScript, F(Messages.HelperScript_Job_Title, name, vmId, script.Name), datacenter, user, steps, 1,
                 $"/datacenters/{Uri.EscapeDataString(datacenter.Id)}/vms/{vmId.ToString(CultureInfo.InvariantCulture)}");
             started = true;
+            // Cut before its first step: the number is given back at the end of the job, not at the next restart.
+            KeepUntilNetworkRead(datacenter, addressNumber);
+            HoldUntilFinished(job, datacenter.Id, Numbers(vmId, addressNumber));
             return job;
         }
         finally
         {
             if (!started)
-                _Reserved.TryRemove((datacenter.Id, vmId), out _);
+            {
+                foreach (var number in Numbers(vmId, addressNumber))
+                    _Reserved.TryRemove((datacenter.Id, number), out _);
+            }
         }
     }
 

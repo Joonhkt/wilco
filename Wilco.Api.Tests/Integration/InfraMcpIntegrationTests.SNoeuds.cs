@@ -1,5 +1,8 @@
+using System.Net.Http.Json;
 using System.Text.RegularExpressions;
 using Entities.Models;
+using Entities.Resources;
+using Entities.Services;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -56,7 +59,10 @@ public sealed partial class InfraMcpIntegrationTests
     [Test]
     public async Task CloudInitWrites_WhenTestDatacenterProductionOrNoRight_ShouldActAskTheLinkOrRefuseAndNeverShowThePassword()
     {
-        await using var mcp = await ConnectAsync(_Token);
+        var commands = await _Client.PostAsJsonAsync("/api/me/tokens",
+            new ApiTokenCreateRequest { Name = "cloud-init", Scope = ApiTokenScopes.WriteAll + "," + ApiTokenScopes.CommandsGrant });
+        await using var mcp = await ConnectAsync((await commands.Content.ReadFromJsonAsync<ApiResponse<ApiTokenCreatedDto>>(ApiFactory.Json))!.Data!.Token);
+        await using var writer = await ConnectAsync(_Token);
         await using var reader = await ConnectAsync(_ReaderToken);
         var vm = await TakeAsync("stopped");
         using (var pve = _Factory.CreateFakePveClient())
@@ -70,6 +76,7 @@ public sealed partial class InfraMcpIntegrationTests
         var request = await PendingAsync(_Production.Id);
         var badNic = await mcp.CallToolAsync("set_cloud_init", Vm(_Test, vm.VmId, ("nics", new[] { "net0=10.0.0.5" })));
         var refused = await reader.CallToolAsync("set_cloud_init", Vm(_Test, vm.VmId, ("user", "x")));
+        var closed = await writer.CallToolAsync("set_cloud_init", Vm(_Test, vm.VmId, ("password", CloudInitSecret)));
 
         var audit = await AuditAsync();
         Assert.Multiple(() =>
@@ -81,6 +88,7 @@ public sealed partial class InfraMcpIntegrationTests
             Assert.That(request is { Gestures: "guest-cloud-init" } && request.VmIds == vm.VmId.ToString(System.Globalization.CultureInfo.InvariantCulture), Is.True, "la VM nommée");
             Assert.That(badNic.IsError, Is.True, "carte mal écrite : refusée avant tout appel");
             Assert.That(refused.IsError, Is.True);
+            Assert.That(Text(closed), Is.EqualTo(Messages.Error_ApiToken_Scope), "a password opens the VM: the key needs the commands");
             Assert.That(audit.Any(a => a.Action is AuditActions.AccessDenied or AuditActions.ParameterRefused && a.EntityId == "MCP set_cloud_init"), Is.True, "refus tracé");
             Assert.That(set + read + dump + asked, Does.Not.Contain(CloudInitSecret), "mot de passe jamais rendu, configuration générée comprise");
         });
@@ -94,11 +102,11 @@ public sealed partial class InfraMcpIntegrationTests
         await using var mcp = await ConnectAsync(_Token);
         const string key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f mcp-equipe";
 
-        var added = await TextAsync(mcp, "add_cloud_init_key", new Dictionary<string, object?> { ["line"] = key });
+        var added = await AgreedAsync(mcp, "add_cloud_init_key", new Dictionary<string, object?> { ["line"] = key });
         var listed = await TextAsync(mcp, "list_cloud_init_keys", []);
         var id = long.Parse(Regex.Match(listed, @"n° (\d+) : mcp-equipe").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         var wrong = await mcp.CallToolAsync("delete_cloud_init_key", new Dictionary<string, object?> { ["id"] = id, ["confirmName"] = "mcp" });
-        var deleted = await TextAsync(mcp, "delete_cloud_init_key", new Dictionary<string, object?> { ["id"] = id, ["confirmName"] = "MCP-equipe" });
+        var deleted = await AgreedAsync(mcp, "delete_cloud_init_key", new Dictionary<string, object?> { ["id"] = id, ["confirmName"] = "MCP-equipe" });
         var after = await TextAsync(mcp, "list_cloud_init_keys", []);
         var progress = await TextAsync(mcp, "get_logs_progress", new Dictionary<string, object?> { ["readId"] = "inconnue" });
         var alerts = await TextAsync(mcp, "get_logs_alerts", []);

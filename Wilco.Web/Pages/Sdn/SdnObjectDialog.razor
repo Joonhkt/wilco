@@ -338,7 +338,8 @@
 
     private async Task RunAsync()
     {
-        if (_Busy)
+        // As for the button: the click may come from an earlier display.
+        if (_Busy || !_Ready || (_Delete ? SdnRules.DeleteRefusal(Page, _Kind, _Key ?? "") : Invalid) is not null)
             return;
 
         (_Busy, _Error) = (true, null);

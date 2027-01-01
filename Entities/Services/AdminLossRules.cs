@@ -102,11 +102,16 @@ public static class AdminLossRules
     {
         if (!person.Enabled)
             return false;
+        return AccessRules.Allows(AccessRules.Grants(AssignmentsOf(state, person), state.RoleFunctions), Capabilities.RightsManage, ScopeType.All, null);
+    }
+
+    /// <summary>The person's own assignments, and those of their groups (local, or linked to a directory group of theirs).</summary>
+    internal static IEnumerable<AssignmentDto> AssignmentsOf(AdminSnapshot state, AdminSnapshotPerson person)
+    {
         var keys = person.GroupKeys.Select(k => k.ToLowerInvariant()).ToHashSet(StringComparer.Ordinal);
         var groups = person.GroupIds.ToHashSet(StringComparer.Ordinal);
         groups.UnionWith(state.GroupLinks.Where(l => l.Value is not null && keys.Contains(l.Value.ToLowerInvariant())).Select(l => l.Key));
-        var assignments = state.Assignments.Where(a => a.PrincipalType == PrincipalType.User ? a.PrincipalId == person.Id : groups.Contains(a.PrincipalId));
-        return AccessRules.Allows(AccessRules.Grants(assignments, state.RoleFunctions), Capabilities.RightsManage, ScopeType.All, null);
+        return state.Assignments.Where(a => a.PrincipalType == PrincipalType.User ? a.PrincipalId == person.Id : groups.Contains(a.PrincipalId));
     }
 }
 
@@ -123,6 +128,16 @@ public static class AdminApprovalRules
     /// </summary>
     public static bool Changed(string? requestedLosers, string? requestedGainers, string? losersNow, string? gainersNow) =>
         !Names(requestedLosers).SetEquals(Names(losersNow)) || !Names(requestedGainers).SetEquals(Names(gainersNow));
+
+    /// <summary>
+    ///     Same rule on the identifiers kept with the request: two people may have the same name. Null (request made before they were kept, account
+    ///     that does not exist yet): the names decide.
+    /// </summary>
+    public static bool? Changed(IReadOnlyCollection<string>? requestedLosers, IReadOnlyCollection<string>? requestedGainers, IEnumerable<string> losersNow,
+        IEnumerable<string> gainersNow) =>
+        requestedLosers is null || requestedGainers is null
+            ? null
+            : !requestedLosers.ToHashSet(StringComparer.Ordinal).SetEquals(losersNow) || !requestedGainers.ToHashSet(StringComparer.Ordinal).SetEquals(gainersNow);
 
     private static HashSet<string> Names(string? list) =>
         new((list ?? "").Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);

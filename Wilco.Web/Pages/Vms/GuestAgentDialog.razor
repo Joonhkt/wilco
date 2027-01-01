@@ -30,6 +30,9 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private bool _Enable;
     private ErrorDetail? _Error;
 
@@ -49,6 +52,7 @@
 
     public async Task ShowAsync(bool enable)
     {
+        _Openings.Next();
         _Enable = enable;
         _Busy = false;
         _Error = null;
@@ -61,17 +65,22 @@
 
     private string Label => $"{(_Enable ? T("Agent QEMU activé") : T("Agent QEMU désactivé"))} — {Guest.Summary.Name}";
 
-    private Task<OperationResult?> SetAgentAsync(string? done) =>
-        _Runner.RunInFormAsync(() => _Api.SetAgentAsync(Datacenter.Id, Guest.Summary.VmId, _Enable), Label, done ?? Label, error => _Error = error);
+    private Task<OperationResult?> SetAgentAsync(string? done, long opening) =>
+        _Runner.RunInFormAsync(() => _Api.SetAgentAsync(Datacenter.Id, Guest.Summary.VmId, _Enable), Label, done ?? Label, error => _Error = opening == _Openings.Current ? error : _Error);
 
     /// <summary>"Later": the option only; the message says where to find the pending reboot.</summary>
     private async Task LaterAsync()
     {
+        if (_Busy)
+            return;
+
         _Busy = true;
+        var opening = _Openings.Current;
         _Error = null;
-        var result = await SetAgentAsync(T("{0} : redémarrage en attente pour l'appliquer. Plus tard : « changement de config en attente » dans Ressources.", Guest.Summary.Name));
-        _Busy = false;
-        await FinishAsync(result);
+        var result = await SetAgentAsync(T("{0} : redémarrage en attente pour l'appliquer. Plus tard : « changement de config en attente » dans Ressources.", Guest.Summary.Name), opening);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
+        await FinishAsync(result, opening);
     }
 
     /// <summary>"Restart now": the option, then the reboot (shutdown then start by Proxmox); the window stays if either one fails.</summary>
@@ -81,26 +90,29 @@
             return;
 
         _Busy = true;
+        var opening = _Openings.Current;
         _Error = null;
         var g = Guest.Summary;
-        var changed = await SetAgentAsync(Label);
+        var changed = await SetAgentAsync(Label, opening);
         if (changed is null)
         {
-            _Busy = false;
+            if (_Openings.IsCurrent(opening))
+                _Busy = false;
             return;
         }
 
         await _Runner.RunInFormAsync(() => _Api.PowerAsync(Datacenter.Id, g.VmId, PowerAction.Reboot), $"{T("Redémarrer")} — {g.Name}");
-        _Busy = false;
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         // The option is changed even if the reboot failed (toast): the page is read again and the window closes.
-        await FinishAsync(changed);
+        await FinishAsync(changed, opening);
     }
 
-    private async Task FinishAsync(OperationResult? result)
+    private async Task FinishAsync(OperationResult? result, long opening)
     {
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

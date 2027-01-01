@@ -47,6 +47,7 @@ If {app} is the only door to a piece of information, such as a node password, th
 If you lose the connector volume, you lose {app}'s secrets and the audit chain key.
 
 - **With the vault rescue code**, open [{app} status](etat-wilco.md#code-de-secours-du-coffre), then **Restore with the rescue code**. You must arm.
+- A secret whose address has changed since the copy is not put back: the page names it, type it again.
 - **Without that code**, every secret must be entered again: tokens, maintenance SSH key, cards, integrations. The audit lines from before the loss no longer verify.
 
 ## Getting in without {app} {#entrer}

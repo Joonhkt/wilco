@@ -44,7 +44,8 @@ public sealed class NodeKernelPurgeIntegrationTests
         await _Client.ArmAsync(dc.Id);
         var url = $"/api/health/fix/{HealthCheckIds.NodeBootSpace}/{Short}?target={dc.Id}";
 
-        var done = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var shown = (await _Client.GetFromJsonAsync<ApiResponse<HealthFixDto>>(url, ApiFactory.Json))!.Data!;
+        var done = await _Client.PostAsJsonAsync(url, new HealthFixRequest { Shown = shown.Shown }, ApiFactory.Json);
         var result = (await done.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!;
 
         List<HealthFindingDto> left = [];
@@ -84,7 +85,7 @@ public sealed class NodeKernelPurgeIntegrationTests
         var url = $"/api/health/fix/{HealthCheckIds.NodeBootSpace}/{Short}?target={dc.Id}";
 
         var shown = (await client.GetFromJsonAsync<ApiResponse<HealthFixDto>>(url, ApiFactory.Json))!.Data!;
-        var done = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var done = await client.PostAsJsonAsync(url, new HealthFixRequest { Shown = shown.Shown }, ApiFactory.Json);
         var result = (await done.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data;
 
         Assert.Multiple(() =>

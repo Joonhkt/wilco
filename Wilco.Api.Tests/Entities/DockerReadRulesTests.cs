@@ -176,7 +176,7 @@ public sealed class DockerReadRulesTests
         [
             DockerCommands.Prune(), DockerCommands.StackAction(stack, DockerAction.Stop), DockerCommands.ContainerAction("web-app-1", DockerAction.Restart),
             DockerCommands.CreateStack(_Stacks, "neuve"), DockerCommands.CopyStack(_Stacks, "neuve"), DockerCommands.SaveFiles(stack), DockerCommands.WriteFile("/opt/gatus/wilco.yaml"),
-            DockerCommands.Terminal("web-app-1"), DockerCommands.Exec("web-app-1", "id", 10), DockerCommands.Snapshot(stack), DockerCommands.Apply(stack).Pull,
+            DockerCommands.Terminal("web-app-1", "m1"), DockerCommands.EndTerminal("web-app-1", "m1"), DockerCommands.Exec("web-app-1", "id", 10), DockerCommands.Snapshot(stack), DockerCommands.Apply(stack).Pull,
             DockerCommands.Apply(stack).Up, DockerCommands.RemoveEmptyStack(_Stacks, "web")
         ];
         var runs = reads.Select(c => (c.Verb, c.ReadOnly, Helper(c.ReadOnly ?? "").Exit)).ToList();

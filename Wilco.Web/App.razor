@@ -18,17 +18,11 @@
     @* Person's theme: last, it only sets tokens, rounding, backgrounds and the logo. *@
     <ThemeStyle/>
 
-    @* Theme chosen by hand, set before the first paint: the page does not switch from light to dark before your eyes. Storage blocked:
-       the system theme applies. *@
-    <script>
-        try {
-            var chosenTheme = localStorage.getItem('theme');
-            if (chosenTheme) document.documentElement.setAttribute('data-theme', chosenTheme);
-        } catch (e) { }
-    </script>
+    @* Theme chosen by hand, set before the first paint. *@
+    <script src="@Assets["js/theme-first.js"]"></script>
 
-    @* Bootstrap Icons icon set (the icons only, not the rest of Bootstrap). *@
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
+    @* Bootstrap Icons icon set (the icons only, not the rest of Bootstrap), served by wilco itself. *@
+    <link href="@Assets["lib/bootstrap-icons/bootstrap-icons.min.css"]" rel="stylesheet"/>
 
     <HeadOutlet @rendermode="InteractiveServer"/>
 </head>
@@ -48,8 +42,8 @@
         <p class="reconnect-modal-msg reconnect-modal-msg-failed">@T("Échec de la reconnexion.")</p>
         <p class="reconnect-modal-msg reconnect-modal-msg-rejected">@T("La session a expiré.")</p>
         <div class="reconnect-modal-actions">
-            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-retry" onclick="window.Blazor.reconnect()">@T("Réessayer")</button>
-            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-reload" onclick="location.reload()">@T("Recharger la page")</button>
+            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-retry" data-page-reconnect>@T("Réessayer")</button>
+            <button type="button" class="reconnect-modal-btn reconnect-modal-btn-reload" data-page-reload>@T("Recharger la page")</button>
         </div>
     </div>
 </div>
@@ -57,6 +51,7 @@
 @* Before blazor.web.js: this script blocks the following ones while it loads, typing on a slow page must already be kept. *@
 <script src="@Assets["js/early-input.js"]"></script>
 <script src="_framework/blazor.web.js"></script>
+<script src="@Assets["js/page-actions.js"]"></script>
 <script src="@Assets["js/dialog-helper.js"]"></script>
 <script src="@Assets["js/passkey.js"]"></script>
 <script src="@Assets["js/download.js"]"></script>

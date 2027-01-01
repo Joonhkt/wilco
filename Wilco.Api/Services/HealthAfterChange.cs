@@ -18,6 +18,12 @@ internal sealed class HealthAfterChange(IServiceProvider services)
             services.GetService<IHealthService>()?.RefreshAfterChange(datacenterId);
     }
 
+    /// <summary>End of the last check that found this datacenter or PBS server unreachable, otherwise null.</summary>
+    public DateTimeOffset? UnreachableAt(string endpointId) => services.GetService<IHealthService>()?.UnreachableAt(endpointId);
+
+    /// <summary>End of the last check that found a failed or stopped service in this datacenter, otherwise null.</summary>
+    public DateTimeOffset? ServiceFailedAt(string endpointId) => services.GetService<IHealthService>()?.ServiceFailedAt(endpointId);
+
     /// <summary>
     ///     Datacenter or PBS server just added: its block checked at once, without waiting for the scheduled run (24 h by default),
     ///     unless the automatic startup checks are turned off ("Check at startup", turned off by the integration tests).

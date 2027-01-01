@@ -1,6 +1,6 @@
 # Fake Active Directory of the demo "with sign-in page" (docker-compose.yml, demo-connexion profile): pre-filled OpenLDAP, LDAPS and StartTLS
 # with a demo certificate. Also creates the demo authority and the certificates of the fake OpenID provider. Never in production.
-FROM alpine:3.22
+FROM alpine:3.25
 RUN apk add --no-cache openldap openldap-back-mdb openldap-clients openssl ca-certificates
 COPY slapd.conf /etc/openldap/slapd.conf
 COPY annuaire.ldif start.sh /opt/annuaire/

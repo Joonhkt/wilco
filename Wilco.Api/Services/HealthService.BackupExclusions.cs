@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -18,7 +19,8 @@ internal sealed partial class HealthService
     ///     One item per datacenter (information): each VM or container (excluding templates and the "nobackup" tag) whose configuration excludes a
     ///     disk from backups (<see cref="BackupExclusionRules" />). An unreadable configuration is ignored: nothing is asserted.
     /// </summary>
-    private async Task CheckBackupExclusionsAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<GuestSummary> guests, AddFinding add, CancellationToken ct)
+    private async Task CheckBackupExclusionsAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<GuestSummary> guests, AddFinding add, List<LocalText> skipped,
+        CancellationToken ct)
     {
         var reads = (int)settings.GetInteger(HealthSettings.BackupExclusionReads);
         var found = new ConcurrentBag<(GuestSummary Guest, IReadOnlyList<string> Disks)>();
@@ -36,6 +38,10 @@ internal sealed partial class HealthService
                 catch (ApiException ex)
                 {
                     logger.LogDebug("Configuration de {Guest} illisible pour la Santé : {Message}", guest.Name, ex.Message);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    SkipGuest(skipped, dc, guest, () => Messages.Sante_Check_BackupExclusions, ex);
                 }
             });
         AddAll(add, () => BackupExclusionsFinding(dc, found.OrderBy(f => f.Guest.VmId).ToList(), MaxItems) is { } finding ? [finding] : []);

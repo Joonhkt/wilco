@@ -52,7 +52,7 @@ public static class ApiTokenSettings
         "Durée maximale de l'accord, pour cette clé et ses seuls gestes ; une durée demandée plus courte est gardée.",
         SettingType.Integer, "15", Min: 1, Max: 240, Unit: "min", Order: 360);
 
-    // Mandate of a key: actions × group × N days, given with the code; reminder before the end.
+    // Mandate of a key: actions × group × N days, signed with a passkey; reminder before the end.
     public static readonly SettingDefinition MandateDays = new(
         "securite.jetons.mandat-duree", SettingGroups.Security, "Durée proposée d'un mandat de clé",
         "Durée proposée dans « Donner un mandat » (Mon compte › Clés API/MCP).",
@@ -60,7 +60,7 @@ public static class ApiTokenSettings
 
     public static readonly SettingDefinition MandateMaxDays = new(
         "securite.jetons.mandat-duree-max", SettingGroups.Security, "Durée maximale d'un mandat de clé",
-        "Un mandat ne dure jamais plus longtemps ; il se renouvelle avec le code.",
+        "Un mandat ne dure jamais plus longtemps ; il se renouvelle avec la passkey.",
         SettingType.Integer, "90", Min: 1, Max: 3650, Unit: "jours", Order: 364);
 
     public static readonly SettingDefinition MandateReminderDays = new(

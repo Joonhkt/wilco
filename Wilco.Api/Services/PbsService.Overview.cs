@@ -137,7 +137,8 @@ internal sealed partial class PbsService
             NextGc = gcJob?.NextRun,
             Comment = item?.Comment,
             Maintenance = PbsContentRules.Maintenance(item?.Maintenance),
-            DedupFactor = status?.GcStatus is { IndexDataBytes: > 0, DiskBytes: > 0 } g ? (double)g.IndexDataBytes.Value / g.DiskBytes.Value : null,
+            DedupFactor = status?.GcStatus?.Deduplication
+                ?? (status?.GcStatus is { IndexDataBytes: > 0, DiskBytes: > 0 } g ? (double)g.IndexDataBytes.Value / g.DiskBytes.Value : null),
             Namespaces = namespaces?.Select(n => PbsContentRules.Namespace(n.Ns)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() ?? [],
             GroupCount = counts is { Count: > 0 } ? (int)counts.Sum(c => c.Groups ?? 0) : null,
             SnapshotCount = counts is { Count: > 0 } ? (int)counts.Sum(c => c.Snapshots ?? 0) : null
@@ -149,14 +150,15 @@ internal sealed partial class PbsService
         CancellationToken ct)
     {
         var storeList = stores.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
-        var key = $"{server.Id}|{server.UpdatedAt.UtcTicks}|{string.Join(',', storeList)}";
+        // A module has a token of its own, with other rights.
+        var key = $"{server.Id}|{server.UpdatedAt.UtcTicks}|{await reader.PlaceAsync(ct)}|{string.Join(',', storeList)}";
         if (refresh)
             _Access.Invalidate(key);
         var ttl = TimeSpan.FromSeconds(settings.GetInteger(PbsSettings.AccessCacheSeconds));
         return await _Access.GetOrAddAsync(key, ttl, async token =>
         {
             var access = await PbsAccessReader.ReadAsync(reader, server.TokenId, storeList, (int)settings.GetInteger(PbsSettings.AccessMaxStores), token);
-            if (PbsPrivileges.Summary(server.TokenId, access.Checks) is { } summary)
+            if (PbsPrivileges.Summary(access.TokenId, access.Checks) is { } summary)
                 logger.LogWarning("PBS {Server} : {Summary}", server.Name, summary);
             else if (!access.PermissionsRead)
                 logger.LogWarning("PBS {Server} : {Error}", server.Name, access.PermissionsError);
@@ -191,8 +193,8 @@ internal sealed partial class PbsService
                 Schedule = j.Schedule,
                 Comment = j.Comment,
                 LastRunState = j.LastRunState,
-                LastRunEnd = j.LastRunEndTime is > 0 ? DateTimeOffset.FromUnixTimeSeconds(j.LastRunEndTime.Value) : null,
-                NextRun = j.NextRun is > 0 ? DateTimeOffset.FromUnixTimeSeconds(j.NextRun.Value) : null,
+                LastRunEnd = j.LastRunEndTime is > 0 ? PbsUnixTime.FromSeconds(j.LastRunEndTime.Value) : null,
+                NextRun = j.NextRun is > 0 ? PbsUnixTime.FromSeconds(j.NextRun.Value) : null,
                 Namespace = string.IsNullOrEmpty(j.Ns) ? null : j.Ns,
                 Disabled = j.Disable == true,
                 MaxDepth = j.MaxDepth,

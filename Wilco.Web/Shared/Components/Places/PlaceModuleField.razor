@@ -1,0 +1,34 @@
+@* Among the fields: the module, where several may keep a new server, where one of several keeps this one, or where it changes only there. *@
+@if (Place.Offer.MustChoose)
+{
+    <div class="full-width">
+        <span class="form-label">@T("Module")</span>
+        <SingleSelect TValue="string" Icon="bi-puzzle" AriaLabel="@T("Module")" Placeholder="@T("Choisir")" Value="@(Place.Module ?? "")" ValueChanged="Place.Choose"
+                      Options="@([.. Place.Offer.Modules.Select(m => new SelectOption<string>(m.Id, m.Name))])"/>
+    </div>
+}
+else if (Place.IsThere)
+{
+    <div class="full-width place">
+        @if (Place.Offer.Served?.Module is { } module)
+        {
+            <PlaceNote Text="@T("Le module « {0} » garde cette connexion : elle se change sur son serveur.", module.Name)"/>
+        }
+        @if (Place.Trouble is { } trouble)
+        {
+            <PlaceNote IsGood="false" Text="@trouble"/>
+        }
+    </div>
+}
+else if (Place.Offer.Served is { IsNamed: true, Module: { } named })
+{
+    <div class="full-width">
+        <span class="form-label">@T("Module")</span>
+        <div>@named.Name</div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceSession Place { get; set; } = null!;
+}

@@ -49,6 +49,17 @@ public static class AccessRequestRules
     /// </summary>
     public static bool LinkExpired(bool accessRequest, bool pending, DateTimeOffset linkEnd, DateTimeOffset now) => accessRequest && pending && linkEnd <= now;
 
+    /// <summary>
+    ///     Answer carried by the address: it opens the window that asks to confirm; accepting an access request has none (its code entry may accept
+    ///     at once), so the address only highlights the request and the person clicks "Accept" on it.
+    /// </summary>
+    public static bool AnswersFromAddress(AdminGesture gesture, string? answer) => answer switch
+    {
+        "accept" => gesture != AdminGesture.GroupArrival,
+        "refuse" => true,
+        _ => false
+    };
+
     /// <summary>Rights page opened on the request, with the answer chosen from the notification (sign-in required, another admin).</summary>
     public static string LinkPath(string requestId, bool? accept = null) =>
         "/rights?request=" + Uri.EscapeDataString(requestId) + (accept is null ? "" : accept.Value ? "&answer=accept" : "&answer=refuse");

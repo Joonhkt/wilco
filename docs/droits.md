@@ -76,7 +76,7 @@ Pour vérifier un droit que vous venez de donner, affichez l'application telle q
 - **Bloqué** l'emporte toujours : la personne n'a aucun droit, quels que soient ses autres rôles et groupes.
 - Un droit se donne sur **Tout** ou sur des **groupes d'objets** (VM, pools, stockages, réseaux, ISO), jamais directement sur un nœud.
 - Avec **Droits et comptes**, vous ne donnez, retirez ou changez qu'un rôle dont vous avez vous-même chaque fonction, sur ce périmètre ou un plus large. Les autres rôles sont grisés, avec la raison au survol.
-- Seul Admin infra n'a pas ce plafond, et lui seul peut importer des droits.
+- Seul Admin infra n'a pas ce plafond, et lui seul peut importer des droits, ou exporter les secrets ou la base.
 - Un rôle d'admin ne se donne ou ne se retire qu'avec un autre admin ([détail](#retrait-admin)).
 - Tout changement est tracé dans le [journal d'audit](taches-audit.md).
 
@@ -164,7 +164,7 @@ Chaque action de l'application demande une fonction. Le signe ✎ marque celles 
 | Infrastructure | **Voir l'infrastructure** | Datacenters, tableau de bord, inventaire, fiches VM, tâches, santé, rapports, palette Ctrl+K. Sur un pool ou une VM : ces VM seulement. | tout, datacenter, pool, VM | — |
 | Infrastructure | **Cycle de vie des VM** ✎ | Démarrer, arrêter, couper, redémarrer, suspendre, reprendre ; démarrage auto. Actions groupées comprises. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Console des VM** ✎ | Ouvrir la console VNC d'une VM dans la page (opération tracée, sans armement). Aussi les journaux des conteneurs Docker. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
-| Infrastructure | **Commande dans les VM** ✎ | Lancer une commande dans une VM ou un conteneur, par l'agent QEMU ou la clé SSH (armé, tracé). Tout ce qui vaut root dans la VM la demande aussi : user-data libre du cloud-init, piles Docker (créer, copier, modifier, appliquer), terminal d'un conteneur, « Lancer » une lecture proposée par l'IA. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
+| Infrastructure | **Commande dans les VM** ✎ | Lancer une commande dans une VM ou un conteneur, par l'agent QEMU ou la clé SSH (armé, tracé). Tout ce qui vaut root dans la VM la demande aussi : mot de passe d'un compte de la VM, compte, mot de passe, clés SSH et user-data libre du cloud-init, piles Docker (créer, copier, modifier, appliquer, changer leur dossier), terminal d'un conteneur, « Lancer » une lecture proposée par l'IA. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Snapshots** ✎ | Prendre un snapshot, revenir à un snapshot (confirmation avec armement ; nom des VM demandé seulement pour « Revenir au dernier » en groupe). | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Supprimer des snapshots** ✎ | Supprimer un snapshot (irréversible : confirmation avec armement). | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Sauvegardes** ✎ | Lancer une sauvegarde (vzdump) d'une VM, seule ou en groupe, et restaurer une de ses sauvegardes sur elle (VM arrêtée, écrasée). | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
@@ -172,7 +172,7 @@ Chaque action de l'application demande une fonction. Le signe ✎ marque celles 
 | Infrastructure | **Haute disponibilité** ✎ | Ajouter une VM à la HA, changer son état demandé, l'en retirer ; sortir plusieurs VM de la HA depuis l'inventaire, VM par VM. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Déplacement des disques** ✎ | Déplacer un disque d'une VM vers un autre stockage. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Installer une application** ✎ | Lancer un modèle d'application ouvert à la personne dans une VM (armé, tracé), sans voir ni écrire de commande. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
-| Infrastructure | **Configuration des VM** ✎ | Modifier CPU, RAM et cartes réseau ; ajouter ou agrandir un disque ; lecteur CD, agent QEMU. Le user-data libre du cloud-init demande aussi **Commande dans les VM**. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
+| Infrastructure | **Configuration des VM** ✎ | Modifier CPU, RAM et cartes réseau ; ajouter ou agrandir un disque ; lecteur CD, agent QEMU. Ce qui ouvre la VM (mot de passe, compte et clés du cloud-init, user-data libre) demande **Commande dans les VM**. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Création et suppression de VM** ✎ | Créer une VM depuis une ISO (VNet et IP choisis), cloner une VM, ou supprimer une VM arrêtée (et ses sauvegardes PBS). | tout, datacenter | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Interrompre les tâches et les opérations** ✎ | Arrêter une tâche Proxmox en cours, ou une opération d'outil sur un datacenter entier. | tout, datacenter, pool, VM | Voir l'infrastructure, Armer un datacenter |
 | Infrastructure | **Outils en lot** ✎ | Outils sur les VM d'un datacenter : démarrage auto, HA, type d'OS, disques, évacuation, retour, cloud-init. | tout, datacenter | Voir l'infrastructure, Armer un datacenter |
@@ -230,6 +230,7 @@ Un groupe d'objets rassemble ce qu'il faut pour faire tourner quelque chose : VM
 - **Dans l'éditeur**, un groupe peut en contenir d'autres, mais jamais lui-même. **Ce que ça change** s'affiche avant d'enregistrer.
 - **Où est-il utilisé ?** donne les groupes qui contiennent l'objet, puis les personnes, groupes et clés qui tiennent ces groupes. Un droit sur **Tout**, le datacenter ou le pool n'y figure pas.
 - Un objet supprimé dans Proxmox reste listé « introuvable » : retirez-le du groupe.
+- **VM ou pool supprimé** : ce qui était donné dessus est **suspendu** et dit « suspendu ». La VM suivante du même numéro, ou le pool suivant du même nom, n'en reçoit rien. Redonnez le droit s'il s'agit bien de la même VM, par exemple après une restauration.
 - Un groupe donné à quelqu'un ou à une clé ne peut pas être supprimé. Le refus dit à qui.
 - **Un modèle** placé dans un groupe d'objets se voit et se clone. Il ne peut être ni supprimé ni réglé.
 
@@ -374,7 +375,10 @@ Les méthodes se règlent dans [Paramètres › Sécurité](parametres.md#connex
 ### Arrivée et départ d'une personne {#arrivee-et-depart}
 
 - **À sa première connexion**, la personne apparaît dans **Personnes** avec ses groupes. Sans droit, elle voit « en attente de droits », et l'application s'ouvre dès qu'un droit lui est donné. Les admins reçoivent la notification **Nouvelle personne sans droit** ([Paramètres › Notifications](parametres.md#notifications)).
-- **Si elle quitte l'annuaire**, elle perd ses droits et sa session, et ses clés API/MCP sont révoquées. La vérification a lieu au plus toutes les 15 min. Si l'annuaire est injoignable, rien ne change.
+- **Si son compte est désactivé dans l'annuaire**, elle perd ses droits et sa session, et ses clés API/MCP sont révoquées. **Si l'annuaire ne la trouve plus**, ses clés sont seulement suspendues : elles remarchent dès qu'il la retrouve. La vérification a lieu au plus toutes les 15 min. Si l'annuaire est injoignable, rien ne change.
+- **Si vous désactivez ou supprimez l'annuaire ou le fournisseur OpenID**, les personnes venues par lui perdent leur session et leurs droits à la requête suivante, et leurs clés API/MCP sont révoquées. C'est refusé si plus aucun admin ne pourrait se connecter : créez d'abord un compte local admin ou un [compte de secours](parametres.md#connexion).
+- **L'adresse de l'annuaire** est refusée à l'enregistrement si elle désigne la machine de {app} elle-même ou son réseau local de lien.
+- **Si un compte local porte le même nom**, même désactivé, la connexion par l'annuaire est refusée : le mot de passe d'un compte local n'est jamais envoyé à l'annuaire. `DOMAINE\nom` et `nom@domaine` comptent comme `nom`.
 - **Tester un compte** montre les groupes d'une personne, puis chaque rôle, son périmètre et le groupe qui le donne, même avant sa première connexion. Avec Entra ID, il faut que la permission Graph soit accordée.
 
 ### Relier un groupe {#relier-un-groupe}
@@ -389,8 +393,9 @@ Les méthodes se règlent dans [Paramètres › Sécurité](parametres.md#connex
 
 - La colonne **Personnes** compte les membres dans Entra et ceux qui sont déjà venus. **Voir les membres** les liste avec leur dernière venue et leurs rôles, avec des filtres et un export CSV.
 - Les membres sont relus toutes les 15 min d'office. Une personne déjà venue gagne ou perd ses droits sans se reconnecter.
-- **Rafraîchir** les relit tout de suite, et dit qui arrive, qui part et qui attend un autre admin.
+- **Rafraîchir** les relit tout de suite chez Microsoft, sans attendre, et dit qui arrive, qui part et qui attend un autre admin.
 - Cette lecture demande la permission `GroupMember.Read.All`. Sans elle, rien n'est relu, la [Santé](sante.md) le signale, et la page propose **Accorder dans Entra ID**.
+- Les programmations suivent la même règle : sans cette permission, elles gardent les groupes de la dernière connexion de leur auteur, même s'il a quitté un groupe depuis.
 
 ## Ce que voit une personne, « voir comme »
 

@@ -48,7 +48,7 @@ public sealed class CompteCertificatsMarkupTests
             Assert.Multiple(() =>
             {
                 Assert.That(Body(dialog, "ReadAsync"), Does.Contain("catch (IOException)").And.Contain("ErrorTooBig"), "fichier trop gros");
-                Assert.That(Body(dialog, "ImportWilcoAsync"), Does.Contain("catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)").And.Contain("ErrorWrite"),
+                Assert.That(Body(dialog, "ImportWilcoAsync"), Does.Contain("catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)").And.Contain("ErrorWrite"),
                     "volume plein ou en lecture seule");
             });
         }

@@ -193,10 +193,21 @@ internal sealed class RamReclaimService(
         return new RamReclaimProgressDto(jobId, guestsNow, nodes);
     }
 
+    /// <summary>VMs whose RAM is being freed, all jobs together.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string DatacenterId, int VmId), byte> _Running = new();
+
     /// <summary>One step: the node slot awaited, the VM processed (<see cref="RamReclaimRun" />), audited, summary in the step.</summary>
     private async Task<string?> StepAsync(DatacenterRecord datacenter, RamReclaimVmDto plan, RamReclaimRunOptions options, SemaphoreSlim gate, IGuestGate identity,
         AppUser user, JobStepContext context)
     {
+        // Two runs on the same VM: the second would give the balloon back in the middle of the first.
+        if (!_Running.TryAdd((datacenter.Id, plan.VmId), 0))
+        {
+            store.Set(context.JobId, new RamReclaimVmProgressDto(plan.VmId, plan.Name, plan.Node, plan.Windows, plan.Method, RamReclaimPhase.Finished,
+                plan.RecoverableBytes, 0, RamReclaimOutcome.Failed, Messages.Tool_GuestBusy));
+            throw ApiException.Conflict(Messages.Tool_GuestBusy);
+        }
+
         await gate.WaitAsync(CancellationToken.None);
         RamReclaimVmProgressDto result;
         try
@@ -216,6 +227,7 @@ internal sealed class RamReclaimService(
             _Facts.InvalidateWhere(key => RamReclaimRules.FactsKeyOf(key, datacenter.Id, plan.VmId));
             _Analyses.Forget(datacenter.Id);
             gate.Release();
+            _Running.TryRemove((datacenter.Id, plan.VmId), out _);
         }
 
         var detail = AuditDetail.Of(nameof(Messages.RamReclaim_Audit), RamReclaimRun.Gb(result.RecoveredBytes), RamReclaimRun.Gb(result.PlannedBytes),

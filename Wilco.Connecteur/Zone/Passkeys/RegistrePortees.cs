@@ -57,6 +57,9 @@ public sealed class RegistrePortees(TimeProvider temps)
         _Portees.TryAdd(cle, new Entree(portee));
     }
 
+    /// <summary>Drops the scope registered under this identifier (<see cref="Enregistrer" />).</summary>
+    public void Oublier(string id) => _Portees.TryRemove(id, out _);
+
     /// <summary>Counts the order in the only scope with key <paramref name="cle" /> (see <see cref="Consommer(Ordre, ProxmoxWrite?)" />).</summary>
     public string? ConsommerSous(string cle, Ordre ordre, ProxmoxWrite? ecriture) =>
         Consommer(ordre, (portee, maintenant) => portee.Couvre(ordre, ecriture, maintenant), ecriture, cle);
@@ -71,20 +74,32 @@ public sealed class RegistrePortees(TimeProvider temps)
     /// <summary>
     ///     Proof to carry in an order to a remote connector: that of an ongoing scope (outside a job) covering the order, otherwise of a
     ///     scope of the person on this datacenter that allows its action (free-form command: target judged by the connector); null without a proof.
-    ///     Nothing is counted here: the remote connector counts.
+    ///     Counted here only to choose the proof with room left: the remote connector judges.
     /// </summary>
     public PreuvePortee? PreuvePour(Ordre ordre, ProxmoxWrite? ecriture)
     {
         var maintenant = temps.GetUtcNow();
+        // Only the connector knows which guests the operation created: here, any of them.
+        ecriture = ecriture is null ? null : ecriture with { Origine = OrigineInvite.NonJugee };
         // Order of a job launched under a job scope signed in advance: its proof, checked again and counted by the remote connector.
         if (ordre.Emetteur.Job is { } job
             && _Portees.Values.FirstOrDefault(e => e.Preuve is { Portee.Job: not null } && e.Portee.Job == job && e.Portee.Couvre(ordre, ecriture, maintenant))
                 is { Preuve: { } duJob })
             return duJob;
         var candidates = _Portees.Values.Where(e => e.Preuve is not null && e.Portee.Job is null).ToList();
-        return (candidates.FirstOrDefault(e => e.Portee.Couvre(ordre, ecriture, maintenant))
-                ?? candidates.FirstOrDefault(e => (e.Portee with { Cibles = [] }).Couvre(ordre, null, maintenant)))?.Preuve;
+        // Signed again after a used-up scope: the first one with room left, counted here as over there; none left: any of them, refused over there.
+        var couvrantes = candidates.Where(e => e.Portee.Couvre(ordre, ecriture, maintenant)).OrderByDescending(e => e.ACompte(ordre.Emetteur.NumeroOperation)).ToList();
+        return (couvrantes.FirstOrDefault(e => ordre.Emetteur.NumeroOperation is { } numero && e.Compter(numero, InviteDe(ordre, ecriture)))
+                ?? couvrantes.FirstOrDefault()
+                ?? candidates.FirstOrDefault(e => e.Portee.PermetEmetteur(ordre, maintenant)))?.Preuve;
     }
+
+    /// <summary>
+    ///     Actions signed on screen, or opened for the scheduled run that sends it, that this order, still without a number, can be a call of
+    ///     (<see cref="PorteePasskey.GestesDe" />).
+    /// </summary>
+    public IReadOnlyList<string> GestesDe(Ordre ordre, ProxmoxWrite? ecriture) =>
+        [.. _Portees.Values.Where(e => e.Portee.Job is null || e.Portee.Job == ordre.Emetteur.Job).SelectMany(e => e.Portee.GestesDe(ordre, ecriture, temps.GetUtcNow())).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
     ///     Counts the order in a scope that covers it: null if accepted, otherwise the refusal code (<see cref="CodesVeto.NonArme" /> without
@@ -107,11 +122,11 @@ public sealed class RegistrePortees(TimeProvider temps)
     {
         var maintenant = temps.GetUtcNow();
         var numero = ordre.Emetteur.NumeroOperation!;
-        var invite = PorteePasskey.InviteDe(ecriture);
+        var invite = InviteDe(ordre, ecriture);
         var depassee = false;
-        // Job scopes first: its steps must not use up the person's scope.
+        // Job scopes first: its steps must not use up the person's scope. Then the one that already holds this number.
         var entrees = seule is null ? _Portees.Values : _Portees.TryGetValue(seule, out var une) ? [une] : (ICollection<Entree>)[];
-        foreach (var entree in entrees.OrderBy(e => e.Portee.Job is null))
+        foreach (var entree in entrees.OrderBy(e => e.Portee.Job is null).ThenByDescending(e => e.ACompte(numero)))
         {
             if (!couvre(entree.Portee, maintenant))
                 continue;
@@ -123,13 +138,19 @@ public sealed class RegistrePortees(TimeProvider temps)
         return depassee ? CodesPasskey.PorteeDepassee : CodesVeto.NonArme;
     }
 
+    private static string? InviteDe(Ordre ordre, ProxmoxWrite? ecriture) => PorteePasskey.InviteDe(ecriture) ?? OuvertureSignee.De(ordre, ecriture)?.Invite;
+
+    /// <summary>End of the scope that counted this order, null without one: an open screen does not outlive its signature.</summary>
+    public DateTimeOffset? FinDe(Ordre ordre) =>
+        _Portees.Values.Where(e => e.ACompte(ordre.Emetteur.NumeroOperation) && e.Portee.Couvre(ordre, null, temps.GetUtcNow())).Max(e => (DateTimeOffset?)e.Portee.Fin);
+
     /// <summary>Cancels a person's scopes on a datacenter (disarming).</summary>
     public void Annuler(string oid, string datacenter)
     {
-        // Scopes signed on screen are revoked on the remote connector; a scheduled job series stays (it is revoked along with the person).
+        // Scopes signed on screen are revoked on the remote connector; the runs of a schedule stay: its arming is its own (revoked along with the person).
         var revoquees = new List<PorteePasskey>();
         foreach (var (id, entree) in _Portees)
-            if (entree.Portee.Oid == oid && entree.Portee.Datacenter == datacenter && _Portees.TryRemove(id, out _)
+            if (entree.Portee.Oid == oid && entree.Portee.Datacenter == datacenter && entree.Lancement is null && _Portees.TryRemove(id, out _)
                 && entree.Preuve is { Portee.Job: null } preuve)
                 revoquees.Add(preuve.Portee);
         Signaler(revoquees);
@@ -159,6 +180,17 @@ public sealed class RegistrePortees(TimeProvider temps)
     }
 
     /// <summary>
+    ///     Scopes of the launches of scheduled jobs cancelled for a person (on one datacenter, or all of them): launched while their revocation
+    ///     was being written. Without event: their kept proof is already revoked.
+    /// </summary>
+    public void AnnulerLancements(string oid, string? datacenter)
+    {
+        foreach (var (id, entree) in _Portees)
+            if (entree.Lancement is not null && entree.Portee.Oid == oid && (datacenter is null || entree.Portee.Datacenter == datacenter))
+                _Portees.TryRemove(id, out _);
+    }
+
+    /// <summary>
     ///     Binds a launched job to a signed scope: an ongoing scope of the person, on this datacenter, without a job, which allows
     ///     the action of the job number, counts this operation in it (like <see cref="Consommer(Ordre, ProxmoxWrite?)" />), then a derived scope
     ///     extends it until <paramref name="finJob" /> for this single job and this single number (signed targets kept, one operation). Null if bound,
@@ -174,7 +206,7 @@ public sealed class RegistrePortees(TimeProvider temps)
         foreach (var entree in _Portees.Values)
         {
             var portee = entree.Portee;
-            if (portee.Job is not null || maintenant >= portee.Fin || portee.Oid != oid || portee.Datacenter != datacenter
+            if (portee.Job is not null || portee.NommeOuverture || maintenant >= portee.Fin || portee.Oid != oid || portee.Datacenter != datacenter
                 || !portee.Gestes.Contains(geste, StringComparer.Ordinal))
                 continue;
             if (!entree.Compter(numeroOperation, null))
@@ -225,13 +257,13 @@ public sealed class RegistrePortees(TimeProvider temps)
 
     /// <summary>
     ///     Run of a scheduled job whose proof has just been checked again (<see cref="ServicePasskeys.RearmerAsync" />): scope derived
-    ///     for this single job, one operation, signed actions and targets kept, until <paramref name="finJob" />.
+    ///     for this single job, one operation (or <paramref name="nombre" />), signed actions and targets kept, until <paramref name="finJob" />.
     /// </summary>
-    public void EnregistrerPourJob(PorteePasskey portee, string jobId, DateTimeOffset finJob, PreuvePortee? preuve = null)
+    public void EnregistrerPourJob(PorteePasskey portee, string jobId, DateTimeOffset finJob, PreuvePortee? preuve = null, int nombre = 1)
     {
         Purger();
         // Proof kept for a remote connector: carried in the orders of the run, judged over there.
-        _Portees[NumeroOrdre.Nouveau()] = new Entree(portee with { Job = jobId, NombreMax = 1, Fin = finJob }) { Preuve = preuve, Lancement = jobId };
+        _Portees[NumeroOrdre.Nouveau()] = new Entree(portee with { Job = jobId, NombreMax = nombre, Fin = finJob }) { Preuve = preuve, Lancement = jobId };
     }
 
     /// <summary>Job finished: its derived scopes drop (<see cref="LierAuJob" />).</summary>
@@ -241,6 +273,9 @@ public sealed class RegistrePortees(TimeProvider temps)
             if (entree.Portee.Job == jobId)
                 _Portees.TryRemove(id, out _);
     }
+
+    /// <summary>People who hold at least one scope.</summary>
+    public IReadOnlySet<string> Personnes() => _Portees.Values.Select(e => e.Portee.Oid).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Ongoing scopes of a person on a datacenter, with the number of operations made.</summary>
     public IReadOnlyList<(PorteePasskey Portee, int Faites)> Actives(string oid, string datacenter)
@@ -279,6 +314,12 @@ public sealed class RegistrePortees(TimeProvider temps)
                 lock (_Executions)
                     return _Executions.Values.Sum(invites => Math.Max(1, invites.Count));
             }
+        }
+
+        public bool ACompte(string? numero)
+        {
+            lock (_Executions)
+                return numero is not null && _Executions.ContainsKey(numero);
         }
 
         /// <summary>Counts the execution of the write (number, guest): true if it was already counted or if the signed number allows it.</summary>

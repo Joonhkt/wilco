@@ -5,6 +5,9 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Proxmox;
+using Wilco.Api.Services;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -17,6 +20,7 @@ namespace Wilco.Api.Tests.Integration;
 [TestFixture]
 public sealed class NodeOnboardingIntegrationTests
 {
+    private static readonly Dictionary<string, string> _Settings = new() { ["Wilco:SimulatedNodeShell"] = "true" };
     private readonly SharedApiHosts _Hosts = new();
     private ApiFactory _Factory = null!;
     private HttpClient _Client = null!;
@@ -112,13 +116,18 @@ public sealed class NodeOnboardingIntegrationTests
         var step = new NodeStepRequest { Name = node.Name, Address = node.Address };
         var before = await PostAsync<NodeClusterStateDto>(Url(dc.Id, "cluster"), step);
         var early = await _Client.PostAsJsonAsync(Url(dc.Id, "cluster/firewall"), step, ApiFactory.Json);
-        var join = await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root" });
+        var join = await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root", HostKey = $"SHA256:fake-{spare}-host-key" });
         var joined = await WaitJobAsync(join.Id);
         var cluster = await PostAsync<NodeClusterStateDto>(Url(dc.Id, "cluster"), step);
         var firewall = await PostAsync<NodeFirewallResultDto>(Url(dc.Id, "cluster/firewall"), step);
         var rules = _Factory.FakePveState.HostFirewallRules(spare);
-        await PostAsync<bool>(Url(dc.Id, "cluster/firewall/undo"),
-            new NodeFirewallUndoRequest { Name = node.Name, Rules = firewall.Rules, WasEnabled = firewall.WasEnabled });
+        var undo = new NodeFirewallUndoRequest { Name = node.Name, Rules = firewall.Rules, Copied = firewall.Copied, WasEnabled = firewall.WasEnabled };
+        // A rule added on top since the copy: undoing by position would remove it.
+        _Factory.FakePveState.AddHostFirewallRule(spare, new Dictionary<string, string> { ["type"] = "in", ["action"] = "ACCEPT", ["comment"] = "ajoutée depuis" });
+        var undoChanged = await _Client.PostAsJsonAsync(Url(dc.Id, "cluster/firewall/undo"), undo, ApiFactory.Json);
+        var rulesChanged = _Factory.FakePveState.HostFirewallRules(spare);
+        _Factory.FakePveState.DeleteHostFirewallRule(spare, 0);
+        await PostAsync<bool>(Url(dc.Id, "cluster/firewall/undo"), undo);
         var secret = TotpRules.NewSecret();
         var uri = TotpRules.Uri("wilco test", "root@pam", secret);
         var badCode = await _Client.PostAsJsonAsync(Url(dc.Id, "cluster/totp"), new NodeTotpRequest { Name = node.Name, Address = node.Address, Uri = uri, Code = "12a456" },
@@ -153,6 +162,8 @@ public sealed class NodeOnboardingIntegrationTests
             Assert.That(cluster.FirewallRules, Is.EqualTo(2));
             Assert.That(firewall.Rules, Is.EqualTo(2));
             Assert.That(rules.Select(r => r["comment"]), Is.EqualTo(new[] { "SSH", "Interface" }), "règles recopiées dans l'ordre");
+            Assert.That(undoChanged.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(rulesChanged.Select(r => r["comment"]), Is.EqualTo(new[] { "ajoutée depuis", "SSH", "Interface" }), "rien retiré");
             Assert.That(_Factory.FakePveState.HostFirewallRules(spare), Is.Empty, "« Annuler »");
             Assert.That(badCode.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
             Assert.That(withTotp.RootTotp, Is.True);
@@ -163,6 +174,40 @@ public sealed class NodeOnboardingIntegrationTests
                 .And.Some.EqualTo(AuditActions.RootTwoFactor).And.Some.EqualTo(AuditActions.Firewall).And.Some.EqualTo(AuditActions.NodeIperf));
             Assert.That(audit.Items.Select(a => a.Details), Has.None.Contains(secret).And.None.Contains("otpauth"), "jamais le secret du TOTP");
         });
+    }
+
+    /// <summary>Production armed by passkey: the addition and the HA test, each with its own signature.</summary>
+    [Test]
+    public async Task Wizard_WhenEachJobIsSigned_ShouldJoinThenTestHa()
+    {
+        // The commands of the node are judged themselves, as on a real one: no signature covers the write that simulates them.
+        ApiFactory host = null!;
+        await using var signed = host = new ApiFactory(settings: _Settings, extraServices: services =>
+            services.AddSingleton<INodeShell>(sp => new DirectNodeShell(sp.GetRequiredService<IProxmoxClientFactory>(), () => host, (target, _) => target.Modifies)));
+        await SetUpAsync(host: host);
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        var (name, address) = (_Factory.FakePveState.SpareNode, _Factory.FakePveState.SpareAddress);
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            await ProductionPasskeyTestSetup.SignAsync(_Client, dc.Id, PasskeyPlan.ForTool(ToolIds.NodeAdd));
+            var joined = await WaitJobAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join",
+                new NodeJoinRequest { Name = name, Address = address, Link1 = "172.27.1.4", Password = "s3cret-root", HostKey = $"SHA256:fake-{name}-host-key" })).Id);
+            var cluster = await PostAsync<NodeClusterStateDto>(Url(dc.Id, "cluster"), new NodeStepRequest { Name = name, Address = address });
+            var test = new NodeHaTestRequest { Name = name, VmId = cluster.HaCandidates[0].VmId };
+
+            await ProductionPasskeyTestSetup.SignAsync(_Client, dc.Id, PasskeyPlan.ForTool(ToolIds.NodeAdd));
+            var other = await _Client.PostAsJsonAsync(Url(dc.Id, "cluster/ha-test"), test, ApiFactory.Json);
+            await ProductionPasskeyTestSetup.SignAsync(_Client, dc.Id, PasskeyPlan.ForTool(ToolIds.NodeHaTest));
+            var ha = await WaitJobAsync((await PostAsync<JobDto>(Url(dc.Id, "cluster/ha-test"), test)).Id);
+
+            Assert.That((joined.State, other.IsSuccessStatusCode, ha.State), Is.EqualTo((JobState.Ok, false, JobState.Ok)),
+                string.Join(" | ", joined.Steps.Concat(ha.Steps).Select(s => $"{s.Label} : {s.Message}")));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
     }
 
     [Test]
@@ -185,7 +230,7 @@ public sealed class NodeOnboardingIntegrationTests
         var dc = await SetUpAsync();
         var spare = _Factory.FakePveState.SpareNode;
         var node = new NodeJoinRequest { Name = spare, Address = _Factory.FakePveState.SpareAddress, Link1 = "172.27.1.4" };
-        var joined = await WaitJobAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root" })).Id);
+        var joined = await WaitJobAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root", HostKey = $"SHA256:fake-{spare}-host-key" })).Id);
         Assert.That(joined.State, Is.EqualTo(JobState.Ok));
 
         // The 2nd rule (out of 2) refused: pmxcfs lock taken elsewhere.
@@ -205,7 +250,7 @@ public sealed class NodeOnboardingIntegrationTests
         var dc = await SetUpAsync();
         var spare = _Factory.FakePveState.SpareNode;
         var node = new NodeJoinRequest { Name = spare, Address = _Factory.FakePveState.SpareAddress, Link1 = "172.27.1.4" };
-        var joined = await WaitJobAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root" })).Id);
+        var joined = await WaitJobAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/node-join", node with { Password = "s3cret-root", HostKey = $"SHA256:fake-{spare}-host-key" })).Id);
         Assert.That(joined.State, Is.EqualTo(JobState.Ok));
 
         // The model host has the exporter: it is installed on the new one, then the governor is refused; the result (and so "Cancel") is not
@@ -252,9 +297,9 @@ public sealed class NodeOnboardingIntegrationTests
 
     private static string Describe(NodeChecksDto checks) => string.Join(" ; ", checks.Checks.Select(c => $"{c.Code} {c.State} : {c.Message}"));
 
-    private async Task<DatacenterDto> SetUpAsync(Func<FakePveOptions, FakePveOptions>? options = null)
+    private async Task<DatacenterDto> SetUpAsync(Func<FakePveOptions, FakePveOptions>? options = null, ApiFactory? host = null)
     {
-        _Factory = await _Hosts.GetAsync(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true" });
+        _Factory = host ?? await _Hosts.GetAsync(settings: _Settings);
         await _Factory.InitializeFakePveAsync(o => (options ?? (x => x))(o with { CephFlags = [], CephRecovery = TimeSpan.Zero }));
         _Client = _Factory.CreateClient();
         var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);

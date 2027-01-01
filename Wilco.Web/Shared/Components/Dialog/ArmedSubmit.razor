@@ -13,7 +13,7 @@
     Button color from the action table (ActionTones.ConfirmButton); the content (icon and label) comes from the window.
 *@
 <button @ref="_Button" type="button" class="btn @ActionTones.ConfirmButton(Tone) @CssClass" disabled="@(!Ready || Busy || Unavailable || _Access.IsViewingAs)"
-        title="@(Title ?? (_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : !Ready ? T("Complétez d'abord la confirmation de la cible, en haut de la fenêtre.") : null))" @onclick="ClickAsync">@ChildContent</button>
+        title="@(Title ?? (_Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : !Ready ? T("Complétez d'abord la confirmation de la cible, dans cette fenêtre.") : null))" @onclick="ClickAsync">@ChildContent</button>
 
 @code {
     /// <summary>The target is ready (armed, or without arming): ReadyChanged of the OperationTargetCard.</summary>

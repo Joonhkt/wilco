@@ -33,14 +33,15 @@ internal sealed partial class HealthService
         await guard.RunAsync(() => Messages.Sante_Check_Replication, () => CheckReplicationAsync(reader, dc, nodes, guests, add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Disks, () => CheckNodeDisksAsync(reader, dc, nodes, add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Reboot, () => CheckRebootAsync(dc, add, skipped, ct));
-        await guard.RunAsync(() => Messages.Sante_Check_Corosync, () => CheckCorosyncAsync(reader, dc, nodes, add, ct));
+        await guard.RunAsync(() => Messages.Sante_Check_Corosync, () => CheckCorosyncAsync(reader, dc, nodes, add, skipped, ct));
     }
 
     /// <summary>
-    ///     A single corosync link (GET /cluster/config/nodes, <see cref="CorosyncRules" />): warning. Unreadable list (Sys.Audit right
-    ///     on / missing, node outside a cluster): no alert, one log line.
+    ///     A single corosync link (GET /cluster/config/nodes, <see cref="CorosyncRules" />): warning. Unreadable list on a cluster (Sys.Audit right
+    ///     on / missing…): said in "Checks not done"; a node outside a cluster has no link, nothing is said.
     /// </summary>
-    private async Task CheckCorosyncAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<NodeSummary> summaries, AddFinding add, CancellationToken ct)
+    private async Task CheckCorosyncAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<NodeSummary> summaries, AddFinding add,
+        List<LocalText> skipped, CancellationToken ct)
     {
         JsonElement nodes;
         try
@@ -50,6 +51,8 @@ internal sealed partial class HealthService
         catch (ApiException ex)
         {
             logger.LogInformation("Santé de {Datacenter} : liens corosync illisibles ({Message})", dc.Name, ex.Message);
+            if (summaries.Count > 1)
+                skipped.Add(LocalText.Format(() => Messages.Sante_CheckFailed, dc.Name, new LocalText(() => Messages.Sante_Check_Corosync), ex.Text));
             return;
         }
 

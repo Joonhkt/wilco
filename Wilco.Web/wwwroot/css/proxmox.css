@@ -48,6 +48,15 @@ a:hover { color: var(--primary-hover); text-decoration: none; }
 ::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: var(--radius-pill); }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-disabled); }
 
+/* Firefox does not know the rules above: without these, it draws its own bar, white in the navigation bar, which is dark in both themes.
+   Not for the others: scrollbar-color would switch off the rules above. The condition is a property of Firefox alone: it claims to know the
+   selectors above. */
+@supports (-moz-appearance: none) {
+    * { scrollbar-width: thin; }
+    :root { scrollbar-color: var(--text-disabled) transparent; }
+    .sidebar-menus { scrollbar-color: var(--sidebar-section) transparent; }
+}
+
 /* Blazor errors and reconnection: messages set by the framework, shown according to the class it puts. */
 #blazor-error-ui {
     position: fixed;
@@ -1414,6 +1423,8 @@ dialog:not(.detail-dialog):not(.confirm-dialog):has(.otc-phase-code) .dialog-foo
 .gbar-stack > .gbar-top-slot { pointer-events: none; }
 .gbar-stack > .gbar-top-slot > * { pointer-events: auto; }
 .gbar-stack:has(.gbar) { position: sticky; top: 0.5rem; z-index: 21; }
+/* "⋯" menu open: the bar rises with it above the "My tasks" banner (1030), which covered the bottom of the menu ("Delete"). */
+:is(.gbar-stack, .gbar-top-slot, .gbar.bottom-bar):has(.gbar-menu) { z-index: 1031; }
 
 /* The list never jumps: the cell has a fixed height of at least that of the bar (--gbar-h: one row of compact buttons,
    two when room is lacking, BulkBar.razor.css); the tiles fill it, the bar fills it too when it covers them. Phone:
@@ -6764,6 +6775,7 @@ a.cs-vm:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 
 /* "Add a disk": size and unit on one line. */
 .vmx-inline { display: flex; align-items: center; gap: 0.5rem; }
 .vmx-number { width: 8rem; }
+.vmx-mac { width: 12rem; }
 
 /* Checked disks: pills to check. */
 .vmx-chips { display: flex; flex-wrap: wrap; gap: 0.6rem; }
@@ -6804,6 +6816,7 @@ div.pick-squares.vmx-squares-small { grid-template-columns: repeat(auto-fill, mi
 .vmx-disk-name strong { font-weight: 600; }
 .vmx-disk-name small { color: var(--text-muted); font-size: 0.75rem; }
 
+.vmx-check input { accent-color: var(--primary); }
 .vmx-check { display: flex; align-items: center; gap: 0.6rem; margin: 1rem 0 0; font-size: 0.875rem; color: var(--text-primary); cursor: pointer; }
 /* Checkable options of a dialog (Start after cloning, creation): choice squares, like "Restore". */
 .vmx-opt-squares { margin: 1rem 0 0; }
@@ -6822,7 +6835,7 @@ div.pick-squares.pr-opt-squares > .pick-square { min-width: 0; }
 .vmx-refusal { margin: 0.75rem 0 0; color: var(--danger-text); font-size: 0.8125rem; }
 
 /* Greyed-out button in the dark theme: clear-cut, background color rather than a barely dimmed blue. */
-[data-theme="dark"] .btn:is(:disabled, .disabled) {
+:root[data-theme="dark"] .btn:is(:disabled, .disabled) {
     opacity: 1;
     border-color: var(--border-color);
     background: var(--bg-secondary);
@@ -6907,6 +6920,8 @@ div.pick-squares.pr-opt-squares > .pick-square { min-width: 0; }
 /* Migrate…: "Also migrate the disks" and the target storage of the local disks. */
 .mig-disks { display: flex; flex-direction: column; gap: 0.875rem; margin-top: 1rem; padding: 1rem 1.1rem; border-radius: var(--radius-16); background: var(--bg-secondary); }
 /* Migrate…: snapshots that block migration with disks. */
+.mig-snap { display: flex; align-items: baseline; gap: 0.6rem; }
+.mig-move { margin-top: 1rem; }
 .mig-snap-body { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
 .mig-snap-list { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
 .mig-snap-list li { display: flex; align-items: baseline; gap: 0.6rem; font-size: 0.875rem; }
@@ -7841,7 +7856,7 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
 
 /* ------------------------------------------------------------------ Header of the pages (datacenter, node, PBS, VM) */
 
-/* A single layout: card; round back button, icon, name and badges, subtitle; on the right arming, Refresh and "⋯"; below,
+/* A single layout: card; back button, icon, name and badges, subtitle; on the right arming, Refresh and "⋯"; below,
    the big buttons of the page (na-btn). DatacenterHeader, NodeDetail, PbsDetail and VmDetail pages. Theme tokens only. */
 .sheet-head {
     display: flex;
@@ -7856,7 +7871,7 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
 
 .sheet-head-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.875rem; }
 
-/* Back: an arrow in a circle, the same everywhere (pages, reports); on hover, "Back to …" unrolls next to the arrow
+/* Back: an arrow in a square with the corners of the other icon buttons, the same everywhere (pages, reports); on hover, "Back to …" unrolls next to the arrow
    (text taken from the title), over the name without moving it. */
 .sheet-back {
     position: relative;
@@ -7868,7 +7883,7 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
     height: 44px;
     padding: 0;
     border: 1px solid var(--border-color);
-    border-radius: 50%;
+    border-radius: var(--radius-10);
     background: var(--bg-card);
     color: var(--text-primary);
     font-size: 1.0625rem;
@@ -7877,7 +7892,7 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
     transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
-/* The label: a navy pill placed under the arrow, which opens to the right over what follows. */
+/* The label: a navy block placed under the arrow, which opens to the right over what follows. */
 .sheet-back::after {
     content: attr(title);
     position: absolute;
@@ -7888,13 +7903,13 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
     align-items: center;
     height: 44px;
     padding: 0 1rem 0 2.75rem;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-10);
     background: var(--brand-navy);
     color: var(--brand-white);
     white-space: nowrap;
     font-size: 0.8125rem;
     font-weight: 600;
-    clip-path: inset(0 100% 0 0 round 999px);
+    clip-path: inset(0 100% 0 0 round var(--radius-10));
     transition: clip-path 0.2s ease;
     pointer-events: none;
 }
@@ -7903,7 +7918,7 @@ dialog.detail-dialog.cfo { width: min(560px, calc(var(--vw100) - 32px)); max-wid
 .sheet-back:focus-visible { z-index: 5; background: var(--brand-navy); border-color: var(--brand-navy); color: var(--brand-white); text-decoration: none; }
 
 .sheet-back:hover::after,
-.sheet-back:focus-visible::after { clip-path: inset(0 0 0 0 round 999px); }
+.sheet-back:focus-visible::after { clip-path: inset(0 0 0 0 round var(--radius-10)); }
 
 .sheet-icon {
     display: inline-flex;
@@ -8373,8 +8388,6 @@ div.pick-squares.nv-disk-squares > .pick-square { flex: 0 1 calc((100% - 1.2rem)
     .cs-alert .cs-banner-link { flex-basis: 100%; }
     .cs-identity-actions .btn { padding-inline: 0.5rem; }
 }
-/* Resources of the VM page: "Add a disk" at the size of "Insert a CD" (the rule of the latter was specific to its dialog). */
-.config-cd-btn { align-self: flex-start; margin-top: 0.35rem; }
 /* "stopping since…" on one line: the state line does not grow, the buttons do not move. */
 .vm-power-since { white-space: nowrap; }
 
@@ -8420,8 +8433,8 @@ div.pick-squares.nv-disk-squares > .pick-square { flex: 0 1 calc((100% - 1.2rem)
 
 /* Action button of a dialog not ready yet (code or name to type): light tint of its color and dark text, readable,
    instead of the washed-out solid button; it turns solid as soon as it is ready. */
-.dialog-footer .btn-danger:disabled { opacity: 1; border-color: transparent; background: var(--danger-bg); color: var(--danger-text); }
-.dialog-footer .btn-primary:disabled { opacity: 1; border-color: transparent; background: var(--primary-light); color: var(--primary-dark); }
+:root .dialog-footer .btn-danger:disabled { opacity: 1; border-color: transparent; background: var(--danger-bg); color: var(--danger-text); }
+:root .dialog-footer .btn-primary:disabled { opacity: 1; border-color: transparent; background: var(--primary-light); color: var(--primary-dark); }
 
 /* Datacenter form: RAM thresholds first (Settings / own choice, bar from 0 to 100 %), then
    connection and the rest collapsed. */
@@ -8550,7 +8563,8 @@ div.pick-squares.nv-disk-squares > .pick-square { flex: 0 1 calc((100% - 1.2rem)
     text-decoration: none;
 }
 
-a.risk-badge:hover { text-decoration: none; filter: brightness(1.08); }
+button.risk-badge { border: 0; font-family: inherit; cursor: pointer; }
+a.risk-badge:hover, button.risk-badge:hover { text-decoration: none; filter: brightness(1.08); }
 .risk-critical { background: var(--risk-critical-bg); color: var(--risk-critical-text); }
 .risk-high { background: var(--risk-high-bg); color: var(--risk-high-text); }
 .risk-medium { background: var(--risk-medium-bg); color: var(--risk-medium-text); }
@@ -8721,6 +8735,35 @@ dialog.detail-dialog.vm-dialog.pk-dialog.pk-wide { width: min(820px, calc(var(--
 .pk-sys b { color: var(--text-primary); font-weight: 600; }
 .pk-sys .bi { color: var(--text-secondary); }
 .pk-blocked { margin: 0 0 1rem; font-size: 0.8125rem; color: var(--warning-text); }
+/* Windows of the Resources card (Disks, Network, CPU and RAM): one row per item, its state on the left, its buttons on the right; under 600 px the buttons take their own line. */
+.vmcfg-fields { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; gap: 0.75rem; margin: 0 0 0.375rem; }
+/* CPU: the type takes twice the width of sockets and cores; "Dynamic RAM" stands on the line of the RAM field. */
+.vmcfg-fields.vmcfg-cpu > :last-child:not(:first-child) { grid-column: span 2; }
+.vmcfg-fields .vmx-check { min-height: var(--btn-h-sm); margin: 0; }
+.vmcfg-fields small { font-size: 0.75rem; }
+.vmcfg-field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.5rem 0; }
+.vmcfg-list { display: flex; flex-direction: column; margin: 0 0 0.75rem; }
+.vmcfg-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem 0.75rem; padding: 0.625rem 0; font-size: 0.875rem; }
+.vmcfg-row + .vmcfg-row { border-top: 1px solid var(--border-color); }
+.vmcfg-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: var(--radius-8); background: var(--primary-light); color: var(--primary-text); font-size: 1.125rem; }
+.vmcfg-icon.off { background: var(--bg-secondary); color: var(--text-muted); }
+:is(.vmcfg-fields, .vmcfg-field) .vmx-label .bi { margin-inline-end: 0.25rem; color: var(--primary-text); }
+.vmcfg-name { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.vmcfg-name small { font-size: 0.75rem; color: var(--text-muted); }
+.vmcfg-grow { display: inline-flex; align-items: center; gap: 0.25rem; margin: 0; font-size: 0.8125rem; color: var(--text-secondary); }
+.vmcfg-grow input { width: 5rem; }
+.vmcfg-grow input.changed { border-color: var(--warning); box-shadow: 0 0 0 3px var(--warning-bg); }
+.vmcfg-acts { grid-column: -2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.375rem; }
+.vmcfg-add { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1rem; padding: 0.75rem 0 0; border-top: 1px solid var(--border-color); }
+@media (max-width: 599px) {
+    .vmcfg-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .vmcfg-acts { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.pk-hosts { display: flex; align-items: flex-start; gap: 0.625rem; margin: 0 0 1rem; }
+.pk-hosts p { margin: 0.25rem 0 0; font-size: 0.8125rem; }
+.pk-hosts-list { display: grid; gap: 0.375rem; margin: 0.625rem 0 0; padding: 0; list-style: none; }
+.pk-hosts-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.pk-hosts-list b { min-width: 9rem; overflow-wrap: anywhere; }
 .pk-label { display: block; margin: 0 0 0.5rem; font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
 .pk-after { margin: -0.5rem 0 1rem; font-size: 0.8125rem; color: var(--text-secondary); }
 .pk-pkgs { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.375rem 0 0; }
@@ -8947,7 +8990,7 @@ dialog.bf-dialog .dialog-footer:has(.bf-btn-restore) > .dialog-close-action { di
 .jl-line { display: flex; flex-wrap: wrap; gap: 0 0.6rem; padding: 0.1rem 0; line-height: 1.45; }
 .jl-time { flex: 0 0 4.8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .jl-step { font-weight: 600; }
-.jl-text { min-width: 0; overflow-wrap: anywhere; }
+.jl-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .jl-output .jl-text { color: var(--text-muted); font-family: var(--font-mono, monospace); }
 .jl-end .jl-text, .jl-start .jl-text { font-weight: 600; }
 .jl-decision .jl-text { color: var(--pill-active-text, var(--primary)); }
@@ -9005,6 +9048,7 @@ dialog.bf-dialog .dialog-footer:has(.bf-btn-restore) > .dialog-close-action { di
 .cfg-modes button.on { background: var(--primary-fill, var(--primary)); color: var(--brand-white); }
 .cfg-ok { color: var(--pill-active-text, var(--primary)); }
 .cfg-bad { color: var(--danger-text); white-space: pre-line; }
+.cfg-refused { order: -1; flex: 1 1 100%; max-height: 8rem; margin: 0; overflow-y: auto; }
 .cfg-warn { color: var(--warning-text); }
 /* Wider export dialog, parts over two columns: nothing cut under the footer at 1100 px high. */
 dialog.detail-dialog.op-detail-dialog.cfg-dialog { width: min(760px, calc(var(--vw100) - 32px)); }
@@ -9104,8 +9148,8 @@ dialog.detail-dialog.op-detail-dialog.cfg-dialog { width: min(760px, calc(var(--
 [data-row-fit].rf-more-on > .rf-more { display: flex; }
 /* data-rf-reserve: slot of "⋯" kept when nothing is folded and no end entry (data-rf-tail, "→") is there; buttons aligned from one line to the next. */
 [data-row-fit][data-rf-reserve].rf-ready:not(.rf-more-on):not(:has(> [data-rf-tail]:not(.rf-over)))::after { content: ""; order: 9999; flex: none; width: var(--rf-more-w, 2rem); }
-[data-row-fit]:not(.rf-open) > .rf-over { display: none !important; }
-[data-row-fit].rf-measure > .rf-over { display: revert !important; }
+/* Measured with its own display: another one gives a folded button another width, and the row then folds and unfolds it without end. */
+[data-row-fit]:not(.rf-open):not(.rf-measure) > .rf-over { display: none !important; }
 [data-row-fit].rf-measure > .rf-more { display: flex; }
 /* Action buttons: those put under "⋯" stay hidden with the menu open (the menu clicks the hidden button), never cut at the page edge. */
 [data-row-fit="actions"]:not(.rf-measure) > .rf-over { display: none !important; }
@@ -9236,3 +9280,25 @@ dialog.detail-dialog.op-detail-dialog.cfg-dialog { width: min(760px, calc(var(--
 /* "Allowed actions" of the "view as" banner: the list of the functions of the viewed person, collapsed. */
 .view-as-allowed summary { cursor: pointer; }
 .view-as-allowed ul { margin: 0.5rem 0 0; padding-left: 1.25rem; columns: 2 14rem; }
+
+/* A server kept by its module (PlaceStepBody): its fingerprint to compare, the line of its key to paste, its removal. On a phone: the words that a
+   button can do without are left out, and each thing takes the whole width. */
+.place { display: flex; flex-direction: column; gap: 0.75rem; }
+.place p { margin: 0; }
+.place code { white-space: nowrap; }
+.place .net-access-result, .place-row .net-access-result { margin-top: 0; }
+.place .dk-command-text { white-space: pre-wrap; }
+.net-access-result.place-wait { background: var(--bg-secondary); color: var(--text-secondary); }
+.place .place-print { padding: 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-8); background: var(--bg-secondary); color: var(--text-primary); font-family: var(--font-mono); font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+.place-wide::before { content: " "; }
+.place-row { display: flex; align-items: center; gap: 0.5rem; }
+.place-row > .net-access-result { flex: 1; min-width: 0; }
+.place-row > .btn { flex: none; }
+@media (max-width: 600px) {
+    .place-wide { display: none; }
+    .place-row { flex-wrap: wrap; }
+    .place-row > .net-access-result { flex: 1 1 100%; }
+    .place-row > .btn { flex: 1 1 0; }
+    .place .dk-command { flex-direction: column; }
+    .place .dk-command .btn.copy-btn { align-self: flex-end; }
+}

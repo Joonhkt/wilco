@@ -160,6 +160,9 @@ With an ISO, {app} guesses the system from its name, and a click changes it. The
 - If a PBS still keeps backups of an old VM under this number, the window warns you without blocking.
 - A VNet is greyed out if its network is unknown, or if the SDN has not been applied yet. **Add a subnet in SDN** or **Apply in SDN** takes you there.
 - **Automatic IP (DHCP)** lets the VNet give the address. The last number is then only used for the number of the VM.
+- The list also offers the **bridges** of the node (vmbr0). Without SDN, the first bridge is already chosen. The **VLAN** is optional, and the number of the VM is the next free one.
+- On a bridge, the address comes from **DHCP**. Untick it to type a fixed address (192.0.2.10/24) and its gateway. {app} refuses an address that is already taken.
+- On a bridge, the address of a VM installed from an ISO is set in its system. Several VMs at once use DHCP. A Helper-Scripts script needs a fixed address, without a VLAN.
 - With a ready template, the operation waits for the QEMU agent to give the IP, then shows **ready: IP**. If there is no answer in time, the VM may still be starting.
 
 ### First configuration {#premiere-configuration}
@@ -190,7 +193,7 @@ The first disk of a template keeps the options of the template.
 
 - **Template** offers the container templates of the node and those of the Proxmox repository, downloaded at the start of the creation. **Root access** takes a password and the team's keys.
 - **Helper-Scripts script** offers the LXC catalog of community-scripts, read again every night. You choose a script, adjust its values, then click **Run the script**.
-- The script runs **as root on the node**, through the maintenance SSH key. It therefore also needs the **Node maintenance** function on the whole datacenter, and a key already tried on that node. In the task menu, **Open the console** shows its output live.
+- The script runs **as root on the node**, through the maintenance SSH key. It therefore also needs the **Node maintenance** function on the whole datacenter, and a key already tried on that node. In the task menu, **Open the console** shows its output live. If the script does not create the container, the task fails and gives its last error.
 
 ### Docker stack {#nouvelle-pile-docker}
 

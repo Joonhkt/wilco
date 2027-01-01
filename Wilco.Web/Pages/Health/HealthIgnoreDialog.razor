@@ -112,6 +112,9 @@
     private bool _Busy;
     private bool _Touched;
 
+    /// <summary>Changes at each opening: the answer for the alert shown before does not touch the one opened since.</summary>
+    private int _Opening;
+
     /// <summary>"this kind of check everywhere" scope offered (administrator, outside "view as"): the API checks it again.</summary>
     [Parameter]
     public bool CanIgnoreEverywhere { get; set; }
@@ -123,10 +126,13 @@
     /// <summary>Opens the window on this alert (first reason and shortest duration preselected).</summary>
     public async Task ShowAsync(HealthFindingDto finding)
     {
+        var opening = ++_Opening;
         _Busy = false;
         var values = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var setting in new[] { HealthSettings.IgnoreShortDays, HealthSettings.IgnoreMediumDays, HealthSettings.IgnoreLongDays })
             values[setting.Key] = await _Settings.GetIntegerAsync(setting);
+        if (opening != _Opening)
+            return;
         _Durations = HealthSettings.IgnoreDurations(d => values[d.Key]);
         (_Finding, _Reason, _Comment, _Days, _Forever, _Scope, _Error, _Busy, _Touched) =
             (finding, _Reasons[0].Reason, "", _Durations.Count > 0 ? _Durations[0] : null, false, HealthIgnoreScope.Alert, null, false, false);
@@ -153,24 +159,29 @@
             return;
 
         _Touched = true;
-        if (Problem is not null || _Finding is null)
+        if (Problem is not null || _Finding is not { } finding)
             return;
         _Busy = true;
         _Error = null;
+        var opening = _Opening;
         var response = await _Api.IgnoreHealthAlertAsync(Request);
-        _Busy = false;
+        if (opening == _Opening)
+            _Busy = false;
         if (!response.Success || response.Data is not { } decision)
         {
-            _Error = response.Error;
+            if (opening == _Opening)
+                _Error = response.Error;
+            else
+                _Toasts.ShowError(response.Error, finding.Title);
             StateHasChanged();
             return;
         }
 
         if (decision.Reason == HealthIgnoreReason.Resolved)
-            _Toasts.ShowSuccess(T("« {0} » marquée réglée : revérification lancée.", _Finding.Title), T("Alerte réglée"));
+            _Toasts.ShowSuccess(T("« {0} » marquée réglée : revérification lancée.", finding.Title), T("Alerte réglée"));
         else
-            _Toasts.ShowSuccess(T("« {0} » ignorée {1}.", _Finding.Title, HealthAlertRules.DecisionUntil(decision)), T("Alerte ignorée"));
-        if (_Dialog is not null)
+            _Toasts.ShowSuccess(T("« {0} » ignorée {1}.", finding.Title, HealthAlertRules.DecisionUntil(decision)), T("Alerte ignorée"));
+        if (opening == _Opening && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

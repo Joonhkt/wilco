@@ -1,9 +1,11 @@
 using System.Globalization;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Proxmox;
 
 namespace Wilco.Api.Services;
 
@@ -17,6 +19,9 @@ public sealed record RemoteMigrateRequest(string Endpoint, string Host, string D
     /// <summary>The target-endpoint is never written, not even in a log.</summary>
     public override string ToString() => $"remote_migrate → {DestinationName} ({Host})";
 }
+
+/// <summary>What a move that did not end left on arrival: an unfinished copy, or nothing known when the arrival is <paramref name="Silent" />.</summary>
+public sealed record CutCopy(string DestinationName, bool Silent);
 
 public partial interface IGuestOperationsService
 {
@@ -33,6 +38,15 @@ public partial interface IGuestOperationsService
     /// </summary>
     Task<OperationResult> RelocationRestoreAsync(string datacenterId, string node, GuestType type, int vmId, string name, string volId, string? storage,
         AppUser user, CancellationToken ct);
+
+    /// <summary>Unfinished live copy of this VM left by a cut move, this VM being then the only whole one, or arrival that does not answer; null: neither.</summary>
+    Task<CutCopy?> CutCopyAsync(string datacenterId, int vmId, CancellationToken ct);
+
+    /// <summary>
+    ///     Refuses a VM of a move whose other side runs, or cannot be read: for a start offered by wilco, which never says "Start" on an unknown state.
+    ///     The refusal is audited, like that of the button.
+    /// </summary>
+    Task EnsureNoTwinAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct);
 
     /// <summary>Configuration of a VM as Proxmox gives it (key → value), without digest.</summary>
     Task<IReadOnlyDictionary<string, string>> GetRawConfigAsync(string datacenterId, int vmId, CancellationToken ct);
@@ -91,6 +105,82 @@ internal sealed partial class GuestOperationsService
             string.Format(CultureInfo.CurrentCulture, Messages.Relocation_Task_Restore, name, datacenter.Name),
             $"archive={volId}; nœud={node}; stockage={storage ?? "origine"}; n° {vmId}, mêmes MAC",
             client => client.PostAsync($"nodes/{Uri.EscapeDataString(node)}/{(qemu ? "qemu" : "lxc")}", form, ct), ct: ct);
+    }
+
+    /// <summary>
+    ///     Why a VM of a move must not start: the same VM runs on the other side, with the same addresses. Original or copy, move ended or cut on its way
+    ///     (Proxmox may have finished the copy alone). Null: it may start (never moved, other side stopped, gone or no longer the same machine; or
+    ///     silent: this VM is then the only one left to start, unless <paramref name="mustBeRead" />).
+    /// </summary>
+    private async Task<string?> TwinRunsAsync(GuestContext context, CancellationToken ct, bool mustBeRead = false)
+    {
+        if (moves is null)
+            return null;
+        var (datacenterId, vmId) = (context.Datacenter.Id, context.Guest.VmId);
+        // Both VMs of an ended move, the kept one and the other: either may have been started by hand since.
+        var rows = (await moves.KeptAsync(ct)).Where(r => (r.SourceId == datacenterId && r.VmId == vmId) || (r.DestinationId == datacenterId && r.ArrivalVmId == vmId))
+            .Concat(await moves.UnfinishedAsync(datacenterId, [vmId], ct)).DistinctBy(r => r.Id);
+        foreach (var row in rows)
+        {
+            var (otherId, otherName, otherVmId) = row.SourceId == datacenterId && row.VmId == vmId
+                ? (row.DestinationId, row.DestinationName, row.ArrivalVmId)
+                : (row.SourceId, row.SourceName, row.VmId);
+            try
+            {
+                var other = await inventory.FindGuestAsync(otherId, otherVmId, ct);
+                var status = await clients.CreateReader(other.Datacenter).GetAsync<PveGuestStatus>($"{other.Path}/status/current", ct: ct);
+                // A copy that waits for its end is listed as running: the only whole VM must be able to start beside it.
+                if (status.Status == GuestStatuses.Running && status.QmpStatus != GuestStatuses.InMigrate && RelocationService.SameMachine(row.Type, await GetRawConfigAsync(datacenterId, vmId, ct), await GetRawConfigAsync(otherId, otherVmId, ct)))
+                    return string.Format(CultureInfo.CurrentCulture, Messages.Relocation_Error_TwinRuns, row.Name, otherName, context.Datacenter.Name);
+            }
+            catch (ApiException ex)
+            {
+                logger.LogWarning("Démarrage de {Guest} gardée par un déménagement : {Datacenter} illisible ({Message})", row.Name, otherName, ex.Message);
+                if (mustBeRead && ex.Code != ApiErrorCodes.NotFound)
+                    return string.Format(CultureInfo.CurrentCulture, Messages.Relocation_Error_TwinUnread, row.Name, otherName, context.Datacenter.Name, ex.Message);
+            }
+        }
+
+        return null;
+    }
+
+    public async Task EnsureNoTwinAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct)
+    {
+        var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
+        if (await TwinRunsAsync(context, ct, mustBeRead: true) is { } twin)
+            throw await RefusedAsync(context, user, AuditActions.FromPower(PowerAction.Start), ApiException.InvalidState(twin));
+    }
+
+    public async Task<CutCopy?> CutCopyAsync(string datacenterId, int vmId, CancellationToken ct)
+    {
+        if (moves is null)
+            return null;
+        CutCopy? silent = null;
+        foreach (var row in (await moves.UnfinishedAsync(datacenterId, [vmId], ct)).Where(r => r.SourceId == datacenterId && r.VmId == vmId))
+        {
+            IReadOnlyDictionary<string, string> arrived;
+            try
+            {
+                // Read now, beside the caches: a copy already deleted there says nothing about this VM any more.
+                var copy = await inventory.FindFreshGuestAsync(row.DestinationId, row.ArrivalVmId, ct);
+                var status = await clients.CreateReader(copy.Datacenter).GetAsync<PveGuestStatus>($"{copy.Path}/status/current", ct: ct);
+                if (status.QmpStatus != GuestStatuses.InMigrate)
+                    continue;
+                arrived = await clients.RawConfigAsync(copy, ct);
+            }
+            catch (ApiException ex)
+            {
+                logger.LogInformation("Copy of {Guest} in {Datacenter} not read ({Message})", row.Name, row.DestinationName, ex.Message);
+                if (ex.Code != ApiErrorCodes.NotFound)
+                    silent ??= new CutCopy(row.DestinationName, true);
+                continue;
+            }
+
+            if (RelocationService.SameMachine(row.Type, await GetRawConfigAsync(datacenterId, vmId, ct), arrived))
+                return new CutCopy(row.DestinationName, false);
+        }
+
+        return silent;
     }
 
     public async Task<IReadOnlyDictionary<string, string>> GetRawConfigAsync(string datacenterId, int vmId, CancellationToken ct)

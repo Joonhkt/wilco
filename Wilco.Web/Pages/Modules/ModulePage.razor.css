@@ -1,0 +1,23 @@
+.page-subtitle { display: block; margin-top: 0.35rem; }
+.mdl-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem 2rem; margin: 0; }
+.mdl-facts dt { margin-bottom: 0.15rem; color: var(--text-secondary); font-size: 0.9rem; font-weight: 400; }
+.mdl-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.mdl-facts dd > small, .mdl-protection small { display: block; color: var(--text-secondary); font-size: 0.85rem; font-weight: 400; }
+.mdl-protection { display: block; }
+.mdl-hint { margin: 0.75rem 0 0; color: var(--text-secondary); }
+
+.mdl-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem 2rem; }
+.mdl-kinds h3 { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.4rem; font-size: 1rem; font-weight: 600; }
+.mdl-kinds h3 i { color: var(--text-secondary); }
+.mdl-kinds .mdl-danger, .mdl-kinds .mdl-danger i { color: var(--danger-text); }
+.mdl-kinds ul { margin: 0; padding: 0; list-style: none; }
+.mdl-kinds li { padding: 0.45rem 0; border-top: 1px solid var(--border-color); overflow-wrap: anywhere; }
+
+.mdl-back summary { font-weight: 600; cursor: pointer; }
+.mdl-back h3 { margin: 1.2rem 0 0.4rem; font-size: 1rem; font-weight: 600; }
+.mdl-back section p { margin: 0.4rem 0 0; }
+
+@media (max-width: 767px) {
+    .mdl-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 0.8rem; }
+    .mdl-kinds { grid-template-columns: minmax(0, 1fr); }
+}

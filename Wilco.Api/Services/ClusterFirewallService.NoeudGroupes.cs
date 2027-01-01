@@ -104,7 +104,7 @@ internal sealed partial class ClusterFirewallService
             host => host with { Rules = Edited(host.Rules, pos, request) },
             (writer, host, token) => WriteRuleEditAsync(writer, NodeRoot(node), host.Rules, host.Digest, pos, request, token), ct,
             describe: host => $"nœud {node} : règle {pos} modifiée : {ClusterFirewallRules.DescribeChange(At(host.Rules, pos), Edited(host.Rules, pos, request)[Math.Clamp(request.MoveTo ?? pos, 0, host.Rules.Count - 1)])}",
-            digest: request.Digest);
+            digest: ReadVersion(request.Digest));
     }
 
     public Task<ClusterFirewallDto> DeleteNodeRuleAsync(string datacenterId, string node, int pos, string? digest, AppUser user, CancellationToken ct) =>
@@ -115,14 +115,14 @@ internal sealed partial class ClusterFirewallService
                 return host with { Rules = ClusterFirewallRules.Removed(host.Rules, pos) };
             },
             (writer, host, token) => writer.DeleteAsync($"{NodeRoot(node)}/rules/{Pos(pos)}", DigestQuery(host.Digest), token), ct,
-            describe: host => $"nœud {node} : règle {pos} supprimée : {ClusterFirewallRules.Describe(At(host.Rules, pos))}", digest: digest);
+            describe: host => $"nœud {node} : règle {pos} supprimée : {ClusterFirewallRules.Describe(At(host.Rules, pos))}", digest: ReadVersion(digest));
 
     public Task<ClusterFirewallDto> AddNodeAccessRulesAsync(string datacenterId, string node, AppUser user, CancellationToken ct) =>
         NodeChangeAsync(datacenterId, node, user, $"nœud {node} : règles d'accès de {AppIdentity.Name} ajoutées en tête",
-            host => host with { Rules = WithAccess(host.Rules, MissingAccess(host)) },
+            host => host with { Rules = WithAccess(host.Rules, MissingAccess(host, wilcoAddress.For(datacenterId))) },
             async (writer, host, token) =>
             {
-                var missing = MissingAccess(host);
+                var missing = MissingAccess(host, wilcoAddress.For(datacenterId));
                 if (missing.Count == 0)
                     throw ApiException.InvalidState(Messages.Firewall_AccessPresent);
                 foreach (var add in missing.Reverse())
@@ -146,10 +146,10 @@ internal sealed partial class ClusterFirewallService
     private int LogLines => (int)Math.Clamp(settings.GetInteger(ReseauSettings.FirewallLogLines), 10, 1000);
 
     /// <summary>wilco access rules missing on the node, evaluated with the firewall on; unknown address: refusal.</summary>
-    private IReadOnlyList<FirewallRuleRequest> MissingAccess(HostRead host)
+    private static IReadOnlyList<FirewallRuleRequest> MissingAccess(HostRead host, string? ownAddress)
     {
         var lit = host.Cluster with { Enabled = true };
-        var access = ClusterFirewallRules.Access(ClusterFirewallRules.NodeState(lit, true, host.Rules), wilcoAddress.Current);
+        var access = ClusterFirewallRules.Access(ClusterFirewallRules.NodeState(lit, true, host.Rules), ownAddress);
         if (access.WilcoAddress is null)
             throw ApiException.InvalidState(Messages.Firewall_Lockout_NoAddress);
         return ClusterFirewallRules.AccessRules(access);
@@ -183,10 +183,10 @@ internal sealed partial class ClusterFirewallService
             if (describe is not null)
                 context = context with { Details = describe(host) };
             var after = simulate(host);
-            if (NodeRefusal(host, after) is { } refusal)
+            if (NodeRefusal(host, after, wilcoAddress.For(datacenter.Id)) is { } refusal)
                 throw ApiException.InvalidState(refusal);
             // Automatic rollback set on the node (host.fw), one node at a time.
-            await guard.RunAsync(datacenter, user, [node], context.Details ?? details, () => write(clients.CreateWriter(datacenter, user), host, ct), ct);
+            await guard.RunAsync(datacenter, user, [node], context.Details ?? details, writer => write(writer, host, ct), ct);
             number = await audit.LogAsync(user, AuditActions.Firewall, AuditEntityTypes.Node, node, context with { Duration = stopwatch.Elapsed });
             logger.LogInformation("Pare-feu du nœud {Node} ({Datacenter}) : {Details} par {User}", node, datacenter.Name, context.Details, user.Email);
         }
@@ -203,15 +203,15 @@ internal sealed partial class ClusterFirewallService
     }
 
     /// <summary>Refusal of a node change: wilco's access cut as is, or the day the firewall is turned on (locked rule).</summary>
-    private string? NodeRefusal(HostRead before, HostRead after)
+    private static string? NodeRefusal(HostRead before, HostRead after, string? ownAddress)
     {
         var now = ClusterFirewallRules.Lockout(ClusterFirewallRules.NodeState(before.Cluster, before.Enabled, before.Rules),
-            ClusterFirewallRules.NodeState(before.Cluster, after.Enabled, after.Rules), wilcoAddress.Current);
+            ClusterFirewallRules.NodeState(before.Cluster, after.Enabled, after.Rules), ownAddress);
         if (now is not null)
             return now;
         var lit = before.Cluster with { Enabled = true };
         return ClusterFirewallRules.Lockout(ClusterFirewallRules.NodeState(lit, true, before.Rules), ClusterFirewallRules.NodeState(lit, true, after.Rules),
-            wilcoAddress.Current);
+            ownAddress);
     }
 
     private ClusterFirewallDto NodeDto(DatacenterRecord datacenter, FirewallRead read, string node, HostFirewall host)
@@ -220,8 +220,8 @@ internal sealed partial class ClusterFirewallService
         return ToDto(datacenter, read) with
         {
             Node = node, Enabled = host.Enabled, Rules = host.Rules, Digest = host.Digest, DatacenterEnabled = read.State.Enabled,
-            Access = ClusterFirewallRules.Access(ClusterFirewallRules.NodeState(lit, true, host.Rules), wilcoAddress.Current),
-            ProtectedRules = ClusterFirewallRules.ProtectedRules(read.State, host.Rules, wilcoAddress.Current), Nftables = host.Nftables,
+            Access = ClusterFirewallRules.Access(ClusterFirewallRules.NodeState(lit, true, host.Rules), wilcoAddress.For(datacenter.Id)),
+            ProtectedRules = ClusterFirewallRules.ProtectedRules(read.State, host.Rules, wilcoAddress.For(datacenter.Id)), Nftables = host.Nftables,
             LogLevelIn = host.LogLevelIn, LogLevelOut = host.LogLevelOut
         };
     }
@@ -432,7 +432,7 @@ internal sealed partial class ClusterFirewallService
         await ValidRuleAsync(datacenterId, request, ct);
         return await GroupChangeAsync(datacenterId, group, user, $"groupe {group} : règle {pos} modifiée",
             rules => Edited(rules, pos, request),
-            (writer, rules, digest, token) => WriteGroupRuleEditAsync(writer, group, rules, digest, pos, request, token), ct, request.Digest);
+            (writer, rules, digest, token) => WriteGroupRuleEditAsync(writer, group, rules, digest, pos, request, token), ct, ReadVersion(request.Digest));
     }
 
     public Task<ClusterFirewallDto> DeleteGroupRuleAsync(string datacenterId, string group, int pos, string? digest, AppUser user, CancellationToken ct) =>
@@ -442,7 +442,7 @@ internal sealed partial class ClusterFirewallService
                 At(rules, pos);
                 return ClusterFirewallRules.Removed(rules, pos);
             },
-            (writer, _, version, token) => writer.DeleteAsync($"{Root}/groups/{E(group)}/{Pos(pos)}", DigestQuery(version), token), ct, digest);
+            (writer, _, version, token) => writer.DeleteAsync($"{Root}/groups/{E(group)}/{Pos(pos)}", DigestQuery(version), token), ct, ReadVersion(digest));
 
     /// <summary>The rules of a group are at "groups/{g}/{pos}" (not "rules/"): same write as <see cref="WriteRuleEditAsync" />.</summary>
     private static async Task WriteGroupRuleEditAsync(ProxmoxClient writer, string group, IReadOnlyList<FirewallRuleDto> rules, string? digest, int pos,
@@ -497,7 +497,7 @@ internal sealed partial class ClusterFirewallService
                 continue;
             var lit = read.State with { Enabled = true };
             if (ClusterFirewallRules.Lockout(ClusterFirewallRules.NodeState(lit, true, hostRules), ClusterFirewallRules.NodeState(after with { Enabled = true }, true, hostRules),
-                    wilcoAddress.Current) is { } refusal)
+                    wilcoAddress.For(datacenter.Id)) is { } refusal)
                 throw ApiException.InvalidState($"{node} : {refusal}");
         }
     }
@@ -599,24 +599,28 @@ internal sealed partial class ClusterFirewallService
         ArgumentNullException.ThrowIfNull(request);
         request = request with { Type = "forward" };
         await ValidRuleAsync(datacenterId, request, ct);
+        var known = ReadVersion(request.Digest);
         return await VnetChangeAsync(datacenterId, vnet, user, $"VNet {vnet} : règle {pos} modifiée",
             (writer, read, token) =>
             {
-                if (!string.IsNullOrEmpty(request.Digest) && !string.Equals(request.Digest, read.Digest, StringComparison.Ordinal))
+                if (!string.Equals(known, read.Digest, StringComparison.Ordinal))
                     throw ApiException.Conflict(Messages.Firewall_Changed);
                 return WriteRuleEditAsync(writer, VnetRoot(vnet), read.Rules, read.Digest, pos, request, token);
             }, ct);
     }
 
-    public Task<ClusterFirewallDto> DeleteVnetRuleAsync(string datacenterId, string vnet, int pos, string? digest, AppUser user, CancellationToken ct) =>
-        VnetChangeAsync(datacenterId, vnet, user, $"VNet {vnet} : règle {pos} supprimée",
+    public Task<ClusterFirewallDto> DeleteVnetRuleAsync(string datacenterId, string vnet, int pos, string? digest, AppUser user, CancellationToken ct)
+    {
+        var known = ReadVersion(digest);
+        return VnetChangeAsync(datacenterId, vnet, user, $"VNet {vnet} : règle {pos} supprimée",
             (writer, read, token) =>
             {
-                if (!string.IsNullOrEmpty(digest) && !string.Equals(digest, read.Digest, StringComparison.Ordinal))
+                if (!string.Equals(known, read.Digest, StringComparison.Ordinal))
                     throw ApiException.Conflict(Messages.Firewall_Changed);
                 At(read.Rules, pos);
                 return writer.DeleteAsync($"{VnetRoot(vnet)}/rules/{Pos(pos)}", DigestQuery(read.Digest), token);
             }, ct);
+    }
 
     /// <summary>A change of a VNet's firewall: read again, armed write, audit (success and failure), VNet read again for the screen.</summary>
     private async Task<ClusterFirewallDto> VnetChangeAsync(string datacenterId, string vnet, AppUser user, string details,

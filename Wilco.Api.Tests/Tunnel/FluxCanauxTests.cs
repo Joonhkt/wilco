@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
+using Entities.Services;
+using Wilco.Api.Tests.Support;
 using Wilco.Connecteur.Flux;
 using Wilco.Connecteur.Zone;
 using Wilco.Contrats;
@@ -103,6 +105,19 @@ public sealed class FluxCanauxTests
         });
         mux.Ouvrir(2);
         Assert.That(() => mux.Ouvrir(3), Throws.InvalidOperationException, "plafond");
+    }
+
+    [Test]
+    public async Task PomperAsync_WhenTheSignatureEnds_ShouldTellTheCoreWhy()
+    {
+        var (coeur, connecteur, _) = Paire();
+        using var cote = new WebSocketCanal(coeur.Ouvrir(7));
+        using var signed = new SocketSigne(new SilentSocket(), DateTimeOffset.UtcNow, TimeProvider.System);
+
+        await PompeFlux.PomperAsync(signed, connecteur.Ouvrir(7), CancellationToken.None);
+        var recu = await cote.ReceiveAsync(new ArraySegment<byte>(new byte[16]), CancellationToken.None);
+
+        Assert.That((recu.MessageType, recu.CloseStatusDescription), Is.EqualTo((WebSocketMessageType.Close, WebSocketRelay.SignatureEndedReason)));
     }
 
     [Test]

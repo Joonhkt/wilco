@@ -3,6 +3,7 @@ using Entities.Models;
 using Entities.Resources;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 
@@ -135,6 +136,36 @@ public sealed class GuestMoveStepsTests
         {
             Assert.That(rig.Renames, Is.Not.Empty);
             Assert.That(rig.Renames[^1], Is.EqualTo("web (105) A → B" + suffix), "le dernier titre dit la vraie cible et le stockage d'arrivée");
+        });
+    }
+
+    [Test]
+    public async Task Move_WhenASnapshotWasTakenSinceTheChecks_ShouldAskThenLeaveToTheSameTarget()
+    {
+        var rig = new Rig(Guest("A"));
+        var sent = new List<string>();
+        rig.Guests.MigrateAsync("dc1", 105, Arg.Any<MigrateRequest>(), _User, Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            sent.Add(call.Arg<MigrateRequest>().TargetNode);
+            return sent.Count == 1
+                ? Task.FromException<OperationResult>(new MigrationSnapshotsRefusedException("before-update"))
+                : Task.FromResult(new OperationResult { Upid = "UPID:1" });
+        });
+        rig.Tracker.WaitAsync("UPID:1", Arg.Any<CancellationToken>()).Returns(Task.FromResult(Done("UPID:1", TaskState.Ok)));
+        var asked = new List<(string Refusal, bool Failed)>();
+        StuckAnswerAsync ask = (_, _, _, refusal, failed, _) =>
+        {
+            asked.Add((refusal, failed));
+            return Task.FromResult(new MoveStuckAnswer(MoveStuckChoice.SnapshotsDeleted));
+        };
+
+        var upid = await rig.RunAsync(rig.Steps.Move(_Datacenter, _User, "A", 105, "web (105) A → Z", "Z", true, whenStuck: ask));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(upid, Is.EqualTo("UPID:1"));
+            Assert.That(asked, Is.EqualTo(new[] { ("before-update", true) }));
+            Assert.That(sent, Is.EqualTo(new[] { "Z", "Z" }));
         });
     }
 

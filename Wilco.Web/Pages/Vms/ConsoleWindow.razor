@@ -16,7 +16,7 @@
     Console of a VM in a separate window, opened by the console icon of an inventory row, like Proxmox's
     noVNC console: the screen only, full frame, and a small bar on the left (full screen, Ctrl+Alt+Del, power). Stopped VM:
     "VM stopped" and a Start button (confirmation and arming), then the console opens by itself. The stream goes through the API, as in
-    the Console tab of the page (opening without arming: ArmingExemptions allow list of the API).
+    the Console tab of the page (opening without arming, signed by passkey on a production armed that way).
     Same window for Support ("/client-console/{client}/{VM}"): a client's VM, the client and the person recalled at the top, the
     Power menu limited to "Reboot" (same confirmation and same arming as the client's page), "Start" on a stopped VM;
     during the reboot, "Restart in progress" and the console reconnects on its own.
@@ -32,8 +32,8 @@
                 @onclick="CtrlAltDelAsync"><i class="bi bi-keyboard" aria-hidden="true"></i></button>
         <button type="button" class="cw-tool" title="@T("Télécharger l'écran en PNG")" aria-label="@T("Télécharger l'écran en PNG")" disabled="@(_Console.State != ConsoleState.Connected)"
                 @onclick="CaptureAsync"><i class="bi bi-camera" aria-hidden="true"></i></button>
-        <button type="button" class="cw-tool" title="@T("Taper le presse-papiers (sans Entrée)")" aria-label="@T("Taper le presse-papiers (sans Entrée)")" disabled="@(_Console.State != ConsoleState.Connected)"
-                @onclick="TypeClipboardAsync"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
+        <button type="button" class="cw-tool" title="@_Console.PasteHint" aria-label="@_Console.PasteHint" disabled="@(_Console.State != ConsoleState.Connected)"
+                data-console-type @onclick="TypeClipboardAsync"><i class="bi bi-clipboard" aria-hidden="true"></i></button>
         <span class="cw-power">
             <button type="button" class="cw-tool @(_KeysOpen ? "active" : "")" title="@T("Touches")" aria-label="@T("Touches")" aria-haspopup="menu" disabled="@(_Console.State != ConsoleState.Connected)"
                     aria-expanded="@(_KeysOpen ? "true" : "false")" @onclick="() => _KeysOpen = !_KeysOpen"><i class="bi bi-command" aria-hidden="true"></i></button>
@@ -144,6 +144,13 @@
                 else if (!string.IsNullOrEmpty(_Console.Reason))
                 {
                     <small>@_Console.Reason</small>
+                }
+                @if (!_Access.IsViewingAs)
+                {
+                    @* A browser may ask for a click before it shows the passkey. *@
+                    <button type="button" class="btn btn-cmd cw-start" disabled="@_Busy" @onclick="ConnectAsync">
+                        <i class="bi bi-display" aria-hidden="true"></i> @T("Ouvrir la console")
+                    </button>
                 }
             </div>
         }
@@ -258,11 +265,17 @@
         await TryConnectAsync();
     }
 
+    // Readings of the VM (opening, end of a task, "Retry"): an older one that arrives last does not replace the newer one.
+    private readonly RequestSequence _Reads = new();
+
     private async Task LoadAsync()
     {
+        var reading = _Reads.Next();
         if (IsClient)
         {
             var client = await _Api.GetClientAsync(ClientCode);
+            if (!_Reads.IsCurrent(reading))
+                return;
             if (client.Success && client.Data is { } detail)
             {
                 (_Client, _Error, _Refused) = (detail, null, false);
@@ -279,6 +292,8 @@
         }
 
         var response = await _Api.GetGuestAsync(DatacenterId, VmId);
+        if (!_Reads.IsCurrent(reading))
+            return;
         (_Guest, _Error) = response.Success && response.Data is not null ? (response.Data, null) : (_Guest, response.Error);
         StateHasChanged();
     }
@@ -310,10 +325,16 @@
             // noVNC loaded before the Proxmox session (vncproxy), which waits only a few seconds for the connection.
             await _Console.LoadAsync();
             response = IsClient ? await _Api.OpenClientConsoleAsync(ClientCode, VmId) : await _Api.OpenConsoleAsync(DatacenterId, VmId);
-            // "Console in production: daily passkey": locked datacenter, the passkey signs the console until midnight, then a single new attempt.
-            if (!IsClient && response.Error?.Code == ApiErrorCodes.DatacenterLocked && DatacenterRef.Protection == DatacenterProtection.Production
-                && await PasskeyBrowser.SignConsoleAsync(_Api, _Js, DatacenterId))
-                response = await _Api.OpenConsoleAsync(DatacenterId, VmId);
+            // Production armed by passkey: the passkey signs this screen, then a single new attempt.
+            if (response.Error?.Code == ApiErrorCodes.DatacenterLocked)
+            {
+                var refusal = IsClient
+                    ? await PasskeyBrowser.SignOpeningAsync(_Js, _Api.PasskeyClientConsoleChallengeAsync(ClientCode, VmId), r => _Api.PasskeyClientConsoleAsync(ClientCode, VmId, r))
+                    : await PasskeyBrowser.SignOpeningAsync(_Js, _Api.PasskeyConsoleChallengeAsync(DatacenterId, VmId, new ConsolePasskeyRequest { Modes = [ConsoleMode.Vnc] }),
+                        r => _Api.PasskeyConsoleAsync(DatacenterId, VmId, r));
+                response = refusal is not null ? new ApiResponse<ConsoleTicketDto> { Error = refusal }
+                    : IsClient ? await _Api.OpenClientConsoleAsync(ClientCode, VmId) : await _Api.OpenConsoleAsync(DatacenterId, VmId);
+            }
         }
         catch (JSException)
         {
@@ -335,7 +356,7 @@
             return;
         }
 
-        await _Console.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged);
+        await _Console.ConnectAsync(_Screen, response.Data.SessionId, response.Data.Password, StateHasChanged, response.Data.Keyboard);
     }
 
     private async Task PowerAsync(PowerAction action)
@@ -391,12 +412,8 @@
             _Toasts.ShowWarning(T("Rien à capturer : l'écran n'est pas encore affiché."));
     }
 
-    /// <summary>"Type": the clipboard is sent as keystrokes to the VNC screen, without Enter.</summary>
-    private async Task TypeClipboardAsync()
-    {
-        if (!await _Console.TypeClipboardAsync())
-            _Toasts.ShowWarning(T("Presse-papiers vide ou illisible : autorisez sa lecture dans le navigateur."));
-    }
+    /// <summary>"Paste": the last copied text is typed into the VNC screen, without Enter.</summary>
+    private Task TypeClipboardAsync(MouseEventArgs click) => _Console.TypeClipboardAsync(_Toasts, click);
 
     private bool _KeysOpen;
 

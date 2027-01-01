@@ -58,10 +58,11 @@ public sealed class TrashController(ITrashService trash, ICurrentUserAccessor us
 
     /// <summary>Empties the bin: erases for good what the person sees (the rest does not move). Audited (no. 9436).</summary>
     /// <param name="ct">Cancellation.</param>
+    /// <param name="through">Highest identifier of the list shown: what was put in the bin since stays. Absent: everything.</param>
     /// <response code="200">Number of items erased.</response>
     [HttpDelete]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<int>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<int>>> EmptyAsync(CancellationToken ct) =>
-        Ok(ApiResponse<int>.Ok(await trash.EmptyAsync(users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<int>>> EmptyAsync(CancellationToken ct, [FromQuery] long? through = null) =>
+        Ok(ApiResponse<int>.Ok(await trash.EmptyAsync(users.Current, ct, through)));
 }

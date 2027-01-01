@@ -64,6 +64,6 @@ public sealed partial class HealthDialogsReadTests
     [GeneratedRegex(@"public async Task ShowAsync\(.*?\r?\n    }\r?\n", RegexOptions.Singleline)]
     private static partial Regex ShowBody();
 
-    [GeneratedRegex(@"private void OnClosed\(\).*?\r?\n    }\r?\n", RegexOptions.Singleline)]
+    [GeneratedRegex(@"private async Task OnClosed\(\).*?\r?\n    }\r?\n", RegexOptions.Singleline)]
     private static partial Regex ClosedBody();
 }

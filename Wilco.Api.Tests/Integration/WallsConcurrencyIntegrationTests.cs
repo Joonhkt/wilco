@@ -2,6 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
 using Entities.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
+using Wilco.Api.Data;
+using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -36,6 +41,29 @@ public sealed class WallsConcurrencyIntegrationTests
             Assert.That(read.Blocks, Has.Count.EqualTo(2), "le travail de la première personne est gardé");
             Assert.That(third.StatusCode, Is.EqualTo(HttpStatusCode.OK), "avec la version rendue par la première sauvegarde, la suite passe");
         });
+    }
+
+    [Test]
+    public async Task DuplicateAsync_WhenTheCallerSeesOnlySomeDatacenters_ShouldLeaveTheOtherBlocksOutOfTheAnswer()
+    {
+        await using var factory = new ApiFactory();
+        var contexts = factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>();
+        var user = new AppUser("user:alice", "alice@example.com", [], null, null);
+        var access = Substitute.For<IAccessContext>();
+        access.Scope(Arg.Any<string>()).Returns(AccessScope.Everything);
+        var datacenters = Substitute.For<IDatacenterRepository>();
+        datacenters.GetAllAsync(Arg.Any<CancellationToken>())
+            .Returns([new DatacenterRecord { Id = "a", Name = "A", Number = 1, ApiUrl = "https://a:8006", TokenId = "t@pve!x", TokenSecret = "s" }]);
+        var users = Substitute.For<ICurrentUserAccessor>();
+        users.Current.Returns(user);
+        var service = new WallService(contexts, Substitute.For<IAuditService>(), TimeProvider.System, access, datacenters, users);
+        WallBlockDto Block(int x, int datacenter) => new(WallBlockKind.Datacenters, x, 0, 4, 4, [datacenter], null, null, null);
+        await service.CreateAsync(new WallSaveRequest("mur-partage", "Mur partagé", null, true, [Block(0, 1), Block(4, 2)]), user, CancellationToken.None);
+        access.Scope(Arg.Any<string>()).Returns(call => AccessScope.Of([new AccessGrant(call.Arg<string>(), ScopeType.Datacenter, "a", null)], call.Arg<string>()));
+
+        var copy = await service.DuplicateAsync("mur-partage", user, CancellationToken.None);
+
+        Assert.That(copy.Blocks.SelectMany(b => b.DatacenterIds ?? []), Is.EqualTo(new[] { 1 }));
     }
 
     [Test]

@@ -28,7 +28,6 @@ public sealed class NodeSshCephUpgradeTests
             {
                 Assert.That(text, Does.StartWith("ceph-upgrade) no_arg"), "aucun argument");
                 Assert.That(text.AsSpan().IndexOfAnyExceptInRange((char)0, (char)127), Is.EqualTo(-1), "ASCII pur, commentaires compris");
-                Assert.That(NodeSshRules.CephUpgradeCommands.AsSpan().IndexOfAnyExceptInRange((char)0, (char)127), Is.EqualTo(-1));
                 Assert.That(text, Does.Contain("install --only-upgrade $ceph_pkgs"), "jamais un paquet nouveau");
                 Assert.That(text, Does.Contain("awk '$1 == \"ii\" { print $2 }'"), "seulement les paquets installés");
                 Assert.That(text, Does.Contain("'ceph-*'").And.Contain("'librados*'").And.Contain("'librbd*'"));

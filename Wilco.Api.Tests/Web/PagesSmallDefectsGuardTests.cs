@@ -89,6 +89,18 @@ public sealed partial class PagesSmallDefectsGuardTests
             Is.EqualTo(2), "session Docker obtenue puis laissée jusqu'à son expiration");
 
     [Test]
+    public void StartAsync_WhenATerminalIsAsked_ShouldArmInTheViewThenOpen()
+    {
+        var source = Page("Docker/DockerTerminalView.razor");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("<OperationTargetCard").And.Contain("PasskeyPlan.ForAudit(AuditActions.DockerTerminal)"), "armement dans la vue, comme les autres actions");
+            Assert.That(source, Does.Contain("phase is ArmingPhase.None or ArmingPhase.Armed"), "armé ou en test : la session s'ouvre seule");
+        });
+    }
+
+    [Test]
     public void ImportWilcoAsync_WhenTheAuditIsRefused_ShouldSaySo() =>
         Assert.That(Page("Certificats/CertificateImportDialog.razor"), Does.Contain("if (!audited.Success)"), "remplacement non audité sans rien dire");
 

@@ -23,7 +23,7 @@ public sealed class JobArmingRulesTests
     [TestCase(JobState.Interrupted, "alice", false, 25, false)]
     public void ResumeKeepsArming_WhenStateUserTokenAndAgeVary_ShouldKeepItOnlyAfterARestartForItsPersonInTime(JobState state, string user, bool token,
         int hoursLater, bool expected) =>
-        Assert.That(JobArmingRules.ResumeKeepsArming(Job(state), user, token, _Start.AddHours(hoursLater), _Max), Is.EqualTo(expected));
+        Assert.That(JobArmingRules.ResumeKeepsArming(Job(state, _Start + _Max), user, token, _Start.AddHours(hoursLater), _Max), Is.EqualTo(expected));
 
     [Test]
     public void AnswersWithoutArming_WhenRunningFinishedExpiredOrAnotherPerson_ShouldOnlyAllowItsPersonWhileHeld()

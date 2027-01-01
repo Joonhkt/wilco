@@ -28,6 +28,9 @@ public sealed record UiAccess(IReadOnlySet<string> Roles, IReadOnlyList<string> 
     /// <summary>Clients space hidden (setting "interface.espace-clients" disabled): no client space, page or tile.</summary>
     public bool ClientsHidden { get; init; }
 
+    /// <summary>The configuration opens the linked modules (<see cref="OpenModules" />): otherwise no menu entry nor page.</summary>
+    public bool ModulesOpen { get; init; }
+
     /// <summary>
     ///     Roles: those of the session (<paramref name="isInRole" />: Entra ID token, local account), which open the pages; in "view as",
     ///     those that their rights give to the viewed person. The base Entra Proxmox and Support roles are replaced by the roles derived from
@@ -35,7 +38,8 @@ public sealed record UiAccess(IReadOnlySet<string> Roles, IReadOnlyList<string> 
     ///     also removes the menu entry, just as the API refuses the page. Unreadable rights: the Entra role counts (the API decides).
     ///     Spaces: those of the rights, plus infrastructure for whoever reads the inventory.
     /// </summary>
-    public static UiAccess Of(Func<string, bool> isInRole, EffectiveAccessDto? access, bool viewingAs, bool clientsHidden = false)
+    public static UiAccess Of(Func<string, bool> isInRole, EffectiveAccessDto? access, bool viewingAs, bool clientsHidden = false,
+        bool modulesOpen = false)
     {
         var roles = viewingAs
             ? (access?.Roles ?? []).ToHashSet(StringComparer.Ordinal)
@@ -45,7 +49,7 @@ public sealed record UiAccess(IReadOnlySet<string> Roles, IReadOnlyList<string> 
             spaces.Insert(0, Constants.Spaces.Infrastructure);
         if (clientsHidden)
             spaces.Remove(Constants.Spaces.Clients);
-        return new UiAccess(roles, spaces, viewingAs) { ClientsHidden = clientsHidden };
+        return new UiAccess(roles, spaces, viewingAs) { ClientsHidden = clientsHidden, ModulesOpen = modulesOpen };
     }
 
     private static HashSet<string> SessionRoles(Func<string, bool> isInRole, EffectiveAccessDto? access)

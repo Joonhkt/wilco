@@ -32,7 +32,36 @@ public sealed class JobTextsTests
             ("InEachLanguage_WhenANameEndsWithDigitsAndD_ShouldNeverRewriteItAsDays", InEachLanguage_WhenANameEndsWithDigitsAndD_ShouldNeverRewriteItAsDays),
             ("InEachLanguage_WhenARealDurationIsAlone_ShouldStillTranslateIt", InEachLanguage_WhenARealDurationIsAlone_ShouldStillTranslateIt),
             ("InEachLanguage_WhenTheCountIsOne_ShouldAgreeTheEnglishPlural", InEachLanguage_WhenTheCountIsOne_ShouldAgreeTheEnglishPlural),
-            ("HistoryTitle_WhenItIsATemplateName_ShouldNeverBeHalfTranslated", HistoryTitle_WhenItIsATemplateName_ShouldNeverBeHalfTranslated));
+            ("HistoryTitle_WhenItIsATemplateName_ShouldNeverBeHalfTranslated", HistoryTitle_WhenItIsATemplateName_ShouldNeverBeHalfTranslated),
+            ("InEachLanguage_WhenAStepFailsOnANodeWithVmsLeft_ShouldKeepNoFrenchInEnglish", InEachLanguage_WhenAStepFailsOnANodeWithVmsLeft_ShouldKeepNoFrenchInEnglish),
+            ("InEachLanguage_WhenATimeIsWritten_ShouldLeaveIt", InEachLanguage_WhenATimeIsWritten_ShouldLeaveIt));
+
+        // The whole chain of the planner: the label of the step, its error (from Proxmox, or from the application without its final dot), the VMs left.
+        void InEachLanguage_WhenAStepFailsOnANodeWithVmsLeft_ShouldKeepNoFrenchInEnglish()
+        {
+            foreach (var (error, vms) in new (Func<string>, string[])[]
+                     {
+                         (() => "VM quit/powerdown failed - got timeout", ["web 1 (920)", "db (921)", "922"]), (() => "VM quit/powerdown failed - got timeout", ["web (920)"]),
+                         (() => Messages.Error_ViewAs_ReadOnly, ["web (920)", "db (921)"])
+                     })
+            {
+                string Written(string language) => LanguageScope.Render(language, () =>
+                {
+                    var step = string.Format(CultureInfo.CurrentCulture, Messages.ActionPlanner_Step_Failed, ActionScheduleRules.Label(ActionStepKind.Shutdown), error());
+                    return string.Format(CultureInfo.CurrentCulture, Messages.ActionPlanner_Node_GuestFailedRest, "mail (900)", step.TrimEnd('.'), ObjectList.Block(vms));
+                });
+                Assert.That(ResourceTexts.InEachLanguage(Written(Languages.French))?[Languages.English], Is.EqualTo(Written(Languages.English)));
+
+                // The last VM of the node: nothing left after it.
+                string Last(string language) => LanguageScope.Render(language, () => string.Format(CultureInfo.CurrentCulture, Messages.ActionPlanner_Node_GuestFailed, vms[0],
+                    string.Format(CultureInfo.CurrentCulture, Messages.ActionPlanner_Step_Failed, ActionScheduleRules.Label(ActionStepKind.Shutdown), error())));
+                Assert.That(ResourceTexts.InEachLanguage(Last(Languages.French))?[Languages.English], Is.EqualTo(Last(Languages.English)));
+            }
+        }
+
+        // "{0}:{1}" (a name, then its list) must not take the time of a log line.
+        void InEachLanguage_WhenATimeIsWritten_ShouldLeaveIt() =>
+            Assert.That(ResourceTexts.InEachLanguage("11:53:33")?[Languages.French] ?? "11:53:33", Is.EqualTo("11:53:33"));
 
         // Name of a Semaphore template: chosen by the user, kept as is; a text of the application in the same place is still translated.
         void HistoryTitle_WhenItIsATemplateName_ShouldNeverBeHalfTranslated()

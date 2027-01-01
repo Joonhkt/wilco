@@ -316,7 +316,9 @@ internal sealed class CephService(
         var stopwatch = Stopwatch.StartNew();
         var context = new AuditContext
         {
-            EntityName = request.Flag is { } one ? (request.Pause ? $"flag {one}" : $"fin du flag {one}") : request.Pause ? "maintenance" : "fin de maintenance",
+            // The typed flag, cut: too long for the column, the audit entry of the refusal would be lost.
+            EntityName = request.Flag is { } typed && TextRules.Cut(typed, 64) is var one ? (request.Pause ? $"flag {one}" : $"fin du flag {one}")
+                : request.Pause ? "maintenance" : "fin de maintenance",
             Datacenter = datacenter
         };
         try
@@ -419,9 +421,9 @@ internal sealed class CephService(
         _Presence.GetOrAddAsync(datacenter.Id, TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(ProxmoxSettings.ClusterStatusCacheSeconds))),
             token => PresenceAsync(datacenter, token), ct);
 
-    /// <summary>Presence and summary (card of the datacenter page): the status only, no other reading.</summary>
+    /// <summary>Presence and summary (card of the datacenter page): the status, and the pools for their copies (usable space).</summary>
     private async Task<CephDatacenterDto> PresenceAsync(DatacenterRecord datacenter, CancellationToken ct) =>
-        CephOverviewBuilder.Presence(datacenter.ToRef(), await ReadAsync(datacenter, CephParts.Status, ct));
+        CephOverviewBuilder.Presence(datacenter.ToRef(), await ReadAsync(datacenter, CephParts.Status | CephParts.Pools, ct));
 
     /// <summary>Timeout of a node for a Ceph reading (parameter): beyond it, the node is skipped or its part is "not read".</summary>
     private TimeSpan NodeLimit() => TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(CephSettings.NodeReadSeconds)));

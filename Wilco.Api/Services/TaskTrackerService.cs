@@ -124,9 +124,18 @@ internal sealed class TaskTrackerService(
     /// <summary>Tracking interval, read when the tracking starts ("restart required" parameter).</summary>
     private int PollMilliseconds => (int)Math.Max(100, settings.GetInteger(TasksSettings.PollMilliseconds));
 
-    private readonly ConcurrentDictionary<string, Tracked> _Running = new(StringComparer.Ordinal);
+    /// <summary>
+    ///     What a followed task is known by. Its UPID alone is not enough: two PBS of the same name, copied from the same image and started together, number
+    ///     their tasks alike.
+    /// </summary>
+    private readonly record struct TaskKey(string EndpointId, string Upid);
+
+    // The local identifier of a bar is unique, and all that its owner gives back.
+    private static TaskKey KeyOf(TaskDto task) => new(task.IsLocal ? "" : task.DatacenterId, task.Upid);
+
+    private readonly ConcurrentDictionary<TaskKey, Tracked> _Running = new();
     private readonly ConcurrentQueue<TaskDto> _Finished = new();
-    private readonly ConcurrentDictionary<string, Waiter> _Waiters = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<TaskKey, Waiter> _Waiters = new();
 
     /// <summary>
     ///     Move of a task from "running" to the history, and read of this state by a wait: together, so that a wait never
@@ -157,10 +166,22 @@ internal sealed class TaskTrackerService(
     }
 
     /// <summary>Followed task → job it is a step of (set by the job engine when it records the UPID).</summary>
-    private readonly ConcurrentDictionary<string, (string Id, string Title)> _JobOf = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<TaskKey, (string Id, string Title)> _JobOf = new();
 
-    /// <summary>Job step to notify of the wait for its task's node, per UPID.</summary>
-    private readonly ConcurrentDictionary<string, Func<TaskNodeWait?, Task>> _NodeWatchers = new(StringComparer.Ordinal);
+    /// <summary>Job step to notify of the wait for its task's node.</summary>
+    private readonly ConcurrentDictionary<TaskKey, Func<TaskNodeWait?, Task>> _NodeWatchers = new();
+
+    /// <summary>
+    ///     The task that a caller means by this UPID, running or finished; null: not followed. Several servers gave it: the one of the job
+    ///     <paramref name="jobId" />, otherwise one of no job, and the last followed among them.
+    /// </summary>
+    private TaskDto? Find(string upid, string? jobId)
+    {
+        lock (_Ending)
+            return _Running.Values.Where(t => t.Task.Upid == upid).OrderByDescending(t => t.Order).Select(t => t.Task)
+                .Concat(_Finished.Reverse().Where(t => t.Upid == upid)).Select(WithJob)
+                .OrderBy(t => t.JobId is null ? 1 : t.JobId == jobId ? 0 : 2).FirstOrDefault();
+    }
 
     public async Task<string> BeginLocalAsync(DatacenterRecord datacenter, string description, AppUser user, string? jobId = null, string? jobTitle = null,
         string? targetId = null)
@@ -188,15 +209,15 @@ internal sealed class TaskTrackerService(
             JobTitle = jobTitle
         };
         if (jobId is not null && jobTitle is not null)
-            _JobOf[id] = (jobId, jobTitle);
-        _Running[id] = new Tracked(datacenter.Id, task, null);
+            _JobOf[KeyOf(task)] = (jobId, jobTitle);
+        _Running[KeyOf(task)] = new Tracked(datacenter.Id, task, null);
         await notifier.TaskUpdatedAsync(task);
         return id;
     }
 
     public async Task ReportLocalAsync(string localId, int done, int? total)
     {
-        if (!_Running.TryGetValue(localId, out var tracked) || !tracked.Task.IsLocal || tracked.Finishing == 1)
+        if (!_Running.TryGetValue(new TaskKey("", localId), out var tracked) || tracked.Finishing == 1)
             return;
         var now = time.GetUtcNow();
         var interval = TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(TasksSettings.LogRefreshSeconds)));
@@ -210,12 +231,12 @@ internal sealed class TaskTrackerService(
 
     public async Task EndLocalAsync(string localId, TaskState state, string? exitStatus = null)
     {
-        if (!_Running.TryGetValue(localId, out var tracked) || !tracked.Task.IsLocal || Interlocked.Exchange(ref tracked.Finishing, 1) == 1)
+        if (!_Running.TryGetValue(new TaskKey("", localId), out var tracked) || Interlocked.Exchange(ref tracked.Finishing, 1) == 1)
             return;
         var finished = WithJob(tracked.Task with { State = state, ExitStatus = exitStatus, EndedAt = time.GetUtcNow() });
-        if (!Ended(localId, finished))
+        if (!Ended(finished))
             return;
-        if (_Waiters.TryRemove(localId, out var waiter))
+        if (_Waiters.TryRemove(KeyOf(finished), out var waiter))
             waiter.Done.TrySetResult(finished);
         await notifier.TaskUpdatedAsync(finished);
     }
@@ -247,14 +268,14 @@ internal sealed class TaskTrackerService(
         if (OperationScope.Job is { } job)
         {
             task = task with { JobId = job.Id, JobTitle = job.Title };
-            _JobOf[upid] = job;
+            _JobOf[KeyOf(task)] = job;
         }
 
         // Part of a bulk action (shut down 12 VMs): attached from its first broadcast, like a job step.
         if (task.JobId is null && OperationScope.Bulk is { } bulk)
             task = task with { BulkId = bulk.Id, BulkTitle = bulk.Title, BulkSize = bulk.Size, BulkOpen = _OpenBulks.ContainsKey(bulk.Id) };
 
-        _Running[upid] = new Tracked(datacenter.Id, task, followUp);
+        _Running[KeyOf(task)] = new Tracked(datacenter.Id, task, followUp);
         await notifier.TaskUpdatedAsync(task);
         return task;
     }
@@ -262,18 +283,21 @@ internal sealed class TaskTrackerService(
     public Task<TaskDto> WaitAsync(string upid, CancellationToken ct)
     {
         Waiter waiter;
+        TaskKey key;
         lock (_Ending)
         {
-            if (!_Running.ContainsKey(upid))
+            var task = Find(upid, OperationScope.Job?.Id);
+            key = task is null ? default : KeyOf(task);
+            if (task is null || !_Running.ContainsKey(key))
             {
                 // Already finished: the result from the history; unknown (never followed, or gone from the history): refusal right away,
                 // no more wait kept in memory until the API stops.
-                return _Finished.FirstOrDefault(t => t.Upid == upid) is { } done
-                    ? Task.FromResult(done)
+                return task is not null
+                    ? Task.FromResult(Outcome(task))
                     : Task.FromException<TaskDto>(ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Tasks_WaitUnknown, upid)));
             }
 
-            waiter = _Waiters.GetOrAdd(upid, _ => new Waiter());
+            waiter = _Waiters.GetOrAdd(key, _ => new Waiter());
             waiter.Count++;
         }
 
@@ -285,23 +309,30 @@ internal sealed class TaskTrackerService(
         {
             lock (_Ending)
                 if (--waiter.Count == 0)
-                    _Waiters.TryRemove(new KeyValuePair<string, Waiter>(upid, waiter));
+                    _Waiters.TryRemove(new KeyValuePair<TaskKey, Waiter>(key, waiter));
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return wait;
     }
 
     /// <summary>
+    ///     What a wait returns: a task stopped before its end is a failure for whoever goes on from there (the original of a cut copy is never
+    ///     removed). The lists keep it as "Interrupted".
+    /// </summary>
+    private static TaskDto Outcome(TaskDto finished) =>
+        finished.State == TaskState.Warning && !TaskExitRules.Succeeded(finished.State, finished.ExitStatus) ? finished with { State = TaskState.Error } : finished;
+
+    /// <summary>
     ///     The task leaves "running" for the (bounded) history in a single action as seen by the waits; false if another end already took it out.
     /// </summary>
-    private bool Ended(string upid, TaskDto finished)
+    private bool Ended(TaskDto finished)
     {
         lock (_Ending)
         {
-            if (!_Running.TryRemove(upid, out _))
+            if (!_Running.TryRemove(KeyOf(finished), out _))
                 return false;
             _Finished.Enqueue(finished);
             while (_Finished.Count > MaxFinished && _Finished.TryDequeue(out var old))
-                _JobOf.TryRemove(old.Upid, out _);
+                _JobOf.TryRemove(KeyOf(old), out _);
             return true;
         }
     }
@@ -313,7 +344,7 @@ internal sealed class TaskTrackerService(
     {
         try
         {
-            var task = _Running.TryGetValue(upid, out var running) ? running.Task : _Finished.FirstOrDefault(t => t.Upid == upid);
+            var task = Find(upid, OperationScope.Job?.Id);
             if (task is null || task.IsLocal || maxLines < 1)
                 return [];
             var reader = clients.CreateReader(await inventory.GetDatacenterAsync(task.DatacenterId, ct));
@@ -348,18 +379,21 @@ internal sealed class TaskTrackerService(
     }
 
     /// <remarks>
-    ///     One row per UPID: the running one first, otherwise the most recent end. A task that finishes during the read (copied from "running",
+    ///     One row per task: the running one first, otherwise the most recent end. A task that finishes during the read (copied from "running",
     ///     then already in the finished ones) or followed again after its end was there twice: the task list (Tasks page,
     ///     list_tasks of the MCP server) failed with an unexpected error (duplicate key).
     /// </remarks>
     public IReadOnlyList<TaskDto> GetRecent() =>
-        _Running.Values.Select(t => t.Task).Concat(_Finished.Reverse()).DistinctBy(t => t.Upid, StringComparer.Ordinal).Select(WithJob)
+        _Running.Values.Select(t => t.Task).Concat(_Finished.Reverse()).DistinctBy(KeyOf).Select(WithJob)
             .OrderByDescending(t => t.StartedAt).ToList();
 
     public async Task AttachJobAsync(string upid, string jobId, string jobTitle, Func<string, Task>? onProgressTask = null)
     {
-        _JobOf[upid] = (jobId, jobTitle);
-        if (_Running.TryGetValue(upid, out var tracked))
+        if (Find(upid, jobId) is not { } task)
+            return;
+        var key = KeyOf(task);
+        _JobOf[key] = (jobId, jobTitle);
+        if (_Running.TryGetValue(key, out var tracked))
         {
             tracked.Task = tracked.Task with { JobId = jobId, JobTitle = jobTitle };
             await notifier.TaskUpdatedAsync(tracked.Task);
@@ -376,26 +410,26 @@ internal sealed class TaskTrackerService(
             if (found is not null)
                 await NotifyProgressTaskAsync(onProgressTask, found);
         }
-        else if (_Finished.FirstOrDefault(t => t.Upid == upid) is { } done)
+        else if (_Finished.FirstOrDefault(t => KeyOf(t) == key) is { } done)
             await notifier.TaskUpdatedAsync(WithJob(done));
         else
-            _JobOf.TryRemove(upid, out _);
+            _JobOf.TryRemove(key, out _);
     }
 
     public async Task WatchNodeAsync(string upid, Func<TaskNodeWait?, Task> onWait)
     {
-        if (!_Running.TryGetValue(upid, out var tracked))
+        if (Find(upid, OperationScope.Job?.Id) is not { } task || !_Running.TryGetValue(KeyOf(task), out var tracked))
             return;
-        _NodeWatchers[upid] = onWait;
+        _NodeWatchers[KeyOf(task)] = onWait;
         // Wait started before registration: shown right away.
         if (tracked.NodeWait is { } wait)
-            await NotifyNodeWaitAsync(upid, wait);
+            await NotifyNodeWaitAsync(tracked, wait);
     }
 
     /// <summary>Task with the job it is a step of, if known.</summary>
     private TaskDto WithJob(TaskDto task)
     {
-        if (task.JobId is null && _JobOf.TryGetValue(task.Upid, out var job))
+        if (task.JobId is null && _JobOf.TryGetValue(KeyOf(task), out var job))
             task = task with { JobId = job.Id, JobTitle = job.Title };
         // Bulk action: "open" while its tasks are being launched (computed on each read, never stale).
         return task.BulkId is { } bulk && task.BulkOpen != _OpenBulks.ContainsKey(bulk) ? task with { BulkOpen = !task.BulkOpen } : task;
@@ -507,7 +541,7 @@ internal sealed class TaskTrackerService(
                 return;
             }
 
-            if (tracked.FollowUp is not null && state is TaskState.Ok or TaskState.Warning)
+            if (tracked.FollowUp is not null && TaskExitRules.Succeeded(state, status.ExitStatus))
             {
                 // Request accepted by HA: the real migration is still to come, the tracking continues.
                 tracked.Following = true;
@@ -544,7 +578,7 @@ internal sealed class TaskTrackerService(
         if (ex is not ProxmoxApiException)
             logger.LogWarning(ex, "Suivi de la tache {Upid} : erreur inattendue", upid);
         var api = ex as ApiException;
-        var failure = TaskNodeWaitRules.Classify(api?.Code == ApiErrorCodes.ProxmoxUnreachable || ex is HttpRequestException or OperationCanceledException,
+        var failure = TaskNodeWaitRules.Classify(api?.Code is ApiErrorCodes.ProxmoxUnreachable or ModuleErrorCodes.Unreachable || ex is HttpRequestException or OperationCanceledException,
             (ex as ProxmoxApiException)?.ProxmoxStatus, ex.Message, api?.TechnicalDetails);
         var now = time.GetUtcNow();
         var since = tracked.NodeWait?.Since ?? now;
@@ -558,7 +592,7 @@ internal sealed class TaskTrackerService(
                 if (tracked.NodeWait is null)
                     logger.LogWarning("Suivi de la tache {Upid} : noeud {Node} muet, attente de son retour ({Message})", upid, node, ex.Message);
                 tracked.NodeWait = new TaskNodeWait(node, since, now, now + NodeWaitPoll, since + NodeWaitMax);
-                await NotifyNodeWaitAsync(upid, tracked.NodeWait);
+                await NotifyNodeWaitAsync(tracked, tracked.NodeWait);
                 return;
             case TaskFollowUpAction.Missing:
                 logger.LogWarning("Suivi de la tache {Upid} : introuvable sur {Node} ({Message})", upid, node, ex.Message);
@@ -583,13 +617,13 @@ internal sealed class TaskTrackerService(
         logger.LogInformation("Suivi de la tache {Upid} : noeud {Node} de retour", tracked.Task.Upid, tracked.NodeWait.Node);
         tracked.NodeWait = null;
         tracked.NodeWaited = true;
-        await NotifyNodeWaitAsync(tracked.Task.Upid, null);
+        await NotifyNodeWaitAsync(tracked, null);
     }
 
     /// <summary>Node wait passed on to the job step: a failure here does not disturb the tracking.</summary>
-    private async Task NotifyNodeWaitAsync(string upid, TaskNodeWait? wait)
+    private async Task NotifyNodeWaitAsync(Tracked tracked, TaskNodeWait? wait)
     {
-        if (!_NodeWatchers.TryGetValue(upid, out var onWait))
+        if (!_NodeWatchers.TryGetValue(KeyOf(tracked.Task), out var onWait))
             return;
         try
         {
@@ -597,7 +631,7 @@ internal sealed class TaskTrackerService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Attente du noeud de {Upid} non transmise au job", upid);
+            logger.LogWarning(ex, "Attente du noeud de {Upid} non transmise au job", tracked.Task.Upid);
         }
     }
 
@@ -635,7 +669,7 @@ internal sealed class TaskTrackerService(
 
     private async Task FinishAsync(Tracked tracked, TaskState state, string? exitStatus, bool lost = false)
     {
-        if (Interlocked.Exchange(ref tracked.Finishing, 1) == 1 || !_Running.ContainsKey(tracked.Task.Upid))
+        if (Interlocked.Exchange(ref tracked.Finishing, 1) == 1 || !_Running.ContainsKey(KeyOf(tracked.Task)))
             return;
 
         // The audit first: a task seen finished (list, job wait) already has its outcome in the log (otherwise "running" read just after).
@@ -643,28 +677,34 @@ internal sealed class TaskTrackerService(
         {
             await audit.CompleteTaskAsync(tracked.Task.Upid, state, exitStatus);
         }
-        catch
+        catch (Exception ex) when (++tracked.AuditFailures < MaxConsecutiveFailures)
         {
             // Audit failed (database unavailable for a moment): the end will be written again on the next round, otherwise the task stayed running forever.
+            logger.LogWarning("Suivi de la tache {Upid} : issue pas encore ecrite a l'audit, nouvel essai au prochain tour ({Message})", tracked.Task.Upid, ex.Message);
             Interlocked.Exchange(ref tracked.Finishing, 0);
-            throw;
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Threshold reached: the task ends without its outcome in the audit rather than hold its job forever.
+            logger.LogError(ex, "Suivi de la tache {Upid} : issue non ecrite a l'audit apres {Failures} essais", tracked.Task.Upid, tracked.AuditFailures);
         }
 
         var finished = WithJob(tracked.Task with { State = state, ExitStatus = exitStatus, EndedAt = time.GetUtcNow(), Lost = lost });
-        if (!Ended(tracked.Task.Upid, finished))
+        if (!Ended(finished))
             return;
 
-        _NodeWatchers.TryRemove(tracked.Task.Upid, out _);
+        _NodeWatchers.TryRemove(KeyOf(finished), out _);
 
         // Successful start or stop: the list shows the new state right away, Proxmox publishes it about ten seconds later.
-        if (state is TaskState.Ok or TaskState.Warning && PowerOutcome(finished.Upid) is { } power)
+        if (TaskExitRules.Succeeded(state, exitStatus) && PowerOutcome(finished.Upid) is { } power)
             inventory.NotePower(tracked.DatacenterId, power.VmId, power.Status);
         inventory.Invalidate(tracked.DatacenterId);
         // End of a backup or of a backup deletion, successful or not: the list read during the task is stale (Lab t10).
         if (Upid.TryParse(finished.Upid, out var ended) && ended.Type is "vzdump" or "imgdel" or "prunebackups")
             backupLists?.InvalidateAndWarm(tracked.DatacenterId);
-        if (_Waiters.TryRemove(finished.Upid, out var waiter))
-            waiter.Done.TrySetResult(finished);
+        if (_Waiters.TryRemove(KeyOf(finished), out var waiter))
+            waiter.Done.TrySetResult(Outcome(finished));
         await notifier.TaskUpdatedAsync(finished);
         await notifier.InventoryChangedAsync(tracked.DatacenterId);
         if (finished.RequestedById is { } owner)
@@ -841,9 +881,17 @@ internal sealed class TaskTrackerService(
 
     private sealed class Tracked(string datacenterId, TaskDto task, HaMigrationFollowUp? followUp)
     {
+        private static long _Last;
+
+        /// <summary>The last followed has the highest.</summary>
+        public long Order { get; } = Interlocked.Increment(ref _Last);
+
         public string DatacenterId { get; } = datacenterId;
         public TaskDto Task { get; set; } = task;
         public int Failures { get; set; }
+
+        /// <summary>Times its outcome could not be written to the audit.</summary>
+        public int AuditFailures { get; set; }
 
         /// <summary>Rounds where the operation number was looked up in the audit.</summary>
         public int NumberLookups { get; set; }

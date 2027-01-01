@@ -28,7 +28,7 @@
                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     <div>@foreach (var reason in Refusals)
                          {
-                             <div>@reason</div>
+                             <div><ObjectLines Text="@reason"/></div>
                          }</div>
                 </div>
             }
@@ -96,12 +96,13 @@
 
     private async Task RunAsync()
     {
-        if (_Busy)
+        // As for the button: the click may come from an earlier display.
+        if (_Busy || !_Ready || !CanAct)
             return;
 
         (_Busy, _Error) = (true, null);
-        var id = Page.Datacenter.Id;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplySdnAsync(id), T("Appliquer le SDN"), null, error => _Error = error);
+        var (id, shown) = (Page.Datacenter.Id, SdnRules.PendingFingerprint(Page));
+        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplySdnAsync(id, shown), T("Appliquer le SDN"), null, error => _Error = error);
         _Busy = false;
         if (job is null)
             return;
@@ -115,12 +116,12 @@
 
     private async Task RollbackAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready || Page.RunningJobTitle is not null)
             return;
 
         (_Busy, _Error) = (true, null);
-        var id = Page.Datacenter.Id;
-        var done = await _Runner.RunClientInFormAsync(() => _Api.RollbackSdnAsync(id), T("Annuler les changements SDN"), T("Changements SDN annulés"),
+        var (id, shown) = (Page.Datacenter.Id, SdnRules.PendingFingerprint(Page));
+        var done = await _Runner.RunClientInFormAsync(() => _Api.RollbackSdnAsync(id, shown), T("Annuler les changements SDN"), T("Changements SDN annulés"),
             error => _Error = error);
         _Busy = false;
         if (done is null)

@@ -55,6 +55,20 @@ public sealed class StoredSecretDestinationTests
     }
 
     [Test]
+    public void StoredSecretDestination_WhenSavedWithoutVerification_ShouldKeepTheSecretToAcceptTheFingerprintOnly()
+    {
+        var unverified = _Saved with { VerifyTls = false, TlsFingerprint = null };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ProxmoxValidator.StoredSecretDestination(unverified, Same() with { TlsFingerprint = null }), Is.Null, "the test that shows the certificate");
+            Assert.That(ProxmoxValidator.StoredSecretDestination(unverified, Same()), Is.Null, "fingerprint accepted");
+            Assert.That(ProxmoxValidator.StoredSecretDestination(unverified, Same() with { ApiUrl = "https://pve9.example.test:8006" }),
+                Is.EqualTo(Messages.Validation_TokenSecretNewDestination), "another address still asks for the secret");
+        });
+    }
+
+    [Test]
     public void StoredSecretDestination_WhenSecretTypedOrNewEndpoint_ShouldNotObject()
     {
         var moved = Same() with { ApiUrl = "https://pve9.example.test:8006" };

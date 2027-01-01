@@ -113,7 +113,7 @@ internal sealed class CorosyncLinksService(
             var newPriority = request.ClearPriority ? null : request.Priority ?? oldPriority;
             if (changes.Count == 0 && newPriority == oldPriority)
                 throw ApiException.Validation(Messages.Corosync_NothingToChange);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.CorosyncLinkEdit), ct);
 
             var run = new LinkRun(datacenter, user, request.Link, facts.Present) { Planned = changes.Count };
             List<JobStep> steps =
@@ -149,7 +149,7 @@ internal sealed class CorosyncLinksService(
             var reachable = await ReachableAsync(datacenter, facts, ct);
             if (RemovalText(CorosyncLinkRules.RemovalRefusal(request.Link, [.. facts.Links.Keys], reachable, facts.Votes.Count), facts.Votes.Count) is { } refused)
                 throw ApiException.InvalidState(refused);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.CorosyncLinkRemove), ct);
 
             var run = new LinkRun(datacenter, user, request.Link, facts.Present);
             List<JobStep> steps =
@@ -248,11 +248,28 @@ internal sealed class CorosyncLinksService(
         if (CorosyncLinkRules.SetAddress(conf, run.Link, change.Node, change.New) is not { } edit)
             throw ApiException.InvalidState(await FailAsync(run, Messages.Sante_Fix_Corosync_EditRefused, ct));
         var details = F(Messages.Corosync_Audit_Address, run.Link, change.Node, change.Old, change.New, edit.OldVersion, edit.NewVersion);
-        var outcome = await WriteAsync(run, change.Node, edit, details, ct);
+        WriteOutcome outcome;
+        try
+        {
+            outcome = await WriteAsync(run, change.Node, edit, details, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // Step too long, cut during the write: the node may be changed, the closing step reads it again and puts it back.
+            run.Done.Add(change);
+            throw;
+        }
+
         if (outcome.Lost is { } lost)
             throw ApiException.InvalidState(lost);
         if (outcome.Failure is { } failure)
+        {
+            // Answer lost: the script may have written all the same, the node then goes back with the others.
+            if (outcome.Unsure && await WrittenAsync(run, conf => CorosyncLinkRules.SetAddress(conf, run.Link, change.Node, change.Old) is not null, ct))
+                run.Done.Add(change);
             throw ApiException.InvalidState(await FailAsync(run, failure, ct));
+        }
+
         run.Done.Add(change);
         var after = await HeldAsync(run, ct);
         if (!after.Held)
@@ -274,18 +291,28 @@ internal sealed class CorosyncLinksService(
         if (outcome.Lost is { } lost)
             throw ApiException.InvalidState(lost);
         if (outcome.Failure is { } failure)
+        {
+            if (outcome.Unsure && await WrittenAsync(run, conf => CorosyncLinkRules.SetPriority(conf, run.Link, old) is not null, ct))
+                await PriorityBackAsync(run, first, old, ct);
             throw ApiException.InvalidState(await FailAsync(run, failure, ct));
+        }
+
         var after = await HeldAsync(run, ct);
         if (!after.Held)
         {
             // Priority put back first (most recent write), then the addresses.
-            var writer = await WriterAsync(run, ct) ?? first;
-            if (CorosyncLinkRules.SetPriority(await ReadConfAsync(run, writer, ct), run.Link, old) is { } back)
-                await WriteAsync(run, writer, back, F(Messages.Corosync_Audit_Rollback, run.Link), ct);
+            await PriorityBackAsync(run, first, old, ct);
             throw ApiException.InvalidState(await FailAsync(run, F(Messages.Corosync_QuorumDropped, first, after.Quorum), ct));
         }
         await context.ReportAsync(after.Quorum);
         return null;
+    }
+
+    private async Task PriorityBackAsync(LinkRun run, string first, int? old, CancellationToken ct)
+    {
+        var writer = await WriterAsync(run, ct) ?? first;
+        if (CorosyncLinkRules.SetPriority(await ReadConfAsync(run, writer, ct), run.Link, old) is { } back)
+            await WriteAsync(run, writer, back, F(Messages.Corosync_Audit_Rollback, run.Link), ct);
     }
 
     /// <summary>Removal in one write (corosync requires the same number of links everywhere); quorum dropped: the previous file is put back.</summary>
@@ -299,10 +326,12 @@ internal sealed class CorosyncLinksService(
         var outcome = await WriteAsync(run, first, edit, details, ct);
         if (outcome.Lost is { } lost)
             throw ApiException.InvalidState(lost);
-        if (outcome.Failure is { } failure)
+        // Answer lost but link removed all the same: put back below, like a removal that drops the quorum.
+        var unsure = outcome.Failure is not null && outcome.Unsure && await WrittenAsync(run, now => CorosyncLinkRules.RemoveLink(now, run.Link) is null, ct);
+        if (outcome.Failure is { } failure && !unsure)
             throw ApiException.InvalidState(failure);
         var after = await HeldAsync(run, ct);
-        if (after.Held)
+        if (after.Held && !unsure)
         {
             await context.ReportAsync(after.Quorum);
             return null;
@@ -340,8 +369,42 @@ internal sealed class CorosyncLinksService(
         return null;
     }
 
-    /// <summary>Outcome of a write: <c>Failure</c> nothing changed (refusal, or rollback by the script); <c>Lost</c> quorum lost, nothing more to try.</summary>
-    private sealed record WriteOutcome(string? Failure, string? Lost);
+    /// <summary>
+    ///     Outcome of a write: <c>Failure</c> nothing changed (refusal, or rollback by the script), or no answer (<see cref="Unsure" />: written or
+    ///     not, corosync.conf has to be read again); <c>Lost</c> quorum lost, nothing more to try.
+    /// </summary>
+    private sealed record WriteOutcome(string? Failure, string? Lost)
+    {
+        public bool Unsure { get; init; }
+    }
+
+    /// <summary>
+    ///     After a write without an answer: is the change in corosync.conf (<paramref name="changed" />)? Read a few times, the script may still be
+    ///     running on the node; unreadable: taken as written, so that it is put back or named.
+    /// </summary>
+    private async Task<bool> WrittenAsync(LinkRun run, Func<string, bool> changed, CancellationToken ct)
+    {
+        var read = false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(TimeSpan.FromSeconds(3), time, ct);
+            try
+            {
+                if (await WriterAsync(run, ct) is not { } reader)
+                    continue;
+                if (changed(await ReadConfAsync(run, reader, ct)))
+                    return true;
+                read = true;
+            }
+            catch (ApiException)
+            {
+                // Cut too: read again at the next attempt.
+            }
+        }
+
+        return !read;
+    }
 
     private static WriteOutcome Lose(LinkRun run, WriteOutcome outcome)
     {
@@ -351,8 +414,17 @@ internal sealed class CorosyncLinksService(
 
     private async Task<WriteOutcome> WriteAsync(LinkRun run, string node, CorosyncEdit edit, string details, CancellationToken ct)
     {
-        var write = await ssh.RunAsync(run.Datacenter, node, NodeSshCommand.CorosyncLinkEdit, run.User, _ => Task.CompletedTask, ct, input: edit.Text,
-            auditDetails: details);
+        NodeSshRun write;
+        try
+        {
+            write = await ssh.RunAsync(run.Datacenter, node, NodeSshCommand.CorosyncLinkEdit, run.User, _ => Task.CompletedTask, ct, input: edit.Text,
+                auditDetails: details);
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or TimeoutException)
+        {
+            return new WriteOutcome(F(Messages.Sante_Fix_Corosync_WriteFailed, ex.Message), null) { Unsure = true };
+        }
+
         if (CorosyncLinkRules.Saved(write.Output) is { } saved)
             run.Saved.Add($"{node}:{saved}");
         var reason = string.IsNullOrWhiteSpace(write.Stderr) ? write.Error : write.Stderr.Trim();
@@ -361,7 +433,7 @@ internal sealed class CorosyncLinksService(
             { Success: true } => new WriteOutcome(null, null),
             { ExitCode: 5 } => Lose(run, new WriteOutcome(null, F(Messages.Corosync_QuorumLost, node, ManualRestore(run)))),
             { ExitCode: 4 } => new WriteOutcome(F(Messages.Corosync_ScriptRolledBack, node), null),
-            _ => new WriteOutcome(F(Messages.Sante_Fix_Corosync_WriteFailed, reason), null)
+            _ => new WriteOutcome(F(Messages.Sante_Fix_Corosync_WriteFailed, reason), null) { Unsure = write.ExitCode is null }
         };
     }
 
@@ -378,7 +450,7 @@ internal sealed class CorosyncLinksService(
         var failed = new List<string>();
         for (var i = run.Done.Count - 1; i >= 0; i--)
         {
-            var (node, old, _) = run.Done[i];
+            var (node, old, set) = run.Done[i];
             if (writer is null)
             {
                 failed.Add(node);
@@ -389,7 +461,9 @@ internal sealed class CorosyncLinksService(
                 var conf = await ReadConfAsync(run, writer, ct);
                 if (CorosyncLinkRules.SetAddress(conf, run.Link, node, old) is not { } back)
                 {
-                    failed.Add(node);
+                    // Already back at its old address (write without an answer, never done): nothing to put back.
+                    if (CorosyncLinkRules.SetAddress(conf, run.Link, node, set) is null)
+                        failed.Add(node);
                     continue;
                 }
                 var outcome = await WriteAsync(run, writer, back, F(Messages.Corosync_Audit_Rollback, run.Link), ct);
@@ -537,9 +611,9 @@ internal sealed class CorosyncLinksService(
         if (await ssh.IsReadyAsync(ct))
         {
             var joined = await ssh.JoinedAsync(datacenter.Id, ct);
-            var reads = await Task.WhenAll(facts.Online.Where(n => joined.TryGetValue(n, out var v) && v is null or >= NodeSshRules.CorosyncLinksSince)
-                .Order(StringComparer.Ordinal).Select(async n => (Node: n,
-                    Run: await ssh.RunAsync(datacenter, n, NodeSshCommand.CorosyncLinks, AppUser.System, _ => Task.CompletedTask, ct))));
+            var reads = await BoundedReads.WhenAllAsync([.. facts.Online.Where(n => joined.TryGetValue(n, out var v) && v is null or >= NodeSshRules.CorosyncLinksSince)
+                    .Order(StringComparer.Ordinal)], settings.GetInteger(OperationsSettings.BulkParallelism),
+                async n => (Node: n, Run: await ssh.RunAsync(datacenter, n, NodeSshCommand.CorosyncLinks, AppUser.System, _ => Task.CompletedTask, ct)), ct);
             foreach (var (node, run) in reads.Where(r => r.Run.Success))
                 outputs[node] = run.Output;
             foreach (var (node, run) in reads.Where(r => !r.Run.Success))

@@ -13,8 +13,8 @@ public partial interface IProxmoxApiClient
     /// <summary>Vault recovery code: state (never the code).</summary>
     Task<ApiResponse<CoffreSecoursEtatDto>> GetCoffreSecoursAsync(CancellationToken ct = default);
 
-    /// <summary>New recovery code, returned this time only (armed).</summary>
-    Task<ApiResponse<CoffreSecoursCreeDto>> CreateCoffreSecoursAsync(CancellationToken ct = default);
+    /// <summary>New recovery code, returned this time only (armed). <paramref name="giveUp" />: context of the refusal, to accept the loss it names.</summary>
+    Task<ApiResponse<CoffreSecoursCreeDto>> CreateCoffreSecoursAsync(string? giveUp = null, CancellationToken ct = default);
 
     /// <summary>Restore the vault with the recovery code (armed).</summary>
     Task<ApiResponse<CoffreSecoursRestaureDto>> RestoreCoffreSecoursAsync(CoffreSecoursRestaurerRequest request, CancellationToken ct = default);

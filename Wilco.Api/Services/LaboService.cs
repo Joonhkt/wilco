@@ -140,10 +140,10 @@ public interface ILaboService
     Task<ArmingStatusDto> GetArmingAsync(AppUser user, CancellationToken ct);
 
     /// <summary>4-digit code to copy to arm the lab datacenter (production; no code for a test datacenter).</summary>
-    Task<ArmingChallengeDto> ArmingChallengeAsync(AppUser user, CancellationToken ct);
+    Task<ArmingChallengeDto> ArmingChallengeAsync(AppUser user, EffectiveAccessDto access, CancellationToken ct);
 
     /// <summary>Arms the lab datacenter for the caller, with the copied code; a refusal is audited.</summary>
-    Task<ArmingStatusDto> ArmAsync(AppUser user, ArmRequest? request, CancellationToken ct);
+    Task<ArmingStatusDto> ArmAsync(AppUser user, EffectiveAccessDto access, ArmRequest? request, CancellationToken ct);
 
     /// <summary>Disarms the lab datacenter for the caller, before its arming ends (audited); no effect on a test datacenter.</summary>
     Task<ArmingStatusDto> DisarmAsync(AppUser user, CancellationToken ct);
@@ -170,6 +170,7 @@ internal sealed partial class LaboService(
     IJobRunner jobs,
     IArmingService arming,
     IAuditService audit,
+    IRightsService rights,
     IEncryptionService encryption,
     INotificationService notifications,
     INotificationEvents events,
@@ -182,11 +183,13 @@ internal sealed partial class LaboService(
     INewVmService newVms,
     IHubNotifier notifier,
     TimeProvider time,
-    ILogger<LaboService> logger) : ILaboService, IDisposable
+    ILogger<LaboService> logger,
+    IGuestStopStore stops,
+    IPasskeyService? passkeys = null) : ILaboService, IDisposable
 {
     public const string ToolId = "labo";
 
-    /// <summary>Technical account of the scheduler (armed only at the moment of acting, on the environment's datacenter).</summary>
+    /// <summary>Technical account of the scheduler, never armed itself: each pass on an environment is opened alone (<see cref="OpenPassAsync" />).</summary>
     internal static readonly AppUser SchedulerUser = new("system:labo", "planificateur du labo", [], null, null);
 
     private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web);
@@ -485,12 +488,12 @@ internal sealed partial class LaboService(
         var keys = await KeysAsync(db, owner, ct);
         // Each environment is read on its datacenter (that of its creation), not necessarily that of the lab.
         var sites = await SitesAsync(envs.Select(e => e.DatacenterId), ct, datacenter, live);
-        var addresses = new Dictionary<int, string>();
+        // One table per datacenter: a VM number only designates a VM within its own.
+        var addresses = new Dictionary<string, IReadOnlyDictionary<int, string>>(StringComparer.Ordinal);
         foreach (var (id, site) in sites.Where(s => s.Value.Datacenter is not null))
         {
             var here = envs.Where(e => e.DatacenterId == id).Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var (vmId, address) in await AddressesAsync(site.Datacenter!, vms.Where(v => here.Contains(v.EnvironmentId)).ToList(), site.Live, ct, kept: true))
-                addresses[vmId] = address;
+            addresses[id] = await AddressesAsync(site.Datacenter!, vms.Where(v => here.Contains(v.EnvironmentId)).ToList(), site.Live, ct, kept: true);
         }
 
         var templates = await templatesRead;
@@ -501,7 +504,7 @@ internal sealed partial class LaboService(
             .Where(m => ModelAllowed(m, access) && LaboTemplateAccess.ModelVisible(m, visible)).ToList();
         // One environment after another = one Proxmox snapshot reading after another: read together.
         var result = (await Task.WhenAll(envs.Select(env => ToDtoAsync(env, vms.Where(v => v.EnvironmentId == env.Id).ToList(), sites[env.DatacenterId].Live, settings,
-            withSnapshots: true, ct, requests.GetValueOrDefault(env.Id), addresses)))).ToList();
+            withSnapshots: true, ct, requests.GetValueOrDefault(env.Id), addresses.GetValueOrDefault(env.DatacenterId))))).ToList();
 
         return new AccueilLaboDto
         {
@@ -575,7 +578,7 @@ internal sealed partial class LaboService(
             LaboPowerAction.Reboot => PowerAction.Reboot,
             _ => PowerAction.Stop
         };
-        var live = await LiveGuestsAsync(datacenter, ct);
+        var live = await LiveGuestsAsync(datacenter, ct, strict: true);
         // Start: a VM "running" in the cache is re-read at the source. During a clean shutdown it still says it is running; skipped,
         // it would end up stopped under a start answered as done: clear refusal, before touching anything (no VM half started).
         var source = new Dictionary<int, bool>();
@@ -620,7 +623,7 @@ internal sealed partial class LaboService(
         var (env, vms, datacenter) = await LoadOwnedAsync(id, user, access, ct);
         EnsureReady(env);
         using var claim = await ClaimAsync(env.Id, ct);
-        EnsureAllOurs(vms, await LiveGuestsAsync(datacenter, ct));
+        EnsureAllOurs(vms, await LiveGuestsAsync(datacenter, ct, strict: true));
         var settings = await GetSettingsAsync(ct);
         var steps = new List<JobStep>();
         // New clean state taken, VM by VM: the date of the clean state only changes if it is taken for all.
@@ -769,6 +772,8 @@ internal sealed partial class LaboService(
         var vm = vms.FirstOrDefault(v => v.VmId == vmId && v.PasswordEncrypted is not null)
                  ?? throw ApiException.NotFound(F(Messages.Error_Labo_VmNotFound, vmId));
         var settings = await GetSettingsAsync(ct);
+        // A secret given by a read: refused here if the audit cannot be written (the filter of the API only stops what writes).
+        await audit.EnsureWritableAsync(ct);
         await audit.LogAsync(user, AuditActions.LaboCredentials, AuditEntityTypes.VirtualMachine, vmId.ToString(CultureInfo.InvariantCulture),
             new AuditContext { EntityName = vm.Name, Datacenter = datacenter, Detail = AuditDetail.Of(nameof(Messages.AuditText_Labo_Credentials), env.Name) });
         return new LaboCredentialsDto { User = vm.SshUser ?? settings.AdminUser, Password = encryption.Decrypt(vm.PasswordEncrypted!) };
@@ -780,7 +785,7 @@ internal sealed partial class LaboService(
         EnsureConnectable(env);
         var vm = vms.FirstOrDefault(v => v.VmId == vmId)
                  ?? throw ApiException.NotFound(F(Messages.Error_Labo_VmNotFound, vmId));
-        var live = await LiveGuestsAsync(datacenter, ct);
+        var live = await LiveGuestsAsync(datacenter, ct, strict: true);
         // Neither APIPA (169.254, Windows without DHCP), nor loopback, nor IPv6 link-local: the .rdp only points to a reachable address.
         var address = (await AddressesAsync(datacenter, [vm], live, ct)).GetValueOrDefault(vm.VmId)
                       ?? throw ApiException.InvalidState(Messages.Error_Labo_NoAddress);
@@ -795,25 +800,36 @@ internal sealed partial class LaboService(
         return env.JobId is null ? null : await jobs.GetAsync(env.JobId, ct);
     }
 
+    /// <summary>Arming follows the creation: only on a lab datacenter where "Use the lab" is granted.</summary>
+    private static void EnsureLaboDatacenter(EffectiveAccessDto access, DatacenterRecord datacenter)
+    {
+        if (!LaboAccessRules.CanUse(access.Grants, datacenter.Id))
+            throw ApiException.Forbidden(F(Messages.Error_Labo_DatacenterNotAllowed, datacenter.Name));
+    }
+
     public async Task<ArmingStatusDto> GetArmingAsync(AppUser user, CancellationToken ct)
     {
         var settings = await RequireSettingsAsync(ct);
-        return arming.Status(user.ArmingId, await inventory.GetDatacenterAsync(settings.DatacenterId!, ct));
+        return arming.LaboStatus(user.ArmingId, await inventory.GetDatacenterAsync(settings.DatacenterId!, ct));
     }
 
-    public async Task<ArmingChallengeDto> ArmingChallengeAsync(AppUser user, CancellationToken ct)
-    {
-        var settings = await RequireSettingsAsync(ct);
-        return arming.Challenge(user.Id, await inventory.GetDatacenterAsync(settings.DatacenterId!, ct));
-    }
-
-    public async Task<ArmingStatusDto> ArmAsync(AppUser user, ArmRequest? request, CancellationToken ct)
+    public async Task<ArmingChallengeDto> ArmingChallengeAsync(AppUser user, EffectiveAccessDto access, CancellationToken ct)
     {
         var settings = await RequireSettingsAsync(ct);
         var datacenter = await inventory.GetDatacenterAsync(settings.DatacenterId!, ct);
+        EnsureLaboDatacenter(access, datacenter);
+        return arming.Challenge(user.Id, datacenter);
+    }
+
+    public async Task<ArmingStatusDto> ArmAsync(AppUser user, EffectiveAccessDto access, ArmRequest? request, CancellationToken ct)
+    {
+        var settings = await RequireSettingsAsync(ct);
+        var datacenter = await inventory.GetDatacenterAsync(settings.DatacenterId!, ct);
+        EnsureLaboDatacenter(access, datacenter);
         // As for a datacenter (EndpointService): code checked, refusal audited, "Security" entry in both cases.
         await arming.VerifyCodeAuditedAsync(audit, user, datacenter, request, AuditEntityTypes.Security, "Armement pour le labo : ");
-        var status = arming.Arm(user.ArmingId, datacenter);
+        // The gestures of the lab only: the other machines of the datacenter ask for their own arming.
+        var status = arming.ArmLabo(user.ArmingId, datacenter);
         await audit.LogAsync(user, AuditActions.Arm, AuditEntityTypes.Security, datacenter.Id,
             new AuditContext
             {
@@ -845,7 +861,7 @@ internal sealed partial class LaboService(
         string title, OperationCode code, Func<LaboVmRow, bool, JobStep> step, CancellationToken ct, IReadOnlyList<JobStep>? after = null)
     {
         using var claim = await ClaimAsync(env.Id, ct);
-        var live = await LiveGuestsAsync(datacenter, ct);
+        var live = await LiveGuestsAsync(datacenter, ct, strict: true);
         var steps = EnsureAllOurs(vms, live).Select(v => step(v, live[v.VmId].IsRunning)).Concat(after ?? []).ToList();
         var job = await StartJobAsync(env.Id, title, datacenter, user, steps, code);
         await AuditEnvironmentAsync(user, datacenter, env, title, job: job);
@@ -865,26 +881,76 @@ internal sealed partial class LaboService(
         var destroyed = new HashSet<int>();
         // Lab VMs confirmed (name, creation re-read in Proxmox): re-checked just before deletion, retry included.
         var identities = new Dictionary<int, GuestIdentity>();
-        foreach (var vm in ours)
+        foreach (var vm in ours.ToList())
         {
-            if (await guests.CaptureIdentityAsync(datacenter.Id, vm.VmId, ct) is { } identity)
+            if (await guests.CaptureIdentityAsync(datacenter.Id, vm.VmId, ct) is not { } identity)
+                continue;
+            // The inventory may be a little old: the name read just now in the configuration must still be that of the lab VM.
+            if (string.Equals(identity.Name, vm.Name, StringComparison.Ordinal))
                 identities[vm.VmId] = identity;
+            else
+            {
+                ours.Remove(vm);
+                foreign.Add($"{vm.VmId} ({identity.Name})");
+            }
+        }
+
+        // VMs to which this job sent a stop: its time does not count, and a refusal says whether the VM is off (its status is read again).
+        var stopped = new ConcurrentDictionary<int, bool>();
+        async Task<string?> StopAsync(LaboVmRow vm, CancellationToken token)
+        {
+            if (await guests.EnsureSameGuestAsync(identities.GetValueOrDefault(vm.VmId), token) != GuestIdentityMatch.Same)
+                return null;
+            // Noted before the stop: cut before the deletion, wilco still knows that this VM is off because of it.
+            await stops.AddAsync(new GuestStopRecord(datacenter.Id, vm.VmId, vm.Name, live[vm.VmId].Node, ArmingService.CurrentJobId, time.GetUtcNow()), token);
+            var upid = await StopBeforeDeletionAsync(datacenter, vm, user, token);
+            if (upid is not null)
+                stopped[vm.VmId] = true;
+            return upid;
+        }
+
+        async Task<string?> DestroyAsync(LaboVmRow vm, CancellationToken token)
+        {
+            var off = stopped.ContainsKey(vm.VmId);
+            try
+            {
+                if (await guests.EnsureSameGuestAsync(identities.GetValueOrDefault(vm.VmId), token, off) != GuestIdentityMatch.Same)
+                    return null;
+            }
+            catch (GuestIdentityUnprovenException ex) when (off)
+            {
+                throw ApiException.InvalidState(await guests.GetKeptAfterStopAsync(datacenter.Id, vm.VmId, vm.Name, ex.Message, token) ?? ex.Message);
+            }
+            // Another machine has the number: nothing recalls the VM that was off.
+            catch (GuestReplacedException)
+            {
+                await ForgetStopAsync(datacenter.Id, vm.VmId);
+                throw;
+            }
+
+            try
+            {
+                return (await guests.DestroyAsync(datacenter.Id, vm.VmId, user, token)).Upid;
+            }
+            catch (ApiException ex) when (off && ex is not UnknownOutcomeException)
+            {
+                throw ApiException.InvalidState(await guests.GetKeptAfterStopAsync(datacenter.Id, vm.VmId, vm.Name, ex.Message, token) ?? ex.Message);
+            }
         }
 
         foreach (var vm in ours)
         {
             if (live[vm.VmId].IsRunning)
-                steps.Add(new JobStep(F(Messages.Labo_Step_Stop, vm.Name), async token => await guests.EnsureSameGuestAsync(identities.GetValueOrDefault(vm.VmId), token) == GuestIdentityMatch.Same
-                    ? await StopBeforeDeletionAsync(datacenter, vm, user, token)
-                    : null));
-            steps.Add(new JobStep(F(Messages.Labo_Step_Destroy, vm.Name), async token => await guests.EnsureSameGuestAsync(identities.GetValueOrDefault(vm.VmId), token) == GuestIdentityMatch.Same
-                ? (await guests.DestroyAsync(datacenter.Id, vm.VmId, user, token)).Upid
-                : null, _ =>
+                steps.Add(new JobStep(F(Messages.Labo_Step_Stop, vm.Name), token => StopAsync(vm, token)));
+            steps.Add(new JobStep(F(Messages.Labo_Step_Destroy, vm.Name), token => DestroyAsync(vm, token), _ =>
             {
                 lock (destroyed)
                     destroyed.Add(vm.VmId);
-                return Task.CompletedTask;
-            }));
+                return ForgetStopAsync(datacenter.Id, vm.VmId);
+            })
+            {
+                Explain = async (message, token) => stopped.ContainsKey(vm.VmId) ? await guests.GetKeptAfterStopAsync(datacenter.Id, vm.VmId, vm.Name, message, token) : null
+            });
         }
 
         // Guacamole connections of the VMs (RDP in the browser): removed before the end, without blocking the deletion if Guacamole is down.
@@ -980,6 +1046,19 @@ internal sealed partial class LaboService(
                 EntityName = $"{env.Name} ({env.OwnerName})",
                 Detail = AuditDetail.Of(nameof(Messages.AuditText_Labo_ExtensionClosed), row.Id)
             });
+        }
+    }
+
+    /// <summary>VM deleted, or its number taken: the note of its stop goes away; a database error does not undo what is done.</summary>
+    private async Task ForgetStopAsync(string datacenterId, int vmId)
+    {
+        try
+        {
+            await stops.CloseAsync(datacenterId, vmId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Labo : VM {VmId} arrêtée pour sa suppression : note non effacée", vmId);
         }
     }
 
@@ -1191,7 +1270,7 @@ internal sealed partial class LaboService(
 
     /// <param name="datacenter">Lab datacenter.</param>
     /// <param name="ct">Cancellation.</param>
-    /// <param name="strict">True: a read error propagates (deletion must never believe VMs are missing).</param>
+    /// <param name="strict">True: a read error propagates (what acts on the VMs must never believe they are missing). Otherwise the page is shown without them.</param>
     private async Task<Dictionary<int, GuestSummary>> LiveGuestsAsync(DatacenterRecord datacenter, CancellationToken ct, bool strict = false)
     {
         try
@@ -1210,10 +1289,11 @@ internal sealed partial class LaboService(
 
     /// <summary>
     ///     Inventory of each datacenter carrying these environments: each is read, operated and deleted on the datacenter of its creation,
-    ///     even if the lab has changed datacenter since. The lab datacenter, already read, is not re-read.
+    ///     even if the lab has changed datacenter since. The lab datacenter, already read, is not re-read. <paramref name="onlyRead" /> (scheduler): an
+    ///     unreadable datacenter counts as absent, its environments wait for the next pass instead of being taken as without VMs.
     /// </summary>
     private async Task<Dictionary<string, EnvironmentSite>> SitesAsync(IEnumerable<string> datacenterIds, CancellationToken ct,
-        DatacenterRecord? labo = null, Dictionary<int, GuestSummary>? laboLive = null)
+        DatacenterRecord? labo = null, Dictionary<int, GuestSummary>? laboLive = null, bool onlyRead = false)
     {
         var sites = new Dictionary<string, EnvironmentSite>(StringComparer.Ordinal);
         if (labo is not null && laboLive is not null)
@@ -1223,7 +1303,15 @@ internal sealed partial class LaboService(
             var datacenter = await datacenters.GetAsync(id, ct);
             if (datacenter is null)
                 logger.LogWarning("Labo : datacenter {DatacenterId} d'environnements introuvable", id);
-            sites[id] = new EnvironmentSite(datacenter, datacenter is null ? [] : await LiveGuestsAsync(datacenter, ct));
+            try
+            {
+                sites[id] = new EnvironmentSite(datacenter, datacenter is null ? [] : await LiveGuestsAsync(datacenter, ct, strict: onlyRead));
+            }
+            catch (ApiException ex)
+            {
+                logger.LogWarning("Labo : {Datacenter} illisible, environnements laissés pour ce passage : {Message}", datacenter?.Name, ex.Message);
+                sites[id] = new EnvironmentSite(null, []);
+            }
         }
 
         return sites;
@@ -1233,17 +1321,10 @@ internal sealed partial class LaboService(
     {
         if (vms.OrderBy(v => v.Index).FirstOrDefault() is not { } first)
             return [];
-        try
-        {
-            return (await guests.GetSnapshotsAsync(datacenter.Id, first.VmId, ct))
-                .Where(s => s.Name.StartsWith(LaboRules.PersonalPrefix, StringComparison.Ordinal))
-                .Select(s => s with { Name = s.Name[LaboRules.PersonalPrefix.Length..] })
-                .ToList();
-        }
-        catch (ApiException)
-        {
-            return [];
-        }
+        return (await guests.GetSnapshotsAsync(datacenter.Id, first.VmId, ct))
+            .Where(s => s.Name.StartsWith(LaboRules.PersonalPrefix, StringComparison.Ordinal))
+            .Select(s => s with { Name = s.Name[LaboRules.PersonalPrefix.Length..] })
+            .ToList();
     }
 
     /// <summary>
@@ -1358,7 +1439,17 @@ internal sealed partial class LaboService(
     {
         IReadOnlyList<SnapshotDto> snapshots = [];
         if (withSnapshots && env.State is (LaboState.Ready or LaboState.Expired) && await datacenters.GetAsync(env.DatacenterId, ct) is { } home)
-            snapshots = await PersonalSnapshotsAsync(home, vms, ct);
+        {
+            try
+            {
+                snapshots = await PersonalSnapshotsAsync(home, vms, ct);
+            }
+            catch (ApiException ex)
+            {
+                // The page is shown without them; an action on the snapshots, itself, returns the error.
+                logger.LogDebug("Snapshots de l'environnement {Environment} illisibles : {Message}", env.Id, ex.Message);
+            }
+        }
 
         var job = env.JobId is null ? null : jobs.Get(env.JobId);
         return new LaboEnvironmentDto
@@ -1372,7 +1463,7 @@ internal sealed partial class LaboService(
             State = env.State,
             CreatedAt = env.CreatedAt,
             ExpiresAt = env.ExpiresAt,
-            DeleteAt = LaboLifetime.DeleteAt(env.ExpiresAt, settings.GraceDays),
+            DeleteAt = LaboLifetime.DeleteAt(env.ExpiresAt, env.ExpiredNoticeAt, settings.GraceDays),
             Extensions = env.Extensions,
             ExtensionsLeft = LaboLifetime.ExtensionsLeft(env.Extensions, settings.MaxExtensions),
             VlanTag = env.VlanTag,

@@ -65,9 +65,10 @@ internal sealed partial class MaintenanceService
             // Refusal (token without Sys.Modify on /…): the maintenance continues, the backups stay enabled and are listed.
             catch (ApiException ex)
             {
-                // Written one by one: those already disabled keep their row (resumed at the check), the others lose it.
+                // Written one by one: those already disabled keep their row (resumed at the check), the others lose it. State unreadable:
+                // all keep it, the check resumes those it finds disabled.
                 var disabled = await DisabledAsync(run, CancellationToken.None);
-                var ids = added.Where(r => !disabled.Contains(r.JobId)).Select(r => r.Id).ToList();
+                var ids = disabled is null ? [] : added.Where(r => !disabled.Contains(r.JobId)).Select(r => r.Id).ToList();
                 await using (var db = await contexts.CreateDbContextAsync(CancellationToken.None))
                     await db.BackupPauses.Where(p => ids.Contains(p.Id)).ExecuteDeleteAsync(CancellationToken.None);
                 var warning = F(Messages.Maintenance_BackupsNotPaused, names, ex.Message);
@@ -89,11 +90,7 @@ internal sealed partial class MaintenanceService
         return new JobStep(Messages.Maintenance_Step_BackupsResume, async (context, token) =>
         {
             var rows = await PausedAsync(run, token);
-            var read = await config.GetBackupJobsAsync(run.Datacenter.Id, token);
-            var waiting = read.Jobs.Where(j => !j.Enabled && rows.Any(r => r.JobId == j.Id)).ToList();
-            if (waiting.Count > 0)
-                await config.ChangeBackupJobsAsync(run.Datacenter.Id, new BackupJobsChangeRequest { Change = BackupJobsChange.Enable, JobIds = [.. waiting.Select(j => j.Id)] },
-                    run.User, token);
+            var waiting = await ResumeRetriedAsync(run, rows, context, token);
             await using (var db = await contexts.CreateDbContextAsync(token))
             {
                 var ids = rows.Select(r => r.Id).ToList();
@@ -105,21 +102,65 @@ internal sealed partial class MaintenanceService
                 ? Messages.Maintenance_BackupsAlreadyOn
                 : F(Messages.Maintenance_BackupsResumed, ObjectList.Block(waiting.Select(BackupPlannerRules.Name))));
             return null;
-        });
+        }) { GivesBack = true };
     }
 
-    /// <summary>Backups disabled right now (re-read after a refusal during a write); unreadable: none.</summary>
-    private async Task<HashSet<string>> DisabledAsync(MaintenanceRun run, CancellationToken ct)
+    /// <summary>
+    ///     Turns back on those of <paramref name="rows" /> that are still off, tried again like the removal of noout; the last failure names them. Their
+    ///     rows stay then: the subtask, or the next maintenance of the node, resumes them.
+    /// </summary>
+    private async Task<IReadOnlyList<BackupJobDto>> ResumeRetriedAsync(MaintenanceRun run, IReadOnlyList<BackupPauseRow> rows, JobStepContext context, CancellationToken ct)
     {
+        var attempts = (int)Math.Max(1, settings.GetInteger(MaintenanceSettings.NooutUnsetAttempts));
+        var first = TimeSpan.FromSeconds(settings.GetInteger(MaintenanceSettings.NooutUnsetRetrySeconds));
+        List<BackupJobDto>? waiting = null;
+        for (var attempt = 1;; attempt++)
+        {
+            string reason;
+            try
+            {
+                var read = await config.GetBackupJobsAsync(run.Datacenter.Id, ct);
+                // Nothing read is not "nothing left to resume".
+                if (read.Error is { } unreadable)
+                    throw ApiException.InvalidState(F(Messages.Maintenance_BackupsUnreadable, unreadable));
+                var off = read.Jobs.Where(j => !j.Enabled && rows.Any(r => r.JobId == j.Id)).ToList();
+                waiting ??= off;
+                if (off.Count > 0)
+                    await config.ChangeBackupJobsAsync(run.Datacenter.Id, new BackupJobsChangeRequest { Change = BackupJobsChange.Enable, JobIds = [.. off.Select(j => j.Id)] },
+                        run.User, ct);
+                return waiting;
+            }
+            catch (ApiException ex)
+            {
+                reason = ex.Message;
+            }
+
+            if (MaintenanceFrictionRules.RetryGap(attempt, attempts, first) is not { } gap)
+                throw ApiException.InvalidState(F(Messages.Maintenance_BackupsStillOff,
+                    ObjectList.Block(waiting?.Select(BackupPlannerRules.Name) ?? rows.Select(r => r.JobId)), reason));
+            await context.ReportAsync(F(Messages.Maintenance_BackupsResumeRetry, reason, attempt + 1, attempts, (int)gap.TotalSeconds));
+            await Task.Delay(gap, time, ct);
+        }
+    }
+
+    /// <summary>Backups disabled right now (re-read after a refusal during a write); null: unreadable.</summary>
+    private async Task<HashSet<string>?> DisabledAsync(MaintenanceRun run, CancellationToken ct)
+    {
+        string? error;
         try
         {
-            return [.. (await config.GetBackupJobsAsync(run.Datacenter.Id, ct)).Jobs.Where(j => !j.Enabled).Select(j => j.Id)];
+            var read = await config.GetBackupJobsAsync(run.Datacenter.Id, ct);
+            if (read.Error is null)
+                return [.. read.Jobs.Where(j => !j.Enabled).Select(j => j.Id)];
+            error = read.Error;
         }
         catch (ApiException ex)
         {
-            logger.LogWarning("Maintenance de {Node} : sauvegardes illisibles après un refus : {Message}", run.Node, ex.Message);
-            return [];
+            error = ex.Message;
         }
+
+        logger.LogWarning("Maintenance de {Node} : sauvegardes illisibles après un refus : {Message}", run.Node, error);
+        return null;
     }
 
     private async Task<List<BackupPauseRow>> PausedAsync(MaintenanceRun run, CancellationToken ct)

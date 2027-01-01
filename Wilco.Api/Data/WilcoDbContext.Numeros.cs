@@ -48,4 +48,14 @@ internal static class OperationCounterStore
             .ToListAsync(ct);
         return values[0];
     }
+
+    /// <summary>
+    ///     The counters of the access points reach the numbers already in the table: rows imported from a file keep their number without going
+    ///     through <see cref="NextAsync" />. A counter never goes back: the number of a deleted datacenter stays taken.
+    /// </summary>
+    public static Task CatchUpEndpointsAsync(DbContext db, CancellationToken ct) => db.Database.ExecuteSqlAsync(
+        $"""
+         INSERT INTO operation_counters (key, value) SELECT 'endpoint:' || kind, MAX(number) FROM endpoints GROUP BY kind ORDER BY kind
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE operation_counters.value < EXCLUDED.value
+         """, ct);
 }

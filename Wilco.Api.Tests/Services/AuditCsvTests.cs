@@ -79,6 +79,23 @@ public sealed class AuditCsvTests
         void Cell_ShouldEscapeAndNeutralizeFormulas(string? value, string expected) => Assert.That(AuditCsv.Cell(value), Is.EqualTo(expected));
     }
 
+    /// <summary>The file, the AI agents and the Audit page say the same: a job stopped on request or a task with warnings is not "OK".</summary>
+    [TestCase("Migrer : fin du job, interrompu à la demande (1/2 étape(s), 0 en échec)", null, "Interrompue")]
+    [TestCase("Migrer : fin du job, interrompu par le redémarrage de l'API (1/2 étape(s), 1 en échec)", null, "Interrompue")]
+    [TestCase("Migrer", "WARNINGS: 2", "Avertissements")]
+    [TestCase("Migrer", "Running", "En cours")]
+    public void Build_WhenTheActionDidNotSucceed_ShouldGiveTheStatusOfThePage(string details, string? task, string expected)
+    {
+        var entry = new AuditEntryDto { Timestamp = DateTimeOffset.UnixEpoch, Action = AuditActions.RunTool, EntityType = AuditEntityTypes.Job, Success = true, Details = details, TaskStatus = task };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AuditCsv.Build([entry]), Does.Contain($";{expected};"));
+            Assert.That(InfraMcpRules.AuditLine(entry), Does.Contain(expected).And.Not.Contain("réussi"));
+            Assert.That(InfraMcpRules.GuestAudit([entry], 10), Does.Contain(expected).And.Not.Contain("réussi"));
+        });
+    }
+
     /// <summary>The "to" bound of a query is the midnight that follows the last chosen day: the header states that last day, not the next one.</summary>
     [Test]
     public void FilterSummary_WhenToIsExclusiveMidnight_ShouldShowThePreviousDay()

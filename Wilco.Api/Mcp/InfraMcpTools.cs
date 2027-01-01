@@ -327,7 +327,7 @@ internal sealed class InfraMcpTools(
         }, ct);
 
     [McpServerTool(Name = "get_new_vm_options", Title = "Get the choices for a new VM", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Choices for create_vm: VNets (suggested IP octet and VMID), nodes, storages and free space, cloud-init templates, ISOs, container templates, vCPU / RAM / disk limits.")]
+    [Description("Choices for create_vm: VNets (suggested IP octet and VMID), bridges, nodes, storages and free space, cloud-init templates, ISOs, container templates, vCPU / RAM / disk limits.")]
     [McpMirror(typeof(NewVmController), nameof(NewVmController.OptionsAsync))]
     public Task<string> GetNewVmOptionsAsync([Description(DatacenterHelp)] [Required] [MaxLength(64)] string datacenter, CancellationToken ct) =>
         ReadDatacenterAsync(datacenter, async dc => InfraMcpRules.NewVmOptions(await newVms.GetOptionsAsync(dc, ct)), ct);

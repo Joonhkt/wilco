@@ -28,9 +28,9 @@ Trois étapes suffisent pour que Claude Code réponde sur votre parc. Le détail
 
 ## Bon à savoir {#bon-a-savoir}
 
-- **Armement** : en production, un geste armé ne fait rien au premier appel. L'outil rend un lien, et une personne accorde la demande.
+- **Armement** : en production, un geste armé ne fait rien au premier appel. L'outil rend un lien, et une personne accorde la demande avec sa passkey.
 - **Nom recopié** : pour supprimer ou retirer, la personne tape elle-même le nom exact de l'objet.
-- **Aperçu** : certains gestes rendent d'abord un aperçu et son `previewId`. Ils n'agissent qu'avec ce `previewId`.
+- **Aperçu** : certains gestes rendent d'abord un aperçu et son `previewId`. Ils n'agissent qu'avec ce `previewId`, qui ne vaut que pour la clé qui l'a demandé et jusqu'au redémarrage de l'API.
 - **Secrets** : un mot de passe, un jeton ou une clé privée n'est jamais rendu.
 
 ## Infrastructure {#infrastructure}
@@ -603,7 +603,7 @@ Cette zone couvre les notifications, les sondes, la corbeille et les webhooks. C
 | `erase_trash` | Efface un élément de la corbeille pour de bon, son nom recopié. |
 | `empty_trash` | Vide la corbeille : aperçu, puis son identifiant pour effacer. |
 | `add_webhook` | Déclare un webhook (adresse et secret jamais rendus). |
-| `update_webhook` | Modifie un webhook, le reste gardé (adresse et secret compris). |
+| `update_webhook` | Modifie un webhook, le reste gardé (adresse et secret compris). Une autre adresse demande de redonner le secret. |
 | `delete_webhook` | Supprime un webhook, son nom recopié. |
 | `test_webhook_new` | Envoie un essai à un webhook pas encore enregistré. |
 | `test_webhook` | Envoie un essai à un webhook enregistré. |
@@ -654,7 +654,7 @@ Vous trouverez ici les serveurs PBS, leurs datastores, groupes, sauvegardes, job
 | Outil | Effet |
 |---|---|
 | `create_pbs` | Ajoute un serveur PBS, connexion testée (secret jamais rendu). |
-| `update_pbs` | Modifie un serveur PBS, le reste gardé ; sortir de la production est armé. |
+| `update_pbs` | Modifie un serveur PBS, le reste gardé ; en production, sa connexion et la sortie de la production sont armées. |
 | `delete_pbs` | Retire un serveur PBS de {app}, son nom recopié. |
 | `test_pbs` | Teste une connexion PBS sans l'enregistrer. |
 | `power_pbs` | Redémarre ou éteint un PBS, son nom recopié. |
@@ -662,7 +662,7 @@ Vous trouverez ici les serveurs PBS, leurs datastores, groupes, sauvegardes, job
 | `garbage_pbs_collect` | Nettoie un datastore tout de suite. |
 | `verify_pbs` | Vérifie les sauvegardes d'un datastore. |
 | `prune_pbs` | Lance les purges planifiées d'un datastore : aperçu, puis son identifiant. |
-| `run_pbs_groups` | Supprime, vérifie, purge, protège ou rend des groupes : un job. |
+| `run_pbs_groups` | Supprime, vérifie, purge, protège ou rend des groupes : un job. Pour supprimer, un premier appel rend ce que tient chaque groupe. |
 | `run_pbs_snapshot` | Supprime, protège ou annote une sauvegarde d'un groupe. |
 | `create_pbs_namespace` | Crée un namespace dans un datastore. |
 | `create_pbs_datastore` | Crée un datastore (dossier, ou disque formaté au nom recopié). |
@@ -857,10 +857,10 @@ Vous trouverez ici le mapping, l'ajout et le retrait d'un nœud, ses réglages, 
 |---|---|
 | `create_node_device_mapping` | Crée un mapping PCI ou USB du datacenter, un matériel par nœud. |
 | `preview_node_join` | Vérifications avant d'ajouter un nœud, rien n'est changé. |
-| `join_node_join` | Ajoute le nœud au cluster (pvecm add par la clé SSH), un job. |
+| `join_node_join` | Ajoute le nœud au cluster (pvecm add par la clé SSH), un job ; demande son empreinte SSH, comparée par une personne. |
 | `resume_node_join` | Reprend un ajout arrêté après l'entrée au cluster. |
 | `fix_node_onboarding` | Corrige une vérification du nouvel hôte par la clé SSH. |
-| `remove_node_removal` | Retire un nœud du cluster en un job, son nom recopié. |
+| `remove_node_removal` | Retire un nœud du cluster en un job, son nom recopié. Nœud mort que rien ne dit éteint : `poweredOff`, une fois vérifié par la personne. |
 | `fix_node_setting` | Règle les dépôts, le NTP ou le DNS d'un nœud comme les autres. |
 | `create_node_ssh_key` | Crée la clé SSH de maintenance (la privée reste dans {app}). |
 | `delete_node_ssh_key` | Supprime la clé et les empreintes, son empreinte recopiée. |
@@ -908,7 +908,7 @@ Claude agit sur les hôtes Docker, leurs piles et leurs conteneurs. Connecter un
 | `save_docker_host` | Connecte une VM comme hôte Docker (ou change sa connexion), puis l'essaie. |
 | `try_docker_host` | Essaie une connexion Docker sans la garder (version, piles, empreinte). |
 | `test_docker_host` | Teste la connexion enregistrée d'un hôte Docker. |
-| `forget_docker_host` | Oublie la connexion d'un hôte Docker ; nom de la VM recopié. |
+| `forget_docker_host` | Oublie la connexion d'un hôte Docker ; nom de la VM recopié, armé en production. |
 | `bulk_docker_host_power` | Démarre, arrête ou redémarre des conteneurs : aperçu puis `previewId`. |
 | `change_docker_host` | Met à jour ou supprime une pile ou un conteneur ; nom recopié pour supprimer. |
 | `bulk_docker_host_change` | Met à jour ou supprime des conteneurs : aperçu, `previewId`, nombre recopié. |
@@ -922,12 +922,12 @@ Claude agit sur les hôtes Docker, leurs piles et leurs conteneurs. Connecter un
 
 ## Gestes sensibles : datacenters {#gestes-datacenters}
 
-Ajouter, modifier ou retirer un datacenter se fait dans {app} seulement. Sortir un datacenter de la production demande l'armement. Le secret du jeton s'écrit mais ne se relit pas. L'adresse de l'application ne se change qu'à l'écran.
+Ajouter, modifier ou retirer un datacenter se fait dans {app} seulement. Changer la connexion d'un datacenter de production, l'en sortir ou le retirer demande l'armement. Le secret du jeton s'écrit mais ne se relit pas. L'adresse de l'application ne se change qu'à l'écran.
 
 | Outil | Effet |
 |---|---|
-| `create_datacenter` | Ajoute un datacenter après un test de connexion ; secret jamais rendu. |
-| `update_datacenter` | Modifie un datacenter, le reste gardé ; sortir de la production est armé. |
+| `create_datacenter` | Ajoute un datacenter après un test de connexion ; secret jamais rendu. Refusé si un autre {app} y a agi récemment : ajoutez-le dans l'interface. |
+| `update_datacenter` | Modifie un datacenter, le reste gardé ; en production, sa connexion et la sortie de la production sont armées. |
 | `set_datacenter_color` | Choisit la couleur d'un datacenter dans la palette. |
 | `delete_datacenter` | Retire un datacenter de {app} (rien dans Proxmox) ; son nom recopié. |
 | `test_datacenter` | Teste une connexion Proxmox sans l'enregistrer. |

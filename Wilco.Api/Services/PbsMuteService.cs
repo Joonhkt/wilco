@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
@@ -43,7 +44,8 @@ public interface IPbsMuteService
 
 internal sealed class PbsMuteService(NodeSshService ssh, IProxmoxClientFactory clients, NodeFirmwareSteps firmware, IIpmiClient ipmi, IRedfishClient redfish,
     IDbContextFactory<WilcoDbContext> contexts, IEncryptionService encryption, ICoffreSecrets coffre,
-    Microsoft.Extensions.Options.IOptions<Wilco.Api.Configuration.WilcoOptions> options, IAuditService audit, TimeProvider time, HealthAfterChange afterChange, ILogger<PbsMuteService> logger) : IPbsMuteService
+    Microsoft.Extensions.Options.IOptions<Wilco.Api.Configuration.WilcoOptions> options, IAuditService audit, TimeProvider time, HealthAfterChange afterChange, ILogger<PbsMuteService> logger,
+    EndpointUrlRules urls, PbsModules modules) : IPbsMuteService
 {
     private const string CardNode = NodeSshRules.PbsNode;
 
@@ -146,11 +148,36 @@ internal sealed class PbsMuteService(NodeSshService ssh, IProxmoxClientFactory c
     public async Task RestartServiceAsync(string serverId, AppUser user, CancellationToken ct)
     {
         var server = await ServerAsync(serverId, ct);
+        if (await modules.PlaceToChangeAsync(user, server, ct) is not null)
+        {
+            await RestartByModuleAsync(server, user, ct);
+            afterChange.Request(server.Id);
+            return;
+        }
+
         // Arming and audit (3154, success and failure): those of the SSH key (NodeSshRules.Modifies).
         var run = await ssh.RunAsync(server, CardNode, NodeSshCommand.PbsServiceRestart, user, _ => Task.CompletedTask, ct);
         if (!run.Success)
-            throw ApiException.InvalidState(F(Messages.ClusterOps_SshFailed, server.Name, run.Error));
+            throw ApiException.InvalidState(run.Error ?? server.Name);
         afterChange.Request(server.Id);
+    }
+
+    // The SSH key audits itself: by the module, the same entry is written here.
+    private async Task RestartByModuleAsync(DatacenterRecord server, AppUser user, CancellationToken ct)
+    {
+        var context = new AuditContext { EntityName = server.Name, Datacenter = server };
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            await modules.WriteAsync(user, server, new PbsOrder.Asked("server.restart-service", new { }),
+                () => throw ApiException.InvalidState(F(Messages.Docker_NotByModule, server.Name)), ct);
+            await audit.LogAsync(user, AuditActions.PbsServiceRestart, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed });
+        }
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
+        {
+            await audit.LogAsync(user, AuditActions.PbsServiceRestart, AuditEntityTypes.PbsServer, server.Id, context.Failed(ex.Message, stopwatch.Elapsed));
+            throw;
+        }
     }
 
     public async Task<PbsMuteDto> SaveCardAsync(string serverId, ManagementCardRequest request, AppUser user, CancellationToken ct)
@@ -158,20 +185,21 @@ internal sealed class PbsMuteService(NodeSshService ssh, IProxmoxClientFactory c
         ArgumentNullException.ThrowIfNull(request);
         var server = await ServerAsync(serverId, ct);
         // The card address sets where its password goes at the next "Power on": armed like every write of a production server.
-        await clients.EnsureArmedAsync(server, user, ct);
+        await clients.EnsureArmedAsync(server, user, OperationCodes.ForAudit(AuditActions.PbsManagementCard, AuditEntityTypes.PbsServer), ct);
         var saved = await firmware.CardAsync(server.Id, CardNode, ct);
         if (NodeHardwareValidator.Validate(request, saved is null ? null : ToDto(saved)) is { } error)
             throw ApiException.Validation(error);
+        // Same rule as the card of a node: never the loopback, a link-local or metadata (the password would go there).
+        await urls.EnsureHostAllowedAsync(request.Kind == ManagementCardKind.Ipmi
+            ? NodeHardwareRules.IpmiEndpointOf(request.Address)?.Host
+            : NodeHardwareRules.RootOf(request.Address)?.Host, ct);
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             var row = await db.NodeManagementCards.FirstOrDefaultAsync(c => c.DatacenterId == server.Id && c.Node == CardNode, ct);
-            var password = row?.Password ?? "";
-            if (!string.IsNullOrEmpty(request.Password))
-            {
-                // Vault first; empty column except in a rollback to a version without a vault.
-                coffre.Ecrire(CleSecret.DeLaCarte(server.Id, CardNode), request.Password);
-                password = options.Value.VaultBackToDatabase ? encryption.Encrypt(request.Password)! : "";
-            }
+            // Password entered: to the vault once the database has accepted the row, before the commit (NodeHardwareService.SaveCardAsync).
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var typed = !string.IsNullOrEmpty(request.Password);
+            var password = typed ? options.Value.VaultBackToDatabase ? encryption.Encrypt(request.Password!)! : "" : row?.Password ?? "";
 
             if (row is null)
             {
@@ -184,6 +212,9 @@ internal sealed class PbsMuteService(NodeSshService ssh, IProxmoxClientFactory c
             (row.Kind, row.Address, row.Username, row.Password, row.UpdatedAt, row.UpdatedBy) =
                 (request.Kind, request.Address.Trim(), request.Username.Trim(), password, time.GetUtcNow(), user.Email);
             await db.SaveChangesAsync(ct);
+            if (typed)
+                coffre.WriteCard(server.Id, CardNode, request.Kind, request.Address.Trim(), request.Password!);
+            await transaction.CommitAsync(ct);
         }
 
         await audit.LogAsync(user, AuditActions.PbsManagementCard, AuditEntityTypes.PbsServer, server.Id, new AuditContext

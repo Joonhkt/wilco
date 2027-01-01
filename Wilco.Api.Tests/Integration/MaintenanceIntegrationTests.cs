@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -986,6 +987,34 @@ public sealed partial class MaintenanceIntegrationTests
         });
     }
 
+    [Test]
+    public async Task Start_WhenTheMoveWouldBeRefusedAfterwards_ShouldNotDeleteTheSnapshotThatBlocksIt()
+    {
+        // The token lacks the right to choose an arrival storage: the migration would fail once the snapshot is lost.
+        const string first = "pve-node-01";
+        var dc = await SetUpAsync();
+        var guest = _Factory.FakePveState.Guest(first, "qemu", 100);
+        guest.Snapshots.Add(new FakeSnapshot("avant-maj", null, 0, false, null));
+        _Factory.FakePveState.DeniedNow.Add("VM.Config.Disk");
+        var job = await StartAsync(dc.Id, new MaintenanceRequest { Operations = MaintenanceOperations.Evacuate, DeleteSnapshots = true, ArrivalStorages = _CephArrival }, first);
+        var asked = new List<JobManualActionDto>();
+        var done = await DriveAsync(job.Id, step =>
+        {
+            asked.Add(step.Manual!);
+            return JobManualResolution.Done;
+        }, MaintenanceStuckRules.Ignore);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(guest.Snapshots.Select(s => s.Name), Is.EqualTo(new[] { "avant-maj" }), "snapshot gardé");
+            Assert.That(guest.Node, Is.EqualTo(first));
+            Assert.That(Failures(done), Does.Contain("VM.Config.Disk sur /vms/100"), "l'étape dit quel droit manque");
+            Assert.That(asked, Has.Count.EqualTo(1), "sans ce droit, elle ne part pas : la question");
+            Assert.That(asked[0].Instruction, Does.Contain("VM.Config.Disk"), "avec la vraie raison");
+            Assert.That(asked[0].Choices.Select(x => x.Id), Does.Not.Contain(MaintenanceBlockerRules.DeleteSnapshots), "une suppression refusée n'est pas proposée");
+        });
+    }
+
     /// <summary>Cluster maintenance: Ceph chosen as destination storage on each node.</summary>
     private static readonly Dictionary<string, string> _CephEverywhere = new(StringComparer.Ordinal)
     {
@@ -1246,6 +1275,30 @@ public sealed partial class MaintenanceIntegrationTests
             Assert.That(notified.Select(n => n.Subject), Is.All.Contains(Messages.Maintenance_Guard_Reason_TimedOut));
             Assert.That(reboots.Items, Is.Empty, "jamais de redémarrage");
             Assert.That(done.State, Is.EqualTo(JobState.Error));
+        });
+    }
+
+    [Test]
+    public async Task Start_WhenTheHoldOfTheQuorumCannotBeChecked_ShouldSuspendAndNeverReboot()
+    {
+        var dc = await SetUpAsync();
+        await SetGuardAsync(maxWaitSeconds: 3);
+        var job = await StartRebootAsync(dc.Id);
+
+        await WaitAsync(job.Id, j => j.Phases.Count > 1 && j.Phases[1].State == JobState.Running);
+        _Factory.FakePveState.UnreadablePath = "/cluster/config/qdevice";
+        var suspended = await WaitAsync(job.Id, j => j.IsFinished || j.Phases.Any(p => p.AwaitingDecision), seconds: 120);
+        var reboots = await AuditAsync($"action={AuditActions.NodeReboot}&datacenterId={dc.Id}");
+        _Factory.FakePveState.UnreadablePath = null;
+        await _Client.PostAsync($"/api/jobs/{job.Id}/cancel", null);
+        await WaitAsync(job.Id, j => j.IsFinished);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(suspended.Phases.Single(p => p.AwaitingDecision).Label, Is.EqualTo(Messages.Maintenance_Op_Reboot));
+            Assert.That(Guard(suspended)!.State, Is.EqualTo(JobState.Error));
+            Assert.That(Guard(suspended)!.Message, Does.Contain("QDevice"));
+            Assert.That(reboots.Items, Is.Empty);
         });
     }
 
@@ -1856,6 +1909,28 @@ public sealed partial class MaintenanceIntegrationTests
         });
     }
 
+    /// <summary>Its memory stays reserved: it counts on the node it goes to, and shut down it would lose it.</summary>
+    [Test]
+    public async Task Preview_WhenAVmIsPaused_ShouldCountItsMemoryOnArrivalAndNeverSuggestItsShutdown()
+    {
+        var dc = await SetUpAsync();
+        var url = $"/api/datacenters/{dc.Id}/maintenance/{Node}/preview?operations={(int)MaintenanceOperations.Evacuate}";
+        var running = await GetAsync<MaintenancePreviewDto>(url);
+        var moving = running.Guests.First(g => g is { Migratable: true, Target: not null, Status: GuestStatuses.Running } && g.Type == GuestType.Qemu);
+        _Factory.FakePveState.Guest(Node, "qemu", moving.VmId).Status = GuestStatuses.Paused;
+        _Factory.Services.GetRequiredService<IInventoryService>().Invalidate(dc.Id);
+
+        var paused = await GetAsync<MaintenancePreviewDto>(url);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(paused.Guests.Single(g => g.VmId == moving.VmId).Status, Is.EqualTo(GuestStatuses.Paused));
+            Assert.That(paused.Targets.Sum(t => t.Arriving), Is.EqualTo(running.Targets.Sum(t => t.Arriving)));
+            Assert.That(paused.Targets.Where(t => t.Arriving > 0).Select(t => t.MemAdded), Is.All.GreaterThan(0));
+            Assert.That(paused.ShutdownSuggestion, Does.Not.Contain(moving.VmId));
+        });
+    }
+
     [Test]
     public async Task Preview_WhenTheDatacenterHasItsOwnRamThreshold_ShouldUseTheMaintenanceCeilingAndRefuseCriticalBelowWarning()
     {
@@ -2134,7 +2209,7 @@ public sealed partial class MaintenanceIntegrationTests
     }
 
     /// <summary>Drives the job to its end: each manual action gets the given answer (null: none, the test fails if it waits for one).</summary>
-    private async Task<JobDto> DriveAsync(string id, Func<JobStepDto, JobManualResolution?> resolve)
+    private async Task<JobDto> DriveAsync(string id, Func<JobStepDto, JobManualResolution?> resolve, string? choice = null)
     {
         var deadline = DateTime.UtcNow.AddSeconds(150);
         var answered = new HashSet<int>();
@@ -2147,7 +2222,7 @@ public sealed partial class MaintenanceIntegrationTests
             foreach (var step in job.Steps.Where(s => s is { State: JobState.Waiting, Manual: not null } && !answered.Contains(s.Index)))
             {
                 var resolution = resolve(step) ?? throw new AssertionException($"Action manuelle inattendue : {step.Label} ({step.Manual!.Instruction})");
-                await ResolveAsync(id, step.Index, resolution);
+                await ResolveAsync(id, step.Index, resolution, choice);
                 answered.Add(step.Index);
             }
 
@@ -2158,9 +2233,9 @@ public sealed partial class MaintenanceIntegrationTests
         throw new InvalidOperationException("inaccessible");
     }
 
-    private async Task ResolveAsync(string id, int index, JobManualResolution resolution)
+    private async Task ResolveAsync(string id, int index, JobManualResolution resolution, string? choice = null)
     {
-        var response = await _Client.PostAsJsonAsync($"/api/jobs/{id}/steps/{index}/manual", new JobManualRequest { Resolution = resolution }, ApiFactory.Json);
+        var response = await _Client.PostAsJsonAsync($"/api/jobs/{id}/steps/{index}/manual", new JobManualRequest { Resolution = resolution, Choice = choice }, ApiFactory.Json);
         var body = await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json);
         Assert.That(body!.Success, Is.True, body.Error?.Message);
     }

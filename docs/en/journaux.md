@@ -85,7 +85,7 @@ An alert watches for a pattern in the node logs, and tells you when it comes bac
 **Loki** is a log database that keeps the history. If it is set, node logs are read there instead of through the Proxmox API. Without Loki, or if it does not answer, they are read at the source, as VMs and containers always are.
 
 - **The setup** is in the “Loki” [Settings](parametres.md): address, tenant, authentication, node label and timeout. The password or token goes in the vault and is never shown. **Test the connection** checks it all.
-- **Loki receives** the nodes' syslog through **rsyslog**, relayed by **Alloy** (or promtail). The `host` label must be the short node name in Proxmox.
+- **Loki receives** the nodes' syslog through **rsyslog**, relayed by **Alloy** (or promtail). The `host` label must be the short node name in Proxmox. If two datacenters have a node of the same name, Loki cannot tell them apart: these nodes are read at the source.
 - **The filters** of the page are sent to Loki as a LogQL query, then the page filters the result again.
 
 ### Configuration example {#exemple-loki}

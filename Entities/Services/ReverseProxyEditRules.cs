@@ -42,10 +42,10 @@ public static partial class ReverseProxyEditRules
     /// <summary>Root script of HAProxy, <c>put</c>: <c>haproxy -c</c> refuses the new version, removed; nothing is changed or reloaded.</summary>
     public const int CheckExit = 5;
 
-    /// <summary>Root script of HAProxy, <c>put</c>: reload refused, the old version put back and reloaded.</summary>
+    /// <summary>Root script of HAProxy, <c>put</c>: the new version is not loaded, the old one put back and reloaded.</summary>
     public const int RestoredExit = 6;
 
-    /// <summary>Root script of HAProxy, <c>put</c>: reload refused and the old version not put back or not reloaded (proxy to check).</summary>
+    /// <summary>Root script of HAProxy, <c>put</c>: the new version is not loaded and the old one not put back or not reloaded (proxy to check).</summary>
     public const int RestoreFailedExit = 7;
 
     /// <summary>
@@ -57,6 +57,18 @@ public static partial class ReverseProxyEditRules
     /// <summary>Root script of HAProxy, <c>put</c>: haproxy.cfg is no longer the one wilco read (fingerprint checked again under the lock); nothing
     /// is changed.</summary>
     public const int ChangedExit = 10;
+
+    /// <summary>Root script of HAProxy, <c>put</c>: another write holds the lock; nothing is changed.</summary>
+    public const int LockedExit = 11;
+
+    /// <summary>Root script of HAProxy, <c>status</c>: HAProxy is stopped.</summary>
+    public const int StoppedExit = 12;
+
+    /// <summary>Root script, <c>gate</c>: the order is not one of wilco's; nothing is run.</summary>
+    public const int GateExit = 13;
+
+    /// <summary>Root script: order or arguments unknown to it (script of an earlier version).</summary>
+    public const int UnknownOrderExit = 2;
 
     /// <summary>
     ///     Lines wilco adds to or removes from haproxy.cfg (<see cref="HaproxyWith" />, <see cref="HaproxyWithout" />), as ERE read
@@ -619,9 +631,24 @@ public static partial class ReverseProxyEditRules
     /// <summary>HAProxy: read haproxy.cfg through the instance's root script (<c>read</c>); missing: exit <see cref="MissingExit" />.</summary>
     public static ReverseProxyCommand HaproxyRead(string user, string tag) => new(ReverseProxyVerb.Read, $"{Sudo(user)}{Helper(tag)} read");
 
+    /// <summary>HAProxy: does the root script know this version's orders, and does HAProxy run (<c>status</c>)? Stopped: exit <see cref="StoppedExit" />.</summary>
+    public static ReverseProxyCommand HaproxyStatus(string user, string tag) => new(ReverseProxyVerb.Read, $"{Sudo(user)}{Helper(tag)} status");
+
+    /// <summary>Harmless order that no key of wilco accepts on a proxy: <see cref="IsKeyLimited" /> reads its answer.</summary>
+    public static ReverseProxyCommand KeyProbe { get; } = new(ReverseProxyVerb.Read, "echo " + ProbeText);
+
+    private const string ProbeText = "wilco-probe";
+
+    /// <summary>
+    ///     Was <see cref="KeyProbe" /> refused? Write account: by the root script (<see cref="GateExit" />); read account: the forced <c>cat</c>
+    ///     answered the file instead.
+    /// </summary>
+    public static bool IsKeyLimited(bool write, int exit, string output) =>
+        write ? exit == GateExit : exit == 0 && output.Trim() is { Length: > 0 } text && text != ProbeText;
+
     /// <summary>
     ///     HAProxy: new version through the root script (<c>put</c>: checked by <c>haproxy -c</c>, the old one kept, put in place, reloaded,
-    ///     the old one restored if the reload is refused); the content is sent as base64 (closed alphabet), decoded on the proxy and read from standard input.
+    ///     the old one restored if HAProxy does not load it); the content is sent as base64 (closed alphabet), decoded on the proxy and read from standard input.
     ///     <paramref name="before" />: the file read by wilco, whose SHA-256 hash is checked again by the script under the lock (changed
     ///     in the meantime: exit <see cref="ChangedExit" />, nothing written); <paramref name="lockWaitSeconds" />: wait for the lock (1 to 99 s),
     ///     below the command's timeout.

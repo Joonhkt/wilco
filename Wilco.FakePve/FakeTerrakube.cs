@@ -88,8 +88,10 @@ public static class FakeTerrakubeApi
                     ["output"] = $"{request.Scheme}://{request.Host}{request.PathBase}/terrakube/tfoutput/v1/organization/{org}/job/{id}/step/{i + 1}"
                 }))])
                 : NotFound());
-        api.MapGet("/tfoutput/v1/organization/{org}/job/{id}/step/{step:int}", (string org, string id, int step) =>
-            org == Organization && state.Job(id) is { } job && state.Steps(job) is var steps && step >= 1 && step <= steps.Count
+        // Like Terrakube: an output is a file, 406 to whoever asks for another type.
+        api.MapGet("/tfoutput/v1/organization/{org}/job/{id}/step/{step:int}", (string org, string id, int step, HttpRequest request) =>
+            !request.GetTypedHeaders().Accept.Any(a => a.MediaType == "*/*" || a.MediaType == "application/octet-stream") ? Results.StatusCode(StatusCodes.Status406NotAcceptable)
+            : org == Organization && state.Job(id) is { } job && state.Steps(job) is var steps && step >= 1 && step <= steps.Count
                 ? Results.Text(steps[step - 1], "text/plain")
                 : NotFound());
         api.MapGet("/tfstate/v1/organization/{org}/workspace/{ws}/state/{file}", (string org, string ws, string file) =>

@@ -33,6 +33,16 @@ public sealed class FirewallGuardRulesTests
         });
     }
 
+    [TestCase("held=1790000000 waiting", FirewallHeld.Waiting)]
+    [TestCase("version=1\nheld=1790000000 retry\n", FirewallHeld.Retry)]
+    [TestCase("held=1790000000 newer\r\n", FirewallHeld.Newer)]
+    [TestCase("held=1790000000 other", null)]
+    [TestCase("held=99999999999999 newer", null)]
+    [TestCase("held=newer", null)]
+    [TestCase("", null)]
+    public void Held_WhenTheNodeAnswers_ShouldReadSinceWhenAndWhy(string output, FirewallHeld? why) =>
+        Assert.That(FirewallGuardRules.Held(output), Is.EqualTo(why is { } known ? (DateTimeOffset.FromUnixTimeSeconds(1790000000), known) : null));
+
     [Test]
     public void Blocked_WhenTheGuardCannotBeSetOnANode_ShouldRefuseWithTheReason()
     {
@@ -83,10 +93,10 @@ public sealed class FirewallGuardRulesTests
             Assert.That(NodeSshRules.Modifies(NodeSshCommand.FwGuard) && NodeSshRules.Modifies(NodeSshCommand.FwKeep) && NodeSshRules.Modifies(NodeSshCommand.FwRevert), Is.True,
                 "armés et audités");
             Assert.That(guard.IndexOf("fw_keep_copy cluster.fw", StringComparison.Ordinal), Is.LessThan(guard.IndexOf("systemd-run", StringComparison.Ordinal)), "copies avant la minuterie");
-            Assert.That(guard, Does.Contain("--setenv=SSH_ORIGINAL_COMMAND=fw-revert"), "la minuterie rejoue fw-revert");
-            Assert.That(guard, Does.Contain("/etc/pve/nodes/$node/host.fw"));
-            Assert.That(guard, Does.Contain("@MINREVERT@").Or.Contain($"-ge {NodeSshRules.NetRevertMinSeconds} ]"));
-            Assert.That(keep, Does.Contain("fw_lock"), "garder et revenir sous le même verrou");
+            Assert.That(guard, Does.Contain("--unit=wilco-fw-revert --on-active=\"${arg}s\"").And.Contain("exec systemctl start --no-block $fw_unit"), "la minuterie lance l'unité du retour");
+            Assert.That(guard, Does.Contain("$pve/nodes/$node/host.fw"));
+            Assert.That(guard, Does.Contain($"-ge {NodeSshRules.NetRevertMinSeconds} ]"));
+            Assert.That(keep, Does.Contain("one_change fw"), "garder et revenir sous le même verrou");
         });
     }
 

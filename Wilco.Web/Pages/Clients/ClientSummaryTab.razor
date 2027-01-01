@@ -71,7 +71,7 @@
                 }
             </div>
         }
-        <ClientPortalAccount Code="@d.Client.Code" ClientName="@d.Client.Name"/>
+        <ClientPortalAccount @key="d.Client.Code" Code="@d.Client.Code" ClientName="@d.Client.Name"/>
     </section>
 
     <section class="cs-states" aria-label="@T("État du client")">
@@ -155,7 +155,7 @@
             var faillesCss = ClientCheckTexts.LevelCss(faillesLevel);
             <div class="cs-square">
                 <span class="cs-square-icon cs-tone-@faillesCss" aria-hidden="true"><i class="bi bi-bug"></i></span>
-                <button type="button" class="cs-square-text cs-failles-toggle" aria-expanded="@_FaillesOpen" disabled="@(failles.Vms.Count == 0)"
+                <button type="button" class="cs-square-text cs-failles-toggle" aria-expanded="@(_FaillesOpen ? "true" : "false")" disabled="@(failles.Vms.Count == 0)"
                         title="@(failles.Vms.Count == 0 ? T("Aucune VM concernée") : T("Voir les VM concernées"))" @onclick="() => _FaillesOpen = !_FaillesOpen">
                     <strong>@T("Failles")</strong>
                     <span class="cs-text-@faillesCss">@FaillesLine(failles)</span>

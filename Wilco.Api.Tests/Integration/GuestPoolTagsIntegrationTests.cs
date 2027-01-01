@@ -76,6 +76,66 @@ public sealed class GuestPoolTagsIntegrationTests
         });
     }
 
+    /// <summary>A pool whose members cannot be read is not an empty pool: nothing is deleted nor changed from it.</summary>
+    [Test]
+    public async Task DeletePool_WhenItsMembersCannotBeRead_ShouldNotSendTheDeletion()
+    {
+        var deletions = 0;
+        _Factory.Network.Tamper("/pools", uri => uri.AbsolutePath.EndsWith("/pools", StringComparison.Ordinal) ? """{"data":[{"poolid":"pool-a"}]}""" : null);
+        _Factory.FakePveState.UnreadablePath = "/pools/pool-a";
+        _Factory.FakePveState.OnWrite = (method, path) =>
+        {
+            if (method == "DELETE" && path.Contains("/pools", StringComparison.Ordinal))
+                Interlocked.Increment(ref deletions);
+            return Wilco.FakePve.WriteFault.Refused;
+        };
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/datacenters/{_Datacenter.Id}/pools/pool-a?confirm=pool-a");
+            using var response = await _Client.SendAsync(request);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(response.IsSuccessStatusCode, Is.False);
+                Assert.That(deletions, Is.Zero, "rien n'est envoyé");
+            });
+        }
+        finally
+        {
+            _Factory.Network.Untamper("/pools");
+            _Factory.FakePveState.UnreadablePath = null;
+            _Factory.FakePveState.OnWrite = null;
+        }
+    }
+
+    [Test]
+    public async Task SavePool_WhenAVmJoinedSinceThePoolWasShown_ShouldKeepIt()
+    {
+        _Factory.FakePveState.CreatePool("pool-c", "");
+        using (await _Client.PutAsJsonAsync($"{Guest(107)}/pool", new GuestPoolRequest { Pool = "pool-c" }))
+        using (await _Client.PutAsJsonAsync($"{Guest(108)}/pool", new GuestPoolRequest { Pool = "pool-c" }))
+        {
+        }
+
+        // The window was opened when the pool held 107 only.
+        var url = $"/api/datacenters/{_Datacenter.Id}/pools/pool-c";
+        using var stale = await _Client.PutAsJsonAsync(url, new { Id = "pool-c", Comment = "note", VmIds = new[] { 107 }, SeenVmIds = new[] { 107 }, SeenStorages = Array.Empty<string>() }, ApiFactory.Json);
+        var kept = await SummaryAsync(108);
+        using var fresh = await _Client.PutAsJsonAsync(url, new { Id = "pool-c", Comment = "note", VmIds = new[] { 107 }, SeenVmIds = new[] { 107, 108 }, SeenStorages = Array.Empty<string>() }, ApiFactory.Json);
+        var removed = await SummaryAsync(108);
+        using (await _Client.PutAsJsonAsync($"{Guest(107)}/pool", new GuestPoolRequest { Pool = "" }))
+        {
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stale.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(kept.Pool, Is.EqualTo("pool-c"), "nobody asked to take it out");
+            Assert.That(fresh.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(removed.Pool, Is.Null.Or.Empty, "taken out on purpose");
+        });
+    }
+
     [Test]
     public async Task PoolTagsOptions_ShouldListThePoolsAndTheExistingTags()
     {

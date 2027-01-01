@@ -1,3 +1,4 @@
+using Entities.Interfaces;
 using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
@@ -31,7 +32,7 @@ public sealed class SnapshotExpiryServiceTests
         settings.GetInteger(PbsSettings.EarlierGuestMarginSeconds).Returns(60L);
         _Service = new SnapshotExpiryService(Substitute.For<IDbContextFactory<WilcoDbContext>>(), _Guests, Substitute.For<IInventoryService>(),
             Substitute.For<ITaskTracker>(), Substitute.For<IArmingService>(), Substitute.For<IAccessResolver>(), Substitute.For<IAuditService>(),
-            TimeProvider.System, NullLogger<SnapshotExpiryService>.Instance, settings);
+            TimeProvider.System, NullLogger<SnapshotExpiryService>.Instance, new ScheduleSeals(Substitute.For<IEncryptionService>()), settings);
     }
 
     [Test]

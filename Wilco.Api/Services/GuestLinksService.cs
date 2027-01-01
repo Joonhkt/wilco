@@ -292,7 +292,10 @@ internal sealed class GuestLinksService(
         _ => name ?? Messages.Links_Source_Firewall
     };
 
-    /// <summary>Sources: VM and Docker (VMs that saw a link), then each firewall (last read, count, reason of a failure).</summary>
+    /// <summary>
+    ///     Sources: VM and Docker (VMs that saw a link), then each firewall (last read, count, reason of a failure). A limited account only knows the
+    ///     firewalls that saw one of its links, without the reason of a failure (address, account).
+    /// </summary>
     private List<LinkSourceDto> Sources(IReadOnlyList<GuestLinkDto> shown)
     {
         int Vms(LinkSource source) => shown.Where(l => l.SeenBy.Contains(SourceLabel(source, null)))
@@ -302,9 +305,12 @@ internal sealed class GuestLinksService(
             new() { Kind = LinkSource.Vm, Name = Messages.Links_Source_Vm, Count = Vms(LinkSource.Vm) },
             new() { Kind = LinkSource.Docker, Name = Messages.Links_Source_Docker, Count = Vms(LinkSource.Docker) }
         };
-        list.AddRange(firewalls.Latest.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(f => new LinkSourceDto
+        var everything = access.Scope(Capabilities.Infrastructure).IsEverything;
+        int Seen(string firewall) => shown.Count(l => l.SeenBy.Contains(firewall));
+        list.AddRange(firewalls.Latest.Where(f => everything || Seen(f.Name) > 0).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(f => new LinkSourceDto
         {
-            Kind = LinkSource.Firewall, Name = f.Name, Count = f.Count, ReadAt = f.ReadAt, Problem = f.Problem, NeedsRight = f.NeedsRight
+            Kind = LinkSource.Firewall, Name = f.Name, Count = everything ? f.Count : Seen(f.Name), ReadAt = f.ReadAt, Problem = everything ? f.Problem : null,
+            NeedsRight = everything && f.NeedsRight
         }));
         return list;
     }

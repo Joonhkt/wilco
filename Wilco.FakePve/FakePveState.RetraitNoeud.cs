@@ -318,6 +318,19 @@ public sealed partial class FakePveState
         }
     }
 
+    /// <summary>For the tests: VM of an offline node taken over on its replicated copy, as root would with "mv" of its configuration.</summary>
+    public void TakeOverByHand(int vmId, string node)
+    {
+        lock (_Lock)
+        {
+            var guest = _Guests.First(g => g.VmId == vmId);
+            guest.Node = node;
+            guest.Status = "stopped";
+            guest.Lock = null;
+            _Copies.RemoveAll(c => c.VmId == vmId && c.Node == node);
+        }
+    }
+
     /// <summary>For the tests: VMs and containers of the node stopped (no RAM left to place to drain it).</summary>
     public void StopGuestsOnForTest(string node)
     {

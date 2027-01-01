@@ -80,6 +80,43 @@ public sealed class LogAlertServiceTests
     }
 
     [Test]
+    public async Task RecentAsync_WhenTheReaderIsLimitedToOneDatacenter_ShouldLeaveOutTheOthers()
+    {
+        await CreateAsync();
+        await _Service.EvaluateAsync(Logs(Node("Alpha", "pve-a"), Node("Bravo", "pve-b")), CancellationToken.None);
+        _Access.Scope(Arg.Any<string>())
+            .Returns(call => AccessScope.Of([new AccessGrant(call.Arg<string>(), ScopeType.Datacenter, "id-Alpha", null)], call.Arg<string>()));
+
+        var limited = await _Service.RecentAsync(DateTimeOffset.UtcNow.AddHours(-1), CancellationToken.None);
+        _Access.Scope(Arg.Any<string>()).Returns(AccessScope.Nothing);
+        var nothing = await _Service.RecentAsync(DateTimeOffset.UtcNow.AddHours(-1), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(limited.Select(f => f.Sources), Is.EqualTo(new[] { "pve-a" }));
+            Assert.That(nothing, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task Evaluate_WhenTheAlertIsPausedDuringTheReading_ShouldKeepItPaused()
+    {
+        var alert = await CreateAsync();
+        var logs = Logs(Node("Alpha", "pve-a"));
+        var lines = await logs.ReadNodesAsync([], TimeSpan.Zero, CancellationToken.None);
+        logs.ReadNodesAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            await _Service.UpdateAsync(alert.Number, new LogAlertRequest { Pattern = "autre", Threshold = 1, Minutes = 10, Enabled = false }, AppUser.System, CancellationToken.None);
+            return lines;
+        });
+
+        await _Service.EvaluateAsync(logs, CancellationToken.None);
+
+        var kept = (await _Service.ListAsync(CancellationToken.None)).Single();
+        Assert.That((kept.Enabled, kept.Pattern), Is.EqualTo((false, "autre")), "la pause et le motif choisis pendant la lecture restent");
+    }
+
+    [Test]
     public async Task CountFired_WhenReaderIsLimited_ShouldCountVisibleAlertsOnly()
     {
         await CreateAsync();

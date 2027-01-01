@@ -28,6 +28,7 @@ public sealed class TokenArmingIntegrationTests
         _Factory = new ApiFactory();
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
+        await ArmingApproval.AddPasskeyAsync(_Factory);
     }
 
     [OneTimeTearDown]
@@ -76,6 +77,105 @@ public sealed class TokenArmingIntegrationTests
         });
     }
 
+    /// <summary>One of another version may not say which call it was for: it would open every write of its actions.</summary>
+    [Test]
+    public async Task Start_WhenAnApprovalIsLeftFromBefore_ShouldEndItWithWhatIsStillAsked()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        // Another test may have started it.
+        _Factory.FakePveState.Guest((await GuestAsync(dc.Id, 107)).Summary.Node, "qemu", 107).Status = "stopped";
+        _Factory.Services.GetRequiredService<IInventoryService>().Invalidate(dc.Id);
+        using var agent = await TokenClientAsync("ci-restart");
+        var approved = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [107], Minutes = 5 });
+        Assert.That((await DecideAsync(_Client, dc.Id, approved.Id, "grant")).State, Is.EqualTo(TokenArmingState.Granted));
+        var asked = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [111], Minutes = 5 });
+
+        using (var next = ActivatorUtilities.CreateInstance<TokenArmingExpiry>(_Factory.Services))
+        {
+            await next.StartAsync(CancellationToken.None);
+            await next.StopAsync(CancellationToken.None);
+        }
+
+        Assert.That((await PowerAsync(agent, dc.Id, 107)).Error?.Code, Is.EqualTo(ApiErrorCodes.DatacenterLocked));
+        var late = await _Client.PostAsync($"{Url(dc.Id)}/{asked.Id}/grant", null);
+        Assert.That(late.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+    }
+
+    /// <summary>"Allow" on a production that is not armed by passkey: one click, without any passkey.</summary>
+    [Test]
+    public async Task Grant_WhenTheProductionIsNotArmedByPasskey_ShouldNeedOneClickOnly()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        using var agent = await TokenClientAsync("ci-clic");
+        var request = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [107] });
+
+        var clicked = await ArmingApproval.PostAsync(_Client, $"{Url(dc.Id)}/{request.Id}/grant", null);
+
+        Assert.That(clicked.Data is { State: TokenArmingState.Granted, Challenge: null }, Is.True, clicked.Error?.Message);
+    }
+
+    /// <summary>"Allow" on a production armed by passkey: the click alone grants nothing, only the passkey that signs this very request does, once.</summary>
+    [Test]
+    public async Task Grant_WhenThePasskeyDoesNotSignThisRequest_ShouldGrantNothing()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        using var agent = await TokenClientAsync("ci-signature");
+        var first = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [107] });
+        var second = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Stop], VmIds = [107] });
+
+        await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, true);
+        try
+        {
+            var clicked = await ArmingApproval.PostAsync(_Client, $"{Url(dc.Id)}/{first.Id}/grant", null);
+            var afterClick = await GetAsync(_Client, dc.Id, first.Id);
+            Assert.That(afterClick.State, Is.EqualTo(TokenArmingState.Pending), "un clic seul n'accorde rien");
+            var signature = ArmingApproval.Simulated(clicked.Data!.Challenge!);
+            var onAnother = await ArmingApproval.PostAsync(_Client, $"{Url(dc.Id)}/{second.Id}/grant", signature);
+            var other = await GetAsync(_Client, dc.Id, second.Id);
+            var signed = await ArmingApproval.GrantAsync(_Client, $"{Url(dc.Id)}/{first.Id}/grant");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(clicked.Data.Challenge, Is.Not.Null);
+                Assert.That(onAnother.Success, Is.False, "signature d'une autre demande");
+                Assert.That(other.State, Is.EqualTo(TokenArmingState.Pending));
+                Assert.That(signed is { State: TokenArmingState.Granted, Challenge: null }, Is.True);
+            });
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
+    }
+
+    [Test]
+    public async Task Grant_WhenThePersonHasNoPasskey_ShouldRefuseAndStillLetThemRefuse()
+    {
+        var factory = new ApiFactory();
+        await factory.InitializeFakePveAsync();
+        await using var owned = factory;
+        using var person = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(person);
+        var created = await person.PostAsJsonAsync("/api/me/tokens", new ApiTokenCreateRequest { Name = "ci-sans-passkey", Scope = ApiTokenScopes.WriteAll });
+        using var agent = factory.CreateClient();
+        agent.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            (await created.Content.ReadFromJsonAsync<ApiResponse<ApiTokenCreatedDto>>(ApiFactory.Json))!.Data!.Token);
+        var request = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [107] });
+        // On since: a key that writes is signed itself when it is made under this setting.
+        await ProductionPasskeyTestSetup.SetAsync(factory.Services, true);
+
+        var grant = await person.PostAsync($"{Url(dc.Id)}/{request.Id}/grant", null);
+        var after = await GetAsync(person, dc.Id, request.Id);
+        var refused = await ArmingApproval.PostAsync(person, $"{Url(dc.Id)}/{request.Id}/refuse", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(grant.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(after.State, Is.EqualTo(TokenArmingState.Pending));
+            Assert.That(refused.Data?.State, Is.EqualTo(TokenArmingState.Refused), "refuser ne demande pas de passkey");
+        });
+    }
+
     [Test]
     public async Task Grant_WhenTheWriteIsAnotherGestureOrAnotherToken_ShouldNotArm()
     {
@@ -107,6 +207,22 @@ public sealed class TokenArmingIntegrationTests
             Assert.That(otherToken, Is.False, "autre jeton");
             Assert.That(noToken, Is.False, "la personne dans l'interface");
         });
+    }
+
+    [Test]
+    public async Task Rights_WhenTheKeyIsOverByTheShorterLifeOfFrozenRights_ShouldBeNone()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        using var agent = await TokenClientAsync("ci-figee");
+        var created = await CreateAsync(agent, dc.Id, new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Start], VmIds = [107] });
+        var before = await GetAsync(_Client, dc.Id, created.Id);
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.ApiTokens.Where(t => t.Name == "ci-figee")
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.CreatedAt, DateTimeOffset.UtcNow.AddDays(-30)).SetProperty(t => t.ExpiresAt, DateTimeOffset.UtcNow.AddDays(30)));
+
+        var after = await GetAsync(_Client, dc.Id, created.Id);
+
+        Assert.That((before.Rights is { Count: > 0 }, after.Rights is { Count: > 0 }), Is.EqualTo((true, false)), "this key no longer signs in");
     }
 
     [Test]
@@ -221,6 +337,62 @@ public sealed class TokenArmingIntegrationTests
         });
     }
 
+    /// <summary>
+    ///     Key revoked while a job it started still holds its arming: the next write is refused with a clear message, an exempted one (backup of
+    ///     a VM) included, and nothing more leaves for Proxmox.
+    /// </summary>
+    [Test]
+    public async Task CreateWriter_WhenTheKeyIsRevokedDuringItsJob_ShouldRefuseTheNextWrite()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        using var agent = await TokenClientAsync("ci-revoquee");
+        var tokenId = await TokenIdAsync("ci-revoquee");
+        var record = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(dc.Id, CancellationToken.None))!;
+        var user = new AppUser("tester@example.com", "tester@example.com", [], null, null) { TokenId = tokenId };
+        var node = (await GuestAsync(dc.Id, 100)).Summary.Node;
+        var arming = _Factory.Services.GetRequiredService<IArmingService>();
+        var writer = _Factory.Services.GetRequiredService<Wilco.Api.Proxmox.IProxmoxClientFactory>().CreateWriter(record, user);
+        arming.Arm(user.ArmingId, record);
+
+        using var job = arming.EnterJob("job-revoquee");
+        arming.HoldForJob("job-revoquee", user.ArmingId, record);
+        await writer.PutAsync($"nodes/{node}/qemu/100/config", new Dictionary<string, string?> { ["description"] = "avant" });
+        var revoked = await _Client.DeleteAsync($"/api/me/tokens/{tokenId}");
+        var next = await Assert.CatchAsync<Wilco.Api.Exceptions.ApiException>(async () =>
+            await writer.PutAsync($"nodes/{node}/qemu/100/config", new Dictionary<string, string?> { ["description"] = "après" }));
+        var exempted = await Assert.CatchAsync<Wilco.Api.Exceptions.ApiException>(async () =>
+            await writer.PostAsync($"nodes/{node}/vzdump", new Dictionary<string, string?> { ["vmid"] = "100", ["storage"] = "pbs", ["mode"] = "snapshot", ["remove"] = "0" }));
+        var config = await _Factory.Services.GetRequiredService<Wilco.Api.Proxmox.IProxmoxClientFactory>().CreateReader(record)
+            .GetAsync<System.Text.Json.JsonElement>($"nodes/{node}/qemu/100/config", null, CancellationToken.None);
+        arming.ReleaseJob("job-revoquee");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(revoked.IsSuccessStatusCode, Is.True);
+            Assert.That(next?.Code, Is.EqualTo(ApiErrorCodes.Forbidden));
+            Assert.That(next?.Message, Does.Contain("révoquée"));
+            Assert.That(exempted?.Message, Does.Contain("révoquée"), "sauvegarde d'une VM, dispensée d'armement");
+            Assert.That(config.GetProperty("description").GetString(), Is.EqualTo("avant"), "la seconde écriture n'est pas partie");
+        });
+    }
+
+    /// <summary>Key renewed during a job: the job follows the new key, until that one is revoked.</summary>
+    [Test]
+    public async Task RevokedAsync_WhenTheKeyWasRenewed_ShouldFollowTheNewKey()
+    {
+        using var agent = await TokenClientAsync("ci-renouvelee");
+        var old = await TokenIdAsync("ci-renouvelee");
+        var user = new AppUser("tester@example.com", "tester@example.com", [], null, null) { TokenId = old };
+        var grants = _Factory.Services.GetRequiredService<ITokenArmingGrants>();
+
+        var renewed = await (await _Client.PostAsync($"/api/me/tokens/{old}/renew", null)).Content.ReadFromJsonAsync<ApiResponse<ApiTokenCreatedDto>>(ApiFactory.Json);
+        var afterRenewal = await grants.RevokedAsync(user, CancellationToken.None);
+        await _Client.DeleteAsync($"/api/me/tokens/{renewed!.Data!.Info.Id}");
+        var afterRevocation = await grants.RevokedAsync(user, CancellationToken.None);
+
+        Assert.That((afterRenewal, afterRevocation), Is.EqualTo((false, true)));
+    }
+
     // An unknown PBS server is called "PBS server", not "datacenter" (same table, /pbs route).
     [Test]
     public async Task Get_WhenThePbsServerIsUnknown_ShouldNameAPbsServer()
@@ -288,10 +460,7 @@ public sealed class TokenArmingIntegrationTests
 
     private static async Task<TokenArmingRequestDto> DecideAsync(HttpClient client, string datacenterId, long id, string decision)
     {
-        var response = await client.PostAsync($"{Url(datacenterId)}/{id}/{decision}", null);
-        var body = await response.Content.ReadFromJsonAsync<ApiResponse<TokenArmingRequestDto>>(ApiFactory.Json);
-        Assert.That(body!.Success, Is.True, body.Error?.Message);
-        return body.Data!;
+        return await ArmingApproval.GrantAsync(client, $"{Url(datacenterId)}/{id}/{decision}");
     }
 
     private static async Task<ApiResponse<OperationResult>> PowerAsync(HttpClient client, string datacenterId, int vmId)

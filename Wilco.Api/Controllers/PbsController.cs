@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
+using Wilco.Api.Services.Connexion;
 
 namespace Wilco.Api.Controllers;
 
@@ -72,6 +73,21 @@ public sealed class PbsController(IPbsServerService servers, IPbsService pbs, IP
     public async Task<ActionResult<ApiResponse<DatacenterDto>>> UpdateAsync(string id, [FromBody] DatacenterUpsertRequest request, CancellationToken ct) =>
         Ok(ApiResponse<DatacenterDto>.Ok(await servers.UpdateAsync(id, request, users.Current, ct)));
 
+    /// <summary>"Allow the automatic tasks" on a PBS server just added: until then, wilco does nothing there by itself. The accounts of the people first.</summary>
+    /// <response code="200">Allowed (nothing left to allow: unchanged).</response>
+    [NotByToken]
+    [HttpPost("{id}/automatic-tasks")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ManageDatacenters)]
+    [Function(Capabilities.Datacenters)]
+    [ProducesResponseType(typeof(ApiResponse<DatacenterDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<DatacenterDto>>> AllowAutomaticTasksAsync(string id, [FromServices] IProxmoxIdentityTrigger identities, CancellationToken ct)
+    {
+        var allowed = await servers.AllowAutomaticTasksAsync(id, users.Current, ct);
+        identities.Trigger(users.Current.Email);
+        return Ok(ApiResponse<DatacenterDto>.Ok(allowed));
+    }
+
     /// <summary>Deletes a PBS server from the application.</summary>
     /// <response code="200">Deleted.</response>
     [HttpDelete("{id}")]
@@ -121,6 +137,7 @@ public sealed class PbsController(IPbsServerService servers, IPbsService pbs, IP
     /// <summary>Disarms a PBS server.</summary>
     /// <response code="200">Arming state.</response>
     [HttpDelete("{id}/arming")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.OperatePbs)]
     [Function(Capabilities.PbsOperate, Check = FunctionCheck.InPbs)]

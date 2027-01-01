@@ -57,7 +57,7 @@
     <Footer>
         @if (_Plan is { } go && _Datacenter is not null)
         {
-            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(go.Blocked || string.IsNullOrEmpty(_Target))" Tone="ActionTone.Violet" OnClick="RunAsync">
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(_PlanPending || go.Blocked || string.IsNullOrEmpty(_Target))" Tone="ActionTone.Violet" OnClick="RunAsync">
                 <i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Relancer la migration")
             </ArmedSubmit>
         }
@@ -88,6 +88,9 @@
     private bool _Online;
     private bool _Local;
     private bool _Loading;
+
+    /// <summary>Plan being read for the task or the node just chosen: the one of the previous choice is no longer the one to start.</summary>
+    private bool _PlanPending;
     private bool _Ready;
     private bool _Busy;
 
@@ -136,9 +139,11 @@
     private async Task LoadAsync(string upid, string? target)
     {
         var ct = _Plans.Renew();
+        _PlanPending = true;
         var read = await _Api.GetMigrationRerunPlanAsync(_DatacenterId!, upid, target);
         if (ct.IsCancellationRequested)
             return;
+        _PlanPending = false;
         if (read is { Success: true, Data: { } plan })
         {
             _Error = null;
@@ -171,6 +176,7 @@
     {
         if (_Plan is null)
             return;
+        _Target = node;
         await LoadAsync(_Plan.Task.Upid, node);
     }
 
@@ -185,15 +191,19 @@
         if (_Busy)
             return;
 
-        if (_Plan is null || _DatacenterId is null || _Target is null)
+        if (_PlanPending || _Plan is null || _DatacenterId is not { } datacenterId || _Target is null)
             return;
         _Busy = true;
-        var request = new MigrationRerunRequest { DatacenterId = _DatacenterId, Upid = _Plan.Task.Upid, Target = _Target, Online = _Online, WithLocalDisks = _Local };
-        var done = await _Runner.RunInFormAsync(() => _Api.RerunMigrationAsync(_DatacenterId, request), T("migration de {0} vers {1}", _Plan.Task.VmName, _Target));
-        _Busy = false;
+        var opening = _Reads.Token;
+        var request = new MigrationRerunRequest { DatacenterId = datacenterId, Upid = _Plan.Task.Upid, Target = _Target, Online = _Online, WithLocalDisks = _Local };
+        var done = await _Runner.RunInFormAsync(() => _Api.RerunMigrationAsync(datacenterId, request), T("migration de {0} vers {1}", _Plan.Task.VmName, _Target));
+        // Window opened on another migration meanwhile: it is neither freed nor closed by this answer.
+        if (!opening.IsCancellationRequested)
+            _Busy = false;
         if (done is null)
             return;
-        await _Dialog.CloseAsync();
+        if (!opening.IsCancellationRequested)
+            await _Dialog.CloseAsync();
         await OnDone.InvokeAsync();
     }
 }

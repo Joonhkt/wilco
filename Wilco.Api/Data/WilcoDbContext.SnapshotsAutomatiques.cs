@@ -46,6 +46,9 @@ internal sealed class SnapshotExpiryRow
     public required string UserEmail { get; set; }
     public required string UserRolesJson { get; set; }
     public required string AccessJson { get; set; }
+
+    /// <summary>Its own arming, sealed with what was approved (<c>ScheduleSeals</c>); null: on production, the snapshot is kept.</summary>
+    public string? Arming { get; set; }
 }
 
 internal sealed class SnapshotExpiryRowConfiguration : IEntityTypeConfiguration<SnapshotExpiryRow>

@@ -13,6 +13,7 @@ using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -57,6 +58,7 @@ internal sealed class ReverseProxyService(
     IReverseProxyStore store,
     NetworkApplianceHttp http,
     IReverseProxyShell shell,
+    ProxyModules modules,
     IGuestServicesService services,
     NodeSshService ssh,
     ISettingsService settings,
@@ -64,7 +66,8 @@ internal sealed class ReverseProxyService(
     IAccessContext access,
     TimeProvider time,
     ILogger<ReverseProxyService> logger,
-    EndpointUrlRules urls) : IReverseProxyService, IDisposable
+    EndpointUrlRules urls,
+    ModuleServers servers) : IReverseProxyService, IDisposable
 {
     private readonly ConcurrentDictionary<string, ReverseProxyReadingDto> _Latest = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task>> _Refreshing = new(StringComparer.Ordinal);
@@ -131,7 +134,7 @@ internal sealed class ReverseProxyService(
     {
         var targets = await store.GetTargetsAsync(ct);
         var oldest = time.GetUtcNow() - TimeSpan.FromSeconds(settings.GetInteger(ReverseProxySettings.RefreshSeconds));
-        return await Task.WhenAll(targets.Select(target =>
+        return await BoundedReads.WhenAllAsync(targets, settings.GetInteger(ReseauSettings.ParallelReads), target =>
         {
             if (refresh || !_Latest.TryGetValue(target.Proxy.Id, out var kept))
                 return ReadAndKeepAsync(target, ct);
@@ -139,7 +142,7 @@ internal sealed class ReverseProxyService(
             if (kept.ReadAt < oldest)
                 RefreshInBackground(target);
             return Task.FromResult(kept with { Proxy = target.Proxy });
-        }));
+        }, ct);
     }
 
     /// <summary>Background reread of a proxy, without the caller or their cancellation; a failure stays in the kept read (its error).</summary>
@@ -215,7 +218,8 @@ internal sealed class ReverseProxyService(
         // SSH host of an HAProxy: a name resolving to the loopback, a link-local address or the metadata is refused like the written host.
         if (request.Kind == ReverseProxyKind.HaProxy)
             await urls.EnsureHostAllowedAsync(request.Address, ct);
-        var result = await store.SaveAsync(id, request, user.Email, ct) ?? throw ApiException.NotFound(Messages.Error_Proxy_NotFound);
+        var result = await SaveByModuleAsync(saved, request, user, ct)
+                     ?? await store.SaveAsync(id, request with { HostKey = null }, user.Email, ct) ?? throw ApiException.NotFound(Messages.Error_Proxy_NotFound);
         _Latest.TryRemove(result.Id, out _);
         await audit.LogAsync(user, id is null ? AuditActions.Create : AuditActions.Update, AuditEntityTypes.Network, $"proxy/{result.Id}",
             new AuditContext
@@ -228,12 +232,74 @@ internal sealed class ReverseProxyService(
         return result;
     }
 
+    /// <summary>
+    ///     A new HAProxy goes to the module that keeps them, if there is one; a proxy that a module serves changes there first. Null: wilco reaches this one
+    ///     itself, or nothing of its connection changes. SECURITY. What is typed for a proxy that its module does not change from here is refused, never kept.
+    /// </summary>
+    private async Task<ReverseProxyDto?> SaveByModuleAsync(ReverseProxyDto? saved, ReverseProxyRequest request, AppUser user, CancellationToken ct)
+    {
+        string? keeper = null;
+        Served? served = null;
+        if (saved is null)
+        {
+            if (request.Kind != ReverseProxyKind.HaProxy || (keeper = await servers.KeeperAsync(ModuleServers.HaProxy, request.Module, ct)) is null)
+                return null;
+        }
+        else
+        {
+            if (IsSameConnection(saved, request))
+                return null;
+            served = await servers.ServedAsync(user, ProductOf(saved.Kind), saved.Id, ct);
+            if (served is Served.Here)
+                return null;
+            // Only the forms of an HAProxy give what its module asks for.
+            if (served is Served.There || saved.Kind != ReverseProxyKind.HaProxy || request.Kind != ReverseProxyKind.HaProxy)
+                throw (served as Served.There)?.Why ?? ModuleServers.SetThere();
+        }
+
+        // SECURITY. The module only knows the machine by this key: a person compared it, or it is the one already kept.
+        var kept = saved is not null && saved.Address == request.Address.Trim() && saved.Port == request.Port ? saved.HostKey : null;
+        var hostKey = request.HostKey ?? kept;
+        if (hostKey is null || (hostKey != kept && !(request.HostKeyConfirmed && user.IsPerson)))
+            throw ApiException.Validation(Messages.Module_Reason_FirstContact);
+        var settings = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["label"] = request.Name.Trim(), ["address"] = request.Address.Trim(), ["ssh-user"] = request.Username?.Trim(), ["ssh-host-key"] = hostKey,
+            ["ssh-port"] = request.Port, ["config"] = TextRules.NullIfBlank(request.ConfigPath)
+        };
+        request = request with { HostKey = hostKey };
+        if (keeper is not null)
+            return await servers.AddAsync(user, ModuleServers.HaProxy, keeper, settings, async () =>
+            {
+                var added = (await store.SaveAsync(null, request, user.Email, CancellationToken.None))!;
+                return (added.Id, added);
+            }, id => store.DeleteAsync(id, CancellationToken.None));
+        await servers.ChangeAsync(user, (Served.Added)served!, settings);
+        return await store.SaveAsync(saved!.Id, request, user.Email, CancellationToken.None);
+    }
+
+    /// <summary>Nothing changes but its name and its note.</summary>
+    private static bool IsSameConnection(ReverseProxyDto saved, ReverseProxyRequest request) =>
+        ReverseProxyValidator.KeepsDestination(saved, request) && string.IsNullOrEmpty(request.Secret)
+        && (request.Kind != ReverseProxyKind.HaProxy
+            || (saved.Port == request.Port && saved.ConfigPath == (TextRules.NullIfBlank(request.ConfigPath) ?? ReverseProxySites.DefaultConfigPath)
+                                           && (request.HostKey ?? saved.HostKey) == saved.HostKey));
+
+    /// <summary>What the module of a proxy declares, and the kind of its place.</summary>
+    private static string ProductOf(ReverseProxyKind kind) => kind == ReverseProxyKind.HaProxy ? ModuleServers.HaProxy : ModuleServers.Traefik;
+
     public async Task DeleteAsync(string id, AppUser user, CancellationToken ct)
     {
+        var product = ProductOf((await store.GetAllAsync(ct)).FirstOrDefault(p => p.Id == id)?.Kind ?? throw ApiException.NotFound(Messages.Error_Proxy_NotFound));
+        // Refused by its module: nothing is deleted.
+        var removal = await servers.RemoveAsync(user, product, id, ct);
+        if (removal.IsDone)
+            ct = CancellationToken.None;
         var deleted = await store.DeleteAsync(id, ct) ?? throw ApiException.NotFound(Messages.Error_Proxy_NotFound);
+        await servers.ForgetAsync(product, id);
         _Latest.TryRemove(id, out _);
         await audit.LogAsync(user, AuditActions.Delete, AuditEntityTypes.Network, $"proxy/{id}",
-            new AuditContext { EntityName = deleted.Name, Detail = $"{deleted.Kind} · {deleted.Address}" });
+            new AuditContext { EntityName = deleted.Name, Detail = removal.Told($"{deleted.Kind} · {deleted.Address}") });
         // Deleted: the detection no longer redeclares it; its address joins the parameter of discarded addresses (audited, reversible).
         // Parameter full: the oldest addresses give way; a write failure does not make the deletion, already done, pass for failed.
         var max = (int)Math.Min(int.MaxValue, ReverseProxySettings.IgnoredHosts.Max ?? int.MaxValue);
@@ -257,11 +323,39 @@ internal sealed class ReverseProxyService(
 
     private async Task<ReverseProxyReadingDto> ReadAndKeepAsync(ReverseProxyTarget target, CancellationToken ct)
     {
-        var reading = target.Proxy.Kind == ReverseProxyKind.HaProxy ? await ReadHaProxyAsync(target.Proxy, ct) : await ReadTraefikAsync(target, ct);
+        var reading = await ReadByModuleAsync(target.Proxy, ct)
+                      ?? (target.Proxy.Kind == ReverseProxyKind.HaProxy ? await ReadHaProxyAsync(target.Proxy, ct) : await ReadTraefikAsync(target, ct));
         if (reading.Error is { } error)
             logger.LogWarning("Reverse proxy {Name} ({Address}) illisible : {Error}", target.Proxy.Name, target.Proxy.Address, error);
         _Latest[target.Proxy.Id] = reading;
         return reading;
+    }
+
+    // ============================================================================ Its module
+
+    /// <summary>
+    ///     What the module of this proxy reads; null: never given to one. Off or gone, the proxy is unread: never read directly. The reading is kept for
+    ///     everybody, so wilco itself asks for it.
+    /// </summary>
+    private async Task<ReverseProxyReadingDto?> ReadByModuleAsync(ReverseProxyDto proxy, CancellationToken ct)
+    {
+        try
+        {
+            if (await modules.PlaceOfAsync(AppUser.System, proxy, RecordUse.Read, ct) is not { } place)
+                return null;
+            var state = await modules.StateAsync(AppUser.System, place, ct);
+            if (state.Read != ReverseProxyReadState.Read)
+                return Unread(proxy, state.Read, state.Error ?? "") with { OpenPorts = state.OpenPorts ?? [] };
+            return Read(proxy, await modules.RoutesAsync(AppUser.System, place, ct)) with
+            {
+                LetsEncrypt = state.LetsEncrypt, ApiOpen = state.ApiOpen,
+                Error = state.Restore == "failed" ? F(Messages.ProxySite_RestoreFailed, proxy.Name) : null
+            };
+        }
+        catch (ApiException ex)
+        {
+            return Unread(proxy, ReverseProxyReadState.Failed, ModuleErrors.Told(ex));
+        }
     }
 
     // ============================================================================ Traefik: its API

@@ -58,7 +58,8 @@ internal sealed partial class JobRunner
         // The task re-read now (not before arming); finished (previous attempt, wait between two attempts): only the wait is cut.
         var current = job.Snapshot.Steps.First(s => s.Index == stepIndex);
         var upid = JobPassRules.TaskToStop(current.Upid, current.ProgressUpid);
-        if (upid is not null && !JobPassRules.MayStop(tracker.GetRecent().FirstOrDefault(t => t.Upid == upid)?.State))
+        var followed = tracker.GetRecent().Where(t => t.Upid == upid).OrderByDescending(t => t.JobId == job.Snapshot.Id).FirstOrDefault();
+        if (upid is not null && !JobPassRules.MayStop(followed?.State))
             upid = null;
         // Refused by Proxmox: nothing is skipped, the step continues.
         try

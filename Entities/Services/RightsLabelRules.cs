@@ -27,6 +27,16 @@ public static class RightsLabelRules
     /// <summary>Order of the scopes in the selector.</summary>
     private static readonly ScopeType[] _ScopeOrder = [ScopeType.All, ScopeType.Datacenter, ScopeType.Pool, ScopeType.Vm, ScopeType.Client, ScopeType.Labo];
 
+    /// <summary>What confirming an admin request does, for its window: who loses the admin and who gets it, both when there are both.</summary>
+    public static string AdminChange(AdminRevocationDto request, string asker)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.LoserNames.Length == 0)
+            return T("Demandé par {0}. C'est fait tout de suite : {1} reçoit l'admin.", asker, request.GainerNames);
+        var loses = T("Demandé par {0}. C'est fait tout de suite : {1} perd l'admin.", asker, request.LoserNames);
+        return request.GainerNames.Length == 0 ? loses : loses + "\n" + T("Reçoit l'admin : {0}", request.GainerNames);
+    }
+
     /// <summary>Who loses or gets admin, under the pending action (nothing for a role removal, which already says it).</summary>
     public static string RevocationWho(AdminRevocationDto request) => request switch
     {

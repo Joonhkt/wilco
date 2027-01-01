@@ -171,7 +171,33 @@ public sealed class FicheVmMarkupTests
         });
     }
 
+    [TestCase("Vms", "GuestRestoreDialog.razor")]
+    [TestCase("Pbs", "PbsRestoreDialog.razor")]
+    public void RestoreOver_ShouldNameTheSnapshotsItDeletes(string folder, string dialog) =>
+        Assert.That(ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Web", "Pages", folder, dialog)), Does.Contain("<SnapshotsLostNote "), dialog);
+
     [Test]
-    public void ConfigCard_BuildRequest_ShouldCompareBridgesWithoutNullVersusEmpty() =>
-        Assert.That(Body(Vms("GuestConfigCard.razor"), "private GuestConfigUpdateRequest BuildRequest()"), Does.Contain("GuestConfigEdit.SameBridgeAndVlan("));
+    public void ListWindows_WhenAnActionIsClicked_ShouldUnfoldItInsteadOfOpeningAWindow()
+    {
+        var page = Vms("VmDetail.razor");
+        (string List, string[] Forms)[] windows =
+        [
+            ("GuestDisksDialog.razor", ["GuestAddDiskDialog", "GuestEditDiskDialog", "GuestDetachDiskDialog", "GuestAttachDiskDialog", "GuestBootOrderDialog", "GuestCloudInitDriveDialog", "GuestCdromDialog",
+                "GuestVolumeRemoveDialog", "GuestDisksMoveDialog"]),
+            ("GuestNetworksDialog.razor", ["GuestAddNetworkDialog", "GuestNicLinkDialog", "GuestDeviceDialog"])
+        ];
+        Assert.Multiple(() =>
+        {
+            foreach (var (list, forms) in windows)
+            {
+                var source = Vms(list);
+                Assert.That(source, Does.Contain("@inherits PanelWindow").And.Not.Match(@"@onclick=""\(\) => On[A-Z]"), list);
+                foreach (var form in forms)
+                {
+                    Assert.That(source, Does.Match($@"<{form} [^>]*OnClosed=""Fold"""), form);
+                    Assert.That(page, Does.Not.Contain($"<{form} "), $"{form}: in its list window only");
+                }
+            }
+        });
+    }
 }

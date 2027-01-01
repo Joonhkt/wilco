@@ -4,6 +4,8 @@ using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
 using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
+using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -66,6 +68,68 @@ public sealed class DeleteIntegrationTests
             Assert.That(audit.Items.Count(a => a.Success), Is.EqualTo(2));
             Assert.That(audit.Items.Count(a => !a.Success), Is.EqualTo(1), "le refus audité");
         });
+    }
+
+    /// <summary>
+    ///     The group is read again just before its deletion: unreadable, a backup protected or a backup added since the confirmation, nothing
+    ///     is deleted (PBS would remove the unprotected ones before refusing).
+    /// </summary>
+    [TestCase("unreadable")]
+    [TestCase("protected")]
+    [TestCase("newer")]
+    [TestCase("older added")]
+    public async Task RunGroups_WhenTheGroupChangedOrIsUnreadableAtTheDeletion_ShouldDeleteNothing(string change)
+    {
+        var url = $"/api/pbs/{_Pbs.Id}/datastores/backups";
+        var before = await GetAsync<PbsDatastoreContentDto>($"{url}/content?refresh=true");
+        var target = before.Groups.First(g => g is { Namespace: "pve-test", BackupType: "vm", ProtectedCount: 0, Count: > 1 });
+        var time = change == "newer" ? target.LastBackup!.Value.AddHours(1) : target.LastBackup!.Value;
+        var answer = change == "unreadable"
+            ? "{\"data\":\"busy\"}"
+            // "older added": more backups than shown, none newer (brought by a synchronization).
+            : $"{{\"data\":[{string.Join(',', Enumerable.Range(0, change == "older added" ? target.Count + 1 : 1).Select(i => $"{{\"backup-type\":\"vm\",\"backup-id\":\"{target.BackupId}\",\"backup-time\":{time.AddHours(-i).ToUnixTimeSeconds()},\"size\":1,\"protected\":{(change == "protected" ? "true" : "false")}}}"))}]}}";
+        const string Path = "/datastore/backups/snapshots";
+        _Factory.Network.Tamper(Path, uri => uri.Query.Contains($"backup-id={target.BackupId}", StringComparison.Ordinal) ? answer : null);
+
+        var job = await PostAsync<JobDto>($"{url}/groups/run", new PbsGroupsRequest
+        {
+            Action = PbsGroupAction.Delete, Confirm = $"vm/{target.BackupId}",
+            Groups = [new PbsGroupRef { Namespace = target.Namespace, BackupType = target.BackupType, BackupId = target.BackupId }]
+        });
+        var done = await WaitAsync(job.Id);
+        _Factory.Network.Untamper(Path);
+        var after = await GetAsync<PbsDatastoreContentDto>($"{url}/content?refresh=true");
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.PbsGroupDelete}&pageSize=50");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.EqualTo(JobState.Error));
+            Assert.That(after.Groups.FirstOrDefault(g => g.Key == target.Key)?.Count, Is.EqualTo(target.Count));
+            Assert.That(audit.Items.Count(a => !a.Success), Is.EqualTo(1), "refus audité");
+        });
+    }
+
+    /// <summary>A backup made since the list was shown: the group is refused at the request.</summary>
+    [Test]
+    public async Task RunGroups_WhenTheGroupHoldsMoreThanWhatWasShown_ShouldRefuseTheDeletion()
+    {
+        var url = $"/api/pbs/{_Pbs.Id}/datastores/backups";
+        var before = await GetAsync<PbsDatastoreContentDto>($"{url}/content?refresh=true");
+        var target = before.Groups.First(g => g is { Namespace: "pve-test", BackupType: "vm", ProtectedCount: 0, Count: > 1 });
+
+        using var refused = await _Client.PostAsJsonAsync($"{url}/groups/run", new PbsGroupsRequest
+        {
+            Action = PbsGroupAction.Delete, Confirm = $"vm/{target.BackupId}",
+            Groups =
+            [
+                new PbsGroupRef
+                {
+                    Namespace = target.Namespace, BackupType = target.BackupType, BackupId = target.BackupId, SeenCount = target.Count - 1, SeenLast = target.LastBackup
+                }
+            ]
+        }, ApiFactory.Json);
+
+        Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
     }
 
     [Test]
@@ -283,6 +347,105 @@ public sealed class DeleteIntegrationTests
         });
     }
 
+    /// <summary>One backup of the VM refuses to go (being read): the others go, it alone is named, and "Retry" does not stumble over those already gone.</summary>
+    [Test]
+    public async Task DeleteGuests_WhenOneBackupIsRefused_ShouldDeleteTheOthersAndNameTheOneLeftThenRetryOnlyIt()
+    {
+        var content = await GetAsync<PbsDatastoreContentDto>($"/api/pbs/{_Pbs.Id}/datastores/backups/content?refresh=true");
+        var id = content.Groups.First(g => g is { Namespace: "pve-test", BackupType: "vm", Match.Kind: PbsMatchKind.Matched, ProtectedCount: 0, Count: > 2 }
+                                           && g.Match.DatacenterId == _Datacenter.Id && g.Match.Status == "stopped").BackupId;
+        _Client.Dispose();
+        _Factory = await _Hosts.GetAsync();
+        await _Factory.InitializeFakePveAsync(pve => pve with { PbsServer = "fake-pbs.test" },
+            pbs => pbs with { PbsNamespaces = ["pve-test", "pve-lyon"], PbsOpenReader = $"vm/{id}" });
+        _Client = _Factory.CreateClient();
+        _Datacenter = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        _Pbs = await PostAsync<DatacenterDto>("/api/pbs", ApiFactory.FakePbsServer("PBS ménage") with { TokenId = ApiFactory.FakePbsToken });
+        var group = (await GetAsync<PbsDatastoreContentDto>($"/api/pbs/{_Pbs.Id}/datastores/backups/content?refresh=true")).Groups
+            .First(g => g is { Namespace: "pve-test", BackupType: "vm" } && g.BackupId == id);
+        SetCreatedLongAgo(group);
+        var target = new GuestTarget { DatacenterId = _Datacenter.Id, VmId = group.Match.VmId!.Value };
+        var list = $"/api/pbs/{_Pbs.Id}/datastores/backups/snapshots?ns=pve-test&type=vm&backupId={id}";
+        var before = await GetAsync<IReadOnlyList<PbsSnapshotDto>>(list);
+        var read = before.Max(s => s.Time);
+
+        var job = await PostAsync<JobDto>("/api/guests/delete",
+            new GuestDeleteRequest { Targets = [target], Confirm = group.Match.Name, Backups = true, SeenBackups = await SeenBackupsAsync(target) });
+        var first = (await WaitAsync(job.Id)).Steps.Single(s => s.State == JobState.Error);
+        var left = await GetAsync<IReadOnlyList<PbsSnapshotDto>>(list);
+        // Launched again with the same backups, as the retried operation does.
+        var again = await Assert.CatchAsync(() => _Factory.Services.GetRequiredService<IPbsService>()
+            .DeleteSnapshotsAsync(_Pbs.Id, "backups", "pve-test", "vm", id, [.. before.Select(s => s.Time)], new AppUser("user:am", "am@example.com", [], null, null), CancellationToken.None));
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.PbsSnapshotDelete}&pageSize=100");
+
+        var label = PbsOperationRules.SnapshotLabel("vm", id, read);
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Has.Count.GreaterThan(2));
+            Assert.That(left.Select(s => s.Time), Is.EqualTo(new[] { read }), "les autres sont supprimées, seule la sauvegarde en cours de lecture reste");
+            Assert.That(first.Message, Does.Contain(label), "celle qui reste est nommée");
+            Assert.That(again!.Message, Does.Contain(label).And.Not.Contain("does not exist"), "celles déjà supprimées ne sont pas rejouées en échec");
+            Assert.That(audit.Items.Count(a => a.Success), Is.EqualTo(before.Count - 1), "une ligne par sauvegarde supprimée");
+            Assert.That(audit.Items.Where(a => !a.Success).Select(a => a.Details), Is.All.Contain(label), "seul refus au journal : celui de la sauvegarde qui reste");
+        });
+    }
+
+    /// <summary>Storage unreadable when the window opens: its backups cannot be counted, so they stay, and the window names the storage.</summary>
+    [Test]
+    public async Task DeletePlan_WhenABackupStorageIsUnreadable_ShouldNameItInTheWarnings()
+    {
+        var vm = _Factory.FakePveState.Resources().First(r => r["type"] is "qemu" && r["status"] is "stopped" && r["template"] is 0);
+        var target = new GuestTarget { DatacenterId = _Datacenter.Id, VmId = (int)vm["vmid"]! };
+        _Factory.FakePveState.UnreadablePath = "/storage/local/content";
+
+        var plan = await PostAsync<GuestDeletePlanDto>("/api/guests/delete-plan", new GuestDeleteRequest { Targets = [target] });
+        _Factory.FakePveState.UnreadablePath = null;
+
+        Assert.That(plan.Warnings.Where(w => w.Contains("illisible", StringComparison.Ordinal)), Has.Some.Contains("local"), string.Join(" ; ", plan.Warnings));
+    }
+
+    /// <summary>
+    ///     Datacenter and PBS in production, armed by passkey: the signature of the VM does not cover its backups on the PBS. Each one takes its own number,
+    ///     counted in the signature given for the PBS.
+    /// </summary>
+    [TestCase(0, 0, TestName = "DeleteGuests_WhenThePbsIsSignedForAnotherAction_ShouldKeepItsBackups")]
+    [TestCase(1, 1, TestName = "DeleteGuests_WhenThePbsIsSignedForOneBackup_ShouldDeleteOnlyOne")]
+    [TestCase(-1, -1, TestName = "DeleteGuests_WhenThePbsIsSignedForAllBackups_ShouldDeleteThemUnderTheirOwnNumbers")]
+    public async Task DeleteGuests_WhenArmedByPasskey_ShouldNumberEachBackupOnThePbs(int signed, int expected)
+    {
+        var datacenter = await ApiFactory.CreateDatacenterAsync(_Client);
+        var pbs = await PostAsync<DatacenterDto>("/api/pbs", ApiFactory.FakePbsServer("PBS signé", DatacenterProtection.Production) with { TokenId = ApiFactory.FakePbsToken });
+        // The datacenter and the PBS of the SetUp write to the same place: they leave, otherwise the backups are shared.
+        await _Client.DeleteAsync($"/api/datacenters/{_Datacenter.Id}");
+        await _Client.DeleteAsync($"/api/pbs/{_Pbs.Id}");
+        var group = (await GetAsync<PbsDatastoreContentDto>($"/api/pbs/{pbs.Id}/datastores/backups/content?refresh=true")).Groups
+            .First(g => g is { Namespace: "pve-test", BackupType: "vm", Match.Kind: PbsMatchKind.Matched, ProtectedCount: 0, Count: > 2, Match.Status: "stopped" });
+        SetCreatedLongAgo(group);
+        var target = new GuestTarget { DatacenterId = datacenter.Id, VmId = group.Match.VmId!.Value };
+        var seen = await SeenBackupsAsync(target);
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        await ProductionPasskeyTestSetup.SignAsync(_Client, datacenter.Id, PasskeyPlan.ForGuestDelete([(GuestType.Qemu, target.VmId)]));
+        await ProductionPasskeyTestSetup.SignAsync(_Client, pbs.Id,
+            signed == 0 ? PasskeyPlan.ForAudit(AuditActions.PbsGarbageCollect, kind: EndpointKind.Pbs) : PasskeyPlan.ForPbsBackups(signed < 0 ? seen.Count : signed));
+
+        var job = await PostAsync<JobDto>("/api/guests/delete", new GuestDeleteRequest { Targets = [target], Confirm = group.Match.Name, Backups = true, SeenBackups = seen });
+        var done = await WaitAsync(job.Id);
+        var vm = (await GetAsync<AuditPage>($"/api/audit?datacenterId={datacenter.Id}&action={AuditActions.Destroy}&pageSize=50")).Items;
+        var backups = (await GetAsync<AuditPage>($"/api/audit?action={AuditActions.PbsSnapshotDelete}&pageSize=200")).Items;
+
+        var all = seen.Count;
+        var deleted = backups.Where(a => a.Success).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(all, Is.GreaterThan(2));
+            Assert.That(vm.Any(a => a.Success), Is.True, "la VM, signée, est supprimée");
+            Assert.That(done.State == JobState.Ok, Is.EqualTo(expected < 0), string.Join(" ; ", done.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+            Assert.That(deleted, Has.Count.EqualTo(expected < 0 ? all : expected));
+            Assert.That(deleted.Select(a => a.OperationNumber?[..4]), Is.All.EqualTo("3137"));
+            Assert.That(deleted.Select(a => a.OperationNumber), Is.Unique);
+        });
+    }
+
     // Known creation date ("meta: ctime", Proxmox format) five years before any backup of the fake PBS.
     private void SetCreatedLongAgo(PbsGroupDto group)
     {
@@ -450,6 +613,7 @@ public sealed class DeleteIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(done.State, Is.EqualTo(JobState.Ok), string.Join(" ; ", done.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+            Assert.That(done.Steps[0].Message, Does.Contain("arrêt forcé"), "the step says how the VM was stopped");
             Assert.That(gone.StatusCode, Is.EqualTo(HttpStatusCode.NotFound), "VM en pause arrêtée (forcé) puis supprimée");
         });
     }
@@ -483,6 +647,7 @@ public sealed class DeleteIntegrationTests
             Assert.That(stops.Select(a => a.EntityName), Does.Contain(forced.Name), "stop envoyé");
             Assert.That(shutdowns.Select(a => a.EntityName), Does.Not.Contain(forced.Name), "jamais d'arrêt propre sur la VM forcée");
             Assert.That(cleanDone.State, Is.EqualTo(JobState.Ok), string.Join(" ; ", cleanDone.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+            Assert.That(cleanDone.Steps[0].Message ?? "", Does.Not.Contain("forcé"));
             Assert.That(shutdowns.Select(a => a.EntityName), Does.Contain(clean.Name), "case décochée : l'arrêt propre part");
         });
     }

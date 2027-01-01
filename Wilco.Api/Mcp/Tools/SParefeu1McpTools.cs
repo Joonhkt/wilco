@@ -29,7 +29,7 @@ internal sealed class SParefeu1McpTools(
     internal const string NodeHelp = "Node name (see list_nodes).";
     internal const string GroupHelp = "Security group name (see get_firewall).";
     internal const string PosHelp = "Rule position, as listed by the matching get_firewall tool.";
-    internal const string DigestHelp = "Digest read with the rules: refused if they changed since. Optional.";
+    internal const string DigestHelp = "Digest read with the rules: refused if they changed since.";
     internal const string TypeHelp = "in, out, group (action = group name) or forward (VNet).";
     internal const string ActionHelp = "ACCEPT, DROP, REJECT, or a security group name (type group).";
     internal const string MacroHelp = "Macro, e.g. SSH, HTTPS.";
@@ -85,6 +85,7 @@ internal sealed class SParefeu1McpTools(
     [McpMirror(typeof(ClusterFirewallController), nameof(ClusterFirewallController.UpdateRuleAsync))]
     public Task<string> UpdateFirewallRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
         [Description(TypeHelp)] [AllowedValues("in", "out", "group")] string? type = null,
         [Description(ActionHelp)] [MaxLength(64)] string? action = null,
         [Description("Rule enabled.")] bool? enabled = null,
@@ -95,8 +96,7 @@ internal sealed class SParefeu1McpTools(
         [Description(DportHelp)] [MaxLength(128)] string? dport = null,
         [Description(IfaceHelp)] [MaxLength(16)] string? iface = null,
         [Description("Comment.")] [MaxLength(256)] string? comment = null,
-        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null, CancellationToken ct = default) =>
         FwUpdateRule(datacenter, null, null, null, pos, current => InfraMcpRules.FirewallRuleEdit(current, type, action, enabled, macro, source, dest, proto, dport, iface, comment, moveTo, digest),
             (id, r) => Firewall.UpdateRuleAsync(id, pos, r, Gate.User, ct), ct);
 
@@ -106,8 +106,9 @@ internal sealed class SParefeu1McpTools(
     public Task<string> DeleteFirewallRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
         [Description(DcTyped)] [Required] [MaxLength(128)] string confirmName,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
-        FwDeleteRule(datacenter, null, null, null, pos, confirmName, dc => dc.Name, id => Firewall.DeleteRuleAsync(id, pos, TextRules.NullIfBlank(digest), Gate.User, ct), ct);
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
+        CancellationToken ct = default) =>
+        FwDeleteRule(datacenter, null, null, null, pos, confirmName, dc => dc.Name, id => Firewall.DeleteRuleAsync(id, pos, digest, Gate.User, ct), ct);
 
     [McpServerTool(Name = "add_firewall_ceph_rule", Title = "Open Ceph in the datacenter firewall", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Open Ceph from the cluster network (rule at the top). Refused without Ceph or a known network, or if already open." + Arming)]
@@ -250,6 +251,7 @@ internal sealed class SParefeu1McpTools(
     public Task<string> UpdateFirewallNodeRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(NodeHelp)] [Required] [MaxLength(64)] string node,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
         [Description(TypeHelp)] [AllowedValues("in", "out", "group")] string? type = null,
         [Description(ActionHelp)] [MaxLength(64)] string? action = null,
         [Description("Rule enabled.")] bool? enabled = null,
@@ -260,8 +262,7 @@ internal sealed class SParefeu1McpTools(
         [Description(DportHelp)] [MaxLength(128)] string? dport = null,
         [Description(IfaceHelp)] [MaxLength(16)] string? iface = null,
         [Description("Comment.")] [MaxLength(256)] string? comment = null,
-        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null, CancellationToken ct = default) =>
         FwUpdateRule(datacenter, node.Trim(), null, null, pos, current => InfraMcpRules.FirewallRuleEdit(current, type, action, enabled, macro, source, dest, proto, dport, iface, comment, moveTo, digest),
             (id, r) => Firewall.UpdateNodeRuleAsync(id, node.Trim(), pos, r, Gate.User, ct), ct);
 
@@ -272,8 +273,9 @@ internal sealed class SParefeu1McpTools(
         [Description(NodeHelp)] [Required] [MaxLength(64)] string node,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
         [Description(NodeTyped)] [Required] [MaxLength(64)] string confirmName,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
-        FwDeleteRule(datacenter, node.Trim(), null, null, pos, confirmName, _ => node.Trim(), id => Firewall.DeleteNodeRuleAsync(id, node.Trim(), pos, TextRules.NullIfBlank(digest), Gate.User, ct), ct);
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
+        CancellationToken ct = default) =>
+        FwDeleteRule(datacenter, node.Trim(), null, null, pos, confirmName, _ => node.Trim(), id => Firewall.DeleteNodeRuleAsync(id, node.Trim(), pos, digest, Gate.User, ct), ct);
 
     [McpServerTool(Name = "add_firewall_node_access_rules", Title = "Add the app access rules to a node firewall", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Add at the top of one node's firewall the missing rules that keep the app's access (8006, 22)." + Arming)]

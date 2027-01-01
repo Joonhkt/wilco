@@ -47,9 +47,9 @@ public sealed class ReverseProxyServiceTests
             new SimulatedNodeShell(clients), Substitute.For<IAuditService>(), Options.Create(new WilcoOptions()), TimeProvider.System,
             NullLogger<NodeSshService>.Instance);
         return new ReverseProxyService(store, new NetworkApplianceHttp(Substitute.For<IHttpClientFactory>(), TimeProvider.System),
-            new SimulatedReverseProxyShell(Substitute.For<IHttpClientFactory>(), Options.Create(new ReverseProxyDemoOptions())), services, ssh,
+            new SimulatedReverseProxyShell(Substitute.For<IHttpClientFactory>(), Options.Create(new ReverseProxyDemoOptions())), null!, services, ssh,
             Substitute.For<ISettingsService>(), Substitute.For<IAuditService>(), Substitute.For<IAccessContext>(), TimeProvider.System,
-            NullLogger<ReverseProxyService>.Instance, new EndpointUrlRules(true));
+            NullLogger<ReverseProxyService>.Instance, new EndpointUrlRules(true), null!);
     }
 
     /// <summary>Proxy database: each save waits for the gate, like a slow write.</summary>
@@ -81,6 +81,7 @@ public sealed class ReverseProxyServiceTests
         }
 
         public Task<ReverseProxyDto?> DeleteAsync(string id, CancellationToken ct) => Task.FromResult<ReverseProxyDto?>(null);
+        public Task ForgetSecretAsync(string id, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PinHostKeyAsync(string id, string fingerprint, CancellationToken ct) => Task.CompletedTask;
     }

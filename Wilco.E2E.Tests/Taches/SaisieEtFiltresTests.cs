@@ -16,6 +16,7 @@ public sealed class SaisieEtFiltresTests : Support.E2EPageTest
     [TestCase("/inventory")]
     public async Task Search_WhenTypedBeforeTheCircuitConnects_ShouldKeepTheTextAndFilterTheList(string path)
     {
+        await Support.StackApi.EnsureOperationsAsync(5);
         // Reference: the unfiltered list.
         await GotoAsync(path);
         var rows = Page.Locator("tbody tr");
@@ -85,5 +86,26 @@ public sealed class SaisieEtFiltresTests : Support.E2EPageTest
             await Page.Locator(".account-segmented button", new() { HasText = "Français" }).First.ClickAsync();
             await Expect(Page.Locator("html[lang=fr]")).ToBeAttachedAsync();
         }
+    }
+
+    /// <summary>A scrollbar that comes and goes changes the width at each choice: the row keeps the narrower one, until its width really changes.</summary>
+    [Test]
+    public async Task RowFit_WhenTheWidthAlternates_ShouldKeepTheNarrowerUntilARealResize()
+    {
+        await GotoAsync("/tasks");
+        var widths = await Page.EvaluateAsync<string>("""
+            () => {
+                const read = (row, list) => list.map(([width, at]) => rowFit.steady(row, width, at)).join(' ');
+                const row = {};
+                return [
+                    read(row, [[800, 0], [785, 100], [800, 200], [785, 300], [800, 400], [785, 500]]),
+                    read(row, [[1000, 600], [985, 5000]]),
+                    read({}, [[800, 0], [785, 400], [800, 800], [785, 1200]]),
+                    read({}, [[800, 0], [700, 100], [800, 200], [700, 300]])
+                ].join(' | ');
+            }
+            """);
+
+        Assert.That(widths, Is.EqualTo("800 785 800 785 785 785 | 1000 985 | 800 785 800 785 | 800 700 800 700"));
     }
 }

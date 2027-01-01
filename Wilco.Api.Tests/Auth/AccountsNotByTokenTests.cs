@@ -49,6 +49,11 @@ public sealed class AccountsNotByTokenTests
         Assert.That(Run(typeof(ConnexionRightsController).GetMethod(action)!, PersonalTokenAuthenticationHandler.SchemeName)?.StatusCode,
             Is.EqualTo(StatusCodes.Status403Forbidden), "un groupe relié donne un rôle");
 
+    [Test]
+    public void PlaceLink_WhenCalledByAnApiToken_ShouldBeRefused() =>
+        Assert.That(Run(typeof(ModulePlaceLinksController).GetMethod(nameof(ModulePlaceLinksController.LinkAsync))!, PersonalTokenAuthenticationHandler.SchemeName)?.StatusCode,
+            Is.EqualTo(StatusCodes.Status403Forbidden));
+
     /// <summary>
     ///     Sign-in methods: a break-glass account is Infra admin and its password comes back in the response; a changed
     ///     provider or directory decides who gets in. Every write is closed to tokens, reads stay open.

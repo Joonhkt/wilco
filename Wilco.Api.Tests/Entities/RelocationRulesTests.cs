@@ -343,6 +343,14 @@ public sealed class RelocationRulesTests
                 [new RelocationPbsStorage("pbs", "pbs", "backups", "pve-lyon")]), Is.Null);
 
         void CommonPbs_WhenDisabled_ShouldIgnoreTheStorage() =>
+            Assert.That(RelocationRules.CommonPbs([new RelocationPbsStorage("pbs", "pbs", "backups", null, Port: 8007)],
+                [new RelocationPbsStorage("pbs", "pbs", "backups", null, Port: 8008)]), Is.Null, "another server behind the same name");
+            Assert.That(RelocationRules.CommonPbs([new RelocationPbsStorage("pbs", "pbs", "backups", null, Port: 8007, Fingerprint: "AA:01")],
+                [new RelocationPbsStorage("pbs", "pbs", "backups", null, Fingerprint: "aa:01")]), Is.Not.Null, "default port, same certificate");
+            Assert.That(RelocationRules.CommonPbs([new RelocationPbsStorage("pbs", "pbs", "backups", null, Fingerprint: "AA:01")],
+                [new RelocationPbsStorage("pbs", "pbs", "backups", null, Fingerprint: "AA:02")]), Is.Null, "another certificate");
+            Assert.That(RelocationRules.CommonPbs([new RelocationPbsStorage("pbs", "pbs", "backups", null, EncryptionKey: "11:22")],
+                [new RelocationPbsStorage("pbs", "pbs", "backups", null)]), Is.Null, "backups encrypted with a key that the arrival does not have");
             Assert.That(RelocationRules.CommonPbs([new RelocationPbsStorage("pbs", "pbs", "backups", null, Enabled: false)],
                 [new RelocationPbsStorage("pbs", "pbs", "backups", null)]), Is.Null);
 

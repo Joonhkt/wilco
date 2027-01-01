@@ -1,4 +1,5 @@
 using Entities.Models;
+using Entities.Services;
 
 namespace Wilco.Pages.Datacenters;
 
@@ -25,7 +26,15 @@ public sealed class NodeWizard(DatacenterRef datacenter)
     public const int Cluster = 4;
     public const int Hardware = 5;
 
+    /// <summary>What the passkey signs: the number of each job. Without a target, the question of the core names none.</summary>
+    public static PasskeyPlan JoinPlan => PasskeyPlan.ForTool(ToolIds.NodeAdd);
+    public static PasskeyPlan UpgradePlan => PasskeyPlan.ForAudit(AuditActions.NodeUpgrade, AuditEntityTypes.Node);
+    public static PasskeyPlan HaTestPlan => PasskeyPlan.ForTool(ToolIds.NodeHaTest);
+
     public DatacenterRef Datacenter { get; } = datacenter;
+
+    /// <summary>Production armed by passkey: each job is signed when it starts, an earlier signature does not cover it.</summary>
+    public bool Passkey { get; set; }
     public string Name { get; set; } = "";
     public string Address { get; set; } = "";
     public string Link1 { get; set; } = "";
@@ -35,6 +44,12 @@ public sealed class NodeWizard(DatacenterRef datacenter)
 
     /// <summary>Corosync links of the cluster (two: the address of the second link is asked).</summary>
     public int Links { get; set; } = 1;
+
+    /// <summary>SSH fingerprint kept for the new host at the last "Check".</summary>
+    public string? HostKey { get; set; }
+
+    /// <summary>The person compared it: wilco may write on the new host.</summary>
+    public bool Compared { get; set; }
 
     /// <summary>IPMI (iDRAC, iLO, Redfish) checked at the Access step: the Hardware step asks for it.</summary>
     public bool Bmc { get; set; }
@@ -50,7 +65,7 @@ public sealed class NodeWizard(DatacenterRef datacenter)
     /// <summary>Actions done at the Cluster step, from first to last.</summary>
     public List<NodeWizardDone> Done { get; } = [];
 
-    public NodeJoinRequest Request => new() { Name = Name.Trim(), Address = Address.Trim(), Link1 = Link1.Trim() is { Length: > 0 } link ? link : null };
+    public NodeJoinRequest Request => new() { Name = Name.Trim(), Address = Address.Trim(), Link1 = Link1.Trim() is { Length: > 0 } link ? link : null, HostKey = HostKey };
 
     public NodeStepRequest StepRequest => new() { Name = Name.Trim(), Address = Address.Trim() };
 

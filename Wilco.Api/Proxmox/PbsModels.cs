@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Entities.Services;
 
 namespace Wilco.Api.Proxmox;
 
@@ -36,7 +37,7 @@ internal sealed record PbsDatastoreUsage
     [JsonPropertyName("estimated-full-date")]
     public long? EstimatedFullDate { get; init; }
 
-    public string? Error { get; init; }
+    public string? Error { get; init => field = ErrorText.Short(value); }
 }
 
 /// <summary>GET /nodes/localhost/status.</summary>
@@ -103,7 +104,7 @@ internal sealed record PbsJob
     public string? Comment { get; init; }
 
     [JsonPropertyName("last-run-state")]
-    public string? LastRunState { get; init; }
+    public string? LastRunState { get; init => field = ErrorText.Short(value); }
 
     [JsonPropertyName("last-run-endtime")]
     public long? LastRunEndTime { get; init; }
@@ -211,7 +212,7 @@ internal sealed record PbsTaskListItem
     public string? User { get; init; }
     public long? StartTime { get; init; }
     public long? EndTime { get; init; }
-    public string? Status { get; init; }
+    public string? Status { get; init => field = ErrorText.Short(value); }
 }
 
 /// <summary>Item of GET /admin/datastore: datastores visible to the token, comment, maintenance mode.</summary>
@@ -247,6 +248,9 @@ internal sealed record PbsGcStatus
 
     [JsonPropertyName("disk-bytes")]
     public long? DiskBytes { get; init; }
+
+    /// <summary>The ratio itself: told by a module only, PBS tells the bytes.</summary>
+    public double? Deduplication { get; init; }
 }
 
 internal sealed record PbsDatastoreCounts
@@ -274,6 +278,19 @@ internal sealed record PveStorageConfig
     public string Storage { get; init; } = "";
     public string? Type { get; init; }
     public string? Content { get; init; }
+
+    /// <summary>Retention: "keep-last=3,…", or an object according to the version; see <see cref="Retention" />.</summary>
+    [JsonPropertyName("prune-backups")]
+    public JsonElement? PruneBackups { get; init; }
+
+    [JsonIgnore]
+    public string? Retention => PruneBackups switch
+    {
+        { ValueKind: JsonValueKind.String } text => text.GetString(),
+        { ValueKind: JsonValueKind.Object } rule => string.Join(',', rule.EnumerateObject().Select(p => $"{p.Name}={p.Value}")),
+        _ => null
+    };
+
     public string? Server { get; init; }
     public int? Port { get; init; }
     public string? Datastore { get; init; }
@@ -287,11 +304,29 @@ internal sealed record PveStorageConfig
     /// <summary>Subfolder of the CIFS share.</summary>
     public string? Subdir { get; init; }
 
+    /// <summary>GlusterFS: second server and volume.</summary>
+    public string? Server2 { get; init; }
+
+    public string? Volume { get; init; }
+
+    /// <summary>CephFS or RBD of another cluster: its monitors.</summary>
+    public string? Monhost { get; init; }
+
+    [JsonPropertyName("fs-name")]
+    public string? FsName { get; init; }
+
+    /// <summary>Folder of a "dir" storage.</summary>
+    public string? Path { get; init; }
+
     [JsonPropertyName("namespace")]
     public string? Namespace { get; init; }
 
     public string? Username { get; init; }
     public string? Fingerprint { get; init; }
+
+    /// <summary>PBS: fingerprint of the key that encrypts the backups of this storage; null: not encrypted.</summary>
+    [JsonPropertyName("encryption-key")]
+    public string? EncryptionKey { get; init; }
 
     /// <summary>Nodes where the storage exists ("pve1,pve2"), absent: all.</summary>
     public string? Nodes { get; init; }

@@ -170,7 +170,7 @@
 
     private CephOsdBatchRequest Request => new()
     {
-        Disks = _Chosen.Select(c => new CephDiskRef { Node = c.Node, DevPath = c.DevPath }).ToList(),
+        Disks = _Chosen.Select(c => CephOsdBatchRules.Shown(_Plan, c.Node, c.DevPath)).ToList(),
         DeviceClass = _Class.Length == 0 ? null : _Class,
         Encrypted = _Encryption == CephOsdEncryption.Ceph,
         Hardware = _Encryption == CephOsdEncryption.Hardware,

@@ -1,5 +1,3 @@
-using System.Net.Http.Json;
-using System.Text.Json;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
@@ -21,8 +19,7 @@ public sealed class CephPageTests : Support.E2EPageTest
     [Test]
     public async Task CephPage_WhenOpenedThenEachTabClicked_ShouldShowTheTabWithoutConsoleError()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var id = body.GetProperty("data")[0].GetProperty("id").GetString()!;
+        var id = (await Support.StackApi.MainAsync()).Id;
         await GotoAsync($"/datacenters/{id}/ceph");
         var tabs = Page.Locator("button.ceph-tab");
         await Expect(tabs.First).ToBeVisibleAsync(new() { Timeout = 30000 });
@@ -47,8 +44,7 @@ public sealed class CephPageTests : Support.E2EPageTest
     [Test]
     public async Task PoolsTab_WhenOpened_ShouldKeepTheAutoscalerChoiceOnOneLine()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var id = body.GetProperty("data")[0].GetProperty("id").GetString()!;
+        var id = (await Support.StackApi.MainAsync()).Id;
         await GotoAsync($"/datacenters/{id}/ceph");
         var tab = Page.Locator("button.ceph-tab[aria-label=\"Pools\"]");
         await tab.WaitForAsync();
@@ -64,8 +60,7 @@ public sealed class CephPageTests : Support.E2EPageTest
     [Test]
     public async Task PoolCreateDialog_WhenOnlyOneCopyIsChosen_ShouldWarnWithoutBlockingTheForm()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var id = body.GetProperty("data")[0].GetProperty("id").GetString()!;
+        var id = (await Support.StackApi.MainAsync()).Id;
         await GotoAsync($"/datacenters/{id}/ceph");
         var tab = Page.Locator("button.ceph-tab[aria-label=\"Pools\"]");
         await tab.WaitForAsync();

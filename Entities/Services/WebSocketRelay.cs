@@ -45,9 +45,16 @@ public static class WebSocketRelay
     /// <summary>Reason sent when one side drops: a code, never a text (the screen translates it, <see cref="ReasonText" />).</summary>
     public const string InterruptedReason = "interrupted";
 
+    /// <summary>Reason sent when the passkey signature that opened the screen or the terminal ends: a code too.</summary>
+    public const string SignatureEndedReason = "signature-ended";
+
     /// <summary>Text, in the person's language, of a close reason received from the relay; another reason (maximum duration, rights withdrawn) is kept as is.</summary>
-    public static string ReasonText(string? reason) =>
-        reason == InterruptedReason ? Localization.Text.T("Connexion interrompue") : reason ?? "";
+    public static string ReasonText(string? reason) => reason switch
+    {
+        InterruptedReason => Localization.Text.T("Connexion interrompue"),
+        SignatureEndedReason => Localization.Text.T("Durée signée écoulée : rouvrez pour signer à nouveau"),
+        _ => reason ?? ""
+    };
 
     /// <summary>Close reason brought back to the protocol limit (123 UTF-8 bytes), without cutting a character.</summary>
     public static string? Fit(string? description)

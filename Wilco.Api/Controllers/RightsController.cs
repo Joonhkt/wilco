@@ -237,6 +237,7 @@ public sealed class RightsController(IRightsService rights, IAccessResolver acce
     /// <response code="200">Assignment removed, or removal request pending.</response>
     /// <response code="409">Your own administration right: another admin must remove it.</response>
     [HttpDelete("assignments/{id:long}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<RevokeResultDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<RevokeResultDto>>> RevokeAsync(long id, CancellationToken ct) =>
@@ -385,8 +386,8 @@ public sealed class AccountsReadController(IRightsService rights) : ControllerBa
 [Produces("application/json")]
 [Authorize]
 [AnyAuthenticated]
-public sealed class MeController(IAccessContext access, IEnumerable<IVerificationCodeSender> senders, IAccessExplainService explain, IAccessResolver resolver)
-    : ControllerBase
+public sealed class MeController(IAccessContext access, IEnumerable<IVerificationCodeSender> senders, IAccessExplainService explain, IAccessResolver resolver,
+    ISignOutStore signOuts) : ControllerBase
 {
     /// <summary>
     ///     Spaces, roles and capabilities of the caller (or of the person viewed, in "view as"). Address to verify: only if a code
@@ -400,6 +401,8 @@ public sealed class MeController(IAccessContext access, IEnumerable<IVerificatio
         var current = access.Required();
         if (current.MailToVerify && !await AnyReadyAsync(ct))
             current = current with { MailToVerify = false };
+        // Read outside the rights cache: a sign-out counts right away.
+        current = current with { LoggedOutAt = await signOuts.LastAsync(current.PrincipalId, ct) };
         return Ok(ApiResponse<EffectiveAccessDto>.Ok(current));
     }
 
@@ -437,8 +440,8 @@ public sealed class MeController(IAccessContext access, IEnumerable<IVerificatio
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.WilcoWeb)]
 [AnyAuthenticated]
-public sealed class LocalAuthController(IRightsService rights, IAuditService audit, LocalLoginNotifier logins, IBreakGlassService breakGlass)
-    : ControllerBase
+public sealed class LocalAuthController(IRightsService rights, IAuditService audit, LocalLoginNotifier logins, IBreakGlassService breakGlass,
+    ISignOutStore signOuts) : ControllerBase
 {
     /// <summary>
     ///     Sign-in attempt seen by the login page (successful, refused, blocked by the anti-bruteforce), with the person's IP:
@@ -447,6 +450,7 @@ public sealed class LocalAuthController(IRightsService rights, IAuditService aud
     /// </summary>
     /// <response code="200">Logged.</response>
     [HttpPost("events")]
+    [AllowedWithoutAudit]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> RecordAsync([FromBody] LocalLoginEvent login, CancellationToken ct)
     {
@@ -465,10 +469,27 @@ public sealed class LocalAuthController(IRightsService rights, IAuditService aud
         return Ok(ApiResponse<bool>.Ok(true));
     }
 
+    /// <summary>Sign-out seen by the interface: kept, so that it still closes the sessions opened before once the interface has restarted.</summary>
+    /// <response code="200">Kept.</response>
+    /// <response code="400">Person missing.</response>
+    [HttpPost("sign-out")]
+    [AllowedWithoutAudit]
+    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<ApiResponse<bool>>> SignOutAsync([FromBody] SignOutEvent signOut, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(signOut);
+        if (string.IsNullOrWhiteSpace(signOut.Subject) || signOut.Subject.Length > 256)
+            return BadRequest(ApiResponse<bool>.Fail(ApiErrorCodes.ValidationError, Messages.Error_Login_Invalid));
+        await signOuts.RecordAsync(signOut.Subject, signOut.AtMilliseconds, ct);
+        return Ok(ApiResponse<bool>.Ok(true));
+    }
+
     /// <summary>Checks the username and password of an active local account.</summary>
     /// <response code="200">Account recognised.</response>
     /// <response code="401">Wrong username or password, or account disabled.</response>
     [HttpPost("verify")]
+    [AllowedWithoutAudit]
     [ProducesResponseType(typeof(ApiResponse<LocalLoginResult>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<ApiResponse<LocalLoginResult>>> VerifyAsync([FromBody] LocalLoginRequest request, CancellationToken ct) =>
@@ -508,6 +529,7 @@ public sealed class ViewAsController(IAccessResolver access, IAccessContext acce
     /// <summary>Leaves "view as".</summary>
     /// <response code="200">End logged.</response>
     [HttpDelete("{principal}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> StopAsync(string principal, CancellationToken ct)

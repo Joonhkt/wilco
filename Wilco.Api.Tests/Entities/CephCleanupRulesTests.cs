@@ -151,6 +151,15 @@ public sealed class CephCleanupRulesTests
         });
     }
 
+    [TestCase(3, 3, true)]
+    [TestCase(3, 1, true)]
+    [TestCase(3, 4, false)]
+    [TestCase(3, 0, false)]
+    [TestCase(3, null, false)]
+    public void TrashAsShown_WhenReadAgainBeforeEmptying_ShouldRefuseMoreImagesOrAnUnreadTrash(int shown, int? now, bool expected) =>
+        Assert.That(CephCleanupRules.TrashAsShown([new CephCleanupPoolDto { Name = "vm", TrashImages = shown }],
+            [new CephCleanupPoolDto { Name = "bulk", TrashImages = 1 }, new CephCleanupPoolDto { Name = "vm", TrashImages = now }], "vm"), Is.EqualTo(expected));
+
     [TestCase("pve1", "pve1 : la commande « ceph-space » a fini en erreur (code 3).", "la commande « ceph-space » a fini en erreur (code 3).")]
     [TestCase("pve1", "pve1: command \"ceph-space\" ended in error (code 3).", "command \"ceph-space\" ended in error (code 3).")]
     [TestCase("pve1", "Clé SSH de maintenance absente.", "Clé SSH de maintenance absente.")]

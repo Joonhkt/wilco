@@ -34,6 +34,7 @@ public sealed class MaintenanceClusterActionMarkupTests
             Assert.Multiple(() =>
             {
                 Assert.That(labels, Is.EqualTo(new[] { "Déplacer", "Éteindre", "Laisser" }.Order()), "le verbe seul");
+                Assert.That(wizard, Does.Contain("MaintenanceBlockerRules.DeleteSnapshots => (T(\"Déplacer\"), SnapshotsHint(guest)"), "ce qui est supprimé, toujours dit");
                 // The classes and markup of the VM page: "btn-cmd na-btn", act-* color of ActionTones, icon then <span> of the verb.
                 Assert.That(vmPage, Does.Contain("class=\"btn-cmd na-btn pw-btn pw-migrate @ActionTones.Css(ActionTone.Violet)\""));
                 Assert.That(vmPage, Does.Contain("<i class=\"bi bi-arrow-left-right\" aria-hidden=\"true\"></i><span>@T(\"Migrer\")</span>"));
@@ -47,8 +48,11 @@ public sealed class MaintenanceClusterActionMarkupTests
                 Assert.That(System.Text.RegularExpressions.Regex.Count(razor, "<ActionChoice "), Is.GreaterThanOrEqualTo(12));
                 Assert.That(razor, Does.Not.Contain("<span class=\"mw-seg\">").And.Not.Contain("class=\"btn btn-cmd @("), "plus de segments maison");
                 Assert.That(razor, Does.Not.Contain("mw-stuck-choice-hint").And.Not.Contain("btn btn-sm btn-cmd mw-stuck-choice"));
-                Assert.That(razor, Does.Contain("<ActionChoice Label=\"@label\" Icon=\"@icon\" Tone=\"tone\" Hint=\"@hint\" On=\"on\""));
-                Assert.That(wizard, Does.Contain("\"bi-arrow-left-right\", ActionTone.Violet").And.Contain("\"bi-power\", ActionTone.Red").And.Contain("\"bi-slash-circle\", ActionTone.Grey"),
+                Assert.That(razor, Does.Contain("<ActionChoice Label=\"@label\" Icon=\"@icon\" Tone=\"tone\" Hint=\"@(said ? null : hint)\" Title=\"@(said ? hint : null)\" On=\"on\""));
+                // Several VMs held by snapshots: the deletion is written once (above, or on "Move all"), never under each button; a lone VM keeps it under its own.
+                Assert.That(razor, Does.Match(@"@if \(severalHeld\)\s*\{\s*<p class=""mw-held-note"">.*@T\(""Déplacer supprime les snapshots""\)"), "dit une seule fois au-dessus");
+                Assert.That(razor, Does.Contain("Hint=\"@(held.Count == 1 ? SnapshotsHint(guest) : null)\" Title=\"@(held.Count == 1 ? null : SnapshotsHint(guest))\""));
+                Assert.That(wizard, Does.Contain("\"bi-arrow-left-right\", ActionTone.Violet").And.Contain("\"bi-power\", ActionTone.Red").And.Contain("\"bi-skip-end-fill\", ActionTone.Grey"),
                     "Déplacer violet comme Migrer, Éteindre rouge, Laisser gris");
                 // The questions of a running operation (job page, My tasks, step tree) and the cluster plan: the same button.
                 foreach (var file in new[] { "JobAnswer.razor", "JobTree.razor" })

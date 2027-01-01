@@ -79,28 +79,33 @@ public sealed class NodeNetworkEditController(INodeNetworkEditService network, I
     /// <summary>Cancels the pending changes.</summary>
     /// <param name="datacenterId">Datacenter.</param>
     /// <param name="node">Node.</param>
+    /// <param name="request">Pending changes shown (optional).</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">New state.</response>
+    /// <response code="409">Changes other than those shown, or alignment or SDN job running.</response>
     [HttpPost("cancel")]
     [EnableRateLimiting("strict")]
     [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Node)]
     [Authorize(Roles = UserRoles.ChangeNodeNetwork)]
     [ProducesResponseType(typeof(ApiResponse<NodeNetworkStateDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<NodeNetworkStateDto>>> CancelAsync(string datacenterId, string node, CancellationToken ct) =>
-        Ok(ApiResponse<NodeNetworkStateDto>.Ok(await network.CancelAsync(datacenterId, node, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<NodeNetworkStateDto>>> CancelAsync(string datacenterId, string node, [FromBody] NodeNetworkApplyShownRequest? request,
+        CancellationToken ct) =>
+        Ok(ApiResponse<NodeNetworkStateDto>.Ok(await network.CancelAsync(datacenterId, node, users.Current, ct, request?.Shown)));
 
     /// <summary>Applies with automatic rollback (timer set on the node first); one node at a time.</summary>
     /// <param name="datacenterId">Datacenter.</param>
     /// <param name="node">Node.</param>
+    /// <param name="request">Pending changes shown (optional).</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Applied, countdown in progress.</response>
-    /// <response code="409">Refused, or failure (old configuration put back).</response>
+    /// <response code="409">Refused, changes other than those shown, or failure (old configuration put back).</response>
     [HttpPost("apply")]
     [EnableRateLimiting("strict")]
     [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Node)]
     [Authorize(Roles = UserRoles.ChangeNodeNetwork)]
     [ProducesResponseType(typeof(ApiResponse<NodeNetworkStateDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<NodeNetworkStateDto>>> ApplyAsync(string datacenterId, string node, CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<NodeNetworkStateDto>>> ApplyAsync(string datacenterId, string node, [FromBody] NodeNetworkApplyShownRequest? request,
+        CancellationToken ct)
     {
         if (await MemberRefusalAsync(datacenterId, node, ct) is { } refusal)
         {
@@ -109,7 +114,7 @@ public sealed class NodeNetworkEditController(INodeNetworkEditService network, I
             throw ApiException.Forbidden(refusal);
         }
 
-        return Ok(ApiResponse<NodeNetworkStateDto>.Ok(await network.ApplyAsync(datacenterId, node, users.Current, ct)));
+        return Ok(ApiResponse<NodeNetworkStateDto>.Ok(await network.ApplyAsync(datacenterId, node, users.Current, ct, request?.Shown)));
     }
 
     /// <summary>Keeps the applied configuration (the application must still reach the node through the API and through the key).</summary>

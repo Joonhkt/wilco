@@ -59,6 +59,14 @@ public sealed class EtatWilcoRulesTests
         Assert.That(EtatWilcoRules.PostgresVersion(banner), Is.EqualTo(expected));
 
     [Test]
+    public void Alerts_WhenAnAuditLineWasNotWritten_ShouldSaySinceWhen()
+    {
+        var alert = EtatWilcoRules.Alerts([], [], new EtatChaine(true, null), _Now, _Mute, 14, auditFailedAt: _Now.AddMinutes(-3)).Single();
+
+        Assert.That((alert.Kind, alert.Severity, alert.At), Is.EqualTo((EtatAlerteKind.AuditNotWritten, HealthSeverity.Critical, (DateTimeOffset?)_Now.AddMinutes(-3))));
+    }
+
+    [Test]
     public void Alerts_WhenAllHealthy_ShouldBeEmpty() =>
         Assert.That(EtatWilcoRules.Alerts([Connector("prod-1", EtatNiveau.Ok, _Now, _Now.AddDays(30))], [], new EtatChaine(true, null), _Now, _Mute, 14), Is.Empty);
 

@@ -248,15 +248,17 @@ public static class NodeSshScriptRules
     /// <summary>
     ///     Button of the window according to what will really be sent: "Everything is up to date" when no host has anything to do any
     ///     more, "Remove the banner on 4 hosts" when their scripts are already up to date (only the banner changes), otherwise "Update 4
-    ///     hosts".
+    ///     hosts", followed by "and remove the banner" when both will run.
     /// </summary>
     /// <param name="hosts">Checked hosts that have something to do.</param>
     /// <param name="scriptHosts">Among them, those whose script will be updated.</param>
     /// <param name="anyWork">At least one host of the window still has something to do.</param>
     /// <param name="pbs">Among the checked hosts, the PBS servers (counted apart from the nodes).</param>
-    public static string Button(int hosts, int scriptHosts, bool anyWork, int pbs = 0) =>
+    /// <param name="nagHosts">Among the checked hosts, those whose banner will be removed.</param>
+    public static string Button(int hosts, int scriptHosts, bool anyWork, int pbs = 0, int nagHosts = 0) =>
         !anyWork ? Messages.NodeSshScript_Button_AllCurrent
         : hosts > 0 && scriptHosts == 0 ? Words.Format(hosts, Messages.NodeSshScript_Button_NagOne, Messages.NodeSshScript_Button_NagMany)
+        : hosts > 0 && nagHosts > 0 ? F(Messages.NodeSshScript_Button_WithNag, Button(hosts - pbs, pbs))
         : Button(hosts - pbs, pbs);
 
     /// <summary>Title of the Health item: "Old SSH key script on 3 nodes (blocked features: …)".</summary>

@@ -1,6 +1,7 @@
 using Entities.Models;
 using Entities.Services;
 using ModelContextProtocol;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
 
@@ -50,6 +51,16 @@ internal static class SensitiveMcpSteps
             }
         }, ct, armFirst);
     }
+
+    /// <summary>
+    ///     Action on what every datacenter shares (maintenance key, team keys): the approval is asked on the first production datacenter; without
+    ///     production, it is done as is.
+    /// </summary>
+    public static async Task<string> ArmedOnProductionAsync(InfraMcpGate gate, IDatacenterRepository datacenters, string gesture, string name, Func<Task<string>> act,
+        CancellationToken ct) =>
+        (await datacenters.GetAllAsync(ct)).FirstOrDefault(d => d.Protection == DatacenterProtection.Production) is { } production
+            ? await gate.RunArmedAsync([new McpGesture(production, gesture, null, InfraMcpRules.ArmingName(name))], act, ct)
+            : await act();
 
     /// <summary>Write without arming (database only, or read): a 403/404 refusal from the service is traced under "MCP outil", like the others.</summary>
     public static async Task<string> RefusingAsync(InfraMcpGate gate, Type tools, string method, Func<Task<string>> act)

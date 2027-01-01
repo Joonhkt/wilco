@@ -100,6 +100,37 @@ public sealed partial class McpArmingCodeIntegrationTests
         });
     }
 
+    /// <summary>Approval ended while the action was running: part of it may be done, its preview is not given back.</summary>
+    [Test]
+    public async Task RunArmedAsync_WhenTheArmingEndsDuringTheAction_ShouldNotGiveThePreviewBack()
+    {
+        var pbs = await CreatePbsAsync("PBS prod coupe");
+        var record = (await _Factory.Services.GetRequiredService<IPbsServerRepository>().GetAsync(pbs.Id, CancellationToken.None))!;
+        var users = Substitute.For<ICurrentUserAccessor>();
+        var user = await TokenUserAsync();
+        users.Current.Returns(user);
+        var settings = _Factory.Services.GetRequiredService<ISettingsService>();
+        using var limits = new McpRateLimits(settings);
+        var gate = new InfraMcpGate(null!, users, _Factory.Services.GetRequiredService<IArmingService>(), _Factory.Services.GetRequiredService<TokenArmingService>(),
+            Substitute.For<IInventoryService>(), Substitute.For<IDatacenterService>(), Substitute.For<IHealthService>(), settings,
+            _Factory.Services.GetRequiredService<IAuditService>(), Substitute.For<IHttpContextAccessor>(), Substitute.For<IPublicAddress>(), limits, TimeProvider.System);
+        McpGesture[] gesture = [new(record, TokenArmingRules.HealthFix, null, "store1 → prune", Kind: TokenArmingTarget.Pbs)];
+        await Assert.ThrowsAsync<McpArmingNeededException>(() => gate.RunArmedAsync(gesture, () => Task.FromResult(0), CancellationToken.None));
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await DecideAsync($"/api/pbs/{pbs.Id}/arming-requests/{(await db.TokenArmingRequests.AsNoTracking().SingleAsync(r => r.DatacenterId == pbs.Id)).Id}/grant");
+        var preview = McpPreviewRules.Id("purge", pbs.Id, ["store1"], null, false);
+        var call = McpPreviewRules.BeginCall();
+        McpPreviewRules.Check(preview, preview);
+
+        await Assert.CatchAsync<ModelContextProtocol.McpException>(() => gate.RunArmedAsync(gesture,
+            Task<int> () => throw Wilco.Api.Exceptions.ApiException.Locked("Accord terminé", pbs.Name), CancellationToken.None));
+        // What the tool filter does with any error of a tool.
+        call.Release();
+
+        McpPreviewRules.BeginCall();
+        Assert.Throws<McpPreviewReplayException>(() => McpPreviewRules.Check(preview, preview));
+    }
+
     [Test]
     public async Task ClientArming_WhenAToolGrantIsActive_ShouldAllowOnlyThatClient()
     {
@@ -166,13 +197,7 @@ public sealed partial class McpArmingCodeIntegrationTests
         Assert.That(body!.Success, Is.True, body.Error?.Message);
     }
 
-    private async Task<TokenArmingRequestDto> DecideAsync(string url)
-    {
-        var response = await _Client.PostAsync(url, null);
-        var body = await response.Content.ReadFromJsonAsync<ApiResponse<TokenArmingRequestDto>>(ApiFactory.Json);
-        Assert.That(body!.Success, Is.True, body.Error?.Message);
-        return body.Data!;
-    }
+    private Task<TokenArmingRequestDto> DecideAsync(string url) => ArmingApproval.GrantAsync(_Client, url);
 
     /// <summary>The person of the "claude-code" key, seen as the API sees them on a call with this key.</summary>
     private async Task<AppUser> TokenUserAsync()

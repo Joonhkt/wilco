@@ -34,6 +34,11 @@ public static class PaquetsSettings
         "Intervalle de la recherche des snapshots d'avant mise à jour dont l'heure de suppression automatique est venue.",
         SettingType.Integer, "60", Min: 10, Max: 3600, Unit: "s", Order: 100);
 
+    public static readonly SettingDefinition FollowCutMinutes = new(
+        "operations.paquets.suivi.coupure", SettingGroups.Operations, "Paquets : coupure acceptée pendant une mise à jour",
+        "Temps sans pouvoir relire la sortie d'une mise à jour (nœud ou tunnel coupé, agent QEMU qui redémarre) avant d'arrêter le suivi ; la mise à jour, elle, continue dans la VM.",
+        SettingType.Integer, "15", Min: 1, Max: 240, Unit: "min", Order: 100);
+
     public static readonly SettingDefinition WindowsAgentWaitMinutes = new(
         "operations.paquets.windows.attente-agent", SettingGroups.Operations, "Windows Update : attente de l'agent",
         "Après un redémarrage demandé par Windows, attente de l'agent QEMU au plus ; au-delà, le suivi s'arrête en le disant (rien n'est annulé).",

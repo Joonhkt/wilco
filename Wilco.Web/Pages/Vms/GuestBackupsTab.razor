@@ -290,8 +290,8 @@ else
 
     private bool CanBackup => Guest.Allows(Capabilities.VmBackups);
 
-    /// <summary>Reason for greying out Back up and Restore: the lock, or hibernation (Proxmox refuses both).</summary>
-    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(Guest.Summary.Lock);
+    /// <summary>Reason for greying out Back up and Restore: the lock, hibernation (Proxmox refuses both) or an unfinished copy.</summary>
+    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.BlockedReason(Guest);
 
     /// <summary>Scheduled backups of the datacenter (read by the page, for the pill and the header); null until they are read.</summary>
     [Parameter]
@@ -343,7 +343,7 @@ else
         _ when plan.Disabled.Count > 1 => (T("dans aucune sauvegarde programmée active"), "dcb-none",
             T("{0} sont désactivées : plus aucun passage.", ObjectList.Values(plan.Disabled.Select(j => $"« {BackupPlannerRules.Name(j)} »")))),
         _ => (T("dans aucune sauvegarde programmée"), "dcb-none", _Data is { Backups.Count: > 0 }
-            ? T("Les sauvegardes ci-dessous ont été lancées à la main.")
+            ? T("Celles ci-dessous restent, aucune nouvelle n'est prévue.")
             : "")
     };
 

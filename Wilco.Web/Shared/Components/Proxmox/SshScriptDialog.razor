@@ -195,7 +195,7 @@
         {
             var first = g.First();
             var scope = first.Kind == EndpointKind.Pbs ? T("serveur PBS") : Words.N(g.Count(), T("nœud"), T("nœuds"));
-            return new OperationTarget(new DatacenterRef(first.EndpointId, first.EndpointName, first.Protection), scope, first.Kind, Passkey: PasskeyPlan.ForAudit(AuditActions.NodeSshScript, kind: first.Kind));
+            return new OperationTarget(new DatacenterRef(first.EndpointId, first.EndpointName, first.Protection), scope, first.Kind, Passkey: PasskeyPlan.ForNodeScripts());
         });
 
     /// <summary>Ticked hosts per datacenter (or PBS), in group order.</summary>
@@ -211,7 +211,7 @@
             var running = _Hosts?.Hosts.Where(h => IsChecked(h) && Work(h) == SshScriptWork.Run).ToList() ?? [];
             var script = running.Count(h => _UpdateScript && NodeSshRules.ScriptState(h.ScriptVersion) is NodeSshScriptState.SelfUpdate or NodeSshScriptState.Unknown);
             var anyWork = _Hosts is null || _Hosts.Hosts.Where(h => Visible(h) && Actionable(h)).Any(h => Work(h) == SshScriptWork.Run);
-            return _Hosts is { HasKey: true } hosts && NotInstalled(hosts) ? NodeSshScriptRules.Button(0) : NodeSshScriptRules.Button(running.Count, script, anyWork, running.Count(h => h.Kind == EndpointKind.Pbs));
+            return _Hosts is { HasKey: true } hosts && NotInstalled(hosts) ? NodeSshScriptRules.Button(0) : NodeSshScriptRules.Button(running.Count, script, anyWork, running.Count(h => h.Kind == EndpointKind.Pbs), running.Count(h => _RemoveNag && !h.NagRemoved));
         }
     }
 
@@ -300,6 +300,8 @@
             return;
         // New attempt after a refusal: the old error is cleared, the datacenters already started do not start again (unticked below).
         (_Busy, _Error) = (true, null);
+        // Closed, or opened again elsewhere, during a call: the rest of this run does not touch the window of the next opening.
+        var load = _Load;
         var launched = 0;
         foreach (var endpoint in CheckedByEndpoint(hosts).ToList())
         {
@@ -307,18 +309,22 @@
             var request = new NodeScriptsRequest { Nodes = [.. endpoint.Select(h => h.Node)], UpdateScript = _UpdateScript, RemoveNag = _RemoveNag };
             var job = await _Runner.RunClientInFormAsync(
                 () => first.Kind == EndpointKind.Pbs ? _Api.UpdatePbsScriptsAsync(first.EndpointId, request) : _Api.UpdateAllNodesScriptsAsync(first.EndpointId, request),
-                T("Script de la clé SSH sur {0}", first.EndpointName), null, error => _Error = error);
+                T("Script de la clé SSH sur {0}", first.EndpointName), null, error => _Error = load == _Load ? error : _Error);
             if (job is null)
                 break;
             launched++;
+            if (load != _Load)
+                break;
             foreach (var host in endpoint)
                 _Checked.Remove(KeyOf(host));
         }
 
-        _Busy = false;
+        var shown = load == _Load;
+        if (shown)
+            _Busy = false;
         if (launched > 0)
             await OnLaunched.InvokeAsync();
-        if (_Error is null)
+        if (shown && load == _Load && _Error is null)
             await CloseAsync();
     }
 

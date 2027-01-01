@@ -85,6 +85,7 @@ public sealed partial class RightsPage
     private GroupForm? _GroupForm;
     private string? _FormError;
     private HashSet<string> _Members = [];
+    private IReadOnlyList<string> _SeenMembers = [];
 
     /// <summary>Account of the signed-in admin ("user:&lt;id&gt;" for a local account): their own safeguards.</summary>
     private string? _SelfId;
@@ -219,8 +220,9 @@ public sealed partial class RightsPage
     }
 
     /// <summary>
-    ///     Access request opened by "Accept" or "Refuse" from a notification: highlighted in the top list and, if an
-    ///     answer is given, the same window as the list button (only one, never an answer without it). No longer pending: we say so.
+    ///     Access request opened by "Accept" or "Refuse" from a notification: highlighted in the top list and, if the address may
+    ///     answer (<see cref="AccessRequestRules.AnswersFromAddress" />), the same window as the list button (only one, never an answer without it).
+    ///     No longer pending: we say so.
     /// </summary>
     private async Task OpenRequestAsync()
     {
@@ -233,7 +235,7 @@ public sealed partial class RightsPage
             return;
         }
 
-        if (Answer is "accept" or "refuse")
+        if (AccessRequestRules.AnswersFromAddress(request.Gesture, Answer))
             await DecideRevocationAsync(request, Answer == "accept", true);
     }
 
@@ -300,6 +302,7 @@ public sealed partial class RightsPage
         if (ReadOnly)
             return;
         _Members = type == PrincipalType.Group ? RightsListRules.GroupMembers(_Groups, id) : [];
+        _SeenMembers = [.. _Members];
         await LoadAccessAsync(type, id);
     }
 
@@ -499,9 +502,18 @@ public sealed partial class RightsPage
                 T("La personne ne pourra plus se connecter ; une session ouverte se ferme dans les 5 minutes. Ses droits sont conservés."), T("Désactiver"), true))
             return;
 
+        // The whole account is sent: read again first, so that a name or an address changed since the page was opened is not put back.
+        var read = await _Api.GetUsersAsync();
+        if (read.Data?.FirstOrDefault(u => u.Id == user.Id) is not { } now)
+        {
+            _Toasts.ShowError(read.Error, T("Lecture impossible"), user.DisplayName);
+            await LoadAsync();
+            return;
+        }
+
         var response = await _Api.UpdateUserAsync(user.Id, new UserUpsertRequest
         {
-            Login = user.Login, DisplayName = user.DisplayName, Email = user.Email, Enabled = !user.Enabled
+            Login = now.Login, DisplayName = now.DisplayName, Email = now.Email, Enabled = !user.Enabled
         });
         ShowResult(response.Success, response.Error, user.Enabled ? T("{0} désactivé", user.DisplayName) : T("{0} réactivé", user.DisplayName));
         await LoadAsync();
@@ -562,7 +574,7 @@ public sealed partial class RightsPage
             return;
 
         _Busy = true;
-        var response = await _Api.SetGroupMembersAsync(group.Id, new GroupMembersRequest { UserIds = _Members.ToList() });
+        var response = await _Api.SetGroupMembersAsync(group.Id, new GroupMembersRequest { UserIds = _Members.ToList(), SeenUserIds = _SeenMembers });
         _Busy = false;
         ShowResult(response.Success, response.Error, T("Membres de {0} enregistrés", group.Name));
         await LoadAsync();
@@ -830,26 +842,25 @@ public sealed partial class RightsPage
         // Accepting an access request: the 4-digit code opens on the request line (no extra window).
         if (confirm && request.Gesture == AdminGesture.GroupArrival)
         {
-            _CodeFor = request.Id;
+            _CodeFor = (request.Id, "list");
             return;
         }
 
         var revoke = request.Gesture == AdminGesture.RoleRevoke;
+        // A displayed name can be chosen by its account: the login says who it is.
+        var (principal, asker) = (RightsListRules.WithLogin(_Users, request.PrincipalId, request.PrincipalName),
+            RightsListRules.WithLogin(_Users, request.RequestedById, request.RequestedByName));
         // Refusal coming from a notification link: a window confirms it (a link never refuses without it having been seen).
-        if (!confirm && askRefusal && !await _Dialogs.ConfirmAsync(T("Refuser : {0} ?", request.Summary), T("Demandé par {0}. Rien ne change pour {1}.", request.RequestedByName, request.PrincipalName),
+        if (!confirm && askRefusal && !await _Dialogs.ConfirmAsync(T("Refuser : {0} ?", request.Summary), T("Demandé par {0}. Rien ne change pour {1}.", asker, principal),
                 T("Refuser"), true))
             return;
         if (confirm && !await (revoke
-                ? _Dialogs.ConfirmAsync(T("Retirer {0} à {1} ?", request.RoleName, request.PrincipalName),
-                    T("Demandé par {0}. Le rôle est retiré tout de suite.", request.RequestedByName), T("Retirer"), true)
+                ? _Dialogs.ConfirmAsync(T("Retirer {0} à {1} ?", request.RoleName, principal),
+                    T("Demandé par {0}. Le rôle est retiré tout de suite.", asker), T("Retirer"), true)
                 : request.Gesture == AdminGesture.PasswordReset
                 ? _Dialogs.ConfirmAsync(T("{0} ?", request.Summary),
-                    T("Demandé par {0}. Le mot de passe provisoire s'affiche à vous seul, une fois : remettez-le à {1} par un canal sûr.", request.RequestedByName, request.PrincipalName), T("Confirmer"), true)
-                : request.LoserNames.Length == 0
-                ? _Dialogs.ConfirmAsync(T("{0} ?", request.Summary),
-                    T("Demandé par {0}. C'est fait tout de suite : {1} reçoit l'admin.", request.RequestedByName, request.GainerNames), T("Confirmer"), true)
-                : _Dialogs.ConfirmAsync(T("{0} ?", request.Summary),
-                    T("Demandé par {0}. C'est fait tout de suite : {1} perd l'admin.", request.RequestedByName, request.LoserNames), T("Confirmer"), true)))
+                    T("Demandé par {0}. Le mot de passe provisoire s'affiche à vous seul, une fois : remettez-le à {1} par un canal sûr.", asker, principal), T("Confirmer"), true)
+                : _Dialogs.ConfirmAsync(T("{0} ?", request.Summary), RightsLabelRules.AdminChange(request, asker), T("Confirmer"), true)))
             return;
         _Busy = true;
         var viaLink = RevocationToken is { Length: > 0 } && _LinkRevocation?.Id == request.Id;
@@ -860,8 +871,9 @@ public sealed partial class RightsPage
         ShowResult(response.Success, response.Error, revoke
             ? confirm ? T("{0} retiré à {1}", request.RoleName, request.PrincipalName) : T("Retrait refusé : {0} garde {1}", request.PrincipalName, request.RoleName)
             : confirm ? T("Fait : {0}", request.Summary) : T("Refusé : {0}", request.Summary));
+        // The temporary password is shown once below, it does not stay in the page.
         if (viaLink && response.Data is { } decided)
-            _LinkRevocation = decided;
+            _LinkRevocation = decided with { TemporaryPassword = null };
         await LoadAsync();
         // Password of an admin without a verified address: shown to the one who confirms, only once.
         if (response.Data is { TemporaryPassword: { Length: > 0 } password })
@@ -872,8 +884,8 @@ public sealed partial class RightsPage
             });
     }
 
-    /// <summary>Access request whose acceptance code is being typed.</summary>
-    private string? _CodeFor;
+    /// <summary>Access request whose acceptance code is being typed, and where it was accepted: the same request can be on screen twice.</summary>
+    private (string Id, string Place)? _CodeFor;
 
     /// <summary>Answer to "Accept" with the code: the toast answers, the page re-reads itself (the request goes away, "New administrator" is logged).</summary>
     private async Task CodeAnsweredAsync(AdminRevocationDto request, ApiResponse<AdminRevocationDto> response)

@@ -423,6 +423,21 @@ public sealed class AclFinesTests
         });
     }
 
+    [Test]
+    public async Task RunAsync_WhenAGroupIsDoubtful_ShouldRevokeAnAclButGrantNone()
+    {
+        await RunAsync(Fine(("/pool/web", Operateur)));
+        _State.SeedIdentityGroup("wilco-melange", "PVEAuditor", "intrus@pve");
+
+        var report = await RunAsync(Fine(("/vms/104", Operateur)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_State.IdentityAcl(), Is.Empty, "l'ancienne portée est retirée, la nouvelle attend");
+            Assert.That((report.Updated, report.Blocked.Count), Is.EqualTo((1, 1)));
+        });
+    }
+
     // Defense in depth: the person's token only acts where wilco has set its role; Proxmox refuses the rest.
     [Test]
     public async Task Token_WhenAFineScopedPersonActs_ShouldBeAllowedOnHerPoolAndRefusedElsewhere()

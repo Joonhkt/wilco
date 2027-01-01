@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Validation;
@@ -12,7 +13,7 @@ public enum ReverseProxyAgentRefusal
 {
     None,
 
-    /// <summary>The proxy server is not a VM of a managed datacenter (unknown address or carried by several guests).</summary>
+    /// <summary>No VM is known at the address of the proxy: not in a managed datacenter, or its address is not read.</summary>
     NoVm,
 
     /// <summary>Container or template: no QEMU agent.</summary>
@@ -116,7 +117,7 @@ public static class ReverseProxyAgentRules
 
     /// <summary>
     ///     Text of the root script of the Traefik sites (one line per item), directory and static configuration fixed inside: arguments
-    ///     checked first (<c>static</c>, or <c>read|put|rm</c> and a site key, nothing else), then the directory and that of the
+    ///     checked first (<c>gate</c>, <see cref="GateLines" />; <c>static</c>, or <c>read|put|rm</c> and a site key, nothing else), then the directory and that of the
     ///     static configuration checked again at each call (<see cref="DirectoryGuard" />); read refused on a link; write read from
     ///     stdin by <c>head -c</c>, bounded (<see cref="BoundedRead" />, never a path opened by root), 0644 temporary file then <c>mv -fT</c>
     ///     (never into a directory); removal
@@ -131,12 +132,41 @@ public static class ReverseProxyAgentRules
     ///     Bounded read of stdin into <paramref name="file" /> (a shell word): at most the bound plus one byte through <c>head -c</c>, then refusal
     ///     beyond (file removed, message, exit <see cref="TooLargeExit" />); an endless input does not fill the disk.
     /// </summary>
-    private static string BoundedRead(string file, int maxKiB, bool noClobber)
+    private static string BoundedRead(string file, int maxKiB)
     {
         var max = (long)Math.Clamp(maxKiB, 1, 1 << 20) * 1024;
-        return (noClobber ? $"(set -C; head -c {max + 1} > {file})" : $"head -c {max + 1} > {file}") + " || { rm -f -- " + file + "; exit 1; }; " +
+        return $"head -c {max + 1} > {file}" + " || { rm -f -- " + file + "; exit 1; }; " +
                $"[ $(wc -c < {file}) -le {max} ] || {{ rm -f -- {file}; echo {Quote(F(Messages.ProxyAgent_TooLarge, maxKiB))} >&2; exit {TooLargeExit}; }}";
     }
+
+    /// <summary>
+    ///     <c>gate</c>, the forced command of the write key (<see cref="KeyScript" />): compares the order of the SSH session with those of wilco
+    ///     (<paramref name="orders" />, then <c>put</c> with the arguments <paramref name="put" />, its content in the order or on stdin) and runs
+    ///     its own words, through sudo; nothing of the order is ever given to a shell. Any other order: exit
+    ///     <see cref="ReverseProxyEditRules.GateExit" />.
+    /// </summary>
+    private static IReadOnlyList<string> GateLines(IEnumerable<string> orders, string arguments, string put) =>
+    [
+        """if [ "$#:${1-}" = 1:gate ]; then""",
+        """  x=${SSH_ORIGINAL_COMMAND-}; case $x in *[[:cntrl:]]*) x= ;; esac; x=$(printf %s "$x" | tr -d "'")""",
+        """  t=${0##*/proxy-}; u='sudo -n '; [ "$(id -u)" != 0 ] || u=""",
+        $"  g=\"$u{HelperDirectory}/proxy-$t\"",
+        """  run() { if [ -z "$u" ]; then exec "$0" "$@"; else exec sudo -n "$0" "$@"; fi; }""",
+        "  case $x in",
+        .. orders,
+        """    *" | $g put "*)""",
+        """      a=${x##*" | $g put "}; i=${x%" | $g put $a"}; """ + arguments,
+        "      case $i in",
+        """        'IFS= read -r line && printf %s "$line" | base64 -d')""",
+        $"          IFS= read -r i || exit 1; printf %s \"$i\" | base64 -d | run put {put}; exit ;;",
+        """        "printf %s "*" | base64 -d")""",
+        """          i=${i#"printf %s "}; i=${i%" | base64 -d"}""",
+        $"          case $i in ''|*[!A-Za-z0-9+/=]*) ;; *) printf %s \"$i\" | base64 -d | run put {put}; exit ;; esac ;;",
+        "      esac ;;",
+        "  esac",
+        $"  echo '{Product.Id}: this account only takes the orders of {Product.Id}' >&2; exit {ReverseProxyEditRules.GateExit}",
+        "fi"
+    ];
 
     private static IReadOnlyList<string> HelperLines(string staticConfig, string directory, int maxKiB)
     {
@@ -148,6 +178,12 @@ public static class ReverseProxyAgentRules
             $"# {Constants.Product.Id} : sites Traefik (Connecter)",
             "PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL; umask 022",
             $"d={Quote(directory)}; s={Quote(staticConfig)}",
+            .. GateLines(
+            [
+                """    "$g static") run static ;;""",
+                """    "$g read "*) run read "${x#"$g read "}" ;;""",
+                """    "$g rm "*) run rm "${x#"$g rm "}" ;;"""
+            ], "b=${a##* }", "\"$a\""),
             "case \"$#:${1-}\" in 1:static) f=$s ;; " +
             $"2:read|2:put|2:rm) k=$2; case \"$k\" in ''|[!{letters}]*|*[!{letters}_-]*) exit 2 ;; esac; [ ${{#k}} -le {ReverseProxySiteValidator.SiteKeyMax} ] || exit 2; " +
             $"f=\"$d/{site}$k.yml\"; t=\"$d/.{site}$k.yml.tmp\" ;; *) exit 2 ;; esac",
@@ -155,20 +191,21 @@ public static class ReverseProxyAgentRules
             GuardCall("\"$d\"", TraefikBound) + GuardCall("\"${s%/*}\"", TraefikBound).TrimEnd(),
             "case $1 in",
             "static|read) [ -e \"$f\" ] || [ -L \"$f\" ] || exit 3; [ ! -L \"$f\" ] && [ -f \"$f\" ] || exit 4; exec cat -- \"$f\" ;;",
-            "put) rm -f -- \"$t\" || exit 1; " + BoundedRead("\"$t\"", maxKiB, false) + "; chmod 0644 -- \"$t\" && mv -fT -- \"$t\" \"$f\" || { rm -f -- \"$t\"; exit 1; } ;;",
+            "put) rm -f -- \"$t\" || exit 1; " + BoundedRead("\"$t\"", maxKiB) + "; chmod 0644 -- \"$t\" && mv -fT -- \"$t\" \"$f\" || { rm -f -- \"$t\"; exit 1; } ;;",
             "rm) rm -f -- \"$f\" ;;",
             "esac"
         ];
     }
 
     /// <summary>
-    ///     Text of the root script of HAProxy (one line per item), file fixed inside: a single argument, <c>read</c> or <c>put</c> (otherwise
-    ///     exit 2); at each call, the directory checked again (<see cref="DirectoryGuard" />, exit 48) and the file refused if it is a link,
+    ///     Text of the root script of HAProxy (one line per item), file fixed inside: <c>gate</c> (<see cref="GateLines" />), <c>read</c>,
+    ///     <c>status</c> (HAProxy stopped: exit <see cref="ReverseProxyEditRules.StoppedExit" />) or <c>put</c> (otherwise exit 2); at each call, the directory checked again (<see cref="DirectoryGuard" />, exit 48) and the file refused if it is a link,
     ///     not an ordinary file, not owned by root or writable by group or others (exit 4; absent: 3). <c>read</c>: <c>cat</c>.
-    ///     <c>put</c>: exclusive lock (<c>flock</c> on <see cref="LockSuffix" />) until the reload, stdin read (bounded, <see cref="BoundedRead"
-    ///     />) into the new version (fixed name, created by the script, umask 077 and <c>set -C</c>, then
-    ///     owner and rights of the file), <c>haproxy -c</c> on it (refused: removed, exit <see cref="ReverseProxyEditRules.CheckExit" />),
-    ///     the old one kept (fixed name), the new one put in place by <c>mv -fT</c>, <c>systemctl reload haproxy</c>; reload refused:
+    ///     <c>put</c>: exclusive lock (<c>flock</c> on <see cref="LockSuffix" />, not obtained: exit
+    ///     <see cref="ReverseProxyEditRules.LockedExit" />) until the reload, stdin read (bounded, <see cref="BoundedRead"
+    ///     />) into the new version (fixed name, first a <c>cp -p</c> of the file: same owner, rights and ACL),
+    ///     <c>haproxy -c</c> on it (refused: removed, exit <see cref="ReverseProxyEditRules.CheckExit" />),
+    ///     the old one kept (fixed name), the new one put in place by <c>mv -fT</c>, reload proven (<see cref="HaproxyReload" />); not proven:
     ///     the old one put back and reloaded (exit <see cref="ReverseProxyEditRules.RestoredExit" />, otherwise
     ///     <see cref="ReverseProxyEditRules.RestoreFailedExit" />). Null if the path is not safe.
     /// </summary>
@@ -184,18 +221,26 @@ public static class ReverseProxyAgentRules
         $"# {Constants.Product.Id} : haproxy.cfg (Connecter)",
         "PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL; umask 077",
         $"c={Quote(config)}; n=\"$c{ReverseProxyEditRules.NewSuffix}\"; p=\"$c{ReverseProxyEditRules.PreviousSuffix}\"; o=0",
+        .. GateLines(
+        [
+            """    "$g read") run read ;;""",
+            """    "$g status") run status ;;""",
+            // Read account = write account: the order of a read (ReverseProxyValidator.ReadCommand).
+            """    "cat -- $c"|"cat $c") exec cat -- "$c" ;;"""
+        ], "b=${a##* }; a=${a% *}", "\"$a\" \"$b\""),
         // put <empreinte SHA-256 du fichier lu par wilco> <attente du verrou, 1 à 99 s> (ReverseProxyEditRules.HaproxyPut).
-        "case \"$#:${1-}\" in 1:read) ;; 3:put) h=$2 w=$3; case $w in [1-9]|[1-9][0-9]) ;; *) exit 2 ;; esac; " +
+        "case \"$#:${1-}\" in 1:read|1:status) ;; 3:put) h=$2 w=$3; case $w in [1-9]|[1-9][0-9]) ;; *) exit 2 ;; esac; " +
         "case $h in *[!0-9a-f]*) exit 2 ;; esac; [ ${#h} -eq 64 ] || exit 2 ;; *) exit 2 ;; esac",
         GuardFunction.TrimEnd(),
         GuardCall("\"${c%/*}\"", HaproxyBound).TrimEnd(),
         "[ -e \"$c\" ] || [ -L \"$c\" ] || exit 3; [ ! -L \"$c\" ] && [ -f \"$c\" ] && wm=$(stat -c '%u %a %g' -- \"$c\") || exit 4; set -- \"$1\" $wm",
         "[ \"$2\" = \"$o\" ] && [ $((0$3 & 18)) -eq 0 ] || exit 4; [ \"$1\" = read ] && exec cat -- \"$c\"",
-        $"exec 9> \"$c{LockSuffix}\" && flock -w \"$w\" 9 || exit 1",
+        $"[ \"$1\" = status ] && {{ systemctl is-active --quiet haproxy && exit 0; exit {ReverseProxyEditRules.StoppedExit}; }}",
+        $"exec 9> \"$c{LockSuffix}\" || exit 1; flock -w \"$w\" 9 || exit {ReverseProxyEditRules.LockedExit}",
         // Under the lock: is the file still the one wilco read? Otherwise its content, built on the old one, would erase what another instance has just written.
         $"[ \"$(sha256sum < \"$c\")\" = \"$h  -\" ] || {{ echo {Quote(Messages.ProxyAgent_ConfigChanged)} >&2; exit {ReverseProxyEditRules.ChangedExit}; }}",
-        "rm -f -- \"$n\" || exit 1; " + BoundedRead("\"$n\"", maxKiB, true),
-        "chown -- \"$2:$4\" \"$n\" && chmod -- \"$3\" \"$n\" || { rm -f -- \"$n\"; exit 1; }",
+        // cp -p first, then the content: owner, rights and ACL (the read account's) follow the file.
+        "rm -f -- \"$n\" && cp -p -- \"$c\" \"$n\" || exit 1; " + BoundedRead("\"$n\"", maxKiB),
         // Filter before haproxy -c (lua-load runs as soon as it is read): the lines that are not wilco's, each with the header of its section,
         // identical and in the same order; only wilco lines, in their place, come in or go out (ReverseProxyEditRules.HaproxyForeignLine).
         // ERE as literal expressions (/…/, same meaning as -v: "\t" is a tab there for mawk as for gawk), program without superfluous
@@ -216,9 +261,32 @@ public static class ReverseProxyAgentRules
               "END{if(!x&&j<i){q=o[j+1];x=1}if(x){sub(/^[^\\n]*\\n/,\"\",q);print m\" : \"q>\"/dev/stderr\"}exit x}") +
         $" \"$c\" \"$n\" || {{ rm -f -- \"$n\"; exit {ReverseProxyEditRules.ForeignLineExit}; }}",
         $"haproxy -c -f \"$n\" || {{ rm -f -- \"$n\"; exit {ReverseProxyEditRules.CheckExit}; }}",
+        .. HaproxyReload,
         "rm -f -- \"$p\" && cp -p -- \"$c\" \"$p\" && mv -fT -- \"$n\" \"$c\" || { rm -f -- \"$n\"; exit 1; }",
-        $"systemctl reload haproxy && exit 0; cp -p -- \"$p\" \"$n\" && mv -fT -- \"$n\" \"$c\" && systemctl reload haproxy && exit {ReverseProxyEditRules.RestoredExit}; " +
+        $"reload && exit 0; cp -p -- \"$p\" \"$n\" && mv -fT -- \"$n\" \"$c\" && reload && exit {ReverseProxyEditRules.RestoredExit}; " +
         $"exit {ReverseProxyEditRules.RestoreFailedExit}"
+    ];
+
+    /// <summary>
+    ///     <c>reload</c> of the HAProxy script: true only with a proof that the new file runs, because <c>systemctl reload</c> returns 0 even when the
+    ///     new worker does not start. From 2.7 the master CLI answers "Success=0|1"; before (2.6), or without it, the proof is a new worker of the
+    ///     master that stays (two looks, 2 s apart). No proof, or no answer in time: false.
+    /// </summary>
+    private static readonly string[] HaproxyReload =
+    [
+        "sock=/run/haproxy-master.sock",
+        """ask() { [ -S "$sock" ] && echo "$1" | timeout "$2" perl -MIO::Socket::UNIX -e '$s=IO::Socket::UNIX->new($ARGV[0]) or exit 1; print $s scalar <STDIN>; shutdown $s,1; print while <$s>' "$sock" 2>/dev/null; }""",
+        """kids() { cat "/proc/$m/task/$m/children" 2>/dev/null; }""",
+        "reload() {",
+        """  m=$(systemctl show -p MainPID --value haproxy 2>/dev/null); b=" $(kids) " """.TrimEnd(),
+        """  if ask 'show proc' 3 | grep -q "^$m[[:space:]]*master[[:space:]]"; then""",
+        "    a=$(ask reload 15) || return 1",
+        """    case $a in Success=1*) return 0 ;; Success=0*) printf '%s\n' "$a" | grep ALERT >&2; return 1 ;; esac""",
+        "  else timeout 20 systemctl reload haproxy || return 1; fi",
+        "  l=; for i in 1 2 3 4 5 6; do sleep 2; y=; for k in $(kids); do",
+        """    case $b in *" $k "*) continue ;; esac; case $l in *" $k "*) return 0 ;; esac; y="$y $k "; done; l=$y; done""",
+        "  return 1",
+        "}"
     ];
 
     /// <summary>/etc/sudoers.d file of this instance ("proxy" role, instance label): one per instance, never that of another.</summary>
@@ -270,7 +338,7 @@ public static class ReverseProxyAgentRules
 
     /// <summary>
     ///     The three stages of <see cref="HaproxyCommand" /> (<see cref="BuildSteps" />), run one after the other by the agent; null like it.
-    ///     The root script is set in two stages (start, then the awk filter and the end): each under the 4,096 bytes of a command, longest
+    ///     The root script is set in two stages (start, then what follows the check of the file): each under the 4,096 bytes of a command, longest
     ///     path included (breakage RPCF).
     /// </summary>
     public static IReadOnlyList<string>? HaproxyParts(string? user, string? publicKey, string? config, string? tag, int maxKiB = DefaultWriteMaxKiB) =>
@@ -280,7 +348,7 @@ public static class ReverseProxyAgentRules
         HaproxyHelper(config, maxKiB) is { } helper
             ? BuildSteps(user, publicKey, tag, Sudoers(user, ReverseProxyKind.HaProxy, config, tag), null,
                 DirectoryGuard(Quote(config!.Trim()[..config.Trim().LastIndexOf('/')]), HaproxyBound), config.Trim()[..config.Trim().LastIndexOf('/')], helper,
-                helper.ToList().FindIndex(l => l.StartsWith("awk ", StringComparison.Ordinal)))
+                helper.ToList().FindIndex(l => l.StartsWith("[ \"$2\" = \"$o\"", StringComparison.Ordinal)))
             : null;
 
     /// <summary>
@@ -290,12 +358,13 @@ public static class ReverseProxyAgentRules
     public static string? TraefikCommand(string? user, string? publicKey, string? staticConfig, string? directory, string? tag, int maxKiB = DefaultWriteMaxKiB) =>
         TraefikParts(user, publicKey, staticConfig, directory, tag, maxKiB) is { } parts ? JoinParts(parts) : null;
 
-    /// <summary>The three stages of <see cref="TraefikCommand" />, like <see cref="HaproxyParts" />: each under the 4,096 bytes, longest directory
-    /// and account included.</summary>
+    /// <summary>The three stages of <see cref="TraefikCommand" />, like <see cref="HaproxyParts" />: each under the 4,096 bytes, longest paths
+    /// and account included (cut before the check of the folders, which holds with the end).</summary>
     public static IReadOnlyList<string>? TraefikParts(string? user, string? publicKey, string? staticConfig, string? directory, string? tag, int maxKiB = DefaultWriteMaxKiB) =>
         TraefikHelper(staticConfig, directory, maxKiB) is { } helper
             && BuildSteps(user, publicKey, tag, Sudoers(user, ReverseProxyKind.Traefik, null, tag), null, DirectoryGuard(Quote(directory!.Trim().TrimEnd('/')), TraefikBound),
-                directory.Trim().TrimEnd('/'), helper, helper.ToList().IndexOf("case $1 in")) is { } steps
+                directory.Trim().TrimEnd('/'), helper,
+                helper.ToList().FindIndex(l => l.StartsWith("wguard() {", StringComparison.Ordinal))) is { } steps
             ? Number(steps)
             : null;
 
@@ -365,7 +434,7 @@ public static class ReverseProxyAgentRules
     private static string HelperTail(string tag, IEnumerable<string> lines)
     {
         string path = HelperPath(tag), temp = $"{HelperDirectory}/.proxy-{tag}.new";
-        return $"umask 022\n[ -f {temp} ] && [ ! -L {temp} ] || exit 1\n{PrintfLines(lines)} >> {temp} &&\n" +
+        return $"[ -f {temp} ] && [ ! -L {temp} ] || exit 1\n{PrintfLines(lines)} >> {temp} &&\n" +
                $"  chmod 0755 -- {temp} &&\n  mv -fT -- {temp} {path} || {{ rm -f -- {temp}; exit 1; }}";
     }
 
@@ -462,10 +531,14 @@ public static class ReverseProxyAgentRules
     ///     instance removed (same key body, or comment of the instance <see cref="InstanceComment" />: a key deleted then recreated
     ///     does not keep the account), as well as the old lines with only the <see cref="NodeSshRules.KeyComment" /> comment (from before
     ///     the label: another instance that uses it redoes "Connect"), the others kept (keys of another labelled instance
-    ///     included), then the current key added once, with the instance comment. Null without a readable key or label.
+    ///     included), then the current key added once, with the instance comment and limited to the root script of the instance
+    ///     (<see cref="GateLines" />: no shell, no port forwarding). Null without a readable key or label.
     /// </summary>
     public static string? KeyScript(string? publicKey, string? tag) =>
-        InstanceKeyLine(publicKey, tag) is { } line ? KeyHead(KeyBody(publicKey)!, tag!) + $"echo \"{line}\" >> ~/.ssh/.authorized_keys.wilco && mv -f ~/.ssh/.authorized_keys.wilco ~/.ssh/authorized_keys" : null;
+        InstanceKeyLine(publicKey, tag) is { } line
+            ? KeyHead(KeyBody(publicKey)!, tag!) + $"printf '%s\\n' {Quote($"restrict,command=\"{HelperPath(tag!)} gate\" {line}")} >> ~/.ssh/.authorized_keys.wilco && " +
+              "mv -f ~/.ssh/.authorized_keys.wilco ~/.ssh/authorized_keys"
+            : null;
 
     /// <summary>Comment of the wilco key on a proxy, specific to the instance: "wilco-" and its label (<see cref="InstanceTag" />).</summary>
     public static string InstanceComment(string tag) => Constants.Product.Id + "-" + tag;

@@ -1,19 +1,36 @@
 @inject IJSRuntime _Js
 @inject IProxmoxApiClient _Api
 @inject IToastService _Toasts
+@inject IDialogService _Dialogs
 @inject PublicSettingsState _Settings
 @inject IConfiguration _Config
 @using Entities.Settings
 
-<dialog @ref="_DialogRef" class="form-dialog" data-esc-text="@T("Échap encore pour abandonner la saisie")">
+<dialog @ref="_DialogRef" class="form-dialog" @onclose="ForgetSecrets" data-esc-text="@T("Échap encore pour abandonner la saisie")">
     <header class="dialog-header">
         <h3><i class="bi @(IsPbs ? "bi-archive" : "bi-buildings")"></i> @(_Existing is null ? (IsPbs ? T("Nouveau serveur PBS") : T("Nouveau datacenter")) : T("Modifier « {0} »", _Existing.Name))</h3>
         <button type="button" class="dialog-close-btn" @onclick="CloseAsync" title="@T("Fermer")" aria-label="@T("Fermer")"><i class="bi bi-x-lg"></i></button>
     </header>
     <div class="dialog-content">
         @{
+            // Another wilco at work: what confirms the addition, in the warning of the test, or alone if the test saw nothing yet.
+            RenderFragment confirmation = @<text>
+                @if (_ToArm is { } target && Show(3))
+                {
+                    <OperationTargetCard Target="target"/>
+                }
+                @if (CodeToCopy is { } code)
+                {
+                    <label class="form-label" for="dc-confirm-name">@T("Tapez {0} pour confirmer", code)</label>
+                    <input id="dc-confirm-name" class="form-control" @bind="_ConfirmName" @bind:event="oninput" autocomplete="off"/>
+                }
+            </text>;
             RenderFragment form = @<text>
         <div class="form-grid">
+            @if (Show(0) && IsPbs)
+            {
+                <PlaceModuleField Place="_Place"/>
+            }
             @if (Show(0))
             {
             <div class="@(IsEditPve ? "full-width" : "")">
@@ -37,6 +54,10 @@
                 <input id="dc-url" class="form-control" @bind="_ApiUrl" placeholder="@(IsPbs ? "https://pbs1.example.local:8007" : "https://pve1.example.local:8006")"/>
                 <div class="form-text">@(IsPbs ? T("Le serveur Proxmox Backup Server (port 8007 par défaut).") : T("Un nœud du cluster (ou une VIP / un répartiteur devant les nœuds)."))</div>
             </div>
+            }
+            @if (Show(0) && ShowConnection && !_Place.IsKept)
+            {
+            @* Its module knows one address. *@
             <div class="full-width">
                 <span class="form-label">@T("URL de secours") <span class="text-muted">@T("(facultatif)")</span></span>
                 @for (var i = 0; i < _Fallbacks.Count; i++)
@@ -255,7 +276,7 @@
             </div>
             }
 
-            @if (Show(2) && ShowConnection)
+            @if (Show(2) && ShowConnection && !_Place.IsKept)
             {
             <div class="full-width">
                 <span class="form-label">@T("Certificat TLS")</span>
@@ -288,13 +309,6 @@
                             <strong><i class="bi bi-shield-check"></i> @T("Vérifier")</strong>
                         </span>
                         <span>@T("Certificat signé par une autorité reconnue par le conteneur.")</span>
-                    </label>
-                    <label class="radio-card warning @(_Tls == TlsChoice.None ? "selected" : "")">
-                        <span class="radio-card-head">
-                            <input type="radio" class="form-check-input" name="tls" checked="@(_Tls == TlsChoice.None)" @onchange="() => _Tls = TlsChoice.None"/>
-                            <strong><i class="bi bi-shield-exclamation"></i> @T("Ne pas vérifier")</strong>
-                        </span>
-                        <span>@T("Tout certificat accepté : à réserver à un lab isolé.")</span>
                     </label>
                 </div>
                 @if (_Tls == TlsChoice.Ca)
@@ -543,8 +557,12 @@
         {
             <div class="alert alert-danger mt-3"><i class="bi bi-exclamation-circle"></i> @_ValidationError</div>
         }
-        <ApiErrorAlert Error="_SaveError" CssClass="mt-3"/>
-        @if (_Test is { } test && Show(2))
+        <ApiErrorAlert Error="@(IsWarned ? null : _SaveError)" CssClass="mt-3"/>
+        @if (!IsWarned)
+        {
+            @confirmation
+        }
+        @if (ShownTest is { } test)
         {
             @if (test.Success)
             {
@@ -566,6 +584,15 @@
                         <span>
                             @T("Connexion réussie : Proxmox VE {0}, {1}{2} {3}", test.Version, Words.N(test.NodeCount, T("nœud"), T("nœuds")), (test.ClusterName is null ? T(" (nœud isolé)") : T(", cluster {0}", test.ClusterName)), (test.Quorate == false ? T(" — quorum perdu !") : ""))
                         </span>
+                        var warnings = IsWarned ? [_SaveError!.Message] : test.Warnings;
+                        @foreach (var warning in warnings)
+                        {
+                            <div class="mt-1">@warning</div>
+                        }
+                        @if (IsWarned)
+                        {
+                            <div class="mt-2">@confirmation</div>
+                        }
                     }
                     @if (test.EntryPoints.Count(e => !e.Success) is > 0 and var down)
                     {
@@ -600,10 +627,18 @@
         }
             </text>;
         }
-        @if (IsWizard)
+        @if (_Place.Step != PlaceStep.Form)
+        {
+            @if (IsWizard)
+            {
+                <StepPills Steps="_WizardSteps" Current="2"/>
+            }
+            <PlaceStepBody Place="_Place" Host="@PlaceHost"/>
+        }
+        else if (IsWizard)
         {
             <CascadingValue Value="_FooterSlot" IsFixed="true">
-                <SetupWizard Steps="_WizardSteps" Current="_Step" Busy="_Busy" FinishLabel="@T("Enregistrer")" OnPrevious="Previous" OnNext="NextAsync"
+                <SetupWizard Steps="_WizardSteps" Current="_Step" Busy="IsBusy" FinishLabel="@T("Enregistrer")" OnPrevious="Previous" OnNext="NextAsync"
                              OnFinish="SaveAsync">@form</SetupWizard>
             </CascadingValue>
         }
@@ -612,7 +647,14 @@
             @form
         }
     </div>
-    @if (IsWizard)
+    @if (_Place.Step != PlaceStep.Form)
+    {
+    <footer class="dialog-footer">
+        <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
+        <PlaceStepButtons Place="_Place" OnAgreed="AgreedAsync"/>
+    </footer>
+    }
+    else if (IsWizard)
     {
     <footer class="dialog-footer">
         <SectionOutlet SectionId="_FooterSlot"/>
@@ -622,12 +664,12 @@
     else
     {
     <footer class="dialog-footer">
-        <button type="button" class="btn btn-outline-secondary btn-cmd me-auto" @onclick="TestAsync" disabled="@_Busy">
+        <button type="button" class="btn btn-outline-secondary btn-cmd me-auto" @onclick="TestOrLookAsync" disabled="@IsBusy">
             <i class="bi bi-wifi" aria-hidden="true"></i> @T("Tester la connexion")
         </button>
         <button type="button" class="btn btn-secondary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
-        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_Busy">
-            @if (_Busy)
+        <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@IsBusy">
+            @if (IsBusy)
             {
                 <LoadingSpinner Inline/>
             }

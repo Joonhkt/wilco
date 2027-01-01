@@ -60,6 +60,9 @@ public sealed record FakePveOptions
     /// <summary>Privileges removed from the simulated token (FAKEPVE_DENY, comma-separated): the calls that require them are refused (403).</summary>
     public IReadOnlyList<string> DeniedPrivileges { get; init; } = [];
 
+    /// <summary>Privileges that the simulated token holds on <c>/vms</c> and below only (role set there, not on <c>/</c>); empty: everywhere.</summary>
+    public IReadOnlyList<string> VmsOnlyPrivileges { get; init; } = [];
+
     /// <summary>
     ///     Nodes where an ACL replaces the rights of / (FAKEPVE_MASKED_NODES, comma-separated; none in the demo): on
     ///     /nodes/{nœud}, the token only has Sys.Modify and Sys.PowerMgmt left ("Check rights").
@@ -197,6 +200,9 @@ public sealed record FakePveOptions
     /// <summary>OSDs permanently out of the cluster (FAKEPVE_CEPH_OSDS_OUT, 0 by default): the first ones, still "up" (demo Ceph report).</summary>
     public int CephOsdsOut { get; init; }
 
+    /// <summary>Cluster without SDN: neither zone nor VNet, only the bridges of the nodes (FAKEPVE_NO_SDN=1).</summary>
+    public bool NoSdn { get; init; }
+
     /// <summary>SDN VNets in addition to vnet20 (FAKEPVE_SDN_VLANS, 0 by default): many empty VLANs (summarized VLAN block of the Network report).</summary>
     public int SdnExtraVlans { get; init; }
 
@@ -258,14 +264,14 @@ public sealed record FakePveOptions
 
     /// <summary>
     ///     Version of the wilco maintenance script (wilco-maint) installed on each simulated node or PBS
-    ///     (FAKEPVE_SSH_SCRIPT_VERSION): by default the one embedded in the application (the wilco version, as a rank of
+    ///     (FAKEPVE_SSH_SCRIPT_VERSION): by default the one embedded in the application (as a rank of
     ///     <see cref="FakeScriptVersion" />); 2 for an old script (without "route",
     ///     updated through the key), 1 for an even older script, which cannot update itself.
     /// </summary>
     public int SshScriptVersion { get; init; } = DefaultSshScriptVersion;
 
     /// <summary>Script version embedded in the application (NodeSshRules.ScriptVersion, kept equal by a test): default of the fake and of the demo.</summary>
-    public static int DefaultSshScriptVersion => FakeScriptVersion.App;
+    public static int DefaultSshScriptVersion => FakeScriptVersion.Script;
 
     /// <summary>The simulated token has Mapping.Modify (FAKEPVE_MAPPING_MODIFY=1): creation of PCI/USB mappings; false by default, like a common token.</summary>
     public bool MappingModify { get; init; }
@@ -441,6 +447,7 @@ public sealed record FakePveOptions
             OutdatedQemuGuests = int.TryParse(Env("FAKEPVE_QEMU_OLD"), out var oldQemu) ? Math.Clamp(oldQemu, 0, 100)
                 : Env("FAKEPVE_DEMO") is "1" or "true" ? 3 : 0,
             NoSubscription = Env("FAKEPVE_NO_SUBSCRIPTION") == "1",
+            NoSdn = Env("FAKEPVE_NO_SDN") == "1",
             MappingModify = Env("FAKEPVE_MAPPING_MODIFY") == "1",
             DeniedPrivileges = (Env("FAKEPVE_DENY") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             MaskedNodes = (Env("FAKEPVE_MASKED_NODES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),

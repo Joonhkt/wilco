@@ -1,4 +1,5 @@
 using System.Globalization;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -16,7 +17,8 @@ internal sealed partial class HealthService
     ///     One item per datacenter: each VM (excluding templates) whose oldest snapshot is at least "sante.snapshot-ancien" days old, with its
     ///     name and age. An unreadable VM (VM.Audit right, node off) is ignored: nothing is asserted.
     /// </summary>
-    private async Task CheckOldSnapshotsAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<GuestSummary> guests, AddFinding add, CancellationToken ct)
+    private async Task CheckOldSnapshotsAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<GuestSummary> guests, AddFinding add, List<LocalText> skipped,
+        CancellationToken ct)
     {
         var days = (int)settings.GetInteger(HealthSettings.SnapshotMaxDays);
         var now = time.GetUtcNow();
@@ -34,6 +36,10 @@ internal sealed partial class HealthService
                 catch (ApiException ex)
                 {
                     logger.LogDebug("Snapshots de {Guest} illisibles pour la Santé : {Message}", guest.Name, ex.Message);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    SkipGuest(skipped, dc, guest, () => Messages.Sante_Check_Snapshots, ex);
                 }
             });
         AddAll(add, () => OldSnapshotsFinding(dc, found.OrderByDescending(f => f.Days).ThenBy(f => f.Guest.VmId).ToList(), days, MaxItems) is { } finding ? [finding] : []);

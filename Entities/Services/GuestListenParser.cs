@@ -199,12 +199,14 @@ public static class GuestListenParser
             {
                 using var document = JsonDocument.Parse(string.Join('\n', json));
                 var root = document.RootElement;
-                var exit = root.TryGetProperty("exitcode", out var code) && code.ValueKind == JsonValueKind.Number ? code.GetInt32() : -1;
+                // The agent belongs to the VM: a number that is no integer is a failed command, never an error that stops the reading of the others.
+                var exit = root.TryGetProperty("exitcode", out var code) && code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var number) ? number : -1;
                 var data = root.TryGetProperty("out-data", out var outData) && outData.ValueKind == JsonValueKind.String ? outData.GetString() : null;
                 var unfinished = root.TryGetProperty("exited", out var exited) && exited.ValueKind == JsonValueKind.Number && exited.GetInt32() == 0;
                 outputs.Add((exit == 0 || !string.IsNullOrEmpty(data) ? data ?? "" : null, unfinished));
             }
-            catch (JsonException)
+            // Half a character in a text, number that is not whole: written by the VM, unreadable like an invalid JSON.
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
             {
                 outputs.Add((null, false));
             }

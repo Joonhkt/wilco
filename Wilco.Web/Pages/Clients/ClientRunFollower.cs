@@ -18,7 +18,7 @@ public abstract class ClientRunFollower : ComponentBase, IDisposable
     private bool _Loading;
     private bool _Notified;
     private bool _SeenRunning;
-    private long _Shown;
+    private (string Code, long RunId) _Shown;
     private bool _Disposed;
 
     // A replaced read (another task displayed in the meantime, component disposed) paints nothing and notifies nobody.
@@ -56,16 +56,17 @@ public abstract class ClientRunFollower : ComponentBase, IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_Shown == RunId && Detail is not null)
+        // The code counts too: the task of another client can carry the same number.
+        if (_Shown == (Code, RunId) && Detail is not null)
             return;
-        _Shown = RunId;
+        _Shown = (Code, RunId);
         Detail = null;
         _Notified = false;
         _SeenRunning = false;
-        var shown = RunId;
+        var shown = _Shown;
         await ReloadAsync();
         var seconds = await Settings.GetIntegerAsync(ConnectorsSettings.SemaphoreRefreshSeconds);
-        if (shown != RunId)
+        if (shown != _Shown)
             return;
         StartTimer(TimeSpan.FromSeconds(Math.Max(1, seconds)));
     }
@@ -73,12 +74,12 @@ public abstract class ClientRunFollower : ComponentBase, IDisposable
     protected async Task ReloadAsync()
     {
         var read = _Reads.Next();
-        var runId = RunId;
+        var (code, runId) = (Code, RunId);
         _Loading = true;
         try
         {
-            var response = await Api.GetClientRunAsync(Code, runId);
-            if (!_Reads.IsCurrent(read) || runId != RunId)
+            var response = await Api.GetClientRunAsync(code, runId);
+            if (!_Reads.IsCurrent(read) || runId != RunId || code != Code)
                 return;
             Error = response.Error;
             if (response.Data is { } detail)

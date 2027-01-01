@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 
 @*
@@ -92,7 +93,7 @@
     public async Task ShowAsync(string type, string? node = null, string? key = null, string? vendorDevice = null, string? name = null)
     {
         var ct = _Reads.Renew();
-        (_Type, _Name, _Error, _Busy, _Loading) = (type, Slug(name), null, false, true);
+        (_Type, _Name, _Error, _Busy, _Loading, _Ready) = (type, Slug(name), null, false, true, false);
         _Chosen = new Dictionary<string, string?>(StringComparer.Ordinal);
         StateHasChanged();
         if (_Dialog is not null)
@@ -169,9 +170,25 @@
         if (Refusal is not null || _Busy)
             return;
         _Busy = true;
+        var opening = _Reads.Token;
         var request = Request();
-        var done = await _Runner.RunClientInFormAsync(() => _Api.CreateHardwareMappingAsync(Datacenter.Id, request), T("Mapping {0}", request.Name),
-            T("Mapping {0} créé", request.Name), error => _Error = error);
+        var name = T("Mapping {0}", request.Name);
+        var done = await _Runner.RunClientInFormAsync(() => _Api.CreateHardwareMappingAsync(Datacenter.Id, request), name,
+            T("Mapping {0} créé", request.Name), error =>
+            {
+                // Window opened again since: the refusal is said by a toast, not in the new one.
+                if (!opening.IsCancellationRequested)
+                    _Error = error;
+                else if (error is not null)
+                    _Toasts.ShowError(error, name, name);
+            });
+        if (opening.IsCancellationRequested)
+        {
+            if (done is not null)
+                await OnCreated.InvokeAsync();
+            return;
+        }
+
         _Busy = false;
         if (done is null)
             return;

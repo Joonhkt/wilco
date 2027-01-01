@@ -75,13 +75,20 @@ else if (Data is { } data && PbsContentRules.ShownGroups(data.Groups) is var gro
                     <code>@PbsContentRules.NamespaceLabel(group.Namespace)</code> @T("appartient à") <code>@alert.Owner</code>@T(", or le stockage sauvegarde avec")
                     <code>@alert.ExpectedOwner</code> @T(": PBS refuse alors la sauvegarde (« backup owner check failed »).")
                 </p>
-                <p class="mb-1">
-                    @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu ›", group.Datastore) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
-                </p>
-                <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
-                <p class="small mb-0 mt-2">
-                    <i class="bi bi-exclamation-triangle"></i> @T("Vérifiez d'abord que ce groupe est bien celui de cette VM : deux clusters dans le même namespace, avec le même VMID, partagent un groupe.")
-                </p>
+                @if (alert.Contested is { } contested)
+                {
+                    <p class="mb-0 cm-multiline">@contested</p>
+                }
+                else
+                {
+                    <p class="mb-1">
+                        @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu ›", group.Datastore) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
+                    </p>
+                    <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
+                    <p class="small mb-0 mt-2">
+                        <i class="bi bi-exclamation-triangle"></i> @T("Vérifiez d'abord que ce groupe est bien celui de cette VM : deux clusters dans le même namespace, avec le même VMID, partagent un groupe.")
+                    </p>
+                }
             </div>
         }
 

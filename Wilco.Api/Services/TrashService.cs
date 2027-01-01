@@ -29,8 +29,11 @@ public interface ITrashService
     /// <summary>Erases an item for good. 403, 404.</summary>
     Task EraseAsync(long id, AppUser user, CancellationToken ct);
 
-    /// <summary>Erases for good everything the person sees; returns the number of items erased.</summary>
-    Task<int> EmptyAsync(AppUser user, CancellationToken ct);
+    /// <summary>
+    ///     Erases for good everything the person sees, up to the item <paramref name="through" /> (last one of the list they were shown; null: all): an
+    ///     object put in the bin since stays. Returns the number of items erased.
+    /// </summary>
+    Task<int> EmptyAsync(AppUser user, CancellationToken ct, long? through = null);
 
     /// <summary>Erases the items deleted longer ago than "Bin: duration" (background task, once a day); audited.</summary>
     Task<int> PurgeExpiredAsync(CancellationToken ct);
@@ -150,10 +153,10 @@ internal sealed class TrashService(
             new AuditContext { EntityName = Label(item.Kind, item.Name), Detail = AuditDetail.Of(nameof(Messages.AuditText_Trash_Erased)) });
     }
 
-    public async Task<int> EmptyAsync(AppUser user, CancellationToken ct)
+    public async Task<int> EmptyAsync(AppUser user, CancellationToken ct, long? through = null)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var rows = await db.TrashItems.Select(t => new { t.Id, t.Kind, t.DatacenterId, Snapshot = t.Kind == TrashKinds.Wall ? t.Snapshot : "" }).ToListAsync(ct);
+        var rows = await db.TrashItems.Where(t => through == null || t.Id <= through).Select(t => new { t.Id, t.Kind, t.DatacenterId, Snapshot = t.Kind == TrashKinds.Wall ? t.Snapshot : "" }).ToListAsync(ct);
         var ids = rows.Where(r => Allowed(r.Kind, r.DatacenterId, user) && SeesWall(r.Kind, r.Snapshot, user.Id, LimitedToSomeObjects)).Select(r => r.Id).ToList();
         if (ids.Count == 0)
             return 0;
@@ -240,10 +243,14 @@ internal sealed class TrashService(
         if (!await db.Endpoints.AnyAsync(e => e.Id == row.DatacenterId, ct))
             throw ApiException.Conflict(Messages.Trash_Error_DatacenterGone);
         // Comes back disabled: enabling it takes on the identity and rights of whoever enables it (ActionPlannerService.SetActiveAsync).
+        // An old refusal does not make it one that wilco stopped: it was running until a person deleted it.
+        if (row.Active)
+            row.ForgetRefusal();
         row.Id = 0;
         row.Active = false;
         row.NextRunAt = null;
         row.PbsArmed = false;
+        row.Arming = null;
         // Targets chosen before the bin: a VM born since under the same number is not targeted (binned by an old version: its
         // last modification counts).
         row.TargetsSetAt ??= row.UpdatedAt;

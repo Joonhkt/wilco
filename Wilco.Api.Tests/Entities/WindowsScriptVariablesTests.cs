@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using Entities.Services;
 
 namespace Wilco.Api.Tests.Entities;
 
@@ -13,11 +12,11 @@ public sealed partial class WindowsScriptVariablesTests
 {
     private static readonly (string Name, string Script)[] Scripts =
     [
-        (nameof(NodeSshRules.WindowsPending), NodeSshRules.WindowsPending),
-        (nameof(NodeSshRules.WindowsRun), NodeSshRules.WindowsRun),
-        (nameof(NodeSshRules.WindowsLaunch), NodeSshRules.WindowsLaunch),
-        (nameof(NodeSshRules.WindowsStatus), NodeSshRules.WindowsStatus),
-        (nameof(NodeSshRules.WindowsHelpers), NodeSshRules.WindowsHelpers)
+        (nameof(NodeScriptParts.WindowsPending), NodeScriptParts.WindowsPending),
+        (nameof(NodeScriptParts.WindowsRun), NodeScriptParts.WindowsRun),
+        (nameof(NodeScriptParts.WindowsLaunch), NodeScriptParts.WindowsLaunch),
+        (nameof(NodeScriptParts.WindowsStatus), NodeScriptParts.WindowsStatus),
+        (nameof(NodeScriptParts.WindowsHelpers), NodeScriptParts.WindowsHelpers)
     ];
 
     [Test]

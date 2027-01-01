@@ -194,6 +194,8 @@ public sealed class GuestFactsTests
     [
         ("running", "paused", "paused"),
         ("running", "suspended", "paused"),
+        // A live copy that waits for its end: listed as running, it does not run.
+        ("running", "inmigrate", "inmigrate"),
         ("running", "running", "running"),
         ("running", null, "running"),
         ("stopped", "stopped", "stopped"),

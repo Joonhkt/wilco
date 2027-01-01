@@ -124,7 +124,7 @@ public sealed class StockPasskeysFichier(string chemin) : IStockPasskeys, IDispo
     }
 
     private async Task<IReadOnlyList<PasskeyConnue>> LireAsync(CancellationToken ct) =>
-        File.Exists(chemin) ? JsonSerializer.Deserialize<List<PasskeyConnue>>(await File.ReadAllBytesAsync(chemin, ct), _Json) ?? [] : [];
+        FichierDonnees.Existe(chemin) ? JsonSerializer.Deserialize<List<PasskeyConnue>>(await File.ReadAllBytesAsync(chemin, ct), _Json) ?? [] : [];
 }
 
 /// <summary>In-memory store (tests, demo).</summary>

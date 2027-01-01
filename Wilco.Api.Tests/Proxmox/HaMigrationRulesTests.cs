@@ -56,6 +56,11 @@ public sealed class HaMigrationRulesTests
                 Assert.That(HaMigrationRules.FailureReason(log, "migration aborted"), Does.EndWith("cannot migrate from storage type 'zfspool' to 'nfs'")
                     .And.StartWith("storage migration"));
                 Assert.That(HaMigrationRules.FailureReason(["starting migration"], "migration problems"), Is.EqualTo("migration problems"));
+                Assert.That(HaMigrationRules.FailureReason([
+                    "2026-01-05 10:00:02 can't migrate local disk 'local-lvm:vm-5012-disk-0': online storage migration not possible if non-replicated snapshot exists",
+                    "2026-01-05 10:00:02 ERROR: migration aborted (duration 00:00:00): Problem found while scanning volumes - can't migrate VM - check log",
+                    "TASK ERROR: migration aborted"
+                ], "migration aborted"), Is.EqualTo("can't migrate local disk 'local-lvm:vm-5012-disk-0': online storage migration not possible if non-replicated snapshot exists"));
             });
         }
 

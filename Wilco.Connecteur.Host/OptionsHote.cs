@@ -103,6 +103,12 @@ internal sealed class DatacenterHote
     /// <summary>File of the maintenance SSH key (PEM) of the nodes of this datacenter, null without node command.</summary>
     public string? FichierCleSsh { get; init; }
 
+    /// <summary>
+    ///     Proxmox pools whose VMs the client portal may start, stop or restart here. Written by the administrator of the production, never by the
+    ///     core: a core taken over cannot reach another VM by creating a client. Empty: no portal action.
+    /// </summary>
+    public List<string> PoolsClients { get; init; } = [];
+
     /// <summary>Nodes reachable by this connector (SSH, management card): the core only designates them by their name.</summary>
     public List<NoeudHote> Noeuds { get; init; } = [];
 
@@ -138,14 +144,17 @@ internal sealed class CarteHote
 ///     Targets of the zone read from the VM's configuration; SSH key and passwords read again from their files at each action (never
 ///     received from the core, never in the configuration in clear). Unknown or missing file: null ("not available remotely" refusal).
 /// </summary>
-internal sealed class CiblesHote(IReadOnlyList<DatacenterHote> datacenters, Func<string, string?>? lire = null) : ICiblesZone
+internal sealed class CiblesHote(IReadOnlyList<DatacenterHote> datacenters, Func<string, string?>? lire = null, ClesHotesFichier? cles = null) : ICiblesZone
 {
     private readonly Func<string, string?> _Lire = lire ?? (chemin => File.Exists(chemin) ? File.ReadAllText(chemin).Trim() : null);
 
     public CibleSshZone? Ssh(string datacenter, string noeud) =>
         Datacenter(datacenter) is { FichierCleSsh: { Length: > 0 } fichier } dc && Noeud(dc, noeud) is { Adresse.Length: > 0 } n
                                                                            && _Lire(fichier) is { Length: > 0 } cle
-            ? new CibleSshZone(new SshNodeTarget(n.Adresse, n.EmpreinteSsh), cle)
+            ? new CibleSshZone(new SshNodeTarget(n.Adresse, n.EmpreinteSsh ?? cles?.Lire(datacenter, noeud))
+            {
+                PremiereCle = cles is null ? null : empreinte => cles.Retenir(datacenter, noeud, empreinte)
+            }, cle)
             : null;
 
     public IpmiCible? Ipmi(string datacenter, string hote) =>
@@ -179,7 +188,10 @@ internal sealed class CiblesHote(IReadOnlyList<DatacenterHote> datacenters, Func
         .Select(n => (n, n.Carte!));
 }
 
-/// <summary>Connector settings: <c>Reglages</c> section (catalog key), otherwise the catalog default.</summary>
+/// <summary>
+///     Connector settings: <c>Reglages</c> section (catalog key), otherwise the catalog default. Exception: the actions of the client portal, which
+///     run without a passkey, are none until the administrator of the production writes them.
+/// </summary>
 internal sealed class ReglagesHote(IReadOnlyDictionary<string, string?> valeurs) : IConnecteurSettings
 {
     public long GetInteger(SettingDefinition definition) =>
@@ -190,7 +202,9 @@ internal sealed class ReglagesHote(IReadOnlyDictionary<string, string?> valeurs)
     public string GetText(SettingDefinition definition) => Valeur(definition) ?? "";
 
     private string Valeur(SettingDefinition definition) =>
-        valeurs.TryGetValue(definition.Key, out var valeur) && !string.IsNullOrWhiteSpace(valeur) ? valeur : definition.Default;
+        valeurs.TryGetValue(definition.Key, out var valeur) && !string.IsNullOrWhiteSpace(valeur) ? valeur
+        : definition.Key == PortailSettings.AllowedGestures.Key ? ""
+        : definition.Default;
 }
 
 /// <summary>

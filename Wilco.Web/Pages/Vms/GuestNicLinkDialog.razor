@@ -1,5 +1,4 @@
-@inject IProxmoxApiClient _Api
-@inject GuestActionRunner _Runner
+@inherits GuestPanelForm
 
 @*
     "Plug back in" / "Unplug" a network card (VM page, Resources › Network): a single window. The targeted card (network,
@@ -7,10 +6,10 @@
     copy plugged back in next to its original), then the target and arming at the bottom. It is the link_down of the netN line, the rest of the
     line kept; the API reads the card again and checks the state again. Nothing to retype: the effect is undone in one click.
 *@
-<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" OnClose="OnClosed" CloseLabel="@T("Annuler")">
     <ChildContent>
-        <ApiErrorAlert Error="_Error"/>
-        @if (_Link is null && _Error is null)
+        <ApiErrorAlert Error="_ActionError"/>
+        @if (_Link is null && _ActionError is null)
         {
             <LoadingSpinner/>
         }
@@ -55,7 +54,7 @@
                 </div>
             }
         }
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestNicLink))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.GuestNicLink))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
         @if (_Link is { Connected: false })
@@ -70,60 +69,23 @@
 </DetailDialog>
 
 @code {
-    private DetailDialog? _Dialog;
-    private OperationTargetCard? _TargetCard;
     private GuestNicLinkDto? _Link;
-    private ErrorDetail? _Error;
-    private string _Key = "";
-    private bool _Ready;
-    private bool _Busy;
 
-    [Parameter, EditorRequired]
-    public GuestDetailDto Guest { get; set; } = null!;
+    private string Title => _Link is null ? T("Carte réseau {0}", Line)
+        : _Link.Connected ? T("Débrancher la carte {0} de {1}", Line, Guest.Summary.Name) : T("Rebrancher la carte {0} de {1}", Line, Guest.Summary.Name);
 
-    [Parameter, EditorRequired]
-    public DatacenterRef Datacenter { get; set; } = null!;
-
-    /// <summary>Card plugged back in or unplugged: the page is read again.</summary>
-    [Parameter]
-    public EventCallback OnChanged { get; set; }
-
-    private string Title => _Link is null ? T("Carte réseau {0}", _Key)
-        : _Link.Connected ? T("Débrancher la carte {0} de {1}", _Key, Guest.Summary.Name) : T("Rebrancher la carte {0} de {1}", _Key, Guest.Summary.Name);
-
-    /// <summary>Opens the window on a card (net0…); its state and the conflicting addresses are read again on opening.</summary>
-    public async Task ShowAsync(string key)
+    /// <summary>The state of the card and the conflicting addresses are read again on opening.</summary>
+    protected override async Task OnInitializedAsync()
     {
-        _Busy = false;
-        (_Key, _Link, _Error, _Busy) = (key, null, null, false);
-        StateHasChanged();
-        if (_Dialog is not null)
-            await _Dialog.ShowAsync();
-        if (_TargetCard is not null)
-            await _TargetCard.ResetAsync();
-        var read = await _Api.GetNicLinkAsync(Datacenter.Id, Guest.Summary.VmId, key);
-        if (_Key != key)
-            return;
-        (_Link, _Error) = (read.Data, read.Error);
-        StateHasChanged();
+        var read = await _Api.GetNicLinkAsync(Datacenter.Id, Guest.Summary.VmId, Line);
+        (_Link, _ActionError) = (read.Data, read.Error);
     }
 
     private async Task RunAsync(bool connect)
     {
-        if (_Busy)
-            return;
-
         var g = Guest.Summary;
-        _Busy = true;
-        _Error = null;
-        var label = connect ? T("Rebrancher — {0} {1}", g.Name, _Key) : T("Débrancher — {0} {1}", g.Name, _Key);
-        var done = connect ? T("Carte {0} de {1} rebranchée", _Key, g.Name) : T("Carte {0} de {1} débranchée", _Key, g.Name);
-        var result = await _Runner.RunInFormAsync(() => _Api.SetNicLinkAsync(Datacenter.Id, g.VmId, _Key, connect), label, done, error => _Error = error);
-        _Busy = false;
-        if (result is null)
-            return;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnChanged.InvokeAsync();
+        var label = connect ? T("Rebrancher — {0} {1}", g.Name, Line) : T("Débrancher — {0} {1}", g.Name, Line);
+        var done = connect ? T("Carte {0} de {1} rebranchée", Line, g.Name) : T("Carte {0} de {1} débranchée", Line, g.Name);
+        await SendAsync(() => _Runner.RunInFormAsync(() => _Api.SetNicLinkAsync(Datacenter.Id, g.VmId, Line, connect), label, done, Refused));
     }
 }

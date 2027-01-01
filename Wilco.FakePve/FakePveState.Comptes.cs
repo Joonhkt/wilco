@@ -10,13 +10,19 @@ public sealed partial class FakePveState
 {
     private readonly ConcurrentDictionary<string, bool> _DisabledUsers = new(StringComparer.Ordinal);
 
+    /// <summary>Tests: accounts added to those of the fake cluster.</summary>
+    internal List<Dictionary<string, object?>> OtherUsers { get; } = [];
+
     /// <summary>GET /access/users: the accounts of the fake cluster, those disabled by PUT with <c>enable=0</c>.</summary>
     internal List<Dictionary<string, object?>> AccessUsersNow()
     {
         var users = AccessUsers();
         users.AddRange(AccessWilcoUsers());
+        users.AddRange(OtherUsers);
         foreach (var user in users)
         {
+            // What Proxmox answers for an account without a token.
+            user.TryAdd("tokens", null);
             if (user["userid"] is string id && _DisabledUsers.TryGetValue(id, out var disabled))
                 user["enable"] = disabled ? 0 : 1;
         }

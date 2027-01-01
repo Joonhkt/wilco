@@ -7,6 +7,7 @@ using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -223,9 +224,9 @@ public sealed class CephHealthFixTests
             var context = Context("dc-slow", HealthCheckIds.CephSlowOsd);
 
             Assert.That((await fix.DiagnoseAsync(context, CancellationToken.None)).Gesture, Is.EqualTo(Messages.CephFix_Gesture_Restart));
-            await fix.ApplyAsync(context, CancellationToken.None);
+            await fix.ApplyShownAsync(context);
             Assert.That((await fix.DiagnoseAsync(context, CancellationToken.None)).Gesture, Is.EqualTo(Messages.CephFix_Gesture_TakeOut));
-            await fix.ApplyAsync(context, CancellationToken.None);
+            await fix.ApplyShownAsync(context);
 
             await setup.Received(1).RestartOsdAsync("dc-slow", 1, AppUser.System, false, Arg.Any<CancellationToken>());
             await setup.Received(1).TakeOutOsdAsync("dc-slow", 1, AppUser.System, Arg.Any<CancellationToken>());
@@ -237,7 +238,7 @@ public sealed class CephHealthFixTests
             var fix = new CephOsdHealthFix(ceph, setup, settings, TimeProvider.System, new MemoryRestartLog());
 
             var diagnosis = await fix.DiagnoseAsync(Context("dc-out", HealthCheckIds.CephOsd), CancellationToken.None);
-            await fix.ApplyAsync(Context("dc-out", HealthCheckIds.CephOsd), CancellationToken.None);
+            await fix.ApplyShownAsync(Context("dc-out", HealthCheckIds.CephOsd));
 
             Assert.That((diagnosis.Gesture, diagnosis.Blocker), Is.EqualTo((Messages.CephFix_Gesture_TakeOut, (string?)null)));
             await setup.Received(1).TakeOutOsdAsync("dc-out", 1, AppUser.System, Arg.Any<CancellationToken>());
@@ -258,7 +259,7 @@ public sealed class CephHealthFixTests
         {
             var (ceph, setup, settings) = Services(Overview([Osd(0, latency: 5), Osd(1, latency: 80), Osd(2, latency: 3)], Pool("vm")));
             var log = new MemoryRestartLog();
-            await new CephSlowOsdHealthFix(ceph, setup, settings, TimeProvider.System, log).ApplyAsync(Context("dc-slow2", HealthCheckIds.CephSlowOsd), CancellationToken.None);
+            await new CephSlowOsdHealthFix(ceph, setup, settings, TimeProvider.System, log).ApplyShownAsync(Context("dc-slow2", HealthCheckIds.CephSlowOsd));
 
             var afterRestart = new CephSlowOsdHealthFix(ceph, setup, settings, TimeProvider.System, log);
 
@@ -275,20 +276,34 @@ public sealed class CephHealthFixTests
 
         async Task PoolRedundancy_WhenAPoolHasOneCopy_ShouldOfferThreeCopiesOnlyWithThreeHosts()
         {
-            var (ceph, setup, _) = Services(Overview([Osd(0)], Pool("solo", 1, 1), Pool("vm")));
+            const long tib = 1L << 40;
+            var solo = Pool("solo", 1, 1) with { BytesUsed = tib };
+            var (ceph, setup, _) = Services(Overview([Osd(0)], solo, Pool("vm")));
             var fix = new CephPoolRedundancyHealthFix(ceph, setup);
             var context = Context("dc-red", "ceph.pool_no_redundancy") with { Shown = "solo" };
             var oneHost = await fix.DiagnoseAsync(context, CancellationToken.None);
             Assert.That(oneHost.Blocker, Is.Not.Null, "un seul nœud : trois copies impossibles");
 
-            var threeHosts = Overview([Osd(0)], Pool("solo", 1, 1), Pool("vm")) with
+            CephOverviewDto Hosts(long? used, string last = "up") => Overview([Osd(0)], solo, Pool("vm")) with
             {
-                Hosts = [.. new[] { "pve1", "pve2", "pve3" }.Select(h => new CephOsdHostDto { Name = h, Osds = [Osd(0) with { Host = h }] })]
+                Installed = true,
+                Hosts = [.. new[] { "pve1", "pve2", "pve3" }.Select(h => new CephOsdHostDto
+                {
+                    Name = h, Osds = [Osd(0, h == "pve3" ? last : "up") with { Host = h, Total = 4 * tib, Used = used }]
+                })]
             };
+            var threeHosts = Hosts(tib);
+            Assert.Multiple(() =>
+            {
+                Assert.That(CephHealthFixRules.RedundancyRefusal(threeHosts, [solo]), Is.Null);
+                Assert.That(CephHealthFixRules.RedundancyRefusal(Hosts(3 * tib), [solo]), Does.Contain("place"), "les deux copies de plus ne tiennent pas sous le seuil");
+                Assert.That(CephHealthFixRules.RedundancyRefusal(Hosts(null), [solo]), Is.EqualTo(Messages.CephFix_RedundancyUnread));
+                Assert.That(CephHealthFixRules.RedundancyRefusal(Hosts(tib, "down"), [solo]), Is.Not.Null, "un nœud sans OSD en service ne reçoit pas de copie");
+            });
             ceph.GetOverviewAsync("dc-red", true, Arg.Any<CancellationToken>()).Returns(threeHosts);
             setup.SetRedundancyAsync(default!, default!, default!, default).ReturnsForAnyArgs(Job());
             var diagnosis = await fix.DiagnoseAsync(context, CancellationToken.None);
-            await fix.ApplyAsync(context, CancellationToken.None);
+            await fix.ApplyShownAsync(context);
 
             Assert.That((diagnosis.Gesture, diagnosis.Blocker), Is.EqualTo((Messages.CephFix_Gesture_Redundancy, (string?)null)));
             await setup.Received(1).SetRedundancyAsync("dc-red", Arg.Is<IReadOnlyList<string>>(p => p.Count == 1 && p[0] == "solo"), AppUser.System, Arg.Any<CancellationToken>());
@@ -317,7 +332,7 @@ public sealed class CephHealthFixTests
         {
             var (ceph, setup, settings) = Services(Overview([Osd(0, latency: 90), Osd(2, latency: 3)], Pool("vm")));
             await new CephSlowOsdHealthFix(ceph, setup, settings, TimeProvider.System, new MemoryRestartLog())
-                .ApplyAsync(Context("dc-blue", "ceph.bluestore_slow_op_alert", "osd.2 observed slow operation indications in BlueStore"), CancellationToken.None);
+                .ApplyShownAsync(Context("dc-blue", "ceph.bluestore_slow_op_alert", "osd.2 observed slow operation indications in BlueStore"));
             await setup.Received(1).RestartOsdAsync("dc-blue", 2, AppUser.System, false, Arg.Any<CancellationToken>());
         }
 
@@ -355,7 +370,7 @@ public sealed class CephHealthFixTests
         async Task OsdFix_WhenTheServiceIsBlocked_ShouldUnblockIt()
         {
             var (ceph, setup, settings) = Services(Overview([Osd(0), Osd(1, "down")], Pool("vm")), Failure("osd.1", CephFailureCause.SystemdBlocked, true));
-            await new CephOsdHealthFix(ceph, setup, settings, TimeProvider.System, new MemoryRestartLog()).ApplyAsync(Context("dc-unblock", HealthCheckIds.CephOsd), CancellationToken.None);
+            await new CephOsdHealthFix(ceph, setup, settings, TimeProvider.System, new MemoryRestartLog()).ApplyShownAsync(Context("dc-unblock", HealthCheckIds.CephOsd));
             await setup.Received(1).UnblockAsync("dc-unblock", "osd.1", AppUser.System, false, Arg.Any<CancellationToken>());
         }
 

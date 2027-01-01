@@ -50,7 +50,7 @@ public static class HelpRoutes
             "integrations" => "integrations",
             "configuration" => "configuration",
             "wilco-state" => "etat-wilco",
-            "settings" or "administration" => "parametres",
+            "settings" or "administration" or "modules" => "parametres",
             "certificates" => "securite",
             "rights" => "droits",
             "account" => "compte",

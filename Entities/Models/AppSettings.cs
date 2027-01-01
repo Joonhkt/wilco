@@ -82,4 +82,10 @@ public sealed record SettingUpdateRequest
     ///     administrator), saving is refused (409) instead of silently overwriting; null: no check.
     /// </summary>
     public string? ExpectedValue { get; init; }
+
+    /// <summary>
+    ///     Answer of an administrator passkey, required to switch off "Production arming by passkey" only (challenge of
+    ///     <c>POST /api/settings/production-passkey/challenge</c>); ignored for any other setting.
+    /// </summary>
+    public PasskeyResponseRequest? Signature { get; init; }
 }

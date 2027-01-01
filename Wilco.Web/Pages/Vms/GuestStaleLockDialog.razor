@@ -12,6 +12,12 @@
         @if (_Lock is { } info)
         {
             <p class="stale-lead">@T("Il semblerait qu'aucune opération ne soit en cours sur la VM, pourtant un verrou « {0} » est en place.", info.Lock)</p>
+            @if (info.Lock == GuestLockRules.Rollback)
+            {
+                <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <div>@Messages.Lock_RollbackHalfway</div>
+                </div>
+            }
             <div class="stale-cause">
                 @if (info.Origin is { } origin)
                 {
@@ -68,6 +74,9 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private ErrorDetail? _Error;
     private GuestLockDto? _Lock;
 
@@ -105,6 +114,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _Busy = false;
         (_Error, _ActionError) = (null, null);
         if (_Dialog is not null)
@@ -142,12 +152,14 @@
 
         var g = Guest.Summary;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
-        var result = await _Runner.RunInFormAsync(() => _Api.UnlockGuestAsync(Datacenter.Id, g.VmId), T("Débloquer — {0}", g.Name), onError: error => _ActionError = error);
-        _Busy = false;
+        var result = await _Runner.RunInFormAsync(() => _Api.UnlockGuestAsync(Datacenter.Id, g.VmId), T("Débloquer — {0}", g.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

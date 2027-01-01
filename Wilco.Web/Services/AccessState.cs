@@ -55,12 +55,17 @@ internal sealed class AccessState
     private readonly ViewAsState _ViewAs;
     private readonly PublicSettingsState _Settings;
     private bool _ClientsHidden;
+    private readonly bool _ModulesOpen;
 
     /// <summary>Rights read once, read again at the next request if the first read failed (API restarted, outage).</summary>
     private readonly RetriedLoad<EffectiveAccessDto> _Load;
 
-    public AccessState(IProxmoxApiClient api, ViewAsState viewAs, PublicSettingsState? settings = null)
+    /// <summary>Last reading asked: "view as" started or left during a reading, the older answer is for somebody else.</summary>
+    private int _Reads;
+
+    public AccessState(IProxmoxApiClient api, ViewAsState viewAs, PublicSettingsState? settings = null, IConfiguration? configuration = null)
     {
+        _ModulesOpen = configuration?.GetValue<bool>(OpenModules.Key) ?? false;
         _Api = api;
         _Settings = settings ?? new PublicSettingsState(api);
         _ViewAs = viewAs;
@@ -75,6 +80,9 @@ internal sealed class AccessState
 
     /// <summary>Clients space hidden (setting "interface.espace-clients" disabled).</summary>
     public bool ClientsHidden => _ClientsHidden;
+
+    /// <inheritdoc cref="UiAccess.ModulesOpen" />
+    public bool ModulesOpen => _ModulesOpen;
 
     // "See the clients" is false while the space is hidden: Health, VM page, Tasks and reports no longer show anything of it.
     public bool Has(string capability) => !(_ClientsHidden && capability == Entities.Constants.Capabilities.ClientsView)
@@ -207,10 +215,15 @@ internal sealed class AccessState
 
     private async Task<(bool Ok, EffectiveAccessDto? Value)> LoadAsync()
     {
+        var read = ++_Reads;
         var clientsSpace = _Settings.GetTextAsync(InterfaceSettings.ClientsSpace);
         var response = await _Api.GetMyAccessAsync();
+        var clients = await clientsSpace;
+        // Older than the last question: dropped, whoever was waiting for it gets the rights of the last one.
+        if (read != _Reads)
+            return (true, await _Load.GetAsync());
         // Clients space: hidden as long as the setting does not show it; unreadable settings, its default.
-        _ClientsHidden = !SettingRules.AsBoolean(await clientsSpace);
+        _ClientsHidden = !SettingRules.AsBoolean(clients);
         Current = response.Success ? response.Data : null;
         if (_ClientsHidden && Current is { } access)
             Current = access with { Spaces = [.. access.Spaces.Where(s => s != Entities.Constants.Spaces.Clients)] };
@@ -232,7 +245,7 @@ internal sealed class AccessState
     ///     What the interface offers (sidebar, palette, help): the session roles and its spaces, or, in "view as",
     ///     those of the viewed person.
     /// </summary>
-    public UiAccess Ui(ClaimsPrincipal user) => UiAccess.Of(user.IsInRole, Current, IsViewingAs, _ClientsHidden);
+    public UiAccess Ui(ClaimsPrincipal user) => UiAccess.Of(user.IsInRole, Current, IsViewingAs, _ClientsHidden, _ModulesOpen);
 
     /// <summary>Can the audit log be read (<see cref="UserRoles.ReadAudit" />, or the viewed person in "view as"): "Log" link, audit tile.</summary>
     public async Task<bool> CanReadAuditAsync(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? authentication)

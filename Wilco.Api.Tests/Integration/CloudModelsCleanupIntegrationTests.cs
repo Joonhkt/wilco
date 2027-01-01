@@ -12,6 +12,9 @@ namespace Wilco.Api.Tests.Integration;
 [TestFixture]
 public sealed class CloudModelsCleanupIntegrationTests
 {
+    /// <summary>Expired, and never the day of the test: the templates replaced today carry it in their name.</summary>
+    private static readonly DateOnly _Replaced = DateOnly.FromDateTime(DateTime.Now).AddDays(-200);
+
     [Test]
     public async Task RunSchedule_ShouldCleanOnceNotPerModel()
     {
@@ -21,6 +24,7 @@ public sealed class CloudModelsCleanupIntegrationTests
         await using var api = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<ICloudImageFeed>(feed)));
         using var client = api.CreateClient();
         var datacenter = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        await ApiFactory.AllowAutomaticTasksAsync(client, datacenter.Id);
         feed.Dates["debian-12"] = new DateOnly(2026, 9, 1);
         feed.Dates["rocky-9"] = new DateOnly(2026, 9, 1);
         foreach (var image in new[] { "debian-12", "rocky-9" })
@@ -39,7 +43,7 @@ public sealed class CloudModelsCleanupIntegrationTests
         var deadline = DateTime.UtcNow.AddSeconds(120);
         while (runner.GetRecent().Any(j => !before.Contains(j.Id) && !j.IsFinished) && DateTime.UtcNow < deadline)
             await Task.Delay(200);
-        var cleans = jobs.SelectMany(j => j.Steps).Count(s => s.Label.Contains("ancien-0101", StringComparison.Ordinal));
+        var cleans = jobs.SelectMany(j => j.Steps).Count(s => s.Label.Contains(CloudModelRules.OldName("tpl-debian-12", _Replaced), StringComparison.Ordinal));
 
         Assert.Multiple(() =>
         {
@@ -75,7 +79,7 @@ public sealed class CloudModelsCleanupIntegrationTests
             started.Add(body.Data!);
         }
 
-        var cleans = started.SelectMany(j => j.Steps).Count(s => s.Label.Contains("ancien-0101", StringComparison.Ordinal));
+        var cleans = started.SelectMany(j => j.Steps).Count(s => s.Label.Contains(CloudModelRules.OldName("tpl-debian-12", _Replaced), StringComparison.Ordinal));
         foreach (var job in started)
             await client.PollJobAsync(job.Id, 120);
 
@@ -100,6 +104,7 @@ public sealed class CloudModelsCleanupIntegrationTests
         await using var api = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<ICloudImageFeed>(feed)));
         using var client = api.CreateClient();
         var production = await ApiFactory.CreateDatacenterAsync(client);
+        await ApiFactory.AllowAutomaticTasksAsync(client, production.Id);
         await client.ArmAsync(production.Id);
         feed.Dates["debian-12"] = new DateOnly(2026, 9, 1);
         Assert.That((await Post(client, production, "debian-12")).State, Is.EqualTo(JobState.Ok));
@@ -128,14 +133,13 @@ public sealed class CloudModelsCleanupIntegrationTests
     {
         var column = (await client.GetFromJsonAsync<ApiResponse<CloudModelColumnDto>>($"/api/datacenters/{datacenter.Id}/cloud-models", ApiFactory.Json))!.Data!;
         var node = column.Cells.Single(c => c.ImageId == "debian-12").Node!;
-        var replaced = new DateOnly(2026, 1, 1);
-        var oldName = CloudModelRules.OldName("tpl-debian-12", replaced);
+        var oldName = CloudModelRules.OldName("tpl-debian-12", _Replaced);
         using var pve = factory.CreateFakePveClient();
         using (var clone = new FormUrlEncodedContent(new Dictionary<string, string> { ["newid"] = "9300", ["name"] = oldName, ["full"] = "1" }))
             (await pve.PostAsync($"api2/json/nodes/{node}/qemu/9201/clone", clone)).EnsureSuccessStatusCode();
         // The copy holds its "clone" lock for a moment: the mark and the conversion wait for it to drop.
         await RetryAsync(() => pve.PutAsync($"api2/json/nodes/{node}/qemu/9300/config",
-            new FormUrlEncodedContent(new Dictionary<string, string> { ["description"] = CloudModelRules.OldMark("debian-12", 9201, replaced) })));
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["description"] = CloudModelRules.OldMark("debian-12", 9201, _Replaced) })));
         await RetryAsync(() => pve.PostAsync($"api2/json/nodes/{node}/qemu/9300/template", new FormUrlEncodedContent(new Dictionary<string, string>())));
         var until = DateTime.UtcNow.AddSeconds(30);
         while (!(await pve.GetStringAsync($"api2/json/nodes/{node}/qemu/9300/config")).Contains("\"template\":\"1\"", StringComparison.Ordinal) && DateTime.UtcNow < until)

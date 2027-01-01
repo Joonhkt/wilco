@@ -99,6 +99,12 @@ internal interface IDialogService
     /// <summary>Answer of the confirmation window, with the typed input and the shutdown choice when there are any.</summary>
     void SetConfirmResult(bool result, string? typed = null, ShutdownOptions? shutdown = null);
 
+    /// <summary>
+    ///     Answer of the window that shows <paramref name="request" />; false, and nothing answered, if another request has taken its place
+    ///     since (a confirmation still arming when it was replaced never answers for the next one).
+    /// </summary>
+    bool Answer(ConfirmDialogRequest request, bool result, string? typed = null, ShutdownOptions? shutdown = null);
+
     /// <summary>The detail window has just been closed.</summary>
     void NotifyDetailClosed();
 }
@@ -108,6 +114,7 @@ internal sealed class DialogService : IDialogService
     // One pending wait per kind of window; replacing it first settles the previous one (page left, double-click).
     private readonly Lock _Gate = new();
     private TaskCompletionSource<bool>? _Answer;
+    private ConfirmDialogRequest? _Asked;
     private TaskCompletionSource<bool>? _Seen;
 
     public event Action<ConfirmDialogRequest>? OnConfirmRequested;
@@ -122,7 +129,13 @@ internal sealed class DialogService : IDialogService
 
     public Task<bool> ConfirmAsync(ConfirmDialogRequest request)
     {
-        var answer = Replace(ref _Answer, previous: false);
+        Task<bool> answer;
+        lock (_Gate)
+        {
+            answer = Replace(ref _Answer, previous: false);
+            _Asked = request;
+        }
+
         OnConfirmRequested?.Invoke(request);
         return answer;
     }
@@ -140,6 +153,17 @@ internal sealed class DialogService : IDialogService
         {
             (Typed, Shutdown) = result ? (typed?.Trim() ?? "", shutdown) : ("", null);
             Settle(ref _Answer, result);
+        }
+    }
+
+    public bool Answer(ConfirmDialogRequest request, bool result, string? typed = null, ShutdownOptions? shutdown = null)
+    {
+        lock (_Gate)
+        {
+            if (!ReferenceEquals(request, _Asked))
+                return false;
+            SetConfirmResult(result, typed, shutdown);
+            return true;
         }
     }
 

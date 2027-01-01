@@ -33,7 +33,17 @@ internal sealed partial class GuestOperationsService
         var shutdown = CheckedShutdown(request);
         return StartBulkJobAsync(ToolIds.BulkPower, request.Targets,
             count => string.Format(CultureInfo.CurrentCulture, Messages.Job_BulkPower_Title, ActionWords.Of(request.Action), count),
-            async (target, _, token) => await PowerAsync(target.DatacenterId, target.VmId, request.Action, shutdown, user, token), user, ct,
+            async (target, context, token) =>
+            {
+                var result = await PowerAsync(target.DatacenterId, target.VmId, request.Action, shutdown, user, token);
+                if (request.Action == PowerAction.Reboot && result.Upid is { } upid)
+                {
+                    await context.FollowAsync(upid);
+                    await EnsureRestartedAsync(target.DatacenterId, target.VmId, upid, token);
+                }
+
+                return result;
+            }, user, ct,
             request.Action.ToString().ToLowerInvariant(), startup: request.Action == PowerAction.Start ? (request.WholeNode ? StartupScope.WholeNode : StartupScope.Guests) : null);
     }
 
@@ -46,8 +56,23 @@ internal sealed partial class GuestOperationsService
         return options;
     }
 
+    /// <summary>HA "disabled" stops the VM, "removed" takes its safeguard away: only the machine shown, never another one under its number.</summary>
+    private static IReadOnlyList<GuestTarget> HaTargets(BulkHaRequest request)
+    {
+        if (request.Action is BulkHaAction.Disabled or BulkHaAction.Remove)
+            RequireShown(request.Targets);
+        return request.Targets;
+    }
+
+    private static IReadOnlyList<GuestTarget> ProtectionTargets(BulkProtectionRequest request)
+    {
+        if (!request.Protected)
+            RequireShown(request.Targets);
+        return request.Targets;
+    }
+
     public Task<JobDto> BulkHaJobAsync(BulkHaRequest request, AppUser user, CancellationToken ct) =>
-        StartBulkJobAsync(ToolIds.BulkHa, request.Targets,
+        StartBulkJobAsync(ToolIds.BulkHa, HaTargets(request),
             count => string.Format(CultureInfo.CurrentCulture, Messages.Job_BulkHa_Title, count, HaLabel(request.Action)),
             async (target, step, token) =>
             {
@@ -160,6 +185,9 @@ internal sealed partial class GuestOperationsService
             throw ApiException.Validation(storageError);
         var targets = CheckLotTargets(request.Targets);
         var datacenterId = SingleDatacenter(targets, Messages.Error_BulkMigration_OneDatacenter);
+        // Destination storage within their object groups, as for a single migration (403 traced), before the job.
+        if (!string.IsNullOrWhiteSpace(request.TargetStorage))
+            await services.GetRequiredService<IResourceScope>().EnsureStorageAsync(Capabilities.VmMigrate, datacenterId, request.TargetStorage, ct);
         // A limited account only targets its nodes, or "(auto)"; another named node = unknown node, word for word, before the job.
         // Its rights are taken here: the step (outside a request, where everything is allowed) rechecks the target with them.
         var access = services.GetRequiredService<IAccessContext>();
@@ -236,7 +264,7 @@ internal sealed partial class GuestOperationsService
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var nodes = await inventory.GetNodesAsync(datacenter, ct);
         var guests = new List<BulkMigrationGuest>();
-        var localBytes = new List<(string Node, long Bytes)>();
+        var localBytes = new List<(string Node, long Bytes, bool Running, IReadOnlyList<string> Storages)>();
         foreach (var target in checkedTargets)
         {
             var context = await inventory.FindGuestAsync(datacenterId, target.VmId, ct);
@@ -245,7 +273,7 @@ internal sealed partial class GuestOperationsService
                 context.Guest.HaState is not null, constraints.Placement, constraints.LocalResources, constraints.LocalDisks,
                 context.Guest.Type == GuestType.Lxc));
             if (constraints.LocalStorages.Count > 0 && constraints.LocalResources.Count == 0)
-                localBytes.Add((context.Guest.Node, constraints.LocalBytes));
+                localBytes.Add((context.Guest.Node, constraints.LocalBytes, context.Guest.IsRunning, constraints.LocalStorages));
         }
 
         // A limited account only reads its target nodes and their RAM; without a member node, none ("(auto)").
@@ -254,12 +282,20 @@ internal sealed partial class GuestOperationsService
         if (localBytes.Count == 0)
             return plan;
         // Local disks: destination storages offered per node, those that have room for the disks of the VMs leaving from them.
-        var storages = await inventory.GetStoragesAsync(datacenter, ct);
+        // Only those of the object groups of the caller.
+        var storages = ResourceScopeRules.Storages(await inventory.GetStoragesAsync(datacenter, ct),
+            services.GetRequiredService<IResourceScope>().Of(Capabilities.VmMigrate), datacenterId, s => s.Storage);
         return plan with
         {
             Candidates = [.. plan.Candidates.Select(c => c with
             {
-                StorageChoices = MigrationStorageRules.FittingChoices(c.Node, storages, localBytes.Where(l => l.Node != c.Node).Sum(l => l.Bytes))
+                // One storage for all: a stopped VM only takes one of the type of its own, as in the window of a single VM.
+                StorageChoices =
+                [
+                    .. MigrationStorageRules.FittingChoices(c.Node, storages, localBytes.Where(l => l.Node != c.Node).Sum(l => l.Bytes))
+                        .Where(s => localBytes.Where(l => l.Node != c.Node && !l.Running).All(l => MigrationStorageRules.SourceTypes(l.Storages, storages) is var types
+                                                                                                  && (types.Count == 0 || types.Contains(s.Type))))
+                ]
             })]
         };
     }
@@ -285,7 +321,7 @@ internal sealed partial class GuestOperationsService
             // Put under HA: a VM already under HA is left aside (counted apart), never modified.
             ? RunBulkAsync(request.Targets, (target, token) => AddHaAsync(target.DatacenterId, target.VmId, user, token), ct,
                 (target, token) => IsUnderHaAsync(target, token), launch)
-            : RunBulkAsync(request.Targets, (target, token) => request.Action switch
+            : RunBulkAsync(HaTargets(request), (target, token) => request.Action switch
             {
                 BulkHaAction.Remove => RemoveHaAsync(target.DatacenterId, target.VmId, user, token),
                 BulkHaAction.Ignored => SetHaStateAsync(target.DatacenterId, target.VmId, HaRequestedState.Ignored, user, token),
@@ -430,6 +466,21 @@ internal sealed partial class GuestOperationsService
             });
         }
 
+        return Gate(confirmed, refused, places, harmless, clicked, renamed: false);
+    }
+
+    public IGuestGate KeptGate(IReadOnlyList<GuestIdentity> kept)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        var confirmed = new ConcurrentDictionary<(string, int), GuestIdentity>(
+            kept.DistinctBy(k => (k.DatacenterId, k.VmId)).Select(k => KeyValuePair.Create((k.DatacenterId, k.VmId), k)));
+        return Gate(confirmed, new ConcurrentDictionary<(string, int), ApiException>(), new Dictionary<string, string>(StringComparer.Ordinal), harmless: true,
+            clicked: false, renamed: true);
+    }
+
+    private GuestGateRun Gate(ConcurrentDictionary<(string, int), GuestIdentity> confirmed, ConcurrentDictionary<(string, int), ApiException> refused,
+        Dictionary<string, string> places, bool harmless, bool clicked, bool renamed)
+    {
         // wilco steps of this operation, successful on a VM since its last pass (task, or null: write without a task).
         var owned = new ConcurrentDictionary<(string, int), ConcurrentQueue<string?>>();
         // Markers expected after a wilco snapshot rollback (snapshot configuration read just before, on the confirmed machine).
@@ -449,7 +500,7 @@ internal sealed partial class GuestOperationsService
             if (owned.TryRemove(key, out var own) && confirmed.GetValueOrDefault(key) is { } before
                 && await RebaselineAsync(before, [.. own], snapshot, token) is { } after)
                 confirmed[key] = after;
-            if (await EnsureSameGuestAsync(confirmed.GetValueOrDefault(key), harmless, clicked, clickedAt, token) == GuestIdentityMatch.Gone)
+            if (await EnsureSameGuestAsync(confirmed.GetValueOrDefault(key), harmless, clicked, clickedAt, token, renamed) == GuestIdentityMatch.Gone)
                 throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Guest_NotFound, target.VmId,
                     places.GetValueOrDefault(target.DatacenterId, target.DatacenterId)));
         }, (target, upid) => owned.GetOrAdd((target.DatacenterId, target.VmId), _ => new ConcurrentQueue<string?>()).Enqueue(upid),
@@ -493,7 +544,7 @@ internal sealed partial class GuestOperationsService
     }
 
     public Task<JobDto> BulkProtectionJobAsync(BulkProtectionRequest request, AppUser user, CancellationToken ct) =>
-        StartBulkJobAsync(ToolIds.BulkProtection, request.Targets,
+        StartBulkJobAsync(ToolIds.BulkProtection, ProtectionTargets(request),
             count => string.Format(CultureInfo.CurrentCulture, request.Protected ? Messages.Job_BulkProtectionOn_Title : Messages.Job_BulkProtectionOff_Title, count),
             async (target, _, token) => await SetProtectionAsync(target.DatacenterId, target.VmId, request.Protected, user, token), user, ct);
 

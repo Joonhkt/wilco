@@ -1,3 +1,4 @@
+using Entities.Constants;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Services;
@@ -823,9 +824,10 @@ public sealed class HealthServiceTests
     };
 
     private HealthService Service(IPbsWriterService? writers = null, IPbsService? pbs = null, INotificationRulesService? rules = null,
-        Wilco.Api.Services.PublicAddress.IPublicAddress? options = null, IReverseProxyService? reverseProxies = null) => new(_Datacenters, _PbsServers, _Inventory, Substitute.For<IProxmoxClientFactory>(), new BackupInventoryReader(_Settings, Substitute.For<Wilco.Api.Data.IAuditRepository>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<BackupInventoryReader>.Instance), _Tools,
+        Wilco.Api.Services.PublicAddress.IPublicAddress? options = null, IReverseProxyService? reverseProxies = null, IProxmoxClientFactory? clients = null,
+        IAccessContext? access = null) => new(_Datacenters, _PbsServers, _Inventory, clients ?? Substitute.For<IProxmoxClientFactory>(), new BackupInventoryReader(_Settings, Substitute.For<Wilco.Api.Data.IAuditRepository>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<BackupInventoryReader>.Instance), _Tools,
         pbs ?? Substitute.For<IPbsService>(), writers ?? NoPbsWriters(), _Tuning, _Settings, _Runs, _Decisions, _Audit, _Hub, _Notifications,
-        rules ?? DefaultRules(), Substitute.For<IHostApplicationLifetime>(), EverythingAccess(), Substitute.For<Wilco.Api.Connectors.IGatusClient>(), Substitute.For<IWebCertificateStore>(), _Peaks, new NoRelocations(), new NoIpmiCertificates(), new NoCardProbe(), _Time,
+        rules ?? DefaultRules(), Substitute.For<IHostApplicationLifetime>(), access ?? EverythingAccess(), Substitute.For<Wilco.Api.Connectors.IGatusClient>(), Substitute.For<IWebCertificateStore>(), _Peaks, new NoRelocations(), new NoIpmiCertificates(), new NoCardProbe(), _Time,
         NullLogger<HealthService>.Instance, publicAddress: options, reverseProxies: reverseProxies);
 
     /// <summary>No management card (the interface is internal: no NSubstitute substitute).</summary>
@@ -842,8 +844,10 @@ public sealed class HealthServiceTests
         public Task<RelocationRow?> GetAsync(long id, CancellationToken ct) => Task.FromResult<RelocationRow?>(null);
         public Task<IReadOnlyList<RelocationRow>> GetManyAsync(IReadOnlyCollection<long> ids, CancellationToken ct) => Task.FromResult<IReadOnlyList<RelocationRow>>([]);
         public Task<IReadOnlyList<RelocationRow>> ByJobAsync(string jobId, CancellationToken ct) => Task.FromResult<IReadOnlyList<RelocationRow>>([]);
+        public Task<IReadOnlyList<RelocationRow>> OpenAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<RelocationRow>>([]);
         public Task<IReadOnlyList<RelocationRow>> KeptAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<RelocationRow>>([]);
         public Task<IReadOnlySet<int>> MovedAwayAsync(string sourceId, CancellationToken ct) => Task.FromResult<IReadOnlySet<int>>(new HashSet<int>());
+        public Task<IReadOnlyList<RelocationRow>> UnfinishedAsync(string datacenterId, IReadOnlyCollection<int> vmIds, CancellationToken ct) => Task.FromResult<IReadOnlyList<RelocationRow>>([]);
         public Task<RelocationRow?> UpdateAsync(long id, Action<RelocationRow> change, CancellationToken ct) => Task.FromResult<RelocationRow?>(null);
     }
 
@@ -919,6 +923,50 @@ public sealed class HealthServiceTests
         var report = await _Service.RefreshAsync(_User, null, CancellationToken.None);
 
         Assert.That(report.Findings.Any(f => f.Check == HealthCheckIds.NodeUpdates), Is.False, "liste des paquets illisible : rien à contrôler");
+    }
+
+    [Test]
+    public async Task RefreshAsync_WhenOneVmAnswersSomethingUnexpected_ShouldJudgeTheOthersAndSaySo()
+    {
+        var dc = TestData.Datacenter("dc-a");
+        _Datacenters.GetAllAsync(Arg.Any<CancellationToken>()).Returns([dc]);
+        _Inventory.GetOverviewAsync("dc-a", Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(Overview(dc, reachable: true));
+        GuestSummary Guest(int id) => new() { DatacenterId = dc.Id, DatacenterName = dc.Name, VmId = id, Name = $"vm{id}", Node = "n1", Status = "running", Type = GuestType.Qemu };
+        _Inventory.GetGuestsAsync(dc, Arg.Any<CancellationToken>()).Returns([Guest(101), Guest(102)]);
+        var routes = new PveRoutes(new()
+        {
+            ["nodes/n1/qemu/101/snapshot"] = """[{"name":"odd","snaptime":999999999999999}]""", ["nodes/n1/qemu/101/config"] = "{}",
+            ["nodes/n1/qemu/102/snapshot"] = """[{"name":"old","snaptime":1000}]""", ["nodes/n1/qemu/102/config"] = """{"scsi0":"local:vm-102-disk-0,backup=0,size=8G"}"""
+        });
+
+        var report = await Service(clients: routes.Factory()).RefreshAsync(_User, null, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Findings.SingleOrDefault(f => f.Check == HealthCheckIds.SnapshotOld)?.Items.Single().Label, Is.EqualTo("vm102 (102)"));
+            Assert.That(report.Findings.SingleOrDefault(f => f.Check == HealthCheckIds.DiskNotBackedUp)?.Items.Single().Label, Is.EqualTo("vm102 (102)"));
+            Assert.That(report.Skipped.Count(s => s.Contains("vm101", StringComparison.Ordinal)), Is.EqualTo(1), string.Join(" | ", report.Skipped));
+        });
+    }
+
+    [Test]
+    public async Task GetLastAsync_WhenTheVmsOfARestrictedAccountCannotBeRead_ShouldSayTheDatacenterIsNotChecked()
+    {
+        var dc = TestData.Datacenter("dc-a");
+        _Datacenters.GetAllAsync(Arg.Any<CancellationToken>()).Returns([dc]);
+        _Inventory.GetOverviewAsync("dc-a", Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(Overview(dc, reachable: true));
+        _Inventory.GetGuestsAsync(dc, Arg.Any<CancellationToken>()).Returns([]);
+        var access = EverythingAccess();
+        var service = Service(access: access);
+        await service.RefreshAsync(_User, null, CancellationToken.None);
+
+        AccessGrant[] grants = [new(Capabilities.Infrastructure, ScopeType.Pool, AccessRules.PoolScopeId("dc-a", "client-a"), "dc-a")];
+        access.Scope(Arg.Any<string>()).Returns(call => AccessScope.Of(grants, call.Arg<string>()));
+        _Inventory.GetGuestsAsync(dc, Arg.Any<CancellationToken>()).Returns<IReadOnlyList<GuestSummary>>(_ => throw Exceptions.ApiException.InvalidState("injoignable"));
+        var report = await service.GetLastAsync(_User, CancellationToken.None);
+
+        Assert.That(report.Sections, Is.Empty);
+        Assert.That(report.NotChecked.Select(t => t.Id), Is.EqualTo(new[] { "dc-a" }));
     }
 }
 

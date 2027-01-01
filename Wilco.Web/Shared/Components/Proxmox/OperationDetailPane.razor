@@ -121,7 +121,7 @@
         get
         {
             var verb = OwnCode is { } own && OperationCatalog.FunctionLabel(own) is { } label ? OperationCatalog.Capitalized(label)
-                : Entry is { } e ? AuditDisplay.ActionLabel(e.Action) : ProxmoxTask is { } t ? TaskDisplay.TypeLabel(t.Type) ?? t.Type : "";
+                : Entry is { } e ? AuditDisplay.ActionLabel(e) : ProxmoxTask is { } t ? TaskDisplay.TypeLabel(t.Type) ?? t.Type : "";
             return Name is { Length: > 0 } name ? $"{verb} {name}" : verb;
         }
     }
@@ -134,11 +134,11 @@
     private string FunctionText(OperationNumber? parsed)
     {
         if (parsed is not { } p)
-            return Entry is { } e ? AuditDisplay.ActionLabel(e.Action) : "";
+            return Entry is { } e ? AuditDisplay.ActionLabel(e) : "";
         var label = OperationCatalog.FunctionLabel(p.Code)
-                    ?? (Entry is { } entry && OwnCode == p.Code ? AuditDisplay.ActionLabel(entry.Action) : null)
+                    ?? (Entry is { } entry && OwnCode == p.Code ? AuditDisplay.ActionLabel(entry) : null)
                     ?? OperationCatalog.FamilyLabel(p.Code)
-                    ?? (Entry is { } other ? AuditDisplay.ActionLabel(other.Action) : "");
+                    ?? (Entry is { } other ? AuditDisplay.ActionLabel(other) : "");
         var step = OwnCode is { } own && own != p.Code && OperationCatalog.FunctionLabel(own) is { } ownLabel ? $" › {ownLabel}" : "";
         return $"{p.Code.Function} · {label}{step}";
     }

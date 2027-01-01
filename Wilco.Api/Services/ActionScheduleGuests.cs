@@ -23,6 +23,7 @@ internal sealed class ActionScheduleGuests(
     IDatacenterRepository datacenters,
     IAuditService audit,
     GuestLives lives,
+    ScheduleSeals seals,
     TimeProvider time,
     ILogger<ActionScheduleGuests> logger) : IGuestStateKeeper
 {
@@ -42,45 +43,28 @@ internal sealed class ActionScheduleGuests(
         return PruneAsync(datacenterId, (_, vmId) => GuestLifeRules.IsGuest(vmId) && !alive.Contains(vmId), ct);
     }
 
+    public async Task<IReadOnlyCollection<int>> KeptGuestsAsync(string datacenterId, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var rows = await db.ActionSchedules.AsNoTracking()
+            .Where(s => s.DatacenterId == datacenterId && (s.TargetKind == PlanTargetKind.Vm || s.TargetKind == PlanTargetKind.Docker))
+            .Select(s => new { s.TargetKind, s.TargetId, s.VmIdsJson }).ToListAsync(ct);
+        return rows.SelectMany(r => r.TargetKind == PlanTargetKind.Vm
+            ? JsonSerializer.Deserialize<List<int>>(r.VmIdsJson, _Json) ?? []
+            : int.TryParse(r.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var host) ? [host] : []).ToHashSet();
+    }
+
     private async Task PruneAsync(string datacenterId, Func<ActionScheduleRow, int, bool> ended, CancellationToken ct)
     {
         var done = new List<(ActionScheduleRow Row, string Action, AuditDetail Detail)>();
-        var now = time.GetUtcNow();
-        await using (var db = await contexts.CreateDbContextAsync(ct))
-        {
-            var rows = await db.ActionSchedules
-                .Where(s => s.DatacenterId == datacenterId && (s.TargetKind == PlanTargetKind.Vm || s.TargetKind == PlanTargetKind.Docker)).OrderBy(s => s.Id)
-                .ToListAsync(ct);
-            foreach (var row in rows)
-            {
-                if (row.TargetKind == PlanTargetKind.Docker)
-                {
-                    // The Docker host is a VM: without it, nothing left to launch; already paused, nothing more (the run checks again on resume).
-                    if (!row.Active || !int.TryParse(row.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var host) || !ended(row, host))
-                        continue;
-                    Disable(row, now, F(Messages.ActionPlanner_Disabled_HostGone, Label(host)));
-                    done.Add((row, AuditActions.ActionSchedulePause, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_HostGone), row.Name, Label(host))));
-                    continue;
-                }
-
-                var (kept, removed) = GuestLifeRules.Without(JsonSerializer.Deserialize<List<int>>(row.VmIdsJson, _Json) ?? [], vmId => ended(row, vmId));
-                if (removed.Count == 0)
-                    continue;
-                row.VmIdsJson = JsonSerializer.Serialize(kept, _Json);
-                // A run read before this removal does not leave with the old list (reservation on UpdatedAt); it leaves again at the next read.
-                row.UpdatedAt = now;
-                done.AddRange(removed.Select(vmId =>
-                    (row, AuditActions.ActionScheduleUpdate, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_GuestRemoved), Label(vmId), row.Name))));
-                if (kept.Count > 0)
-                    continue;
-                Disable(row, now, Messages.ActionPlanner_Disabled_NoVm);
-                done.Add((row, AuditActions.ActionSchedulePause, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_Emptied), row.Name)));
-            }
-
-            if (done.Count == 0)
-                return;
-            await db.SaveChangesAsync(ct);
-        }
+        // Edited by somebody during the removal: their version stays and is read again, never written over with the one read before.
+        var again = true;
+        for (var pass = 1; again && pass <= Passes; pass++)
+            again = !await PruneOnceAsync(datacenterId, ended, done, ct);
+        if (again)
+            logger.LogWarning("Programmations de {Datacenter} modifiées sans cesse : VM terminées retirées au prochain passage", datacenterId);
+        if (done.Count == 0)
+            return;
 
         var datacenter = await datacenters.GetAsync(datacenterId, ct);
         foreach (var (row, action, detail) in done)
@@ -91,6 +75,73 @@ internal sealed class ActionScheduleGuests(
                 AuditEntityTypes.Datacenter, datacenterId, new AuditContext { EntityName = row.Name, Datacenter = datacenter, Detail = detail });
         }
     }
+
+    private const int Passes = 5;
+
+    /// <summary>One reading and its writes; false if a schedule changed between the two (to read again).</summary>
+    private async Task<bool> PruneOnceAsync(string datacenterId, Func<ActionScheduleRow, int, bool> ended, List<(ActionScheduleRow Row, string Action, AuditDetail Detail)> done,
+        CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        var complete = true;
+        await using (var db = await contexts.CreateDbContextAsync(ct))
+        {
+            var rows = await db.ActionSchedules.AsNoTracking()
+                .Where(s => s.DatacenterId == datacenterId && (s.TargetKind == PlanTargetKind.Vm || s.TargetKind == PlanTargetKind.Docker)).OrderBy(s => s.Id)
+                .ToListAsync(ct);
+            foreach (var row in rows)
+            {
+                var read = row.UpdatedAt;
+                if (row.TargetKind == PlanTargetKind.Docker)
+                {
+                    // The Docker host is a VM: without it, nothing left to launch; already paused, nothing more (the run checks again on resume).
+                    if (!row.Active || !int.TryParse(row.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var host) || !ended(row, host))
+                        continue;
+                    Disable(row, now, F(Messages.ActionPlanner_Disabled_HostGone, Label(host)));
+                    if (!await SaveAsync(db, row, read, ct))
+                    {
+                        complete = false;
+                        continue;
+                    }
+
+                    done.Add((row, AuditActions.ActionSchedulePause, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_HostGone), row.Name, Label(host))));
+                    continue;
+                }
+
+                var (kept, removed) = GuestLifeRules.Without(JsonSerializer.Deserialize<List<int>>(row.VmIdsJson, _Json) ?? [], vmId => ended(row, vmId));
+                if (removed.Count == 0)
+                    continue;
+                var armedBy = seals.Read(row);
+                // Switched off by a person: it stays theirs, a save never switches it on again. The audit says which VMs left.
+                var offByHand = !row.Active && !row.IsStoppedByWilco();
+                row.VmIdsJson = JsonSerializer.Serialize(kept, _Json);
+                // Fewer targets than approved: still approved, if it was.
+                if (armedBy is { } by)
+                    seals.Seal(row, by);
+                // A run read before this removal does not leave with the old list (reservation on UpdatedAt); it leaves again at the next read.
+                row.UpdatedAt = now;
+                if (kept.Count == 0 && !offByHand)
+                    Disable(row, now, Messages.ActionPlanner_Disabled_NoVm);
+                if (!await SaveAsync(db, row, read, ct))
+                {
+                    complete = false;
+                    continue;
+                }
+
+                done.AddRange(removed.Select(vmId =>
+                    (row, AuditActions.ActionScheduleUpdate, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_GuestRemoved), Label(vmId), row.Name))));
+                if (kept.Count == 0 && !offByHand)
+                    done.Add((row, AuditActions.ActionSchedulePause, AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_Emptied), row.Name)));
+            }
+        }
+
+        return complete;
+    }
+
+    private static async Task<bool> SaveAsync(WilcoDbContext db, ActionScheduleRow row, DateTimeOffset read, CancellationToken ct) =>
+        await db.ActionSchedules.Where(s => s.Id == row.Id && s.UpdatedAt == read).ExecuteUpdateAsync(s => s.SetProperty(x => x.VmIdsJson, row.VmIdsJson).SetProperty(x => x.Arming, row.Arming)
+            .SetProperty(x => x.Active, row.Active).SetProperty(x => x.NextRunAt, row.NextRunAt).SetProperty(x => x.UpdatedAt, row.UpdatedAt)
+            .SetProperty(x => x.LastMessage, row.LastMessage).SetProperty(x => x.LastOutcome, row.LastOutcome), ct) > 0;
 
     /// <summary>Disabled, never deleted: the reason is shown on its line ("Not run: …") until a person fixes it.</summary>
     private static void Disable(ActionScheduleRow row, DateTimeOffset now, string reason)

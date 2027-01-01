@@ -20,16 +20,22 @@ public static class NodeScriptSigning
     /// <summary>Public key as the script carries it: SubjectPublicKeyInfo in base64, one line.</summary>
     public static string PublicKey(ECDsa key) => Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
 
+    /// <summary>Uncompressed P-256 key: fixed length in base64, and fixed header (algorithm and curve).</summary>
+    private const int KeyLength = 124;
+
+    private const string KeyHeader = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
+
     /// <summary>True if the text is an ECDSA P-256 public key in base64 (nothing else goes into the script).</summary>
     public static bool IsKey(string text)
     {
-        if (text.Length is 0 or > 200 || text.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '=')))
+        if (text.Length != KeyLength || !text.StartsWith(KeyHeader, StringComparison.Ordinal) || text.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '=')))
             return false;
         try
         {
             using var key = ECDsa.Create();
-            key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(text), out _);
-            return key.KeySize == 256;
+            var bytes = Convert.FromBase64String(text);
+            key.ImportSubjectPublicKeyInfo(bytes, out var read);
+            return key.KeySize == 256 && read == bytes.Length;
         }
         catch (Exception ex) when (ex is FormatException or CryptographicException)
         {

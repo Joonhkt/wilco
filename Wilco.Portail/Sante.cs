@@ -66,7 +66,10 @@ public static class RegleEcrans
         CodesDemande.Echec => "Le geste n'a pas abouti. Réessayez ou contactez le support.",
         CodesDemande.SauvegardeInconnue => "Cette sauvegarde n'existe plus.",
         CodesDemande.Confirmation => "Le nom recopié ne correspond pas à celui du serveur.",
+        CodesDemande.CopieDemarree => "Une copie ne démarre pas à côté de son serveur : elle a la même adresse.",
         CodesDemande.Format => "Demande invalide.",
+        CodesDemande.AvantDemarrage => "Le service vient de redémarrer : refaites la demande.",
+        CodesDemande.TropDeDemandes => "Trop de demandes : réessayez dans quelques minutes.",
         _ => "Demande refusée.",
     };
 

@@ -82,7 +82,7 @@ public sealed class SkinMarkupTests
     // Kept capitals: a code or a badge by construction, never a label or a table title.
     private static readonly string[] _UppercaseAllowed =
     [
-        ".text-uppercase", ".cd-country", ".nv-tag", ".brand-edition", ".tp-crumb", ".login-kicker", ".fl-pv-k",
+        ".text-uppercase", ".cd-country", ".nv-tag", ".brand-edition", ".tp-crumb",
     ];
 
     private static IEnumerable<string> Stylesheets() => new[] { "Wilco.Web", "Wilco.Portail" }

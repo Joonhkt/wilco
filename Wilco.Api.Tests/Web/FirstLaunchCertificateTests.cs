@@ -1,13 +1,16 @@
 extern alias WilcoWeb;
 
+using Entities.Models;
 using Entities.Resources;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Primitives;
+using FirstLaunchEndpoints = WilcoWeb::Wilco.Services.Auth.FirstLaunchEndpoints;
 using FirstLaunchForm = WilcoWeb::Wilco.Services.Auth.FirstLaunchForm;
 using InstallationStepRules = WilcoWeb::Wilco.Services.Auth.InstallationStepRules;
 using InstallationUploads = WilcoWeb::Wilco.Services.Auth.InstallationUploads;
+using LocalAuthentication = WilcoWeb::Wilco.Services.Auth.LocalAuthentication;
 
 namespace Wilco.Api.Tests.Web;
 
@@ -32,6 +35,20 @@ public sealed class FirstLaunchCertificateTests
     {
         var uploads = new InstallationUploads(TimeProvider.System);
         return (new FirstLaunchForm { CertPfx = uploads.Put([1, 2, 3])!, CertPass = uploads.PutText("mot-de-passe-du-pfx")! }, uploads);
+    }
+
+    [Test]
+    public void SessionClaims_WhenTheFirstAccountIsTheBreakGlassOne_ShouldMarkItsSession()
+    {
+        static bool Marked(EffectiveAccessDto? access) => FirstLaunchEndpoints
+            .SessionClaims("user:1", new FirstLaunchResultDto { UserId = "1", Login = "secours" }, access, DateTimeOffset.UnixEpoch)
+            .Any(c => c.Type == LocalAuthentication.BreakGlassClaim && c.Value == "1");
+        Assert.Multiple(() =>
+        {
+            Assert.That(Marked(new EffectiveAccessDto { PrincipalId = "user:1", BreakGlass = true }), Is.True);
+            Assert.That(Marked(null), Is.True, "droits non lus : durée la plus courte");
+            Assert.That(Marked(new EffectiveAccessDto { PrincipalId = "user:1" }), Is.False);
+        });
     }
 
     [Test]

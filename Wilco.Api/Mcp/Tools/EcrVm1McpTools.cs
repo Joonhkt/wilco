@@ -202,10 +202,19 @@ internal sealed class EcrVm1McpTools(
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description(DiskKey)] [Required] [MaxLength(16)] string disk,
         [Description("The disk key, typed by the user to confirm (never filled in by you).")] [Required] [MaxLength(16)] string confirmName,
-        CancellationToken ct = default) =>
-        OperationAsync(datacenter, vmId, TokenArmingRules.RemoveDisk, AuditActions.RemoveDisk,
-            (guest, user, token) => guests.RemoveDiskAsync(guest.Datacenter.Id, vmId, new RemoveDiskRequest { Disk = disk.Trim(), ConfirmName = confirmName.Trim() }, user, token),
-            guest => Format(Messages.Mcp_EcrVm_RemoveDisk, guest, disk.Trim()), ct, refusal: KeyRefusal(disk, confirmName));
+        CancellationToken ct = default)
+    {
+        string? volume = null;
+        return OperationAsync(datacenter, vmId, TokenArmingRules.RemoveDisk, AuditActions.RemoveDisk,
+            (guest, user, token) => guests.RemoveDiskAsync(guest.Datacenter.Id, vmId,
+                new RemoveDiskRequest { Disk = disk.Trim(), ConfirmName = confirmName.Trim(), ShownVolume = volume }, user, token),
+            guest => Format(Messages.Mcp_EcrVm_RemoveDisk, guest, disk.Trim()), ct, before: async guest => volume = await VolumeAsync(guest, disk, ct),
+            refusal: KeyRefusal(disk, confirmName));
+    }
+
+    /// <summary>Volume under this key when the tool is called: after a wait (arming, VM busy), another volume there is refused.</summary>
+    private async Task<string?> VolumeAsync(GuestContext guest, string disk, CancellationToken ct) =>
+        (await guests.GetDetailAsync(guest.Datacenter.Id, guest.Guest.VmId, false, ct)).Disks.FirstOrDefault(d => d.Key == disk.Trim())?.VolumeId;
 
     [McpServerTool(Name = "update_guest_disk", Title = "Change a disk", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Change the options of a VM disk: cache, discard, SSD, IO thread, async I/O, backup; the rest of its line kept. Each value " +
@@ -234,10 +243,13 @@ internal sealed class EcrVm1McpTools(
     [McpMirror(typeof(GuestsController), nameof(GuestsController.DetachDiskAsync))]
     public Task<string> DetachGuestDiskAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
-        [Description(DiskKey)] [Required] [MaxLength(16)] string disk, CancellationToken ct = default) =>
-        OperationAsync(datacenter, vmId, TokenArmingRules.DetachDisk, AuditActions.DetachDisk,
-            (guest, user, token) => guests.DetachDiskAsync(guest.Datacenter.Id, vmId, new DetachDiskRequest { Disk = disk.Trim() }, user, token),
-            guest => Format(Messages.Mcp_EcrVm_DetachDisk, guest, disk.Trim()), ct);
+        [Description(DiskKey)] [Required] [MaxLength(16)] string disk, CancellationToken ct = default)
+    {
+        string? volume = null;
+        return OperationAsync(datacenter, vmId, TokenArmingRules.DetachDisk, AuditActions.DetachDisk,
+            (guest, user, token) => guests.DetachDiskAsync(guest.Datacenter.Id, vmId, new DetachDiskRequest { Disk = disk.Trim(), ShownVolume = volume }, user, token),
+            guest => Format(Messages.Mcp_EcrVm_DetachDisk, guest, disk.Trim()), ct, before: async guest => volume = await VolumeAsync(guest, disk, ct));
+    }
 
     [McpServerTool(Name = "attach_guest_disk", Title = "Attach an unused volume", Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Attach an unused volume (unusedN) of a VM on a bus and slot, its options kept." + Arming)]
@@ -246,10 +258,14 @@ internal sealed class EcrVm1McpTools(
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description("Unused key: unused0, unused1...")] [Required] [RegularExpression("^unused[0-9]{1,3}$")] string unused,
         [Description("Bus: scsi (default), virtio, sata or ide.")] [AllowedValues("scsi", "virtio", "sata", "ide")] string bus = "scsi",
-        [Description("Slot number on the bus; omit for the first free one.")] [MaxLength(4)] string? slot = null, CancellationToken ct = default) =>
-        OperationAsync(datacenter, vmId, TokenArmingRules.AttachDisk, AuditActions.AttachDisk,
-            (guest, user, token) => guests.AttachDiskAsync(guest.Datacenter.Id, vmId, new AttachDiskRequest { Unused = unused, Bus = bus, Slot = TextRules.NullIfBlank(slot) },
-                user, token), guest => Format(Messages.Mcp_EcrVm_AttachDisk, guest, unused), ct);
+        [Description("Slot number on the bus; omit for the first free one.")] [MaxLength(4)] string? slot = null, CancellationToken ct = default)
+    {
+        string? volume = null;
+        return OperationAsync(datacenter, vmId, TokenArmingRules.AttachDisk, AuditActions.AttachDisk,
+            (guest, user, token) => guests.AttachDiskAsync(guest.Datacenter.Id, vmId,
+                new AttachDiskRequest { Unused = unused, Bus = bus, Slot = TextRules.NullIfBlank(slot), ShownVolume = volume }, user, token),
+            guest => Format(Messages.Mcp_EcrVm_AttachDisk, guest, unused), ct, before: async guest => volume = await VolumeAsync(guest, unused, ct));
+    }
 
     [McpServerTool(Name = "set_guest_boot_order", Title = "Set the boot order", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Set the boot order of a VM: the disks, drives and cards to boot from, first first; those left out are not booted." + Arming)]

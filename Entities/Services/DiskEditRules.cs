@@ -147,11 +147,18 @@ public static class DiskEditRules
                && disk.Discard == request.Discard && disk.Ssd == request.Ssd && disk.IoThread == request.IoThread && disk.BackupOff == !request.Backup;
     }
 
+    /// <summary>The volume under this key is the one the window showed (null: nothing shown).</summary>
+    public static bool IsShown(GuestDisk disk, string? shownVolume)
+    {
+        ArgumentNullException.ThrowIfNull(disk);
+        return string.IsNullOrEmpty(shownVolume) || string.Equals(disk.VolumeId, shownVolume, StringComparison.Ordinal);
+    }
+
     /// <summary>The request of the current disk, to prefill the dialog.</summary>
     public static UpdateDiskRequest Current(GuestDisk disk)
     {
         ArgumentNullException.ThrowIfNull(disk);
-        return new UpdateDiskRequest { Disk = disk.Key, Cache = disk.Cache ?? "", Aio = disk.Aio ?? "", Discard = disk.Discard, Ssd = disk.Ssd, IoThread = disk.IoThread, Backup = !disk.BackupOff };
+        return new UpdateDiskRequest { Disk = disk.Key, ShownVolume = disk.VolumeId, Cache = disk.Cache ?? "", Aio = disk.Aio ?? "", Discard = disk.Discard, Ssd = disk.Ssd, IoThread = disk.IoThread, Backup = !disk.BackupOff };
     }
 
     internal static void Set(List<(string Key, string Value)> pairs, string key, string? value)

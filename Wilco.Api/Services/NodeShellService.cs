@@ -121,7 +121,7 @@ internal sealed class NodeShellService(
         var state = await ssh.ShellStateAsync(datacenter, summary.Name, ct);
         var key = (datacenter.Id, summary.Name);
         var refusedSince = _PtyRefused.TryGetValue(key, out var since) ? since : (DateTimeOffset?)null;
-        var fallback = NodeShellRouteRules.Choose(new NodeShellRouteInputs(state.HasKey, state.HostKey is not null, state.ScriptVersion,
+        var fallback = NodeShellRouteRules.Choose(new NodeShellRouteInputs(state.HasKey, state is { HostKey: not null, Confirmed: true }, state.ScriptVersion,
             refusedSince is { } at && time.GetUtcNow() - at < TimeSpan.FromMinutes(Math.Max(1, settings.GetInteger(SecuritySettings.ShellPtyRetryMinutes))),
             clients.IsRemote(datacenter), options.Value.SimulatedNodeShell));
         if (fallback == NodeShellFallback.None)

@@ -1,6 +1,6 @@
 # {app} architecture {#architecture-de}
 
-This page presents the parts of {app} and how they talk to each other. Read it before choosing where to install each part, or to understand why a write is refused. The principle fits in one sentence: **the core decides, the connector double-checks and runs**. A hacked core therefore cannot write just anything to Proxmox.
+This page presents the parts of {app} and how they talk to each other. Read it before choosing where to install each part, or to understand why a write is refused. The principle fits in one sentence: **the core decides, the connector double-checks and runs**. Behind a remote connector, with [arming by passkey](#passkeys-archi), a hacked core therefore cannot write just anything to Proxmox.
 
 ## At a glance {#en-resume}
 
@@ -80,9 +80,9 @@ A passkey signs the scope of the arming: the datacenter, the allowed gestures, t
 - **Production served by a remote connector**: the connector judges the proof, with **its own** trusted keys. The production's administrator places them on the VM, in the `passkeys.json` file, next to the certificate.
 - **What this connector checks**: the passkey, the connector and datacenter targeted, the end of the scope, the gestures and the targets. It counts the writes itself (`portees-comptees.json`), and a restart does not reset this count. A compromised core therefore cannot raise the cap.
 - **Signing address**: set `OriginePasskeys` on the VM, with the {app} address where the passkeys are signed. Without it, every non-exempt write is refused.
-- **Revocation**: disarming, removing a passkey, disabling the person or removing one of their rights revokes their scopes, also on the remote connector.
+- **Revocation**: disarming revokes the current arming. Removing a passkey, disabling the person or removing one of their rights revokes all their scopes, also on the remote connector.
 - **Tunnel down**: the connector keeps the revocations (`portees-revoquees.json`). After an outage longer than “Remote connector outage” ([Settings](parametres.md), 60 min), it refuses every scope seen before. They must be signed again.
-- **Scheduled jobs and API/MCP keys**: the scope is signed at scheduling time, then checked again and counted at each run. Disarming or removing a right stops the jobs signed by that person. Each operation is limited to 200 writes (“Writes per key or job operation”).
+- **Scheduled jobs and API/MCP keys**: the scope is signed at scheduling time, then checked again and counted at each run. For a schedule that the core judges itself, it has no end date and no number of runs; for a key or a remote connector, it has both. Removing the passkey, a right or the account stops the jobs signed by that person; disarming does not. Each operation is limited to 200 writes (“Writes per key or job operation”).
 
 ### Chained audit {#audit-chaine}
 
@@ -114,13 +114,14 @@ The **Proxmox identities** block is in the Summary of the datacenter page. You m
 | **Disabled** | Writes go with the shared token. |
 | **First pass** | The accounts are being created. |
 | **On** | Each person writes with their own account. |
-| **Blocked** | A `wilco-*` group holds an account from another realm or a right that is refused. Nothing is written while it is doubtful. |
+| **Blocked** | A `wilco-*` group holds an account from another realm or a right that is refused. While it is doubtful, no account or right is given; departures and removals go through. |
 | **Could not be read** | The last pass failed. |
 | **Stopped** | There are no more passes, and writes go with the shared token. |
 
 - The block gives the next pass, **Run the pass again**, **Check the token rights** and a table per person (CSV).
 - A person without a ready account, new or just given a right, has their write refused. It is never made with the shared token.
 - Their sign-in or that refusal starts a pass, at most one per set delay. They try again a minute later.
+- If the address of the server changes, {app} erases the creation token and the tokens of the people, which never go to the new one. Writes are refused meanwhile: disable the identities, then paste a new creation token.
 
 #### Disabling the identities {#identites-desactiver}
 
@@ -133,7 +134,7 @@ The **Proxmox identities** block is in the Summary of the datacenter page. You m
 - **Finer scope**: the person goes into the `wilco-portee` group, which has no ACL. They get their profile's role on their own objects only.
 - **Priority**: a right on the whole datacenter wins over fine rights, and **Blocked** wins over everything.
 - Each pass recomputes these ACLs: an object that leaves the scope loses its own.
-- An ACL that {app} does not set on a `@wilco` account (another role, `/`, `Permissions.Modify`) blocks the pass.
+- An ACL that {app} does not set on a `@wilco` account (another role, `/`, `Permissions.Modify`) also blocks whatever gives a right.
 
 | Object | ACL path |
 |---|---|

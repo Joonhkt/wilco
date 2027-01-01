@@ -104,7 +104,7 @@ The clean state is taken after the first boot, with the RAM.
 
 - **Roll back to the clean state** puts all the VMs of the environment back into it. Your personal snapshots stay.
 - **Make the current state the clean state** replaces it with what you have now.
-- **Clean state every night** makes this return every night, then shuts the VMs down.
+- **Clean state every night** makes this return every night, then shuts the VMs down. More than an hour late ({app} stopped, for example), the return is skipped: your work of the day is never erased.
 
 ### Personal snapshots {#snapshots-perso}
 
@@ -119,11 +119,11 @@ VMs stop every evening at 8 pm, **weekends included**.
 
 ### Lifetime, extensions and request to the administrators {#duree-de-vie-prolongations-et-demande-aux-administrateurs}
 
-- At expiry, the VMs are shut down. Without an extension, the environment is **deleted automatically** 7 days later.
+- At expiry, the VMs are shut down. Without an extension, the environment is **deleted automatically** 7 days later. An environment whose creation failed has the same delay, counted from the notice sent to its owner.
 - **Extend** adds 1, 3 or 7 days, or the set length (30 days by default). You have two self-service extensions, whatever their length. An expired environment becomes usable again.
 - The total lifetime, counted from creation, never goes beyond your profile's maximum. This also applies to an administrator, unless “Lab: admin extension without duration cap” is on.
 - Beyond that, **Ask the administrators** sends your reason. The answer comes by email and in your bell.
-- You get a reminder 3 days before expiry, at expiry and the day before deletion, in your bell and on the channels you chose.
+- You get a reminder 3 days before expiry, at expiry and the day before deletion, in your bell and on the channels you chose. The days before deletion count from the expiry message: until it has been sent, nothing is deleted.
 
 ### Extension requests {#demandes-de-prolongation}
 
@@ -157,7 +157,7 @@ Each profile has its quota. These are the default values; the ones that apply to
 
 ## Production datacenter {#datacenter-de-production}
 
-If the lab is on a production datacenter, it has to be armed before you act. Your first action offers to do it: you copy a code, and the datacenter is armed for you for 30 minutes. **Armed until HH:MM** disarms it.
+If the lab is on a production datacenter, it has to be armed before you act. Your first action offers to do it: you copy a code, and the datacenter is armed for you for 30 minutes. **Armed until HH:MM** disarms it. This arming is only for the lab: it does not open the other VMs of the datacenter.
 
 ## Common messages {#messages-frequents}
 

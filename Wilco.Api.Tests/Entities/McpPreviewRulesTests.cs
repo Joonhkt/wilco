@@ -20,6 +20,27 @@ public sealed class McpPreviewRulesTests
         });
     }
 
+    /// <summary>Whoever knows the objects cannot compute it: only a preview shown to this key gives it.</summary>
+    [Test]
+    public void Id_WhenAnotherKeyAsks_ShouldGiveAnotherIdAndStayTheSameForTheSameKey()
+    {
+        static string Of(string key)
+        {
+            McpPreviewRules.BeginCall(key);
+            return McpPreviewRules.Id("apply_tool", "dc1", ["101"], "stop", false);
+        }
+
+        var (first, again, other) = (Of("1"), Of("1"), Of("2"));
+        McpPreviewRules.BeginCall();
+        var plain = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("0:;10:apply_tool;3:dc1;4:stop;1:0;3:101;"u8))[..McpPreviewRules.Length];
+        Assert.Multiple(() =>
+        {
+            Assert.That(again, Is.EqualTo(first).And.Not.EqualTo(other));
+            Assert.That(McpPreviewRules.Id("apply_tool", "dc1", ["101"], "stop", false), Is.Not.EqualTo(plain));
+            Assert.That(McpPreviewRules.Digest("a"), Is.EqualTo("ca978112ca1b"), "nom gardé : le même après un redémarrage");
+        });
+    }
+
     [Test]
     public void Id_WhenAnItemOrTheChoiceChanges_ShouldGiveAnotherId()
     {

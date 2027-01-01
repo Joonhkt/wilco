@@ -553,28 +553,36 @@ else
         _ = LoadDataAsync(slow: false);
     }
 
+    private readonly RequestSequence _TargetChoices = new();
+
     /// <summary>Admins: set the default layout of a role (or go back to their own).</summary>
     private async Task ChangeTargetAsync(string? target)
     {
-        if (_Target is null)
-            _PersonalDraft = _Widgets;
-        _Target = string.IsNullOrEmpty(target) ? null : target;
-        if (_Target is null)
+        var choice = _TargetChoices.Next();
+        var role = string.IsNullOrEmpty(target) ? null : target;
+        if (role is null)
         {
-            _Widgets = _PersonalDraft;
+            if (_Target is not null)
+                _Widgets = _PersonalDraft;
+            _Target = null;
         }
         else
         {
+            // The role and its layout change together, once read: until then "Save" writes what is on screen under its own name.
             var defaults = await _Api.GetDashboardDefaultsAsync(DashboardCatalog.Home);
+            if (!_TargetChoices.IsCurrent(choice) || !_Editing)
+                return;
             if (!defaults.Success || defaults.Data is null)
             {
                 _Toast.ShowError(defaults.Error, T("Mises en page par défaut illisibles"));
-                _Target = null;
                 return;
             }
 
+            if (_Target is null)
+                _PersonalDraft = _Widgets;
+            _Target = role;
             _Defaults = defaults.Data;
-            _Widgets = _Defaults.FirstOrDefault(d => d.Role == _Target)?.Widgets ?? [];
+            _Widgets = _Defaults.FirstOrDefault(d => d.Role == role)?.Widgets ?? [];
         }
 
         await LoadDataAsync(slow: false);

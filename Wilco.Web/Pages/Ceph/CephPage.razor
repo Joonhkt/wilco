@@ -809,7 +809,7 @@
                                             <span title="@T("Occupation brute, réplication comprise : {0}. Après réplication et compression : l'onglet Stockage de Proxmox compte les données avant compression.", DisplayFormat.Bytes(pool.BytesUsed))">@DisplayFormat.Bytes(CephPoolRules.NetUsed(pool))</span>
                                             @if (CephPoolRules.NetTotal(pool) is { } poolTotal)
                                             {
-                                                <div class="small text-muted">@T("sur {0} utiles", DisplayFormat.Bytes(poolTotal))</div>
+                                                <div class="small text-muted">@T("sur {0} pour ce pool", DisplayFormat.Bytes(poolTotal))</div>
                                             }
                                         </td>
                                         <td><UsageBar Fraction="pool.PercentUsed" Label="@DisplayFormat.Percent(pool.PercentUsed)"/></td>

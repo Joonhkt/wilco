@@ -79,6 +79,46 @@ public sealed class NodeScriptSigningRunTests
             Assert.That(() => NodeSshRules.NodeScript("pas une clé"), Throws.ArgumentException);
         }));
 
+    /// <summary>"self-update" really played: a script signed one day never brings its old faults back, the same version repairs the one in place.</summary>
+    [TestCase("1.0.0-beta.4", "1.0.0-beta.3", false)]
+    [TestCase("1.0.0-beta.4", "67", false)]
+    [TestCase("1.0.0-beta.10", "1.0.0-beta.9", false)]
+    [TestCase("1.0.0-rc.1", "1.0.0-beta.12", false)]
+    [TestCase("1.0.0", "1.0.0-rc.2", false)]
+    [TestCase("1.0.0.1", "1.0.0", false)]
+    [TestCase("67", "9", false)]
+    [TestCase("1.0.0-beta.4", "1.0.0-beta.4", true)]
+    [TestCase("1.0.0-beta.9", "1.0.0-beta.10", true)]
+    [TestCase("1.0.0-beta.4", "1.0.0", true)]
+    [TestCase("1.0.0", "1.0.0.1", true)]
+    [TestCase("67", "1.0.0-beta.4", true)]
+    public void SelfUpdate_WhenTheSignedScriptIsOlder_ShouldKeepTheOneInPlace(string inPlace, string received, bool taken)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var file = Path.Combine(_Dir, "wilco-maint");
+        var script = NodeSshRules.NodeScript(NodeScriptSigning.PublicKey(key)).Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace(NodeSshRules.ScriptVersionText, inPlace, StringComparison.Ordinal).Replace($"self={NodeSshRules.ScriptPath}", $"self='{file}'", StringComparison.Ordinal)
+            .Replace("\nsigning_key=", $"\nroot='{_Dir}'\nsigning_key=", StringComparison.Ordinal);
+        File.WriteAllText(file, script);
+        var bin = Directory.CreateDirectory(Path.Combine(_Dir, "bin")).FullName;
+        File.WriteAllText(Path.Combine(bin, "hostname"), "#!/bin/sh\necho pve1\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(Path.Combine(bin, "hostname"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var update = $"#!/bin/sh\n# wilco-maint version={received}\necho replaced\n";
+        var frame = Path.Combine(_Dir, "frame");
+        File.WriteAllText(frame, NodeScriptSigning.Sign(update, key));
+
+        var (exit, output) = Run($"PATH='{bin}':/usr/bin:/bin SSH_ORIGINAL_COMMAND=self-update sh '{file}' <'{frame}'\n");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exit, Is.EqualTo(taken ? 0 : 3), output);
+            Assert.That(output, taken ? Is.EqualTo("replaced\n") : Does.Contain($"({received}) plus ancien que celui de pve1 ({inPlace})"));
+            Assert.That(File.ReadAllText(file), Is.EqualTo(taken ? update : script));
+            Assert.That(File.Exists(file + ".new"), Is.False);
+        });
+    }
+
     [Test]
     public void AuthorizedKeyCommand_WhenScenarios_ShouldReplaceOnlyTheKeyLine() => Scenarios.RunEach(SetUp, TearDown,
         ("clé absente : ajoutée, les autres lignes intactes, pas de copie", () =>

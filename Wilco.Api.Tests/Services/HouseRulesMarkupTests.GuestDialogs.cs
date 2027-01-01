@@ -33,7 +33,7 @@ public sealed partial class HouseRulesMarkupTests
         var dialog = Razor(Path.Combine(RepositoryRoot(), "Wilco.Web", "Pages", "Vms", "GuestEditDiskDialog.razor"));
         Assert.Multiple(() =>
         {
-            Assert.That(dialog, Does.Not.Contain("« Agrandir »"), "défaut 11 : aucun bouton Agrandir n'existe, la taille se change dans « Modifier les ressources »");
+            Assert.That(dialog, Does.Not.Contain("« Agrandir »"), "défaut 11 : aucun bouton Agrandir n'existe, la taille se change dans la fenêtre « Disques »");
             Assert.That(dialog, Does.Contain("ne s'applique qu'au prochain démarrage").And.Contain("ne s'appliquent qu'au prochain démarrage"), "défaut 6 : verbe accordé");
         });
     }
@@ -52,7 +52,7 @@ public sealed partial class HouseRulesMarkupTests
             Assert.That(dialog, Does.Not.Contain("Disques").And.Not.Contain("Réseau").And.Not.Contain("Services"), "ni disques, ni réseau, ni services");
             Assert.That(card, Does.Contain("<GuestCpuRamDialog"), "le crayon de la tuile CPU et RAM ouvre la fenêtre");
             Assert.That(cpuTile, Does.Not.Contain("<input"), "la tuile CPU et RAM ne se modifie plus en place");
-            Assert.That(css, Does.Not.Contain("editing .config-box {").And.Contain("editing .config-box:not(.config-cpuram)"), "pas d'encadré bleu autour de la tuile CPU et RAM");
+            Assert.That(css, Does.Not.Contain("editing").And.Not.Contain("config-active"), "les tuiles ne se modifient plus en place");
         });
     }
 

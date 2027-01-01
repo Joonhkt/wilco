@@ -135,23 +135,23 @@ else
         }
         else if (usable is { Count: 0 })
         {
-            <span class="arming-pk-note">@(_Passkeys.Items.Count > 0 ? T("Ta passkey attend la contresignature d'un admin.") : T("Tu n'as pas encore de passkey."))</span>
+            <span class="arming-pk-note">@(_Passkeys.Items.Count > 0 ? T("Votre passkey attend la contresignature d'un admin.") : T("Vous n'avez pas encore de passkey."))</span>
             <a class="btn btn-secondary btn-sm" href="/account#passkeys" @onclick:preventDefault="true" @onclick="OpenAccount"><i class="bi bi-person-gear" aria-hidden="true"></i> @T("Ouvrir Mon compte")</a>
-        }
-        else if (Plan is null && Client is not null)
-        {
-            <span class="arming-pk-note">@T("Passkey exigée : arme depuis le datacenter.")</span>
         }
         else if (Plan is null)
         {
             <span class="arming-pk-note">@T("La passkey signe l'action au moment de la confirmer.")</span>
         }
+        else if (Plan.TooLarge)
+        {
+            <span class="arming-pk-note" role="alert">@T("Une passkey signe {0} objets au plus, ici {1}.", PasskeyPlan.MaxTargets, Math.Max(Plan.Targets.Count, Plan.Count))</span>
+        }
         else
         {
-            <span class="arming-pk-scope" title="@T("Rien d'autre ne sera permis sur {0}, même pour toi.", Name)">
+            <span class="arming-pk-scope" title="@T("Rien d'autre ne sera permis sur {0}, même pour vous.", Name)">
                 <i class="bi bi-shield-check" aria-hidden="true"></i>
-                @T("Ta passkey signe :") <strong>@ObjectList.Values(Plan.GestureLabels())</strong>
-                @if (Plan.Count > 0)
+                @T("Votre passkey signe :") <strong>@ObjectList.Values(Plan.GestureLabels())</strong>
+                @if (Plan.Count > 0 && JobKind is not ("plan" or "maintenance"))
                 {
                     <span class="arming-pk-count">· @T("{0} au plus", Plan.Count)</span>
                 }
@@ -199,6 +199,10 @@ else
     [Parameter]
     public string? JobKind { get; set; }
 
+    /// <summary>Schedule on a production backup server under passkey: the same signature names it.</summary>
+    [Parameter]
+    public string? JobPbs { get; set; }
+
     /// <summary>API token (<see cref="JobKind" /> "jeton"): its rights, from which the API derives the signed families.</summary>
     [Parameter]
     public string? TokenScope { get; set; }
@@ -233,7 +237,7 @@ else
         try
         {
             var challenge = JobKind is { } kind
-                ? await _Api.PasskeyJobChallengeAsync(Id!, new PasskeyJobChallengeRequest { Kind = kind, Scope = Plan.ToRequest(), TokenScope = TokenScope, TokenDays = TokenDays })
+                ? await _Api.PasskeyJobChallengeAsync(Id!, new PasskeyJobChallengeRequest { Kind = kind, Scope = Plan.ToRequest(), PbsId = JobPbs, TokenScope = TokenScope, TokenDays = TokenDays })
                 : await _Api.PasskeyArmChallengeAsync(Id!, Plan.ToRequest());
             if (challenge.Data is not { } defi)
             {
@@ -332,8 +336,8 @@ else
     public EventCallback<ArmingStatusDto> OnArmed { get; set; }
 
     /// <summary>
-    ///     Pair (<see cref="AlsoId" />): the first datacenter is armed but the second refuses; the state of the first goes here (the host shows it
-    ///     armed), the second's refusal stays displayed, <see cref="OnArmed" /> is not called.
+    ///     Pair (<see cref="AlsoId" />): the first datacenter is armed but the second refuses, or asks its own code (two PBS); the state of the first
+    ///     goes here (the host shows it armed), the second's refusal stays displayed, <see cref="OnArmed" /> is not called.
     /// </summary>
     [Parameter]
     public EventCallback<ArmingStatusDto> OnFirstArmed { get; set; }
@@ -355,7 +359,7 @@ else
     private static string IncompleteMessage => string.Format(CultureInfo.CurrentCulture, Messages.Ui_ArmingCodeIncomplete, ArmingCode.Length);
 
     /// <summary>Complete code, or no code requested (setting disabled).</summary>
-    public bool Ready => _Challenge is { Passkey: true } ? Plan is not null && _Passkeys?.Items.Any(p => !p.Pending) == true : _Challenge is { Required: false } || (_Challenge is not null && ArmingCode.IsComplete(_Input));
+    public bool Ready => _Challenge is { Passkey: true } ? Plan is { TooLarge: false } && _Passkeys?.Items.Any(p => !p.Pending) == true : _Challenge is { Required: false } || (_Challenge is not null && ArmingCode.IsComplete(_Input));
 
     protected override async Task OnInitializedAsync()
     {
@@ -486,6 +490,16 @@ else
         // Same code for the second datacenter (code kept for both by the API): armed right after the first.
         if (AlsoId is { } also && response is { Success: true, Data: { } first })
         {
+            if (Kind == EndpointKind.Pbs && _Challenge.Required && first.IsArmed)
+            {
+                // The code of a PBS is its own: the host now shows the second one, with a new code.
+                _Busy = false;
+                await OnFirstArmed.InvokeAsync(first);
+                await NewCodeAsync();
+                StateHasChanged();
+                return false;
+            }
+
             var second = AlsoKind == EndpointKind.Pbs ? await _Api.ArmPbsAsync(also, request) : await _Api.ArmAsync(also, request);
             if (!second.Success && first.IsArmed)
             {

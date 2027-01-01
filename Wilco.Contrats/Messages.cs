@@ -20,6 +20,10 @@ namespace Wilco.Contrats;
 ///     Passkey proof of the scope covering the order (remote connector, production arming by passkey): checked again by the connector with
 ///     its own trusted keys. Null elsewhere; absent from the JSON when it is null (contract 1, optional).
 /// </param>
+/// <param name="Armement">
+///     Word of the core that a person armed the datacenter, never with <paramref name="Preuve" />: only for a connector that asked for it
+///     (<see cref="Bonjour.Approbation" />), another one would refuse the order.
+/// </param>
 public sealed record Ordre(
     int V,
     string Id,
@@ -30,7 +34,8 @@ public sealed record Ordre(
     Emetteur Emetteur,
     string? Portee,
     CorpsOrdre Corps,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PreuvePasskey? Preuve = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PreuvePasskey? Preuve = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Modules.Proof.Armed? Armement = null);
 
 /// <summary>
 ///     Passkey proof transmitted to the connector (signed scope, or rotation of the core key): the fields of the scope, the nonce <c>d</c>
@@ -138,12 +143,17 @@ public sealed record Geste(string Nom, IReadOnlyList<ChampFormulaire> Arguments,
 /// <param name="Commande">Wire name of the command (<c>NodeSshRules.Wire</c>).</param>
 /// <param name="Noeud">Targeted node.</param>
 /// <param name="Arguments">Arguments of the command, in order.</param>
+/// <param name="CleHote">
+///     Host key that the core keeps for this node: another one gets nothing. Only for a connector that takes the word of the core
+///     (<see cref="Approbations.Coeur" />); absent from the JSON otherwise.
+/// </param>
 /// <param name="DelaiSecondes">Maximum duration expected by the core (an update takes long), null for the order's validity only (absent for an N-1).</param>
 /// <param name="Entree">
 ///     Standard input of the command (root password for "join", configuration file) arriving on a tunnel channel, never in
 ///     the order: only the channel, the type and the length are signed. Null without input; absent from the JSON (contract 1, optional).
 /// </param>
 public sealed record CommandeNoeud(string Commande, string Noeud, IReadOnlyList<string> Arguments,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CleHote = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DelaiSecondes = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ContenuEnvoye? Entree = null) : CorpsOrdre;
 
@@ -334,5 +344,17 @@ public enum StatutResultat
 /// <param name="DerniereTeteAudit">Last head of the audit chain received by the core, null on first contact.</param>
 /// <param name="TailleMaxTrame">Maximum size of the frames it sends (bytes, header included); null for an earlier connector.</param>
 /// <param name="MiseAJour">State of its update, null for an earlier connector or one without an update tool.</param>
+/// <param name="Approbation">What it asks before a change in production (<see cref="Approbations" />), null: a passkey.</param>
 public sealed record Bonjour(string Id, IReadOnlyList<int> Versions, string VersionImage, string EmpreinteCertificat, string? DerniereTeteAudit,
-    int? TailleMaxTrame = null, EtatMiseAJour? MiseAJour = null);
+    int? TailleMaxTrame = null, EtatMiseAJour? MiseAJour = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Approbation = null);
+
+/// <summary>What a connector asks before a change in production (<see cref="Bonjour.Approbation" />).</summary>
+public static class Approbations
+{
+    /// <summary>The signature of a passkey, which it checks itself; also what a connector asks that says nothing.</summary>
+    public const string Passkey = "passkey";
+
+    /// <summary>The word of the core that a person armed the datacenter (<see cref="Ordre.Armement" />).</summary>
+    public const string Coeur = "core";
+}

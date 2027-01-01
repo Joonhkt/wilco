@@ -23,9 +23,17 @@ public static class OperationRetryRules
     /// <summary>Length beyond which a received operation number is not even read.</summary>
     private const int MaxNumberLength = 32;
 
-    /// <summary>Entry that carries the operation: the first that is not an arming (otherwise the first); null without an entry.</summary>
+    /// <summary>
+    ///     Entry that carries the operation: the first that is neither an arming nor a note about the identity used (datacenter token, missing Proxmox
+    ///     identity, key mandate), written before the action under the same number; without one, that note, then the arming; null without an entry.
+    /// </summary>
     public static AuditEntryDto? MainOf(OperationDto? operation) =>
-        operation?.Entries.FirstOrDefault(e => e.Action is not (AuditActions.Arm or AuditActions.TokenArmingGrant)) ?? (operation?.Entries is [var first, ..] ? first : null);
+        operation?.Entries.MinBy(e => e.Action switch
+        {
+            AuditActions.Arm or AuditActions.TokenArmingGrant => 2,
+            AuditActions.ProxmoxIdentityShared or AuditActions.ProxmoxIdentityRefuse or AuditActions.ApiTokenMandateUse => 1,
+            _ => 0
+        });
 
     /// <summary>
     ///     Duration of the operation, in ms: that of its main entry; if it is zero (a tool whose first entry is "Tool started"), the

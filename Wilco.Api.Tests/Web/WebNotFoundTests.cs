@@ -1,5 +1,6 @@
 extern alias WilcoWeb;
 using System.Net;
+using Entities.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
@@ -7,7 +8,7 @@ namespace Wilco.Api.Tests.Web;
 
 /// <summary>
 ///     An unknown address renders the whole "not found" page (no more response cut by a browser call
-///     during static rendering) and a single frame-ancestors header ("none").
+///     during static rendering) and a single content security policy.
 /// </summary>
 [TestFixture]
 public sealed class WebNotFoundTests
@@ -29,7 +30,7 @@ public sealed class WebNotFoundTests
         {
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
             Assert.That(body, Does.Contain("</html>"));
-            Assert.That(response.Headers.GetValues("Content-Security-Policy"), Is.EqualTo(new[] { "frame-ancestors 'none'" }));
+            Assert.That(response.Headers.GetValues("Content-Security-Policy"), Is.EqualTo(new[] { UiSecurityHeaders.ContentPolicy }));
         });
     }
 }

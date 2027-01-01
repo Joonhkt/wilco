@@ -41,7 +41,7 @@
     }
     else if (Job.NextRun is { } next)
     {
-        <span class="dcb-next" title="@T("Prochain passage annoncé par Proxmox")">@T("prochain : {0}", T("{0:ddd d MMM} à {0:HH:mm}", next.ToLocalTime()))</span>
+        <span class="dcb-next" title="@T("Prochain passage annoncé par Proxmox")">@T("prochain : {0}", DisplayFormat.NextRun(next))</span>
     }
     @if (_Title.Title != Job.Id)
     {

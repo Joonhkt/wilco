@@ -3,8 +3,11 @@ using System.Net.Http.Json;
 using Entities.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Connectors;
 using Wilco.Api.Data;
+using Wilco.Api.Exceptions;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -25,6 +28,21 @@ public sealed class ClientNetworkIntegrationTests
     private HttpClient _Client = null!;
     private DatacenterDto _Metz = null!;
 
+    /// <summary>What happens at a call to Semaphore (its name), before it is sent.</summary>
+    private Func<string, Task>? _BeforeSemaphore;
+
+    /// <summary>What becomes of a task read in Semaphore.</summary>
+    private Func<SemaphoreTaskDto, SemaphoreTaskDto>? _Task;
+
+    /// <summary>What becomes of a log read in Semaphore.</summary>
+    private Func<IReadOnlyList<SemaphoreOutputLine>, IReadOnlyList<SemaphoreOutputLine>>? _Log;
+
+    /// <summary>What happens once Semaphore has launched a plan, before its answer is given.</summary>
+    private Func<Task>? _AfterLaunch;
+
+    /// <summary>What happens once the plan has been read in Terrakube, before its approval.</summary>
+    private Func<Task>? _AfterPlan;
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -33,7 +51,9 @@ public sealed class ClientNetworkIntegrationTests
             SmtpPort = -1, TerrakubeToken = Token, SemaphoreToken = SemaphoreToken, SemaphoreStep = TimeSpan.FromMilliseconds(20)
         }, configure: builder => builder.WebHost.UseTestServer());
         await _Services.StartAsync();
-        _Factory = new ApiFactory
+        _Factory = new ApiFactory(extraServices: services => services
+            .AddSingleton<ITerrakubeClient>(sp => new WatchedTerrakube(sp.GetRequiredService<TerrakubeClient>(), () => _AfterPlan))
+            .AddSingleton<ISemaphoreClient>(sp => new WatchedSemaphore(sp.GetRequiredService<SemaphoreClient>(), () => _BeforeSemaphore, () => _AfterLaunch, () => _Task, () => _Log)))
         {
             FakeServices = () => _Services.GetTestServer(),
             SavedSettings = new Dictionary<string, string>
@@ -149,6 +169,29 @@ public sealed class ClientNetworkIntegrationTests
     }
 
     [Test]
+    public async Task Deploy_WhenTheLauncherIsSetAgainAfterThePlan_ShouldNotApproveIt()
+    {
+        var store = _Factory.Services.GetRequiredService<IIntegrationStore>();
+        var before = await store.GetAsync(IntegrationType.Terrakube, CancellationToken.None);
+        _AfterPlan = async () =>
+        {
+            _AfterPlan = null;
+            await store.SaveAsync(before with { UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(1) }, CancellationToken.None);
+        };
+
+        var job = await DeployAsync(Request("autre", 18) with { Launcher = OpenTofuLauncher.Terrakube, ConfirmCode = "autre-18" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_AfterPlan is null, Is.True, "réglages enregistrés entre le plan et son approbation");
+            Assert.That(job.Steps[1].State, Is.EqualTo(JobState.Error), job.Steps[1].Message);
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok));
+            Assert.That(_Services.Services.GetRequiredService<FakeTerrakubeState>().Launched().Last(j => j.Workspace == "cl-18").Status,
+                Is.Not.EqualTo("approved").And.Not.EqualTo("completed").And.Not.EqualTo("running"), "le job de ce numéro n'est peut-être plus celui du plan relu");
+        });
+    }
+
+    [Test]
     public async Task Deploy_WhenMachinesAndAPackageAreChosen_ShouldInstallByTheManifestCommandThenCreateTheProbes()
     {
         var packages = _Services.Services.GetRequiredService<FakePackagesState>();
@@ -160,10 +203,28 @@ public sealed class ClientNetworkIntegrationTests
             Applications = [new ClientAppChoice { Machine = "cl16-app-01", PackageId = package.Id, Values = new Dictionary<string, string> { ["port_web"] = "9443" } }],
             Monitoring = new ClientMonitoringRequest { Teams = false }
         };
-        // The machine that the OpenTofu apply would have created: the pre-installation snapshot finds it by its name.
-        _Factory.FakePveState.AddVmForTest("running", "cl16-app-01");
+        // The machine that the OpenTofu apply would have created: the pre-installation snapshot finds it by its name, in the client's pool.
+        List<string?>? beforeLaunch = null;
+        _BeforeSemaphore = async call =>
+        {
+            // Placed at the approval of the plan: before, its pool would be a collision.
+            if (call == nameof(ISemaphoreClient.DecideTaskAsync))
+                await AddVmInPoolAsync("cl16-app-01", "cl-16");
+            if (call != nameof(ISemaphoreClient.StartTaskAsync))
+                return;
+            await using var early = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+            beforeLaunch = early.ClientAppInstalls.Where(i => i.ClientCode == "envi").Select(i => i.Secrets).ToList();
+        };
 
-        var job = await DeployAsync(request);
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(request);
+        }
+        finally
+        {
+            _BeforeSemaphore = null;
+        }
 
         var semaphore = _Services.Services.GetRequiredService<FakeSemaphoreState>();
         var install = semaphore.LaunchedTaskIds.Select(semaphore.TaskInputs).Single(t => t!.Value.Variables.Contains("package_command", StringComparison.Ordinal))!.Value;
@@ -184,8 +245,247 @@ public sealed class ClientNetworkIntegrationTests
                 "secret généré, passé seulement en variable secrète");
             Assert.That(probes, Is.EquivalentTo(new[] { "Ping cl16-fw-01", "Ping cl16-app-01", "Ping cl16-db-01", "Port cl16-app-01 8443" }));
             Assert.That(installed.Select(a => a.Success), Is.EqualTo(new[] { true }));
-            Assert.That(db.ClientAppInstalls.Single(i => i.ClientCode == "envi").Secrets, Does.StartWith("ENC:"), "secret gardé chiffré");
+            Assert.That(db.ClientAppInstalls.Single(i => i.ClientCode == "envi") is { Success: true, Secrets: { } kept } && kept.StartsWith("ENC:", StringComparison.Ordinal),
+                Is.True, "secret gardé chiffré, une seule ligne par installation");
+            Assert.That(beforeLaunch, Is.Not.Null.And.Count.EqualTo(1).And.All.StartsWith("ENC:"), "kept sealed before the launch: a cut never loses them");
         });
+    }
+
+    [Test]
+    public async Task Deploy_WhenOnlyAnotherPoolHoldsAMachineOfThisName_ShouldNotTouchItNorInstall()
+    {
+        var packages = _Services.Services.GetRequiredService<FakePackagesState>();
+        var package = await _Client.PostDataAsync<AppPackageDto>("/api/app-packages",
+            new AppPackageRequest { Url = $"{ServicesUrl}/paquets/{FakePackagesState.Windows}?autre", Sha256 = packages.Sha256(FakePackagesState.Windows) });
+        var foreign = await AddVmInPoolAsync("cl21-app-01", "acme");
+        var semaphore = _Services.Services.GetRequiredService<FakeSemaphoreState>();
+
+        var job = await DeployAsync(Request("pool", 21) with
+        {
+            ConfirmCode = "pool-21", Machines = global::Entities.Services.ClientMachineRules.Models[0],
+            Applications = [new ClientAppChoice { Machine = "cl21-app-01", PackageId = package.Id }], Monitoring = new ClientMonitoringRequest { Teams = false }
+        });
+
+        var snapshots = await _Client.GetDataAsync<IReadOnlyList<SnapshotDto>>($"/api/datacenters/{_Metz.Id}/guests/{foreign}/snapshots");
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => s.Message)));
+            Assert.That(job.Steps[2].State, Is.EqualTo(JobState.Error));
+            Assert.That(job.Steps[2].Message, Does.StartWith("Snapshot avant l'installation impossible"));
+            Assert.That(snapshots.Select(s => s.Name), Has.None.StartsWith("avant-install-"), "the machine of another client is left alone");
+            Assert.That(semaphore.LaunchedTaskIds.Select(semaphore.TaskInputs).Any(t => t!.Value.Variables.Contains("cl21-app-01", StringComparison.Ordinal)
+                                                                                        && t.Value.Variables.Contains("package_command", StringComparison.Ordinal)), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenAReadingOfThePlanFailsOnce_ShouldGoOn()
+    {
+        var failures = 0;
+        _BeforeSemaphore = call => call == nameof(ISemaphoreClient.GetTaskAsync) && Interlocked.Increment(ref failures) == 1
+            ? throw ApiException.ConnectorUnavailable("Semaphore : pas de réponse (essai)")
+            : Task.CompletedTask;
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(Request("coupe", 22) with { ConfirmCode = "coupe-22" });
+        }
+        finally
+        {
+            _BeforeSemaphore = null;
+        }
+
+        Assert.That(failures, Is.GreaterThan(1));
+        Assert.That(job.State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => s.Message)));
+    }
+
+    [Test]
+    public async Task Deploy_WhenTheAnswerOfThePlanIsLost_ShouldFindItAndGoOn()
+    {
+        _AfterLaunch = () =>
+        {
+            _AfterLaunch = null;
+            throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)");
+        };
+
+        var job = await DeployAsync(Request("perdu", 23) with { ConfirmCode = "perdu-23" });
+
+        var sheet = (await _Client.GetDataAsync<IReadOnlyList<ClientDto>>("/api/clients-registry")).SingleOrDefault(c => c.Code == "perdu");
+        Assert.Multiple(() =>
+        {
+            Assert.That(_AfterLaunch is null, Is.True);
+            Assert.That(job.State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => s.Message)));
+            Assert.That(sheet?.Active, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenThePlanIsNeverFoundAfterALostAnswer_ShouldKeepTheSheet()
+    {
+        _BeforeSemaphore = call => call == nameof(ISemaphoreClient.StartPlanTaskAsync)
+            ? throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)")
+            : Task.CompletedTask;
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(Request("inconnu", 24) with { ConfirmCode = "inconnu-24" });
+        }
+        finally
+        {
+            _BeforeSemaphore = null;
+        }
+
+        var sheet = (await _Client.GetDataAsync<IReadOnlyList<ClientDto>>("/api/clients-registry")).SingleOrDefault(c => c.Code == "inconnu");
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Error));
+            Assert.That(sheet is { Active: false, Cc: 24 }, Is.True, "the plan may still be applied: its code and its number stay taken");
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenTheEndOfThePlanIsWrittenLate_ShouldReadItWhole()
+    {
+        _Log = lines =>
+        {
+            _Log = null;
+            return [.. lines.Take(2)];
+        };
+
+        var job = await DeployAsync(Request("tardif", 25) with { ConfirmCode = "tardif-25" });
+
+        Assert.That(job.State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => s.Message)));
+    }
+
+    [Test]
+    public async Task Deploy_WhenThePlanWasDecidedInTheLauncher_ShouldNotApproveIt()
+    {
+        var decisions = 0;
+        var decided = false;
+        _BeforeSemaphore = async call =>
+        {
+            if (call == nameof(ISemaphoreClient.DecideTaskAsync))
+                decisions++;
+            if (call != nameof(ISemaphoreClient.GetTaskOutputAsync) || decided)
+                return;
+            decided = true;
+            await Semaphore.DecideTaskAsync(FakeSemaphoreState.InfraProject, LastTask, confirm: false, CancellationToken.None);
+        };
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(Request("decide", 26) with { ConfirmCode = "decide-26" });
+        }
+        finally
+        {
+            _BeforeSemaphore = null;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.Steps[1].State, Is.EqualTo(JobState.Error));
+            Assert.That(job.Steps[1].Message, Does.Contain($"Semaphore {LastTask}").And.Contain(nameof(SemaphoreTaskStatus.Stopped)));
+            Assert.That(decisions, Is.Zero, "the plan no longer waits: nothing is sent");
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenTheDatacenterIsDisarmedAfterThePlan_ShouldApplyNothingAndLeaveThePlanWaiting([Values] OpenTofuLauncher launcher)
+    {
+        var (code, cc) = launcher == OpenTofuLauncher.Terrakube ? ("desarmek", 33) : ("desarmes", 34);
+        async Task DisarmAsync()
+        {
+            using (await _Client.DeleteAsync(ArmingHttp.DatacenterArming(_Metz.Id))) { }
+        }
+
+        var decisions = 0;
+        _AfterPlan = DisarmAsync;
+        _BeforeSemaphore = call =>
+        {
+            if (call == nameof(ISemaphoreClient.DecideTaskAsync))
+                decisions++;
+            return call == nameof(ISemaphoreClient.GetTaskOutputAsync) ? DisarmAsync() : Task.CompletedTask;
+        };
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(Request(code, cc) with { Launcher = launcher, ConfirmCode = $"{code}-{cc}" });
+        }
+        finally
+        {
+            _AfterPlan = null;
+            _BeforeSemaphore = null;
+        }
+
+        var waits = launcher == OpenTofuLauncher.Terrakube
+            ? _Services.Services.GetRequiredService<FakeTerrakubeState>().Launched().Last(j => j.Workspace == $"cl-{cc}").Status == "waitingApproval"
+            : (await Semaphore.GetTaskAsync(FakeSemaphoreState.InfraProject, LastTask, CancellationToken.None)).AwaitsConfirmation;
+        var audit = await AuditAsync(AuditActions.ClientNetworkDeploy, code);
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.Steps[0].State, Is.EqualTo(JobState.Ok), "the reviewed plan stays readable in the job");
+            Assert.That(job.Steps[1].State, Is.EqualTo(JobState.Error), job.Steps[1].Message);
+            Assert.That(job.Steps[1].Message, Does.Contain(_Metz.Name));
+            Assert.That(decisions, Is.Zero, "nothing is sent to the launcher");
+            Assert.That(waits, Is.True, "the plan still waits there");
+            Assert.That(audit.Select(a => a.Success), Is.EqualTo(new[] { false }), "refusal recorded");
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenItIsGivenUpWhileThePlanRuns_ShouldRejectThePlanOnceItWaits()
+    {
+        var readings = 0;
+        var decidedAfter = 0;
+        _BeforeSemaphore = call =>
+        {
+            if (call == nameof(ISemaphoreClient.DecideTaskAsync))
+                decidedAfter = readings;
+            return Task.CompletedTask;
+        };
+        // The first reading gives the plan up, the second still sees it running.
+        _Task = task => ++readings switch
+        {
+            1 => throw ApiException.NotFound("Semaphore : tâche introuvable (essai)"),
+            2 => task with { Status = SemaphoreTaskStatus.Running, AwaitsConfirmation = false },
+            _ => task
+        };
+        JobDto job;
+        try
+        {
+            job = await DeployAsync(Request("rejet", 27) with { ConfirmCode = "rejet-27" });
+        }
+        finally
+        {
+            _BeforeSemaphore = null;
+            _Task = null;
+        }
+
+        var task = await Semaphore.GetTaskAsync(FakeSemaphoreState.InfraProject, LastTask, CancellationToken.None);
+        var sheets = await _Client.GetDataAsync<IReadOnlyList<ClientDto>>("/api/clients-registry");
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Error));
+            Assert.That(decidedAfter, Is.EqualTo(3), "Semaphore answers done to a rejection that comes too early, and does nothing");
+            Assert.That(task.Status, Is.EqualTo(SemaphoreTaskStatus.Stopped), "nobody can confirm it any more");
+            Assert.That(sheets.Any(c => c.Code == "rejet"), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task AddPackage_WhenTheChecksumIsWrittenAfterTheEndOfTheTask_ShouldStillReadIt()
+    {
+        var packages = _Services.Services.GetRequiredService<FakePackagesState>();
+        _Log = lines =>
+        {
+            _Log = null;
+            return [.. lines.Take(2)];
+        };
+
+        var package = await _Client.PostDataAsync<AppPackageDto>("/api/app-packages",
+            new AppPackageRequest { Url = $"{ServicesUrl}/paquets/{FakePackagesState.Windows}?tardif", Sha256 = packages.Sha256(FakePackagesState.Windows) });
+
+        Assert.That(package.Withdrawn, Is.False);
     }
 
     [Test]
@@ -211,6 +511,26 @@ public sealed class ClientNetworkIntegrationTests
         });
     }
 
+    /// <summary>A running VM of this name, in this pool (created if it is missing).</summary>
+    private async Task<int> AddVmInPoolAsync(string name, string pool)
+    {
+        var vmId = _Factory.FakePveState.AddVmForTest("running", name);
+        using var pve = _Factory.CreateFakePveClient();
+        using (await pve.PostAsync("api2/json/pools", new FormUrlEncodedContent(new Dictionary<string, string> { ["poolid"] = pool })))
+        {
+        }
+
+        using var placed = await pve.PutAsync($"api2/json/pools/{pool}",
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["vms"] = vmId.ToString(System.Globalization.CultureInfo.InvariantCulture), ["allow-move"] = "1" }));
+        Assert.That(placed.IsSuccessStatusCode, Is.True, await placed.Content.ReadAsStringAsync());
+        return vmId;
+    }
+
+    /// <summary>The connector itself, without what the tests put in front of it.</summary>
+    private SemaphoreClient Semaphore => _Factory.Services.GetRequiredService<SemaphoreClient>();
+
+    private int LastTask => _Services.Services.GetRequiredService<FakeSemaphoreState>().LaunchedTaskIds.Max();
+
     private ClientNetworkDeployRequest Request(string code, int? cc) => new() { DatacenterId = _Metz.Id, Code = code, Name = code.ToUpperInvariant(), Cc = cc };
 
     private async Task<JobDto> DeployAsync(ClientNetworkDeployRequest request)
@@ -225,5 +545,89 @@ public sealed class ClientNetworkIntegrationTests
         await using var scope = _Factory.Services.CreateAsyncScope();
         return [.. (await scope.ServiceProvider.GetRequiredService<IAuditRepository>().QueryAsync(new AuditQuery { Action = action, PageSize = 50 }, CancellationToken.None))
             .Items.Where(a => a.EntityId == code).OrderBy(a => a.Timestamp)];
+    }
+
+    private sealed class WatchedSemaphore(ISemaphoreClient inner, Func<Func<string, Task>?> before, Func<Func<Task>?> afterLaunch,
+        Func<Func<SemaphoreTaskDto, SemaphoreTaskDto>?> task, Func<Func<IReadOnlyList<SemaphoreOutputLine>, IReadOnlyList<SemaphoreOutputLine>>?> log) : ISemaphoreClient
+    {
+        private Task BeforeAsync(string call) => before()?.Invoke(call) ?? Task.CompletedTask;
+
+        public Task<bool> IsConfiguredAsync(CancellationToken ct) => inner.IsConfiguredAsync(ct);
+
+        public Task<int?> GetDefaultProjectIdAsync(CancellationToken ct) => inner.GetDefaultProjectIdAsync(ct);
+
+        public Task<IReadOnlyList<SemaphoreProjectDto>> GetProjectsAsync(CancellationToken ct) => inner.GetProjectsAsync(ct);
+
+        public Task<IReadOnlyList<SemaphoreTemplateDto>> GetTemplatesAsync(int projectId, CancellationToken ct) => inner.GetTemplatesAsync(projectId, ct);
+
+        public Task<IReadOnlyList<SemaphoreEnvironmentDto>> GetEnvironmentsAsync(int projectId, CancellationToken ct) => inner.GetEnvironmentsAsync(projectId, ct);
+
+        public Task<SemaphoreEnvironmentDto> CreateEnvironmentAsync(int projectId, string name, string extraVarsJson, CancellationToken ct) =>
+            inner.CreateEnvironmentAsync(projectId, name, extraVarsJson, ct);
+
+        public Task<SemaphoreEnvironmentDto> UpdateEnvironmentAsync(int projectId, int environmentId, string name, string extraVarsJson, CancellationToken ct) =>
+            inner.UpdateEnvironmentAsync(projectId, environmentId, name, extraVarsJson, ct);
+
+        public Task<IReadOnlyList<SemaphoreTaskDto>> GetTasksAsync(int projectId, int? templateId, int limit, CancellationToken ct) =>
+            inner.GetTasksAsync(projectId, templateId, limit, ct);
+
+        public async Task<SemaphoreTaskDto> GetTaskAsync(int projectId, int taskId, CancellationToken ct)
+        {
+            await BeforeAsync(nameof(GetTaskAsync));
+            var read = await inner.GetTaskAsync(projectId, taskId, ct);
+            return task()?.Invoke(read) ?? read;
+        }
+
+        public async Task<IReadOnlyList<SemaphoreOutputLine>> GetTaskOutputAsync(int projectId, int taskId, CancellationToken ct)
+        {
+            await BeforeAsync(nameof(GetTaskOutputAsync));
+            var lines = await inner.GetTaskOutputAsync(projectId, taskId, ct);
+            return log()?.Invoke(lines) ?? lines;
+        }
+
+        public async Task<SemaphoreTaskDto> StartTaskAsync(int projectId, int templateId, int? environmentId, string? extraVarsJson, CancellationToken ct,
+            string? secretVarsJson = null)
+        {
+            await BeforeAsync(nameof(StartTaskAsync));
+            return await inner.StartTaskAsync(projectId, templateId, environmentId, extraVarsJson, ct, secretVarsJson);
+        }
+
+        public Task StopTaskAsync(int projectId, int taskId, CancellationToken ct) => inner.StopTaskAsync(projectId, taskId, ct);
+
+        public async Task<SemaphoreTaskDto> StartPlanTaskAsync(int projectId, int templateId, string extraVarsJson, CancellationToken ct)
+        {
+            await BeforeAsync(nameof(StartPlanTaskAsync));
+            var started = await inner.StartPlanTaskAsync(projectId, templateId, extraVarsJson, ct);
+            if (afterLaunch() is { } lost)
+                await lost();
+            return started;
+        }
+
+        public async Task DecideTaskAsync(int projectId, int taskId, bool confirm, CancellationToken ct)
+        {
+            await BeforeAsync(nameof(DecideTaskAsync));
+            await inner.DecideTaskAsync(projectId, taskId, confirm, ct);
+        }
+    }
+
+    private sealed class WatchedTerrakube(ITerrakubeClient inner, Func<Func<Task>?> afterPlan) : ITerrakubeClient
+    {
+        public Task<bool> IsConfiguredAsync(CancellationToken ct) => inner.IsConfiguredAsync(ct);
+
+        public Task<TerrakubeRead> GetStatesAsync(CancellationToken ct) => inner.GetStatesAsync(ct);
+
+        public Task<string?> CheckLaunchAsync(string organization, string template, CancellationToken ct) => inner.CheckLaunchAsync(organization, template, ct);
+
+        public Task<TerrakubeRun> StartPlanAsync(TerrakubePlanRequest request, CancellationToken ct) => inner.StartPlanAsync(request, ct);
+
+        public async Task<TerrakubeJobRead> GetJobAsync(TerrakubeRun run, CancellationToken ct)
+        {
+            var read = await inner.GetJobAsync(run, ct);
+            if (string.Equals(read.Status, "waitingApproval", StringComparison.OrdinalIgnoreCase) && afterPlan() is { } change)
+                await change();
+            return read;
+        }
+
+        public Task DecideAsync(TerrakubeRun run, bool approve, CancellationToken ct) => inner.DecideAsync(run, approve, ct);
     }
 }

@@ -12,28 +12,40 @@
 @foreach (var group in _Groups)
 {
     var first = group[0];
-    var days = Math.Max(1, (int)Math.Round((DateTimeOffset.UtcNow - (first.FinishedAt ?? first.StartedAt)).TotalDays));
+    var stopped = DateTimeOffset.UtcNow - (first.FinishedAt ?? first.StartedAt);
+    var days = (int)Math.Round(stopped.TotalDays);
     var running = first.KeptOnSource ? first.DestinationName : first.SourceName;
-    var storage = group.Select(r => r.KeptStorage).FirstOrDefault(s => s is not null);
-    var since = Words.N(days, T("jour"), T("jours"));
+    var original = first.KeptOnSource;
+    // Storage known for the original only: the copy was written elsewhere.
+    var storage = original ? group.Select(r => r.KeptStorage).FirstOrDefault(s => s is not null) : null;
+    var since = days < 1 ? Durations.Format(stopped) : Words.N(days, T("jour"), T("jours"));
     var size = DisplayFormat.Bytes(group.Sum(r => r.KeptBytes));
     var day = (first.FinishedAt ?? first.StartedAt).ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture);
     <div class="bjo-line rk-line">
         <i class="bi bi-clock-history" aria-hidden="true"></i>
         <span>
-            <b>@(group.Count == 1 ? T("{0} : VM d'origine arrêtée depuis {1}", first.Name, since) : T("{0} VM d'origine arrêtées depuis {1}", group.Count, since))</b>
-            <ObjectLines Text="@(group.Count == 1 ? T("{0} tourne à {1} depuis le {2}.", first.Name, running, day) : T("Tournent à {1} depuis le {2} : {0}", ObjectList.Below(group.Select(r => r.Name)), running, day))"/>
-            @(group.Count == 1
+            <b>@(original
+                ? group.Count == 1 ? T("{0} : VM d'origine gardée depuis {1}", first.Name, since) : T("{0} VM d'origine gardées depuis {1}", group.Count, since)
+                : group.Count == 1 ? T("{0} : copie gardée depuis {1}", first.Name, since) : T("{0} copies gardées depuis {1}", group.Count, since))</b>
+            <ObjectLines Text="@(group.Count == 1 ? T("{0} est à {1} depuis le {2}.", first.Name, running, day) : T("À {1} depuis le {2} : {0}", ObjectList.Below(group.Select(r => r.Name)), running, day))"/>
+            @(!original ? group.Count == 1 ? T("La copie prend {0}.", size) : T("Les copies prennent {0}.", size)
+                  : group.Count == 1
                   ? storage is null ? T("L'originale prend {0}.", size) : T("L'originale prend {0} sur {1}.", size, storage)
                   : storage is null ? T("Les originales prennent {0}.", size) : T("Les originales prennent {0} sur {1}.", size, storage))
         </span>
         <span class="rk-actions">
             <button type="button" class="btn btn-danger btn-sm" disabled="@(_Sending || _Busy || _Access.IsViewingAs)" @onclick="() => DeleteAsync(group)">
-                <i class="bi bi-trash" aria-hidden="true"></i> @(group.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0}", group.Count))
+                <i class="bi bi-trash" aria-hidden="true"></i> @(group.Count > 1 ? T("Supprimer les {0}", group.Count) : original ? T("Supprimer l'originale") : T("Supprimer la copie"))
             </button>
             <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Busy || _Access.IsViewingAs)" @onclick="() => KeepAsync(group)">
                 <i class="bi bi-bookmark-check" aria-hidden="true"></i> @T("Garder {0} de plus", Words.N(_Days, T("jour"), T("jours")))
             </button>
+            @if (first.KeptOnSource)
+            {
+                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Sending || _Busy || _Access.IsViewingAs)" @onclick="() => ReturnAsync(group)">
+                    <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir à {0}", first.SourceName)
+                </button>
+            }
         </span>
     </div>
 }
@@ -54,7 +66,7 @@
             return;
         _LoadedJob = JobId;
         var rows = (await _Api.GetRelocationsOfJobAsync(JobId)).Data ?? [];
-        _Groups = [.. rows.Where(r => RelocationRules.IsKept(r.State)).GroupBy(r => (r.KeptOnSource, r.KeptDatacenterId)).Select(g => g.ToList())];
+        _Groups = [.. rows.Where(r => RelocationRules.IsKept(r.State, r.ReminderAt)).GroupBy(r => (r.KeptOnSource, r.KeptDatacenterId)).Select(g => g.ToList())];
         if (_Groups.Count > 0)
             _Days = (int)Math.Max(1, await _Settings.GetIntegerAsync(Entities.Settings.OperationsSettings.RelocationReminderDays));
     }
@@ -73,14 +85,20 @@
             var first = group[0];
             var protection = (await _Api.GetDatacentersAsync()).Data?.FirstOrDefault(d => d.Id == first.KeptDatacenterId)?.Protection ?? DatacenterProtection.Production;
             var target = new OperationTarget(new DatacenterRef(first.KeptDatacenterId, first.KeptDatacenterName, protection),
-                group.Count == 1 ? first.Name : T("{0} VM", group.Count), Passkey: PasskeyPlan.ForTool(ToolIds.Relocation));
-            var title = group.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", group.Count);
+                group.Count == 1 ? first.Name : T("{0} VM", group.Count), Passkey: PasskeyPlan.ForGuestDelete(group.Select(r => (r.Type, r.KeptVmId)), lockedOn: await LockedOnAsync(group)));
+            var title = first.KeptOnSource
+                ? group.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", group.Count)
+                : group.Count == 1 ? T("Supprimer la copie") : T("Supprimer les {0} copies", group.Count);
             var running = first.KeptOnSource ? first.DestinationName : first.SourceName;
             _Busy = true;
             var job = await _Runner.RunClientAsync(new ConfirmDialogRequest(title,
-                    group.Count == 1
-                        ? T("{0} : supprimée à {1}, disques compris. La copie tourne à {2}.", first.Name, first.KeptDatacenterName, running)
-                        : T("Les copies tournent à {2}. Supprimées à {1}, disques compris : {0}", ObjectList.Below(group.Select(r => r.Name)), first.KeptDatacenterName, running),
+                    !first.KeptOnSource
+                        ? group.Count == 1
+                            ? T("Copie de {0} (n° {1}) : supprimée à {2}, disques compris. La VM d'origine est à {3}. Ce qui a été écrit sur la copie avant le retour est supprimé avec elle.", first.Name, first.KeptVmId, first.KeptDatacenterName, running)
+                            : T("Copies supprimées à {1}, disques compris : {0}. Les VM d'origine sont à {2}. Ce qui a été écrit sur les copies avant le retour est supprimé avec elles.", ObjectList.Below(group.Select(r => r.Name)), first.KeptDatacenterName, running)
+                        : group.Count == 1
+                        ? T("{0} (n° {1}) : supprimée à {2}, disques compris. La copie est à {3}.", first.Name, first.KeptVmId, first.KeptDatacenterName, running)
+                        : T("Les copies sont à {2}. Supprimées à {1}, disques compris : {0}", ObjectList.Below(group.Select(r => r.Name)), first.KeptDatacenterName, running),
                     title, Danger: true, Target: target, Icon: "bi-trash"),
                 () => _Api.DeleteKeptRelocationsAsync(new RelocationIdsRequest { Ids = [.. group.Select(r => r.Id)] }), title);
             _Busy = false;
@@ -91,6 +109,48 @@
         {
             _Sending = false;
         }
+    }
+
+    /// <summary>Go back: the copy stops at the destination, the original takes its place again (the same call as in the relocation window).</summary>
+    private async Task ReturnAsync(List<RelocationDto> group)
+    {
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            var first = group[0];
+            var datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+            var scope = group.Count == 1 ? first.Name : T("{0} VM", group.Count);
+            OperationTarget Target(string id, string name) =>
+                new(new DatacenterRef(id, name, datacenters.FirstOrDefault(d => d.Id == id)?.Protection ?? DatacenterProtection.Production), scope,
+                    Passkey: PasskeyPlan.ForTool(ToolIds.Relocation));
+            var since = DisplayFormat.DayAt(first.FinishedAt ?? first.StartedAt);
+            var title = T("Revenir à {0}", first.SourceName);
+            var job = await _Runner.RunClientAsync(new ConfirmDialogRequest(title,
+                    (group.Count == 1
+                        ? T("La copie s'arrête à {0}, l'originale reprend sa place à {1}. Ce qui a été écrit sur la copie depuis le {2} n'y est pas.", first.DestinationName, first.SourceName, since)
+                        : T("Les copies s'arrêtent à {0}, les originales reprennent leur place à {1}. Ce qui a été écrit sur les copies depuis le {2} n'y est pas.", first.DestinationName, first.SourceName, since)),
+                    title, Icon: "bi-arrow-counterclockwise", Targets: [Target(first.SourceId, first.SourceName), Target(first.DestinationId, first.DestinationName)]),
+                () => _Api.ReturnRelocationsAsync(new RelocationIdsRequest { Ids = [.. group.Select(r => r.Id)] }), title);
+            if (job is not null)
+                _Groups.Remove(group);
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
+
+    /// <summary>Nodes of the originals that their move left locked: the job unlocks them there before it deletes them.</summary>
+    private async Task<IReadOnlyList<string>> LockedOnAsync(List<RelocationDto> group)
+    {
+        var nodes = new List<string>();
+        foreach (var row in group)
+            if ((await _Api.GetGuestAsync(row.KeptDatacenterId, row.KeptVmId)).Data?.Summary is { Lock: "migrate" } kept)
+                nodes.Add(kept.Node);
+        return nodes;
     }
 
     private async Task KeepAsync(List<RelocationDto> group)

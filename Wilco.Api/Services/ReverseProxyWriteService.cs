@@ -11,6 +11,7 @@ using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Services.PublicAddress;
 using Wilco.Connecteur.Ssh;
 using static Entities.Localization.Text;
@@ -21,7 +22,13 @@ namespace Wilco.Api.Services;
 public interface IReverseProxyWriteService
 {
     /// <summary>Entry points, certificates, middlewares of the proxy, wilco's address and, for "Edit", the site as written.</summary>
-    Task<ReverseProxyEditOptionsDto> OptionsAsync(string proxyId, string? site, CancellationToken ct);
+    Task<ReverseProxyEditOptionsDto> OptionsAsync(string proxyId, string? site, AppUser user, CancellationToken ct);
+
+    /// <summary>
+    ///     After "Connect", once an order of wilco has worked: does the key of the write account, or of the read account of a HAProxy, refuse any
+    ///     other order? Null, or what is wrong.
+    /// </summary>
+    Task<string?> CheckKeyAsync(string proxyId, bool write, AppUser user, CancellationToken ct);
 
     /// <summary>Reads the file touched and returns its changed lines, without writing anything; the returned identifier applies it as is (10 min).</summary>
     Task<ReverseProxySitePreviewDto> PreviewAsync(string proxyId, ReverseProxySiteRequest request, string? pageHost, AppUser user, CancellationToken ct);
@@ -52,10 +59,11 @@ public interface IReverseProxyWriteService
 ///     A hand-written site is never touched; wilco's address requires its typed name; each write is armed (production) and
 ///     audited, success as well as failure (nos. 4451 to 4453).
 /// </summary>
-internal sealed class ReverseProxyWriteService(
+internal sealed partial class ReverseProxyWriteService(
     IReverseProxyStore store,
     IReverseProxyService proxies,
     IReverseProxyShell shell,
+    ProxyModules modules,
     NetworkApplianceHttp http,
     NodeSshService ssh,
     ISettingsService settings,
@@ -86,10 +94,13 @@ internal sealed class ReverseProxyWriteService(
     /// <summary>A file to write and its fingerprint at preview time; the sites it carries (HAProxy: all those of a bulk action).</summary>
     private sealed record Item(ReverseProxyWritePlan Plan, string BeforeHash, IReadOnlyList<SiteRef> Sites);
 
-    /// <summary>A pending preview: who, which proxy, the files and their sites, the name to type.</summary>
-    private sealed record Pending(string UserId, string ProxyId, IReadOnlyList<Item> Items, string? ConfirmName, DateTimeOffset Until);
+    /// <summary>A pending preview: who, which proxy, the files and their sites, the name to type; <paramref name="Orders" />: the whole of it, for a proxy that its
+    /// module writes. Empty: the client of the core.</summary>
+    private sealed record Pending(string UserId, string ProxyId, IReadOnlyList<Item> Items, string? ConfirmName, DateTimeOffset Until, IReadOnlyList<ModuleOrder> Orders);
 
     private TimeSpan Timeout => TimeSpan.FromSeconds(Math.Max(3, settings.GetInteger(ReverseProxySettings.TimeoutSeconds)));
+
+    private TimeSpan ApplyWait => TimeSpan.FromSeconds(Math.Max(5, settings.GetInteger(ReverseProxySettings.ApplyWaitSeconds)));
 
     /// <summary>
     ///     SSH refused before the write (dialog, preview): account refusing the key, proxy unreachable, host key changed, command refused
@@ -113,8 +124,8 @@ internal sealed class ReverseProxyWriteService(
         }
     }
 
-    public Task<ReverseProxyEditOptionsDto> OptionsAsync(string proxyId, string? site, CancellationToken ct) =>
-        OverSshAsync(proxyId, () => ReadOptionsAsync(proxyId, site, ct), (why, account) => new ReverseProxyEditOptionsDto { WhyNot = why, OfferAccountInstall = account }, ct);
+    public Task<ReverseProxyEditOptionsDto> OptionsAsync(string proxyId, string? site, AppUser user, CancellationToken ct) =>
+        OverSshAsync(proxyId, () => ReadOptionsAsync(proxyId, site, user, ct), (why, account) => new ReverseProxyEditOptionsDto { WhyNot = why, OfferAccountInstall = account }, ct);
 
     public Task<ReverseProxySitePreviewDto> PreviewAsync(string proxyId, ReverseProxySiteRequest request, string? pageHost, AppUser user, CancellationToken ct) =>
         OverSshAsync(proxyId, () => PreviewOneAsync(proxyId, request, pageHost, user, ct), (why, _) => throw ApiException.InvalidState(why), ct);
@@ -122,15 +133,27 @@ internal sealed class ReverseProxyWriteService(
     public Task<ReverseProxySitePreviewDto> PreviewBatchAsync(string proxyId, ReverseProxySiteBatchRequest request, string? pageHost, AppUser user, CancellationToken ct) =>
         OverSshAsync(proxyId, () => PreviewManyAsync(proxyId, request, pageHost, user, ct), (why, _) => throw ApiException.InvalidState(why), ct);
 
-    private async Task<ReverseProxyEditOptionsDto> ReadOptionsAsync(string proxyId, string? site, CancellationToken ct)
+    public Task<string?> CheckKeyAsync(string proxyId, bool write, AppUser user, CancellationToken ct) =>
+        OverSshAsync(proxyId, async () =>
+        {
+            var target = await TargetAsync(proxyId, ct);
+            var writer = await WriterAsync(target, user, ct, write ? null : (target.Proxy.Username ?? ReverseProxySites.DefaultUser).Trim());
+            return await writer.IsKeyLimitedAsync(write, ct) ? null : Messages.ProxyAgent_KeyNotLimited;
+        }, (why, _) => why, ct);
+
+    private async Task<ReverseProxyEditOptionsDto> ReadOptionsAsync(string proxyId, string? site, AppUser user, CancellationToken ct)
     {
         var (target, reading) = await ProxyAsync(proxyId, ct);
         var wilcoHost = await WilcoHostAsync(ct);
-        if (WhyNot(target, reading) is { } why)
+        var place = await modules.PlaceOfAsync(user, target.Proxy, RecordUse.Change, ct);
+        if (WhyNot(target, reading, place) is { } why)
             return new ReverseProxyEditOptionsDto { WhyNot = why, WilcoHost = wilcoHost };
-        var writer = await WriterAsync(target, ct);
+        if (place is not null)
+            return await ModuleOptionsAsync(target.Proxy, place, site, wilcoHost, user, ct);
+        var writer = await WriterAsync(target, user, ct);
         if (target.Proxy.Kind == ReverseProxyKind.HaProxy)
         {
+            await writer.HaproxyReadyAsync(running: false, ct);
             var config = await writer.ReadAsync(ConfigPath(target.Proxy), ct) ?? "";
             var frontends = ReverseProxyEditRules.HaproxyFrontends(config);
             return new ReverseProxyEditOptionsDto
@@ -157,7 +180,8 @@ internal sealed class ReverseProxyWriteService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (target, reading) = await ProxyAsync(proxyId, ct);
-        if (WhyNot(target, reading) is { } why)
+        var place = await modules.PlaceOfAsync(user, target.Proxy, RecordUse.Change, ct);
+        if (WhyNot(target, reading, place) is { } why)
             throw ApiException.InvalidState(why);
         if (ReverseProxySiteValidator.Validate(request, target.Proxy.Kind) is { } error)
             throw ApiException.Validation(error);
@@ -175,17 +199,19 @@ internal sealed class ReverseProxyWriteService(
                 throw ApiException.Conflict(F(Messages.Error_ProxySite_HostTaken, line.Host, line.Application));
         }
 
-        var writer = await WriterAsync(target, ct);
-        var plan = target.Proxy.Kind == ReverseProxyKind.HaProxy
-            ? await HaproxyPlanAsync(target, writer, request, site, ct)
-            : await TraefikPlanAsync(target, writer, request, site, ct);
         IReadOnlyList<string> siteHosts = request.Change switch
         {
             ReverseProxySiteChange.Add => hosts, ReverseProxySiteChange.Remove => [.. CurrentHosts(reading, site)], _ => [.. hosts, .. CurrentHosts(reading, site)]
         };
-        var item = new Item(plan, Hash(plan.Before), [new SiteRef(site, request.Change, siteHosts.Count > 0 ? siteHosts : [site], request.Change == ReverseProxySiteChange.Remove ? null : request.Target,
-            request.Change == ReverseProxySiteChange.Remove ? null : hosts)]);
-        return await KeepAsync(target, user, [item], pageHost, ct);
+        var touched = new SiteRef(site, request.Change, siteHosts.Count > 0 ? siteHosts : [site], request.Change == ReverseProxySiteChange.Remove ? null : request.Target,
+            request.Change == ReverseProxySiteChange.Remove ? null : hosts);
+        if (place is not null)
+            return await PreviewOneByModuleAsync(target, place, request, hosts, touched, pageHost, user, ct);
+        var writer = await WriterAsync(target, user, ct);
+        var plan = target.Proxy.Kind == ReverseProxyKind.HaProxy
+            ? await HaproxyPlanAsync(target, writer, request, site, ct)
+            : await TraefikPlanAsync(target, writer, request, site, ct);
+        return await KeepAsync(target, user, [new Item(plan, Hash(plan.Before), [touched])], pageHost, ct);
     }
 
     private async Task<ReverseProxySitePreviewDto> PreviewManyAsync(string proxyId, ReverseProxySiteBatchRequest request, string? pageHost, AppUser user,
@@ -193,7 +219,8 @@ internal sealed class ReverseProxyWriteService(
     {
         ArgumentNullException.ThrowIfNull(request);
         var (target, reading) = await ProxyAsync(proxyId, ct);
-        if (WhyNot(target, reading) is { } why)
+        var place = await modules.PlaceOfAsync(user, target.Proxy, RecordUse.Change, ct);
+        if (WhyNot(target, reading, place) is { } why)
             throw ApiException.InvalidState(why);
         if (ReverseProxySiteValidator.ValidateBatch(request) is { } error)
             throw ApiException.Validation(error);
@@ -201,12 +228,21 @@ internal sealed class ReverseProxyWriteService(
         var sites = request.Sites.Distinct(StringComparer.Ordinal).ToList();
         if (sites.FirstOrDefault(s => !owned.Contains(s)) is not null)
             throw ApiException.Forbidden(Messages.Error_ProxySite_NotWilco);
-        var writer = await WriterAsync(target, ct);
+        if (place is not null)
+        {
+            return await PreviewManyByModuleAsync(target, place, request,
+            [
+                .. sites.Select(s => new SiteRef(s, request.Change, [.. CurrentHosts(reading, s).DefaultIfEmpty(s)], request.Change == ReverseProxySiteChange.Remove ? null : request.Target))
+            ], pageHost, user, ct);
+        }
+
+        var writer = await WriterAsync(target, user, ct);
         var items = new List<Item>();
         if (target.Proxy.Kind == ReverseProxyKind.HaProxy)
         {
             // A single file: all sites in a single new version, verified and reloaded once (all or nothing).
             var path = ConfigPath(target.Proxy);
+            await writer.HaproxyReadyAsync(running: true, ct);
             var config = await writer.ReadAsync(path, ct) ?? throw ApiException.InvalidState(F(Messages.Proxy_FileDenied, target.Proxy.Name, path, target.Proxy.Username ?? ""));
             var after = config;
             var refs = new List<SiteRef>();
@@ -244,8 +280,10 @@ internal sealed class ReverseProxyWriteService(
         return await KeepAsync(target, user, items, pageHost, ct);
     }
 
-    /// <summary>Keeps the preview (10 min) and returns it: one file per entry, the name to type if a site serves wilco.</summary>
-    private async Task<ReverseProxySitePreviewDto> KeepAsync(ReverseProxyTarget target, AppUser user, IReadOnlyList<Item> items, string? pageHost, CancellationToken ct)
+    /// <summary>Keeps the preview (10 min) and returns it: one file per entry, the name to type if a site serves wilco;
+    /// <paramref name="orders" />: those of its module, and the files that they touch.</summary>
+    private async Task<ReverseProxySitePreviewDto> KeepAsync(ReverseProxyTarget target, AppUser user, IReadOnlyList<Item> items, string? pageHost, CancellationToken ct,
+        IReadOnlyList<ModuleOrder>? orders = null, IReadOnlyList<ReverseProxySiteFileDto>? files = null)
     {
         // The address of the request (as seen by the API, trusted proxy headers included) counts too: without it, the guard depended on the
         // pageHost sent by the page alone (absent over MCP or through the API) when the public address is not set.
@@ -254,11 +292,11 @@ internal sealed class ReverseProxyWriteService(
         var confirm = wilcoHosts.FirstOrDefault(w => items.SelectMany(i => i.Sites).Any(s => ReverseProxyEditRules.ServesWilco(s.Hosts, w)));
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         Prune();
-        _Previews[id] = new Pending(user.ArmingId, target.Proxy.Id, items, confirm, time.GetUtcNow() + PreviewLife);
+        _Previews[id] = new Pending(user.ArmingId, target.Proxy.Id, items, confirm, time.GetUtcNow() + PreviewLife, orders ?? []);
         return new ReverseProxySitePreviewDto
         {
             PreviewId = id, ConfirmName = confirm, Sites = [.. items.SelectMany(i => i.Sites).Select(s => s.Hosts[0])],
-            Files =
+            Files = files ??
             [
                 .. items.Select(i => new ReverseProxySiteFileDto
                 {
@@ -276,7 +314,9 @@ internal sealed class ReverseProxyWriteService(
             || pending.Until < time.GetUtcNow())
             throw ApiException.InvalidState(Messages.Error_ProxySite_PreviewExpired);
         var target = await TargetAsync(proxyId, ct);
-        if (!await arming.IsArmedOnProductionAsync(datacenters, user.ArmingId, ct))
+        // An order of a module: its arming, or its signature, is asked when it leaves.
+        var isOrder = pending.Orders.Count > 0;
+        if (!isOrder && !await arming.IsArmedOnProductionAsync(datacenters, user.ArmingId, ct))
         {
             await AuditAllAsync(user, target, pending.Items, false, Messages.Error_ProxySite_Unarmed);
             throw ApiException.Locked(Messages.Error_ProxySite_Unarmed, target.Proxy.Name);
@@ -284,18 +324,29 @@ internal sealed class ReverseProxyWriteService(
 
         if (pending.ConfirmName is { } name && !string.Equals(request.ConfirmName?.Trim(), name, StringComparison.OrdinalIgnoreCase))
             throw ApiException.Validation(F(Messages.Error_ProxySite_ConfirmName, name));
-        if (!_Previews.TryRemove(new KeyValuePair<string, Pending>(request.PreviewId!, pending)))
+        if (!isOrder && !_Previews.TryRemove(new KeyValuePair<string, Pending>(request.PreviewId!, pending)))
             throw ApiException.InvalidState(Messages.Error_ProxySite_PreviewExpired);
 
         // The preview is taken: the rest goes to completion even if the page closes (otherwise a file stayed without check or audit).
         var writing = _Writing.GetOrAdd(proxyId, _ => new SemaphoreSlim(1, 1));
         await writing.WaitAsync(CancellationToken.None);
+        var isHeld = false;
         try
         {
+            if (isOrder && !_Previews.ContainsKey(request.PreviewId!))
+                throw ApiException.InvalidState(Messages.Error_ProxySite_PreviewExpired);
             return await WriteAsync(target, pending, user);
+        }
+        catch (ApiException ex) when (isOrder && IsHeld(ex))
+        {
+            isHeld = true;
+            throw;
         }
         finally
         {
+            // Held, it is there for the same request, once signed or armed.
+            if (isOrder && !isHeld)
+                _Previews.TryRemove(request.PreviewId!, out _);
             writing.Release();
         }
     }
@@ -323,6 +374,9 @@ internal sealed class ReverseProxyWriteService(
         var ct = CancellationToken.None;
         var proxyId = target.Proxy.Id;
         var outcomes = new List<(Item Item, ReverseProxyWriteOutcome Outcome)>();
+        // Taken back from its module since the preview: nothing of it can be applied by the client of the core.
+        if (pending.Orders.Count > 0 && await modules.PlaceOfAsync(user, target.Proxy, RecordUse.Change, ct) is null)
+            throw ApiException.InvalidState(Messages.Error_ProxySite_PreviewExpired);
         try
         {
             // A requested name served since the preview (Traefik: another file, from another tab, from MCP or by hand): two routers for
@@ -341,27 +395,13 @@ internal sealed class ReverseProxyWriteService(
                 }
             }
 
-            var writer = await WriterAsync(target, ct);
-            // A file has moved since the preview (a hand, another tab): nothing is written, the preview must be redone.
-            foreach (var item in pending.Items)
-            {
-                if (Hash(await writer.ReadAsync(item.Plan.File, ct)) == item.BeforeHash)
-                    continue;
-                await AuditAllAsync(user, target, pending.Items, false, Messages.Error_ProxySite_Changed);
-                throw ApiException.Conflict(Messages.Error_ProxySite_Changed);
-            }
-
-            // Partial failure (Traefik, one file per site): the refused site is put back as it was, those already taken stay (each verified for real,
-            // undoing them would cut their traffic twice for nothing); HAProxy: a single file, all or nothing.
-            foreach (var item in pending.Items)
-            {
-                outcomes.Add((item, target.Proxy.Kind == ReverseProxyKind.HaProxy
-                    ? await writer.HaproxyAsync(item.Plan, ct)
-                    : await writer.TraefikAsync(item.Plan, c => RouterAsync(target, item.Plan.Site, ReverseProxyEditRules.ParseTraefik(item.Plan.Site, item.Plan.After), c),
-                        TimeSpan.FromSeconds(Math.Max(5, settings.GetInteger(ReverseProxySettings.ApplyWaitSeconds))), time, ct)));
-            }
+            if (pending.Orders.Count > 0)
+                await OrderItemsAsync(target, pending, user, outcomes, ct);
+            else
+                await WriteItemsAsync(target, pending, user, outcomes, ct);
         }
-        catch (Exception ex) when (ex is ReverseProxyCommandException or ReverseProxyAccessDeniedException or NodeShellUnreachableException or NodeShellHostKeyException)
+        // Whatever breaks once a file is written: the files already done are audited and the page read again.
+        catch (Exception ex) when (ex is not ApiException || outcomes.Count > 0)
         {
             var message = F(Messages.Error_ProxySite_Write, target.Proxy.Name, ex is NodeShellHostKeyException key ? key.Seen : ex.Message);
             await AuditAllAsync(user, target, pending.Items.Skip(outcomes.Count).ToList(), false, message);
@@ -388,15 +428,50 @@ internal sealed class ReverseProxyWriteService(
         };
     }
 
-    /// <summary>One outcome line per file: written, removed, refused and undone, or failed to undo.</summary>
+    /// <summary>Writes the files, one after the other.</summary>
+    private async Task WriteItemsAsync(ReverseProxyTarget target, Pending pending, AppUser user, List<(Item Item, ReverseProxyWriteOutcome Outcome)> outcomes, CancellationToken ct)
+    {
+        var writer = await WriterAsync(target, user, ct);
+        if (target.Proxy.Kind == ReverseProxyKind.HaProxy)
+            await writer.HaproxyReadyAsync(running: true, ct);
+        // A file has moved since the preview (a hand, another tab): nothing is written, the preview must be redone.
+        foreach (var item in pending.Items)
+        {
+            if (Hash(await writer.ReadAsync(item.Plan.File, ct)) == item.BeforeHash)
+                continue;
+            await AuditAllAsync(user, target, pending.Items, false, Messages.Error_ProxySite_Changed);
+            throw ApiException.Conflict(Messages.Error_ProxySite_Changed);
+        }
+
+        // The wait for another write and the reads may have lasted: the arming may have ended, or been taken back, since the request.
+        if (!await arming.IsArmedOnProductionAsync(datacenters, user.ArmingId, ct))
+        {
+            await AuditAllAsync(user, target, pending.Items, false, Messages.Error_ProxySite_Unarmed);
+            throw ApiException.Locked(Messages.Error_ProxySite_Unarmed, target.Proxy.Name);
+        }
+
+        // Partial failure (Traefik, one file per site): the refused site is put back as it was, those already taken stay (each verified for real,
+        // undoing them would cut their traffic twice for nothing); HAProxy: a single file, all or nothing.
+        foreach (var item in pending.Items)
+        {
+            outcomes.Add((item, target.Proxy.Kind == ReverseProxyKind.HaProxy
+                ? await writer.HaproxyAsync(item.Plan, ct)
+                : await writer.TraefikAsync(item.Plan, c => RouterAsync(target, item.Plan, c), ApplyWait, time, ct)));
+        }
+    }
+
+    /// <summary>One outcome line per file: written, removed, refused and undone, not touched, or failed to undo.</summary>
     private string Line(ReverseProxyTarget target, Item item, ReverseProxyWriteOutcome outcome)
     {
         var hosts = ObjectList.Values(item.Sites.Select(s => s.Hosts[0]));
-        var reason = string.IsNullOrEmpty(outcome.Reason) ? F(Messages.ProxySite_NotTaken, settings.GetInteger(ReverseProxySettings.ApplyWaitSeconds)) : outcome.Reason;
+        var reason = string.IsNullOrEmpty(outcome.Reason)
+            ? F(item.Sites[0].Change == ReverseProxySiteChange.Remove ? Messages.ProxySite_NotGone : Messages.ProxySite_NotTaken, settings.GetInteger(ReverseProxySettings.ApplyWaitSeconds))
+            : outcome.Reason;
         return outcome switch
         {
             { Applied: true } => F(item.Sites[0].Change == ReverseProxySiteChange.Remove ? Messages.ProxySite_Removed : Messages.ProxySite_Applied, target.Proxy.Name, hosts),
             { RolledBack: true } => F(Messages.ProxySite_RolledBack, $"{target.Proxy.Name} ({hosts})", reason),
+            { RollbackFailed: false } => F(Messages.ProxySite_NotDone, $"{target.Proxy.Name} ({hosts})", reason),
             _ => F(Messages.ProxySite_RollbackFailed, $"{target.Proxy.Name} ({hosts})", reason, item.Plan.File)
         };
     }
@@ -438,6 +513,7 @@ internal sealed class ReverseProxyWriteService(
         CancellationToken ct)
     {
         var path = ConfigPath(target.Proxy);
+        await writer.HaproxyReadyAsync(running: true, ct);
         var config = await writer.ReadAsync(path, ct) ?? throw ApiException.InvalidState(F(Messages.Proxy_FileDenied, target.Proxy.Name, path, target.Proxy.Username ?? ""));
         if (!ReverseProxyEditRules.HaproxyIntact(config, site))
             throw ApiException.InvalidState(F(Messages.Error_ProxySite_Markers, path, site));
@@ -463,19 +539,23 @@ internal sealed class ReverseProxyWriteService(
     private async Task<ReverseProxyTarget> TargetAsync(string proxyId, CancellationToken ct) =>
         (await store.GetTargetsAsync(ct)).FirstOrDefault(t => t.Proxy.Id == proxyId) ?? throw ApiException.NotFound(Messages.Error_Proxy_NotFound);
 
-    private string? WhyNot(ReverseProxyTarget target, ReverseProxyReadingDto reading)
+    /// <summary><paramref name="place" />: its module has its own write account, and says itself when it has none.</summary>
+    private string? WhyNot(ReverseProxyTarget target, ReverseProxyReadingDto reading, string? place)
     {
         if (reading.State != ReverseProxyReadState.Read)
             return F(Messages.Error_ProxySite_NotRead, target.Proxy.Name);
-        return ReverseProxySiteValidator.IsSshUser(settings.GetText(ReverseProxySettings.WriteUser).Trim()) ? null : Messages.Error_ProxySite_NoWriteUser;
+        return place is not null || ReverseProxySiteValidator.IsSshUser(settings.GetText(ReverseProxySettings.WriteUser).Trim()) ? null : Messages.Error_ProxySite_NoWriteUser;
     }
 
-    private async Task<ReverseProxyWriter> WriterAsync(ReverseProxyTarget target, CancellationToken ct)
+    private async Task<ReverseProxyWriter> WriterAsync(ReverseProxyTarget target, AppUser user, CancellationToken ct, string? account = null)
     {
+        // Whoever forgot to ask does not go round the module.
+        if (await modules.PlaceOfAsync(user, target.Proxy, RecordUse.Change, ct) is not null)
+            throw ApiException.InvalidState(F(Messages.Docker_NotByModule, target.Proxy.Name));
         var key = await ssh.PrivateKeyAsync(ct) ?? throw ApiException.InvalidState(F(Messages.Proxy_NoKey, target.Proxy.Name));
         var port = target.Proxy.Kind == ReverseProxyKind.HaProxy ? target.Proxy.Port ?? 22 : 22;
         var writer = new ReverseProxyWriter(shell,
-            new ReverseProxyShellTarget(target.Proxy.Name, ReverseProxySites.Host(target.Proxy.Address), port, settings.GetText(ReverseProxySettings.WriteUser).Trim(), key,
+            new ReverseProxyShellTarget(target.Proxy.Name, ReverseProxySites.Host(target.Proxy.Address), port, account ?? settings.GetText(ReverseProxySettings.WriteUser).Trim(), key,
                 target.Proxy.HostKey), Timeout, ReverseProxyAgentRules.InstanceTag(target.Proxy.Id), target.Proxy.Kind == ReverseProxyKind.HaProxy);
         return writer;
     }
@@ -512,10 +592,14 @@ internal sealed class ReverseProxyWriteService(
     }
 
     /// <summary>Router of the site; the previous one (other rule, other middlewares…) does not count: Traefik has not read the file again yet.</summary>
-    private async Task<ReverseProxyRouterState> RouterAsync(ReverseProxyTarget target, string site, ReverseProxySiteRequest? written, CancellationToken ct)
+    private async Task<ReverseProxyRouterState> RouterAsync(ReverseProxyTarget target, ReverseProxyWritePlan plan, CancellationToken ct)
     {
+        var routers = await TraefikGetAsync(target, "/api/http/routers?per_page=1000", ct);
+        if (plan.After is null)
+            return new ReverseProxyRouterState(!ReverseProxyEditRules.TraefikGone(routers, plan.Site), null);
+        var written = ReverseProxyEditRules.ParseTraefik(plan.Site, plan.After);
         // Services unreadable: "" (nothing seen), polling continues; never null, which would skip the check of the target.
-        var (found, error) = ReverseProxyEditRules.TraefikRouter(await TraefikGetAsync(target, "/api/http/routers?per_page=1000", ct), site, written,
+        var (found, error) = ReverseProxyEditRules.TraefikRouter(routers, plan.Site, written,
             written is null ? null : await TraefikGetAsync(target, "/api/http/services?per_page=1000", ct) ?? "");
         return new ReverseProxyRouterState(found, error is null ? null : F(Messages.ProxySite_RouterError, ReverseProxyEditRules.MaskSecrets(error)));
     }

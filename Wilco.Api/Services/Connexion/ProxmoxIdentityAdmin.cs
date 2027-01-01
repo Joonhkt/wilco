@@ -9,8 +9,10 @@ using Entities.Settings;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Proxmox;
 using Wilco.Connecteur.Coffre;
 using Wilco.Connecteur.Identite;
+using Wilco.Connecteur.Proxmox;
 using Wilco.Contrats;
 
 namespace Wilco.Api.Services.Connexion;
@@ -110,6 +112,8 @@ internal sealed partial class ProxmoxIdentityService : IDisposable
                 State = IdentityBlockState.Stopped, Accounts = IdentityBlockRules.Ordered(IdentityBlockRules.Kept(stopped.Report.Accounts.Select(a => ToDto(a, stopped.People)))),
                 LastPass = stopped.At, RotationDays = stopped.Rotation
             };
+        if (!remote && AdressesJetons.IdentitesEffacees(coffre, datacenter.Id))
+            return dto with { State = IdentityBlockState.ReadFailed, Error = Messages.Identities_Error_TokenAgain, LastPass = pass?.At };
         if (!enabled || pass is { Active: false })
             return dto with { State = IdentityBlockState.Disabled };
         if (pass is null)
@@ -133,7 +137,7 @@ internal sealed partial class ProxmoxIdentityService : IDisposable
         ArgumentNullException.ThrowIfNull(datacenter);
         _Passes.TryGetValue(datacenter.Id, out var pass);
         // Remote connector: only its vault knows; the last pass says it (unknown before it).
-        var enabled = access.IsRemote(datacenter) ? pass?.Active ?? true : coffre.Lire(CleSecret.DuProvisionnement(datacenter.Id)) is { Length: > 0 };
+        var enabled = access.IsRemote(datacenter) ? pass?.Active ?? true : AdressesJetons.IdentitesActives(coffre, datacenter.Id);
         var ready = (pass?.Report?.Accounts ?? []).Where(a => a.State == "ready" && ProxmoxIdentityRules.IsClientUser(a.UserId)).Select(a => a.UserId).ToList();
         return new PortalAccountsState(enabled, pass?.Report is not null, ready);
     }
@@ -190,9 +194,12 @@ internal sealed partial class ProxmoxIdentityService : IDisposable
             throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Identities_Error_TokenRefused, Short(ex.Message)));
         }
 
-        coffre.Ecrire(CleSecret.DuProvisionnement(datacenter.Id), secret);
+        if (!AdressesJetons.Ranger(coffre, CleSecret.DuProvisionnement(datacenter.Id), secret, ProxmoxConnection.From(datacenter).EnteredUrls))
+            throw ApiException.Conflict(Messages.Identities_Error_TokenAgain);
         _Passes.TryRemove(datacenter.Id, out _);
         await LogAsync(user, datacenter, AuditActions.ProxmoxIdentityToken, "Token", null);
+        // The token is typed for the accounts: they are made, even where the automatic tasks still wait.
+        await datacenters.KeepAccountsAsync(datacenter.Id, ct);
         Trigger(user.Id);
     }
 
@@ -209,6 +216,8 @@ internal sealed partial class ProxmoxIdentityService : IDisposable
         await _Gate.WaitAsync(ct);
         try
         {
+            // The turn may have been long to come (a pass in progress): the arming is judged again.
+            RequireArmed(datacenter, user);
             var sink = new AuditSink(audit, user, datacenter);
             if (access.IsRemote(datacenter))
                 await StopRemoteAsync(datacenter, purge, sink, ct);
@@ -234,6 +243,8 @@ internal sealed partial class ProxmoxIdentityService : IDisposable
         {
             if (purge)
                 throw ApiException.Validation(Messages.Identities_Error_NoToken);
+            // Erased with a former address: stopped for good, the writes go out again with the shared token.
+            AdressesJetons.OublierIdentites(coffre, datacenter.Id);
             return; // already stopped
         }
 

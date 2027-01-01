@@ -51,11 +51,11 @@ internal static class MigrationStorageRules
         .ToList();
 
     /// <summary>
-    ///     Migration refused because of a snapshot on a local disk: running VM (live copy), or disks sent to a shared
-    ///     storage (evacuation: other type of storage).
+    ///     Migration refused because of a snapshot on a local disk: running VM (live copy), or storage that cannot send its snapshots
+    ///     (<see cref="SnapshotsStuck" />). Otherwise a stopped VM leaves with them: it only goes to a storage of the same type.
     /// </summary>
-    public static bool SnapshotsBlock(IReadOnlyList<string> snapshots, bool running, bool sharedStorage, bool stuck = false) =>
-        snapshots.Count > 0 && (running || sharedStorage || stuck);
+    public static bool SnapshotsBlock(IReadOnlyList<string> snapshots, bool running, bool stuck = false) =>
+        snapshots.Count > 0 && (running || stuck);
 
     /// <summary>
     ///     A local disk with a snapshot on a storage whose snapshots Proxmox cannot move, even with a stopped VM and to a storage of the
@@ -65,14 +65,18 @@ internal static class MigrationStorageRules
     /// </summary>
     public static bool SnapshotsStuck(IEnumerable<PveLocalDisk>? disks, string node, IReadOnlyList<StorageSummary> storages) =>
         (disks ?? [])
-        .Where(d => d.Cdrom != 1 && d.IsVmState != 1 && d.ReferencedInSnapshot is { Count: > 0 } && d.VolId is { } volId && volId.Contains(':', StringComparison.Ordinal))
-        .Any(d =>
-        {
-            var storage = d.VolId![..d.VolId!.IndexOf(':', StringComparison.Ordinal)];
-            var type = storages.FirstOrDefault(s => s.Node == node && s.Storage == storage)?.Type;
-            return !string.IsNullOrEmpty(type)
-                   && !(type == "zfspool" || d.VolId.EndsWith(".qcow2", StringComparison.OrdinalIgnoreCase) || type == "btrfs");
-        });
+        .Any(d => d.Cdrom != 1 && d.IsVmState != 1 && d.ReferencedInSnapshot is { Count: > 0 } && KeepsSnapshotsHere(d, node, storages));
+
+    /// <summary>Volume on a storage whose snapshots Proxmox cannot send to another node (everything but ZFS, btrfs and qcow2); unknown type: no, Proxmox decides.</summary>
+    public static bool KeepsSnapshotsHere(PveLocalDisk disk, string node, IReadOnlyList<StorageSummary> storages)
+    {
+        if (disk.VolId is not { } volId || !volId.Contains(':', StringComparison.Ordinal))
+            return false;
+        var storage = volId[..volId.IndexOf(':', StringComparison.Ordinal)];
+        var type = storages.FirstOrDefault(s => s.Node == node && s.Storage == storage)?.Type;
+        return !string.IsNullOrEmpty(type)
+               && !(type == "zfspool" || volId.EndsWith(".qcow2", StringComparison.OrdinalIgnoreCase) || type == "btrfs");
+    }
 
     /// <summary>Blocking snapshots all accepted for deletion (none forgotten); none blocking: false, there is nothing to delete.</summary>
     public static bool CoversSnapshots(IReadOnlyList<string> blocking, IReadOnlyList<string>? accepted) =>
@@ -139,6 +143,17 @@ internal static class MigrationStorageRules
     public static IReadOnlyList<StorageSummary> Choices(string node, IReadOnlyList<StorageSummary> storages, string content,
         IReadOnlyCollection<string>? onlyTypes = null) =>
         Candidates(node, storages, content, onlyTypes);
+
+    /// <summary>
+    ///     VM under HA: Proxmox hands the move to the HA manager, which ignores <c>targetstorage</c> and copies each local disk to the storage of
+    ///     the same name. True: the move would not do what was asked (another storage chosen, or a storage missing on the target).
+    /// </summary>
+    public static bool HaIgnoresChoice(IReadOnlyList<string> localStorages, IReadOnlyList<string> missing, string? chosen, IReadOnlyDictionary<string, string>? map)
+    {
+        ArgumentNullException.ThrowIfNull(localStorages);
+        ArgumentNullException.ThrowIfNull(missing);
+        return missing.Count > 0 || localStorages.Any(s => (map?.GetValueOrDefault(s) ?? TextRules.NullIfBlank(chosen) ?? s) != s);
+    }
 
     /// <summary>
     ///     Destination storage of the local disks (<c>targetstorage</c>), never chosen by default: the requested map (completed for
@@ -247,12 +262,13 @@ internal static class MigrationStorageRules
 
     /// <summary>
     ///     Shared disks to move to the target after the migration ("Also migrate the disks"): readable refusal, otherwise null. A disk
-    ///     must exist, be movable, not be local (the migration already copies it), not already be on the targeted storage; that
-    ///     storage must exist on the target and have room (shared disks, plus the local ones the map sends there).
+    ///     must exist, be movable, not be the TPM state of a VM that runs (Proxmox would refuse it, once the snapshots are deleted and the VM
+    ///     migrated), not be local (the migration already copies it), not already be on the targeted storage; that storage must exist on the
+    ///     target and have room (shared disks, plus the local ones the map sends there).
     /// </summary>
     public static string? SharedMovesRefusal(IReadOnlyList<GuestDisk> disks, IReadOnlyList<string> localStorages, string targetNode,
         IReadOnlyList<string> targetStorages, IReadOnlyList<DiskMoveItem> moves, IReadOnlyList<StorageSummary> targetChoices,
-        IReadOnlyDictionary<string, string>? storageMap)
+        IReadOnlyDictionary<string, string>? storageMap, bool running)
     {
         if (moves.Count == 0)
             return Messages.Error_Migration_MovesNone;
@@ -262,6 +278,8 @@ internal static class MigrationStorageRules
                 return F(Messages.Error_Disk_NotFound, move.Disk);
             if (!disk.Movable)
                 return F(Messages.Error_Disk_NotMovable, move.Disk);
+            if (GuestFacts.TpmInUse(disk, running))
+                return F(Messages.Error_Disk_TpmRunning, move.Disk);
             if (disk.Storage is { } storage && localStorages.Contains(storage, StringComparer.Ordinal))
                 return F(Messages.Error_Migration_MoveLocalDisk, move.Disk);
             if (disk.Storage == move.TargetStorage)

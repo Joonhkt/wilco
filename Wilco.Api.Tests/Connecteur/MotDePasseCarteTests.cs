@@ -25,6 +25,18 @@ public sealed class MotDePasseCarteTests
         });
     }
 
+    [TestCase("https://10.0.0.1/", ExpectedResult = Secret)]
+    [TestCase("https://10.0.0.2/", ExpectedResult = null)]
+    [TestCase(null, ExpectedResult = Secret, Description = "kept before the address was noted")]
+    public string? Resoudre_WhenTheAddressChanged_ShouldNotGiveTheNewPasswordToThePreviousOne(string? noted)
+    {
+        var coffre = Substitute.For<ICoffreSecrets>();
+        coffre.Lire(CleSecret.DeLaCarte("dc1", "pve1")).Returns(Secret);
+        coffre.Lire(CleSecret.DeLAdresseDeLaCarte("dc1", "pve1")).Returns(noted);
+
+        return MotDePasseCarte.AuCoffre("dc1", "pve1", "https://10.0.0.1/").Resoudre(coffre);
+    }
+
     [Test]
     public void ToString_WhenThePasswordWasTyped_ShouldHideIt()
     {

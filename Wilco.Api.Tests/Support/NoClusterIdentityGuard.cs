@@ -7,4 +7,6 @@ namespace Wilco.Api.Tests.Support;
 internal sealed class NoClusterIdentityGuard : IClusterIdentityGuard
 {
     public Task<ClusterCheck> CheckAsync(ProxmoxConnection connection, string? selfId, CancellationToken ct) => Task.FromResult(ClusterCheck.None);
+
+    public Task<ClusterMove> CompareAsync(ProxmoxConnection before, ProxmoxConnection after, CancellationToken ct) => Task.FromResult(ClusterMove.None);
 }

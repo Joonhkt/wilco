@@ -148,8 +148,8 @@ else if (_Snapshots is not null)
     [Parameter]
     public bool Locked { get; set; }
 
-    /// <summary>Reason for greying out the actions: the lock, or hibernation (Proxmox then refuses any snapshot).</summary>
-    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(Guest.Summary.Lock);
+    /// <summary>Reason for greying out the actions: the lock, hibernation (Proxmox then refuses any snapshot) or an unfinished copy.</summary>
+    private string? Why => Locked ? GuestLockRules.Tooltip : GuestLockRules.BlockedReason(Guest);
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -261,7 +261,7 @@ else if (_Snapshots is not null)
                         g.Name, snapshot.Name), Messages.Ui_Snapshot_Rollback, Danger: true,
                     Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SnapshotRollback, AuditActions.SnapshotCreate, AuditActions.Start)), Icon: CommandIcons.Rollback, Notice: zfs ? null : KeepCurrentNotice()),
                 () => _Api.RollbackSnapshotAsync(Datacenter.Id, g.VmId, snapshot.Name,
-                    new SnapshotRollbackRequest { ConfirmName = g.Name, StartAfter = g.IsRunning && !snapshot.IncludesRam, KeepCurrent = _KeepCurrent }),
+                    new SnapshotRollbackRequest { ConfirmName = g.Name, StartAfter = g.IsRunning && !snapshot.IncludesRam, KeepCurrent = _KeepCurrent, Created = snapshot.Created }),
                 T("Revenir au snapshot « {0} » de {1}", snapshot.Name, g.Name));
             if (result is not null)
                 await OnChanged.InvokeAsync();
@@ -286,7 +286,7 @@ else if (_Snapshots is not null)
             new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_DeleteTitle, snapshot.Name),
                 string.Format(CultureInfo.CurrentCulture, Messages.Ui_Snapshot_DeleteMessage, snapshot.Name, g.Name), Messages.Ui_Delete, Danger: true,
                 Target: new OperationTarget(Datacenter, VmDetail.Scope(g), Passkey: VmDetail.Passkey(g, AuditActions.SnapshotDelete)), Icon: CommandIcons.Delete),
-            () => _Api.DeleteSnapshotAsync(Datacenter.Id, g.VmId, snapshot.Name, g.Name),
+            () => _Api.DeleteSnapshotAsync(Datacenter.Id, g.VmId, snapshot.Name, g.Name, snapshot.Created),
             T("Supprimer le snapshot « {0} » de {1}", snapshot.Name, g.Name));
     }
 

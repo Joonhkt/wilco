@@ -47,7 +47,8 @@
                 <ul class="rtd-list" role="radiogroup">
                     @foreach (var image in _Options.Images)
                     {
-                        <li class="@(image.Id == _Image ? "rtd-picked" : "")" role="radio" aria-checked="@(image.Id == _Image)" tabindex="0" @onclick="() => PickImage(image)">
+                        <li class="@(image.Id == _Image ? "rtd-picked" : "")" role="radio" aria-checked="@(image.Id == _Image)" tabindex="0" @onclick="() => PickImage(image)"
+                            data-own-enter @onkeydown="@(e => { if (e.Key is "Enter" or " ") PickImage(image); })">
                             <strong>@image.Label</strong>
                             <small>@image.Host@(image.Published is { } p ? T(" · image du {0:dd/MM}", p) : "")</small>
                             @if (image.Agent)
@@ -244,7 +245,7 @@
             {
                 @if (CanUndo)
                 {
-                    <button type="button" class="btn btn-danger" disabled="@(_Busy || _UndoConfirm.Trim() != _Review?.Name)" @onclick="UndoAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Défaire : supprimer la copie {0}", _Review?.VmId ?? 0)</button>
+                    <button type="button" class="btn btn-danger" disabled="@(_Busy || !Undoing)" @onclick="UndoAsync"><i class="bi bi-trash" aria-hidden="true"></i> @T("Défaire : supprimer la copie {0}", _Review?.VmId ?? 0)</button>
                 }
                 <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@_Busy" @onclick="() => RetryAsync(failed.Index)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer l'étape {0}", failed.Index + 1)</button>
             }

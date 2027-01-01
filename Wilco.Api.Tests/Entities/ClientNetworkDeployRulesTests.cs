@@ -144,6 +144,47 @@ public sealed class ClientNetworkDeployRulesTests
         });
     }
 
+    /// <summary>Package text that Ansible would render ("{{ lookup('pipe', …) }}"): refused when added, and at launch for a package saved before.</summary>
+    [TestCase("setup.sh {{ lookup('pipe', 'id') }}", null, null)]
+    [TestCase("setup.sh {% for x in y %}", null, null)]
+    [TestCase("setup.sh {{machine}}", null, null)]
+    [TestCase("setup.sh", "upgrade.sh {# x #}", null)]
+    [TestCase("setup.sh", null, "2.{{ 7*7 }}")]
+    public void Validate_WhenAPackageCarriesAnAnsibleTemplate_ShouldRefuseItWhenAddedAndAtLaunch(string install, string? update, string? version)
+    {
+        var manifest = new AppPackageManifest
+        {
+            Name = "Appli", Version = version ?? "1.0", Systems = [ClientMachineSystem.WindowsServer2025], Install = install, Update = update
+        };
+        var machine = ClientMachineRules.Machines(_Network, 38, ClientMachineRules.Models[0],
+            [ClientMachineRules.ParseSize(ClientMachineSize.S, "1/2/20"), ClientMachineRules.ParseSize(ClientMachineSize.M, "2/4/40"), ClientMachineRules.ParseSize(ClientMachineSize.L, "6/12/120")])[0];
+
+        var command = AppPackageRules.Render(manifest, new Dictionary<string, string>(), machine, out var error);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AppPackageRules.Validate(manifest), Is.Not.Null, "ajout");
+            Assert.That(command, Is.Null, "lancement d'un paquet déjà enregistré");
+            Assert.That(error, Is.Not.Null.And.Not.Empty);
+        });
+    }
+
+    [Test]
+    public void UrlError_WhenTheAddressCarriesAnAnsibleTemplate_ShouldRefuseIt() =>
+        Assert.That(AppPackageRules.UrlError("https://depot.example.org/appli.zip?x={{7*7}}"), Is.Not.Null);
+
+    [Test]
+    public void ClientName_WhenItCarriesAnAnsibleTemplate_ShouldBeReplacedByTheCode()
+    {
+        var client = new ClientDto { Code = "kilo", Name = "Kilo {{ 7*7 }}", DatacenterId = "metz", Pool = "kilo" };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ClientRules.NameOf("Kilo {{ 7*7 }}", "kilo"), Is.EqualTo("kilo"), "importé d'un commentaire de pool ou de Semaphore");
+            Assert.That(ClientEnvironmentSync.NewEnvironmentVariables(client, [], null), Does.Not.Contain("{{"), "nom gardé d'avant le contrôle");
+        });
+    }
+
     [Test]
     public void Compose_WhenTheAnswersAreWrong_ShouldRefuseNoMachineBadMailBadThresholdAndBadBackup()
     {

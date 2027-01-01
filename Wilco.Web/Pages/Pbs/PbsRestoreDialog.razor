@@ -1,5 +1,6 @@
 ﻿@implements IDisposable
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 @inject AccessState _Access
 @inject IJSRuntime _Js
@@ -72,6 +73,11 @@
                     else if (!_SamePlace && PbsRestoreRules.VmIdWarning(_NewVmId, _Snapshot?.BackupType == "ct" ? GuestType.Lxc : GuestType.Qemu, _PbsGroups) is { } groupWarning)
                     {
                         <small class="text-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @groupWarning</small>
+                    }
+                    else if (_SamePlace && !_InPlace)
+                    {
+                        @* Deleted VM: the deletion may have taken it out of the backups that named it, the restore does not put it back. *@
+                        <small class="text-muted">@T("Vérifiez ensuite ses sauvegardes programmées sur sa fiche : sa suppression a pu l'en retirer.")</small>
                     }
                 </div>
 
@@ -191,7 +197,8 @@
                     <div class="vmx-note" role="alert">
                         <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
                         <span class="vmx-note-text">
-                            @T("{0}{1} va {2}remplacée par cette sauvegarde : ce qui a été écrit depuis le {3} sera perdu.", target.Name, (target.IsPaused ? T(", en pause,") : ""), (target.IsRunning || target.IsPaused ? T("d'abord être arrêtée, puis ") : T("être ")), DisplayFormat.DayAt(snapshot.Time))
+                            @T("{0}{1} va {2}remplacée par cette sauvegarde : ce qui a été écrit depuis le {3} sera perdu.", target.Name, (target.IsPaused ? T(", en pause,") : ""), (target.IsRunning || target.IsPaused ? T("d'abord être arrêtée (arrêt forcé si elle ne répond pas), puis ") : T("être ")), DisplayFormat.DayAt(snapshot.Time))
+                            <SnapshotsLostNote DatacenterId="@(_Writer?.DatacenterId ?? "")" VmId="target.VmId"/>
                         </span>
                     </div>
                 }
@@ -371,10 +378,10 @@
 
     private string? NameError => _Name.Length == 0 ? null : ProxmoxValidator.GuestName(_Name);
 
-    /// <summary>The button states the choice: "Restore to a new VM", or "Replace web1" ("Stop and replace web1" if it is running).</summary>
+    /// <summary>The button states the choice: "Restore to a new VM", "Restore as no. 933", or "Replace web1" ("Stop and replace web1" if it is running).</summary>
     private string RestoreLabel => _InPlace && _Options?.Existing is { } existing
         ? (existing.IsRunning || existing.IsPaused ? T("Arrêter et remplacer {0}", existing.Name) : T("Remplacer {0}", existing.Name))
-        : T("Restaurer vers une nouvelle VM");
+        : _SamePlace ? T("Restaurer au n° {0}", NewVmId) : T("Restaurer vers une nouvelle VM");
 
     private string Scope => _InPlace && _Options?.Existing is { } g
         ? VmDetailLabelRules.Scope(g)
@@ -383,6 +390,7 @@
     /// <summary>What blocks the button, said on hover; null when everything is ready.</summary>
     private string? Blocker =>
         _Options is null ? null
+        : ChoiceRefusal is { } refused ? refused
         : !_InPlace && _Options.Nodes.Count == 0 ? T("Aucun nœud en ligne hors maintenance")
         : !_InPlace && NameError is { } nameError ? nameError
         : !_InPlace && _TargetStorage.Length == 0 && MissingOrigins.Count > 0 ? T("{0} absent de {1}", ObjectList.Values(MissingOrigins), _Node)
@@ -390,7 +398,10 @@
         : !_Ready ? T("Armez le datacenter en bas de la fenêtre")
         : null;
 
-    private bool CanRun => _Options is not null && !_Busy && _Ready && !_Access.IsViewingAs && LimitError is null && !KeyBlocks
+    /// <summary>"Take its place" chosen (by default without "VM creation") but not allowed: nothing is sent, neither in its place nor under its number.</summary>
+    private string? ChoiceRefusal => _SamePlace ? SamePlaceRefusal : null;
+
+    private bool CanRun => _Options is not null && ChoiceRefusal is null && !_Busy && _Ready && !_Access.IsViewingAs && LimitError is null && !KeyBlocks
                            && (_InPlace || (_Node.Length > 0 && NameError is null && VmIdError is null && (_TargetStorage.Length > 0 || MissingOrigins.Count == 0)));
 
     private int _NewVmId;
@@ -469,8 +480,12 @@
 
     public void Dispose() => _Reads.Dispose();
 
+    /// <summary>Changes at each opening: the end of a restore never closes the window opened since on another backup.</summary>
+    private int _Opening;
+
     private async Task OpenAsync(PbsSnapshotDto snapshot, PbsGroupDto group, IReadOnlyList<PbsWriterDto> writers)
     {
+        _Opening++;
         (_ActionError, _FreeVmId) = (null, 0);
         (_Snapshot, _Group, _Options, _Error, _SamePlace, _StartAfter, _Busy, _Ready, _LinkDown, _LocationOpen) = (snapshot, group, null, null, false, false, false, false, true, false);
         (_Live, _Limit, _Keyless) = (false, null, false);
@@ -554,7 +569,8 @@
     /// <summary>Restores: in its place through the restore of the VM page (name, stop, rights checked again), otherwise to the new VM.</summary>
     private async Task RestoreAsync()
     {
-        if (_Busy)
+        // The same rule as the button: the click may come from an earlier display.
+        if (_Busy || !CanRun)
             return;
 
         if (_Snapshot is not { } snapshot || _Options is not { } options || _Writer is not { } writer)
@@ -567,14 +583,18 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         (_ActionError, _FreeVmId) = (null, 0);
         OperationResult? result;
         if (_InPlace && options.Existing is { } g)
         {
-            result = await _Runner.RunInFormAsync(() => _Api.RestoreBackupAsync(options.DatacenterId, g.VmId,
-                    new RestoreRequest { VolId = options.VolId, ConfirmName = g.Name, StartAfter = _StartAfter && !Live, StopFirst = g.IsRunning || g.IsPaused,
-                        LiveRestore = Live, BwlimitMbps = _Limit }),
-                T("Restauration — {0}", g.Name));
+            // Taken before arming: another backup can be opened meanwhile.
+            var inPlace = new RestoreRequest
+            {
+                VolId = options.VolId, ConfirmName = g.Name, StartAfter = _StartAfter && !Live, StopFirst = g.IsRunning || g.IsPaused,
+                LiveRestore = Live, BwlimitMbps = _Limit
+            };
+            result = await _Runner.RunInFormAsync(() => _Api.RestoreBackupAsync(options.DatacenterId, g.VmId, inPlace), T("Restauration — {0}", g.Name));
         }
         else
         {
@@ -584,14 +604,24 @@
                 NewVmId = NewVmId, StartAfter = StartAfter && !Live, Name = _Name, TargetStorage = _TargetStorage, LinkDown = _LinkDown, RegenerateMac = _RegenerateMac,
                 VolId = _FileVolId, LiveRestore = Live, BwlimitMbps = _Limit, Keyless = Keyless
             };
-            result = await _Runner.RunInFormAsync(() => _FileVolId.Length > 0
+            var (serverId, store) = (_ServerId, _Store);
+            var label = T("Restauration — {0}", (_Name.Length > 0 ? _Name : $"VM {NewVmId}"));
+            result = await _Runner.RunInFormAsync(() => request.VolId.Length > 0
                     ? _Api.RestoreFileToNewAsync(options.DatacenterId, request)
-                    : _Api.RestorePbsToNewAsync(options.DatacenterId, _ServerId, _Store, snapshot.Namespace, request),
-                T("Restauration — {0}", (_Name.Length > 0 ? _Name : $"VM {NewVmId}")), onError: error => _ActionError = error);
-            if (result is null && PbsRestoreRules.IsVmIdTaken(_ActionError, NewVmId))
+                    : _Api.RestorePbsToNewAsync(options.DatacenterId, serverId, store, snapshot.Namespace, request),
+                label, onError: error =>
+                {
+                    if (opening == _Opening)
+                        _ActionError = error;
+                    else
+                        _Toasts.ShowError(error, label);
+                });
+            if (opening == _Opening && result is null && PbsRestoreRules.IsVmIdTaken(_ActionError, NewVmId))
                 await ReadFreeVmIdAsync(snapshot, writer);
         }
 
+        if (opening != _Opening)
+            return;
         _Busy = false;
         if (result is not null && _Dialog is not null)
             await _Dialog.CloseAsync();

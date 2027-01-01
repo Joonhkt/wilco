@@ -9,8 +9,8 @@
     <ChildContent>
         @if (_Open)
         {
-            <NodeHardwareStep Datacenter="Datacenter" Node="@Node" Ready="_Ready" FromSheet OnOk="CloseAsync" SavedChanged="@(saved => _Saved = saved)"/>
-            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForAudits([AuditActions.NodeManagementCard, AuditActions.NodeManagementCardTest, AuditActions.NodeFirmwareUpdate, AuditActions.NodePowerOn, AuditActions.NodePowerCycle, AuditActions.NodeIpmiCertificate], count: 3)))" ReadyChanged="@(ready => _Ready = ready)"/>
+            <NodeHardwareStep Datacenter="Datacenter" Node="@Node" Ready="_Ready" FromSheet OnOk="CloseAsync" SavedChanged="@(saved => _Saved = saved)" DrainChanged="@(drain => _Drain = drain)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, Node, Passkey: PasskeyPlan.ForNodeHardware(_Drain)))" ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </ChildContent>
 </ArmedDialog>
@@ -21,6 +21,7 @@
     private bool _Open;
     private bool _Ready;
     private bool _Saved;
+    private bool _Drain;
 
     [Parameter, EditorRequired]
     public DatacenterRef Datacenter { get; set; } = null!;
@@ -34,7 +35,7 @@
 
     public async Task ShowAsync()
     {
-        (_Open, _Ready, _Saved) = (true, false, false);
+        (_Open, _Ready, _Saved, _Drain) = (true, false, false, false);
         StateHasChanged();
         await _Dialog.ShowAsync();
         if (_TargetCard is not null)

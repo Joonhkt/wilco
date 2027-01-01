@@ -39,19 +39,25 @@ public sealed class ConnectivityController(IConnectivityService connectivity, IA
         var infrastructure = access.Scope(Capabilities.Infrastructure).IsEverything;
         var datacenters = new HashSet<string>(StringComparer.Ordinal);
         var laboOnly = new HashSet<string>(StringComparer.Ordinal);
+        var partialOnly = new HashSet<string>(StringComparer.Ordinal);
         if (!infrastructure && access.Current is { } current)
         {
             foreach (var grant in current.Grants.Where(g => g is { ScopeType: ScopeType.Datacenter, ScopeId: not null }))
                 datacenters.Add(grant.ScopeId!);
             // A right on a pool or a VM ("datacenter/pool", "datacenter/vmid") gives the indicator of its datacenter.
             foreach (var grant in current.Grants.Where(g => g is { ScopeType: ScopeType.Pool or ScopeType.Vm, ScopeId: not null }))
-                datacenters.Add(grant.ScopeId!.Split('/')[0]);
+            {
+                var datacenter = grant.ScopeId!.Split('/')[0];
+                if (datacenters.Add(datacenter))
+                    partialOnly.Add(datacenter);
+            }
+
             // The lab datacenter as seen by a Lab account (its only rights): a green or red dot, without name, ping or nodes.
             if (ConnectivityRules.IsLaboAccount(current.Grants.Select(g => g.Capability)) && access.Allows(Capabilities.LaboUse, ScopeType.Labo) && (await labo.GetSettingsAsync(ct)).DatacenterId is { } laboDatacenter
                 && datacenters.Add(laboDatacenter))
                 laboOnly.Add(laboDatacenter);
         }
 
-        return new ConnectivityViewer(infrastructure, datacenters, access.Scope(Capabilities.Pbs).IsEverything, laboOnly);
+        return new ConnectivityViewer(infrastructure, datacenters, access.Scope(Capabilities.Pbs).IsEverything, laboOnly, partialOnly);
     }
 }

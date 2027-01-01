@@ -106,7 +106,14 @@ else
             else
             {
                 <div class="labo-pool-head">@PoolHead(c, null)</div>
-                <LoadingSpinner Inline/>
+                @if (_PoolError is null)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <ApiErrorAlert Error="_PoolError" OnRetry="ReadPoolAsync"/>
+                }
             }
         </section>
 
@@ -214,7 +221,7 @@ else
             }
 
             if (accueil.Configured && _ShowPool)
-                _Pool = (await _Api.GetLaboPoolAsync()).Data;
+                await ReadPoolAsync();
         }
     }
 
@@ -222,7 +229,17 @@ else
     {
         _ShowPool = !_ShowPool;
         if (_ShowPool && _Pool is null)
-            _Pool = (await _Api.GetLaboPoolAsync()).Data;
+            await ReadPoolAsync();
+    }
+
+    private ErrorDetail? _PoolError;
+
+    /// <summary>VMs of the lab; a failed reading says so in the table's place, and keeps the ones already shown.</summary>
+    private async Task ReadPoolAsync()
+    {
+        _PoolError = null;
+        var response = await _Api.GetLaboPoolAsync();
+        (_Pool, _PoolError) = (response.Data ?? _Pool, response.Error);
     }
 
     /// <summary>Why "New environment" is grayed out: "view as", environment quota reached, nothing open to the user.</summary>
@@ -262,7 +279,6 @@ else
         var (_, stateLabel) = LaboUi.State(env);
         var soon = LaboUi.ExpiresSoon(env, c.Settings, now);
         var actions = LaboHome.Actions(env, soon, CanExtend(env));
-        var target = Target(env);
         _Jobs.TryGetValue(env.Id, out var job);
         <article class="labo-card @(soon ? "labo-card-soon" : "")">
             <div class="labo-card-head">
@@ -312,7 +328,7 @@ else
                             <a class="vm-more-item" href="/lab/environments/@env.Id"><i class="bi bi-box-arrow-in-right"></i> @T("Ouvrir")</a>
                             @if (env.State == LaboState.Ready)
                             {
-                                <button class="vm-more-item" disabled="@(_Sending || Locked(env))" @onclick="() => ResetAsync(env, target)">
+                                <button class="vm-more-item" disabled="@(_Sending || Locked(env))" @onclick="() => ResetAsync(env)">
                                     <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir à l'état propre")
                                 </button>
                             }
@@ -321,7 +337,7 @@ else
                                 <a class="vm-more-item" href="/lab/environments/@env.Id#duree-de-vie"><i class="bi bi-hourglass-split"></i> @T("Durée de vie")</a>
                             }
                             @* Delete from the card, with the same confirmation as the page. *@
-                            <button class="vm-more-item act-red" disabled="@(_Sending || Locked(env))" @onclick="() => DeleteAsync(env, target)">
+                            <button class="vm-more-item act-red" disabled="@(_Sending || Locked(env))" @onclick="() => DeleteAsync(env)">
                                 <i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer")
                             </button>
                         </ChildContent>
@@ -400,11 +416,11 @@ else
                 {
                     @foreach (var action in actions.Secondary)
                     {
-                        @Secondary(env, target, action)
+                        @Secondary(env, action)
                     }
                     @if (actions.Primary is { } primary)
                     {
-                        @Primary(env, target, primary)
+                        @Primary(env, primary)
                     }
                 }
             </div>
@@ -466,19 +482,19 @@ else
     };
 
     /// <summary>Large button of a card: the command of the moment; the request to administrators is a link to the environment page.</summary>
-    private RenderFragment Primary(LaboEnvironmentDto env, OperationTarget target, LaboCardAction action) => __builder =>
+    private RenderFragment Primary(LaboEnvironmentDto env, LaboCardAction action) => __builder =>
     {
         switch (action)
         {
             case LaboCardAction.Start:
-                <button class="btn btn-cmd btn-sm act-green" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, target, LaboPowerAction.Start)"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")</button>
+                <button class="btn btn-cmd btn-sm act-green" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, LaboPowerAction.Start)"><i class="bi bi-play-fill" aria-hidden="true"></i> @T("Démarrer")</button>
                 break;
             case LaboCardAction.Shutdown:
-                <button class="btn btn-cmd btn-sm act-red" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, target, LaboPowerAction.Shutdown)"><i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")</button>
+                <button class="btn btn-cmd btn-sm act-red" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, LaboPowerAction.Shutdown)"><i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")</button>
                 break;
             case LaboCardAction.Extend:
                 <DisabledReason Reason="@CapReason(env)">
-                    <button class="btn btn-primary btn-sm" disabled="@(_Sending || Locked(env) || CapReason(env) is not null)" @onclick="() => ExtendAsync(env, target)"
+                    <button class="btn btn-primary btn-sm" disabled="@(_Sending || Locked(env) || CapReason(env) is not null)" @onclick="() => ExtendAsync(env)"
                             title="@T("+{0} à partir de l'expiration actuelle", LaboUi.Days(_Accueil!.Settings.ExtensionDays))">
                         <i class="bi bi-clock-history" aria-hidden="true"></i> @T("Prolonger de {0} j", _Accueil!.Settings.ExtensionDays)
                     </button>
@@ -491,16 +507,16 @@ else
     };
 
     /// <summary>Other commands of a card, as discreet buttons (stop, extend, request to administrators); clean state is in the "…" menu.</summary>
-    private RenderFragment Secondary(LaboEnvironmentDto env, OperationTarget target, LaboCardAction action) => __builder =>
+    private RenderFragment Secondary(LaboEnvironmentDto env, LaboCardAction action) => __builder =>
     {
         switch (action)
         {
             case LaboCardAction.Shutdown:
-                <button class="btn btn-cmd btn-sm act-red" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, target, LaboPowerAction.Shutdown)"><i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")</button>
+                <button class="btn btn-cmd btn-sm act-red" disabled="@(_Sending || Locked(env))" @onclick="() => PowerAsync(env, LaboPowerAction.Shutdown)"><i class="bi bi-stop-fill" aria-hidden="true"></i> @T("Éteindre")</button>
                 break;
             case LaboCardAction.Extend:
                 <DisabledReason Reason="@CapReason(env)">
-                    <button class="btn btn-cmd btn-secondary btn-sm" disabled="@(_Sending || Locked(env) || CapReason(env) is not null)" @onclick="() => ExtendAsync(env, target)"
+                    <button class="btn btn-cmd btn-secondary btn-sm" disabled="@(_Sending || Locked(env) || CapReason(env) is not null)" @onclick="() => ExtendAsync(env)"
                             title="@T("Prolonger de {0}", LaboUi.Days(_Accueil!.Settings.ExtensionDays))"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Prolonger")</button>
                 </DisabledReason>
                 break;
@@ -656,13 +672,13 @@ else
     /// <summary>Buttons of an operation: grayed out during a job of the environment, and in "view as" (read only).</summary>
     private bool Locked(LaboEnvironmentDto env) => _Access.IsViewingAs || Busy(env);
 
-    private OperationTarget Target(LaboEnvironmentDto env) =>
-        new(_Accueil!.Datacenter!, T("environnement « {0} » ({1})", env.Name, Words.N(env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true);
+    private OperationTarget Target(LaboEnvironmentDto env, PasskeyPlan plan) =>
+        new(_Accueil!.Datacenter!, T("environnement « {0} » ({1})", env.Name, Words.N(env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true, Passkey: plan);
 
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
 
-    private async Task PowerAsync(LaboEnvironmentDto env, OperationTarget target, LaboPowerAction action)
+    private async Task PowerAsync(LaboEnvironmentDto env, LaboPowerAction action)
     {
         if (_Sending)
             return;
@@ -680,7 +696,7 @@ else
                     env.Vms.Count == 1 ? T("La VM redémarre ; les sessions ouvertes sont coupées.") : T("Les VM en marche redémarrent ; les sessions ouvertes sont coupées."),
                     T("Redémarrer"), Icon: CommandIcons.LaboPower(action)),
                 _ => null
-            }, target, () => _Api.LaboPowerAsync(env.Id, action), label, CommandIcons.LaboPower(action)) is not null)
+            }, Target(env, PasskeyPlan.ForLaboPower(action, env)), () => _Api.LaboPowerAsync(env.Id, action), label, CommandIcons.LaboPower(action), started: true) is not null)
                 await LoadAsync();
         }
         finally
@@ -689,7 +705,7 @@ else
         }
     }
 
-    private async Task ResetAsync(LaboEnvironmentDto env, OperationTarget target)
+    private async Task ResetAsync(LaboEnvironmentDto env)
     {
         if (_Sending)
             return;
@@ -702,7 +718,7 @@ else
                         ? T("La VM revient à son état propre du {0:dd/MM HH:mm} : tout ce qui a changé depuis est perdu (les snapshots perso restent).", env.CleanAt?.ToLocalTime())
                         : T("Les {0} VM reviennent à leur état propre du {1:dd/MM HH:mm} : tout ce qui a changé depuis est perdu (les snapshots perso restent).", env.Vms.Count, env.CleanAt?.ToLocalTime()),
                     T("Revenir à l'état propre"), Danger: true, Icon: CommandIcons.CleanState),
-                target, () => _Api.LaboResetAsync(env.Id), T("État propre de {0}", env.Name));
+                Target(env, PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Rollback, env)), () => _Api.LaboResetAsync(env.Id), T("État propre de {0}", env.Name));
             await TrackAsync(result);
         }
         finally
@@ -711,7 +727,7 @@ else
         }
     }
 
-    private async Task DeleteAsync(LaboEnvironmentDto env, OperationTarget target)
+    private async Task DeleteAsync(LaboEnvironmentDto env)
     {
         if (_Sending)
             return;
@@ -722,7 +738,7 @@ else
             var result = await _Runner.RunLaboAsync(new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » ?", env.Name),
                     env.Vms.Count == 1 ? T("Sa VM et ses disques sont supprimés de Proxmox. C'est définitif.") : T("Ses {0} VM et leurs disques sont supprimés de Proxmox. C'est définitif.", env.Vms.Count),
                     T("Supprimer"), Danger: true, Icon: CommandIcons.Delete, HeavyTargetName: env.Name),
-                target, () => _Api.DeleteLaboEnvironmentAsync(env.Id), T("Suppression de {0}", env.Name));
+                Target(env, PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Delete, env)), () => _Api.DeleteLaboEnvironmentAsync(env.Id), T("Suppression de {0}", env.Name));
             await TrackAsync(result);
         }
         finally
@@ -731,7 +747,7 @@ else
         }
     }
 
-    private async Task ExtendAsync(LaboEnvironmentDto env, OperationTarget target)
+    private async Task ExtendAsync(LaboEnvironmentDto env)
     {
         if (_Sending)
             return;
@@ -745,7 +761,7 @@ else
                 LaboUi.ExtendNote(env, settings.ExtensionDays, _Accueil.ExtensionCapDays, settings.GraceDays, DateTimeOffset.UtcNow) + " " +
                 (env.ExtensionsLeft > 0 ? T("Il restera {0} en libre-service ; au-delà, une prolongation se demande aux administrateurs.", Words.N(left, T("prolongation"), T("prolongations"))) : T("Prolongation hors libre-service, faite par un administrateur.")),
                 T("Prolonger"), Icon: CommandIcons.Extend);
-            if (await _Runner.RunLaboAsync(confirm, target, () => _Api.LaboExtendAsync(env.Id), T("Prolonger {0}", env.Name)) is not null)
+            if (await _Runner.RunLaboAsync(confirm, Target(env, PasskeyPlan.ForLaboExtension(env)), () => _Api.LaboExtendAsync(env.Id), T("Prolonger {0}", env.Name)) is not null)
                 await LoadAsync();
         }
         finally

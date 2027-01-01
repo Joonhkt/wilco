@@ -1,3 +1,4 @@
+using System.Globalization;
 using Entities.Models;
 using Entities.Resources;
 using static Entities.Localization.Text;
@@ -9,6 +10,19 @@ public sealed record FirewallReach(string Node, bool Api, bool Key);
 
 /// <summary>Decision after the check: keep the change (all nodes reached), or undo it (access lost, said in Lost).</summary>
 public sealed record FirewallGuardVerdict(bool Keep, string? Lost);
+
+/// <summary>Why a node still holds the firewall of an earlier change.</summary>
+public enum FirewallHeld
+{
+    /// <summary>That change still waits for its end.</summary>
+    Waiting,
+
+    /// <summary>/etc/pve cannot be written yet: the node tries again by itself.</summary>
+    Retry,
+
+    /// <summary>Newer rules are in place: the node never covers them.</summary>
+    Newer
+}
 
 /// <summary>
 ///     Automatic firewall rollback (a change that cuts access is cancelled):
@@ -42,6 +56,24 @@ public static class FirewallGuardRules
         }
 
         return null;
+    }
+
+    /// <summary>"held=seconds waiting|retry|newer" line of a refused "fw-guard": since when, and why; null: refused for another reason.</summary>
+    public static (DateTimeOffset Since, FirewallHeld Why)? Held(string output)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        var line = output.Split('\n', StringSplitOptions.TrimEntries).FirstOrDefault(l => l.StartsWith("held=", StringComparison.Ordinal));
+        if (line?["held=".Length..].Split(' ') is not [var since, var why]
+            || !long.TryParse(since, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            return null;
+        FirewallHeld? held = why switch
+        {
+            "waiting" => FirewallHeld.Waiting,
+            "retry" => FirewallHeld.Retry,
+            "newer" => FirewallHeld.Newer,
+            _ => null
+        };
+        return held is { } known ? (DateTimeOffset.FromUnixTimeSeconds(seconds), known) : null;
     }
 
     /// <summary>Delay of the timer set on the node: the setting, raised at least to the wait plus the margin, within the script bounds.</summary>

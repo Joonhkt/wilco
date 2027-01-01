@@ -3,6 +3,7 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
@@ -35,6 +36,9 @@ internal sealed partial class CephSetupService
         EnsureIdle(datacenterId);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var node = request.Node?.Trim() ?? "";
+        // Typed by the client: checked before it goes into the path of a Proxmox read.
+        if (ProxmoxValidator.NodeName(node) is { } nodeError)
+            throw ApiException.Validation(nodeError);
         var overview = await ceph.GetOverviewAsync(datacenter.Id, true, ct);
         var mds = await MdsListAsync(datacenter, node, ct);
         // Before any action: a node behind, healthy Ceph, monitors in quorum, SSH key installed (the Ceph packages require root). Refusals audited.
@@ -129,6 +133,7 @@ internal sealed partial class CephSetupService
     public async Task ClearLeftNooutAsync(IReadOnlyList<JobDto> interrupted, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(interrupted);
+        await ForgetUnsetMarksAsync(interrupted, ct);
         foreach (var job in interrupted.Where(CephAlignRules.LeftNoout))
         {
             try
@@ -153,6 +158,28 @@ internal sealed partial class CephSetupService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _Logger.LogWarning(ex, "noout laissé par le job {Job} interrompu : non retiré (Santé)", job.Id);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Maintenance cut around its noout order: Ceph does not have the flag, so the order never got there. Its mark is forgotten, a noout set later
+    ///     by someone else will never be taken as the maintenance's.
+    /// </summary>
+    private async Task ForgetUnsetMarksAsync(IReadOnlyList<JobDto> interrupted, CancellationToken ct)
+    {
+        if (pauseMarks is null)
+            return;
+        foreach (var id in interrupted.Where(j => j.Tool == ToolIds.Maintenance).Select(j => j.DatacenterId).Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                if (await pauseMarks.NooutSetByWilcoAsync(id, ct) && await NooutSetAsync(await inventory.GetDatacenterAsync(id, ct), ct) == false)
+                    await pauseMarks.ClearAsync(id, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _Logger.LogWarning(ex, "Marque du noout de {Datacenter} non relue après l'interruption d'une maintenance", id);
             }
         }
     }

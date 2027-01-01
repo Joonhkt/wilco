@@ -57,6 +57,14 @@ public sealed class PrometheusHistoryTests
     }
 
     [Test]
+    public async Task GuestAsync_WhenSeveralSeriesAnswer_ShouldFallBackByNull()
+    {
+        _Client.QueryRangeAsync(Arg.Any<string>(), Arg.Any<PromWindow>(), Arg.Any<CancellationToken>()).Returns([.. Two(0.1, 0.2), .. Two(0.8, 0.9)]);
+
+        Assert.That(await _History.GuestAsync("dc1", false, 100, "day", CancellationToken.None), Is.Null, "deux clusters ont cette VM : laquelle ne se devine pas");
+    }
+
+    [Test]
     public async Task GuestAsync_WhenPrometheusHasNoPoints_ShouldFallBackByNull()
     {
         _Client.QueryRangeAsync(Arg.Any<string>(), Arg.Any<PromWindow>(), Arg.Any<CancellationToken>()).Returns([]);

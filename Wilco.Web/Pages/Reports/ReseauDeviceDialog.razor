@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 
 @* Device added by hand (gateway, firewall, router, switch): it gives a name to a gateway that Proxmox does not see. *@
 <DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-shield-lock" Title="@(_Existing is null ? T("Ajouter un appareil") : T("Appareil « {0} »", _Existing.Name))" CloseLabel="Annuler">
@@ -42,6 +43,9 @@
 
     private DetailDialog _Dialog = null!;
     private NetworkDeviceDto? _Existing;
+
+    /// <summary>Changes at each opening: the answer for the device shown before never closes the window opened since.</summary>
+    private int _Opening;
     private string _Name = "";
     private string _Ip = "";
     private NetworkDeviceRole _Role = NetworkDeviceRole.Gateway;
@@ -55,6 +59,7 @@
     /// <summary>Opens the form: a device to edit, or a new one (proposed address: an unknown gateway).</summary>
     public async Task ShowAsync(NetworkDeviceDto? existing, string? ip)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Name = existing?.Name ?? "";
@@ -79,7 +84,10 @@
             return;
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveNetworkDeviceAsync(_Existing?.Id, request);
+        if (await IsReplacedAsync(opening, response.Success, response.Error, T("Enregistrement impossible."), request.Name))
+            return;
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -106,7 +114,10 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.DeleteNetworkDeviceAsync(device.Id);
+        if (await IsReplacedAsync(opening, response.Success, response.Error, T("Suppression impossible."), device.Name))
+            return;
         _Busy = false;
         if (!response.Success)
         {
@@ -116,6 +127,18 @@
 
         await CloseAsync();
         await OnSaved.InvokeAsync();
+    }
+
+    /// <summary>Window opened since on something else: it stays as it is, the result is said beside it.</summary>
+    private async Task<bool> IsReplacedAsync(int opening, bool success, ErrorDetail? error, string failure, string name)
+    {
+        if (opening == _Opening)
+            return false;
+        if (success)
+            await OnSaved.InvokeAsync();
+        else
+            _Toasts.ShowError(error, failure, name);
+        return true;
     }
 
     private Task CloseAsync() => _Dialog.CloseAsync();

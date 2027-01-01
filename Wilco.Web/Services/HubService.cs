@@ -135,6 +135,8 @@ internal sealed class HubService(
             await ResyncJobsAsync();
             await RaiseConnectedAsync();
             RaiseReconnected();
+            // Rights changed during the outage: read again too (nothing is redrawn when they are the same).
+            RightsChanged?.Invoke();
             await Notify();
         };
         connection.Closed += async _error =>

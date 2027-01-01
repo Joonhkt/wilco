@@ -160,8 +160,11 @@
         }
     }
 
+    private readonly RequestSequence _Openings = new();
+
     public async Task ShowAsync(ClientDto? existing)
     {
+        var opening = _Openings.Next();
         _Busy = false;
         _Existing = existing;
         _Code = existing?.Code ?? "";
@@ -181,6 +184,8 @@
         StateHasChanged();
         await _Dialog.ShowAsync();
         var read = await _Api.GetClientSemaphoreEnvironmentsAsync();
+        if (!_Openings.IsCurrent(opening))
+            return;
         // Failed read: the error message is shown under the list, never "Semaphore not configured" instead.
         _Semaphore = read.Success && read.Data is not null
             ? read.Data

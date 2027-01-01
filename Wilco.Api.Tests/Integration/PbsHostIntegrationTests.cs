@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
@@ -69,4 +70,29 @@ public sealed class PbsHostIntegrationTests
     [Test]
     public async Task Test_WhenReachable_ShouldReturnTheVersion() =>
         Assert.That(await _Factory.Services.GetRequiredService<IPbsHostService>().TestAsync(_Pbs.Id, AppUser.System, CancellationToken.None), Is.EqualTo("4.2.1"));
+
+    [Test]
+    public async Task Upgrade_WhenAnotherActionIsSigned_ShouldBeRefused()
+    {
+        var create = await _Client.PostAsJsonAsync("/api/pbs", ApiFactory.FakePbsServer("PBS prod", DatacenterProtection.Production) with { TokenId = ApiFactory.FakePbsToken });
+        var pbs = (await create.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json))!.Data!;
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            async Task<System.Net.HttpStatusCode> UpgradeAsync(PasskeyPlan plan)
+            {
+                await ProductionPasskeyTestSetup.SignAsync(_Client, pbs.Id, plan);
+                return (await _Client.PostAsJsonAsync($"/api/pbs/{pbs.Id}/upgrade", new { }, ApiFactory.Json)).StatusCode;
+            }
+
+            var other = await UpgradeAsync(PasskeyPlan.ForAudit(AuditActions.PbsRemote, kind: EndpointKind.Pbs));
+            var own = await UpgradeAsync(PasskeyPlan.ForTool(ToolIds.PbsUpgrade, kind: EndpointKind.Pbs));
+
+            Assert.That((other, own), Is.EqualTo((System.Net.HttpStatusCode.Forbidden, System.Net.HttpStatusCode.OK)));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
+    }
 }

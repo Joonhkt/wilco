@@ -57,21 +57,37 @@ L'import commence toujours par une vérification : vous voyez ce qui va changer 
 ### Fusionner ou remplacer {#import-modes}
 
 - **Fusionner** ajoute et met à jour. Un groupe d'objets de même nom est rapproché, pas ajouté en double.
-- **Remplacer** retire aussi ce qui n'est pas dans le fichier. Votre compte est toujours gardé, de même qu'un datacenter que **Supprimer** refuse, comme celui du labo. La vérification nomme les lignes liées qu'un retrait effacerait.
+- **Remplacer** retire aussi ce qui n'est pas dans le fichier. Votre compte est toujours gardé (ses droits sont ceux du fichier), de même qu'un datacenter que **Supprimer** refuse, comme celui du labo. La vérification nomme les lignes liées qu'un retrait effacerait.
+- Un datacenter ou un PBS garde son numéro. S'il est déjà pris ici par un autre, il reçoit le numéro libre suivant et la vérification le dit.
+- Un droit ou une programmation du fichier ne prend jamais la place de ceux d'une autre personne ou d'une autre programmation d'ici : il est ajouté.
 - Un réglage importé porte le nom de la personne qui importe et la date de l'import.
+- Un hôte Docker ajouté, ou dont l'adresse ou l'empreinte change, attend que vous [cochiez son empreinte](docker.md) avant toute action.
+- Une programmation ajoutée ou modifiée arrive **arrêtée**, au nom de la personne qui importe : réactivez-les une par une.
+- Un compte désactivé ou retiré par le fichier perd ses jetons d'API et ses signatures de passkey, comme depuis la page **Droits**. Une personne à qui le fichier enlève un droit perd ses signatures de passkey.
+- Un administrateur déjà présent garde son mot de passe et son adresse e-mail : ceux du fichier sont ignorés, et la vérification le dit.
 
 ### Droits nécessaires {#import-droits}
 
 - Importer les droits demande la fonction **Droits et comptes**.
-- Importer les droits, les datacenters ou les intégrations demande l'armement de chaque datacenter.
+- Importer les droits, les datacenters ou les intégrations demande l'armement de chaque datacenter et de chaque PBS.
 - L'export et l'import sont notés au journal d'audit.
+- La vérification est notée aussi. Elle nomme les comptes, les groupes, les rôles et les droits que le fichier ajoute, change ou retire.
+- Sans la fonction **Droits et comptes** ou sans armement, la vérification ne compare pas les secrets du fichier avec ceux d'ici, et le dit.
 
 ### Pourquoi un import est refusé {#import-refus}
 
+- Le fichier donne ou retire l'administration alors qu'un autre administrateur existe : faites-le depuis la page [Droits](droits.md), où il confirme.
+- Plus aucun administrateur ne pourrait se connecter après l'import : par exemple **Remplacer** les droits avec un fichier sans secrets. Exportez avec les secrets chiffrés, ou choisissez **Fusionner**.
 - Le fichier n'a pas été vérifié, ou quelque chose a changé depuis : le fichier, la configuration, les parties cochées ou leur mode. Il faut alors vérifier de nouveau.
 - Le fichier vient d'une version plus récente de {app}. Une version égale ou plus ancienne est acceptée.
 - Le fichier dépasse la taille maximale (`securite.configuration.import-max`, [Paramètres](parametres.md)).
+- Le fichier désactiverait l'armement de la prod par passkey, ou remplace toute la base alors qu'il est activé : désactivez-le d'abord dans Paramètres, avec votre passkey ([Mon compte](compte.md#passkeys)).
+- Le fichier sortirait un datacenter ou un PBS de la production alors que l'armement par passkey est activé : changez d'abord sa protection sur sa fiche, avec votre passkey.
 - Une ligne est invalide : rôle à fonction inconnue, chemin HAProxy invalide, réglage inconnu ou hors limites, datacenter en http (hors démo), ligne illisible. Tout le fichier est refusé, et la vérification liste les erreurs ensemble (`securite.configuration.erreurs-affichees`).
+
+### Quand une adresse change {#import-adresses}
+
+Un secret gardé ici ne part jamais vers une adresse pour laquelle il n'a pas été saisi. Si le fichier change l'adresse, le compte ou la vérification TLS d'un datacenter, d'un PBS, d'une intégration ou d'un réglage à secret (Loki, Prometheus, Grafana), le secret est effacé. La vérification le dit : saisissez-le à nouveau après l'import.
 
 ### Ce qui n'est jamais importé {#import-jamais}
 
@@ -87,6 +103,10 @@ Cette option emporte toute la base PostgreSQL, avec l'audit, les tâches, les ra
 - Avant le remplacement, {app} sauvegarde la base dans le dossier des données de l'API (`pre-import-<date>.dump.enc`, chiffrée avec la clé de l'API). Si l'import échoue, elle est remise d'elle-même.
 - Les 3 dernières de ces sauvegardes sont gardées 30 jours (`securite.configuration.sauvegardes-gardees`, `securite.configuration.sauvegardes-jours`).
 - Un fichier d'une version plus ancienne est migré après la restauration. Un fichier plus récent est refusé avant toute écriture.
+- Seules les **lignes** du fichier sont reprises, dans les tables de {app}. Ses fonctions, ses déclencheurs et ses autres objets ne sont jamais exécutés.
+- Le remplacement est refusé tant qu'une tâche est en cours ou en attente : le message les nomme. Une tâche « en cours » venue du fichier est marquée interrompue.
+- Rien ne part tout seul avec d'anciennes dates. Les actions programmées du fichier arrivent arrêtées, les snapshots en attente de suppression sont gardés et les maintenances programmées sont annulées. Un environnement de labo expiré garde son délai de grâce.
+- Un secret du coffre dont l'adresse n'est plus la même dans le fichier est effacé : saisissez-le à nouveau.
 
 ## Démo
 

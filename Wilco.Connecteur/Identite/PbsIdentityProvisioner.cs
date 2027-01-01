@@ -100,10 +100,12 @@ internal sealed class PbsIdentityProvisioner(ICoffreSecrets coffre, IIdentityAud
             kept[user] = wanted[wish.ExternalId];
         }
 
+        var read = true;
         if (kept.Count > 0)
-            (updated, failed) = await SyncAclAsync(serverId, access, kept, updated, failed, ct);
+            (updated, failed, read) = await SyncAclAsync(serverId, access, kept, updated, failed, ct);
 
-        Link(serverId, wishes, owners, kept);
+        if (read)
+            Link(serverId, wishes, owners, kept);
         var accounts = ProxmoxIdentityProvisioner.BuildAccounts(actual, plan, done)
             .Select(a => a with { UserId = Pbs(a.UserId), Group = a.Owner is not null && wanted.TryGetValue(a.Owner, out var e) && e.Count > 0 ? Summary(e) : null })
             .ToList();
@@ -114,13 +116,28 @@ internal sealed class PbsIdentityProvisioner(ICoffreSecrets coffre, IIdentityAud
     /// /datastore/b/paris".</summary>
     internal static string Summary(IEnumerable<PbsAclEntry> entries) => string.Join(", ", entries.Select(e => $"{e.Role} {e.Path}"));
 
-    /// <summary>ACLs read again after the accounts (a redone token loses its own on PBS): removals first, then additions.</summary>
-    private async Task<(int Updated, int Failed)> SyncAclAsync(string serverId, IPbsIdentityAccess access, Dictionary<string, IReadOnlyList<PbsAclEntry>> kept, int updated,
+    /// <summary>
+    ///     ACLs read again after the accounts (a redone token loses its own on PBS): removals first, then additions. A reading that fails is one
+    ///     more failure of the pass, false in <c>Read</c>: the accounts removed before it, and who left, are still told.
+    /// </summary>
+    private async Task<(int Updated, int Failed, bool Read)> SyncAclAsync(string serverId, IPbsIdentityAccess access, Dictionary<string, IReadOnlyList<PbsAclEntry>> kept, int updated,
         int failed, CancellationToken ct)
     {
-        var users = await access.ListUsersAsync(ct);
+        IReadOnlyList<ProxmoxActualUser> users;
+        IReadOnlyList<PbsActualAcl> acl;
+        try
+        {
+            users = await access.ListUsersAsync(ct);
+            acl = await access.ListAclAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            await RecordAsync(serverId, ProxmoxIdentityActionKind.UpdateGroup, "-", null, null, false, Short(ex.Message), ct);
+            logger.LogWarning("Identités PBS {Server} : droits illisibles : {Error}", serverId, Short(ex.Message));
+            return (updated, failed + 1, false);
+        }
+
         var tokens = users.ToDictionary(u => u.UserId, u => (IReadOnlyList<string>)[.. u.Tokens.Select(t => t.Name)], StringComparer.Ordinal);
-        var acl = await access.ListAclAsync(ct);
         foreach (var step in PbsIdentityRules.PlanAcl(kept, tokens, acl))
         {
             try
@@ -137,7 +154,7 @@ internal sealed class PbsIdentityProvisioner(ICoffreSecrets coffre, IIdentityAud
             }
         }
 
-        return (updated, failed);
+        return (updated, failed, true);
     }
 
     private async Task ExecuteAsync(string serverId, IPbsIdentityAccess access, ProxmoxIdentityAction action, string user, CancellationToken ct)

@@ -16,8 +16,11 @@ public interface IPasskeyJobScopeStore
     /// <summary>Proof and executions done of a reference, null if none or revoked.</summary>
     Task<(PreuvePortee Preuve, int Runs)?> GetAsync(string reference, CancellationToken ct);
 
-    /// <summary>One more execution (start accepted by the connector; for display, the connector keeps its own count).</summary>
-    Task CountRunAsync(string reference, CancellationToken ct);
+    /// <summary>
+    ///     One more execution (start accepted by the connector; for display, the connector keeps its own count); false if the scope is no longer
+    ///     there or was revoked.
+    /// </summary>
+    Task<bool> CountRunAsync(string reference, CancellationToken ct);
 
     /// <summary>Removes the scope of a reference (schedule deleted, token revoked) or of a whole person (departure, passkey removed).</summary>
     Task DeleteAsync(string? reference, string? userId, CancellationToken ct);
@@ -40,17 +43,22 @@ public interface IPasskeyJobScopeStore
     Task<bool> PersonGoneAsync(string userId, CancellationToken ct) => Task.FromResult(false);
 }
 
-internal sealed class PasskeyJobScopeStore(IDbContextFactory<WilcoDbContext> contexts, TimeProvider time) : IPasskeyJobScopeStore
+internal sealed class PasskeyJobScopeStore(IDbContextFactory<WilcoDbContext> contexts, TimeProvider time, ILogger<PasskeyJobScopeStore>? logger = null)
+    : IPasskeyJobScopeStore
 {
     public async Task SaveAsync(string owner, PreuvePortee preuve, CancellationToken ct)
     {
         _ = preuve.Portee.Job ?? throw new ArgumentException("Portée sans référence de job", nameof(preuve));
         var reference = owner;
+        var json = JsonSerializer.Serialize(preuve);
         await using var db = await contexts.CreateDbContextAsync(ct);
+        // Same signature sent again after its revocation: it would be back in force, its count at zero.
+        if (await db.PasskeyJobScopes.AnyAsync(r => r.ProofJson == json && r.RevokedAt != null, ct))
+            throw Exceptions.ApiException.Validation(Entities.Resources.Messages.Error_Passkey_Scope);
         await db.PasskeyJobScopes.Where(r => r.Reference == reference).ExecuteDeleteAsync(ct);
         db.PasskeyJobScopes.Add(new PasskeyJobScopeRow
         {
-            Reference = reference, UserId = preuve.Portee.Oid, DatacenterId = preuve.Portee.Datacenter, ProofJson = JsonSerializer.Serialize(preuve),
+            Reference = reference, UserId = preuve.Portee.Oid, DatacenterId = preuve.Portee.Datacenter, ProofJson = json,
             CreatedAt = time.GetUtcNow(), ExpiresAt = preuve.Portee.Fin
         });
         await db.SaveChangesAsync(ct);
@@ -63,10 +71,10 @@ internal sealed class PasskeyJobScopeStore(IDbContextFactory<WilcoDbContext> con
         return row is null || JsonSerializer.Deserialize<PreuvePortee>(row.ProofJson) is not { } preuve ? null : (preuve, row.Runs);
     }
 
-    public async Task CountRunAsync(string reference, CancellationToken ct)
+    public async Task<bool> CountRunAsync(string reference, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        await db.PasskeyJobScopes.Where(r => r.Reference == reference).ExecuteUpdateAsync(u => u.SetProperty(r => r.Runs, r => r.Runs + 1), ct);
+        return await db.PasskeyJobScopes.Where(r => r.Reference == reference && r.RevokedAt == null).ExecuteUpdateAsync(u => u.SetProperty(r => r.Runs, r => r.Runs + 1), ct) > 0;
     }
 
     public async Task DeleteAsync(string? reference, string? userId, CancellationToken ct)
@@ -84,7 +92,21 @@ internal sealed class PasskeyJobScopeStore(IDbContextFactory<WilcoDbContext> con
         foreach (var row in rows)
             row.RevokedAt = now;
         await db.SaveChangesAsync(ct);
-        return [.. rows.Select(r => JsonSerializer.Deserialize<PreuvePortee>(r.ProofJson)).OfType<PreuvePortee>()];
+        return [.. rows.Select(Read).OfType<PreuvePortee>()];
+    }
+
+    /// <summary>Proof of a revoked row; null (and logged) if it cannot be read: the others still have to be revoked on the remote connector.</summary>
+    private PreuvePortee? Read(PasskeyJobScopeRow row)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<PreuvePortee>(row.ProofJson);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
+        {
+            logger?.LogError(ex, "Portée passkey {Reference} révoquée ici, mais illisible : non révoquée au connecteur distant", row.Reference);
+            return null;
+        }
     }
 
     public async Task<bool> RevokedAsync(string reference, CancellationToken ct)

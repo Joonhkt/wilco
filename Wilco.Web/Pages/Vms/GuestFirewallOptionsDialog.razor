@@ -45,6 +45,9 @@
     private string? _Invalid;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private bool _Enabled;
     private string _PolicyIn = "DROP";
     private string _PolicyOut = "ACCEPT";
@@ -70,6 +73,7 @@
 
     public async Task ShowAsync(GuestFirewallDto fw)
     {
+        _Openings.Next();
         (_Enabled, _PolicyIn, _PolicyOut, _MacFilter, _IpFilter, _LogIn, _LogOut) = (fw.Enabled, fw.PolicyIn, fw.PolicyOut, fw.MacFilter, fw.IpFilter, fw.LogLevelIn, fw.LogLevelOut);
         (_HasInbound, _Invalid, _ActionError, _Busy) = (!GuestFirewallRules.AcceptsNoInbound(fw.Rules), null, null, false);
         StateHasChanged();
@@ -92,12 +96,14 @@
         if (_Invalid is not null)
             return;
         (_Busy, _ActionError) = (true, null);
+        var opening = _Openings.Current;
         var result = await _Runner.RunInFormAsync(() => _Api.SetGuestFirewallOptionsAsync(Datacenter.Id, Guest.Summary.VmId, request),
-            T("Options du pare-feu — {0}", Guest.Summary.Name), onError: error => _ActionError = error);
-        _Busy = false;
+            T("Options du pare-feu — {0}", Guest.Summary.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnSaved.InvokeAsync();
     }

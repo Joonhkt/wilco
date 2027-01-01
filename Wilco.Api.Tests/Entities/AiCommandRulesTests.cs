@@ -333,9 +333,7 @@ public sealed class AiCommandRulesTests
     {
         if (!File.Exists("/bin/sh"))
             Assert.Ignore("pas de /bin/sh");
-        var script = NodeSshRules.NodeScript().Replace("\r\n", "\n", StringComparison.Ordinal);
-        var begin = script.IndexOf(NodeSshRules.AiCheckBegin, StringComparison.Ordinal);
-        var check = script[begin..script.IndexOf(NodeSshRules.AiCheckEnd, begin, StringComparison.Ordinal)];
+        var check = NodeScriptParts.Between("# ro-check-begin", "# ro-check-end");
         var paths = AiCommandRules.CatReadable.Select(p => p.Replace("*", "a.log", StringComparison.Ordinal)).ToList();
         var harness = "set -eu\nset -f\n" + check + "\nfor p in \"$@\"; do if ro_check host cat \"$p\"; then echo \"ok $p\"; else echo \"no $p\"; fi; done\n";
         var info = new ProcessStartInfo("/bin/sh", ["-s", "--", .. paths])
@@ -369,9 +367,7 @@ public sealed class AiCommandRulesTests
             Assert.Ignore("pas de /bin/sh");
         if (where == AiCommandWhere.Unknown || !AiCommandRules.CanType(command) || command.Contains(',', StringComparison.Ordinal))
             Assert.Ignore("refusé avant le script (endroit inconnu, caractère de contrôle, virgule : séparateur de l'argument)");
-        var script = NodeSshRules.NodeScript().Replace("\r\n", "\n", StringComparison.Ordinal);
-        var begin = script.IndexOf(NodeSshRules.AiCheckBegin, StringComparison.Ordinal);
-        var check = script[begin..script.IndexOf(NodeSshRules.AiCheckEnd, begin, StringComparison.Ordinal)];
+        var check = NodeScriptParts.Between("# ro-check-begin", "# ro-check-end");
         var harness = "set -eu\nset -f\n" + check + "\nif ro_check \"$@\"; then exit 0; else exit 1; fi\n";
         var info = new ProcessStartInfo("/bin/sh", ["-s", "--", where == AiCommandWhere.Host ? "host" : "guest", .. command.Split(' ', StringSplitOptions.RemoveEmptyEntries)])
         {

@@ -84,7 +84,7 @@ Only `name`, `light` and `dark` are required.
 | `logoMail` | Logo of the emails: a **PNG** of 200 KB at most. |
 | `spinner` | Loading indicator: an `.svg`, in place of {app}'s artificial horizon. |
 | `spinnerMotion` | Motion of the indicator: `roll` (it swings, then settles; default), `spin` (it turns) or `still`. |
-| `backgrounds` | Background of the `login`, `dashboard`, `health`, `tools` and `datacenters` pages: `shapes` (round shapes) or an image of the .zip. A missing page keeps a plain banner. |
+| `backgrounds` | Background of the `login`, `dashboard`, `health`, `tools` and `datacenters` pages: `shapes` (round shapes) or an image of the .zip. A missing page keeps a plain banner. The sign-in page keeps its drawing, unless it has an image. |
 | `typography`, `fonts` | [Fonts](#polices) of the theme. |
 
 The “Appearance: loading indicator motion” setting overrides `spinnerMotion`, unless it is on “Follow the theme”. A system set to reduced motion always keeps the indicator still.

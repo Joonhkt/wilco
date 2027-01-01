@@ -164,6 +164,9 @@ public sealed record CephCapacityDto
     /// <summary>Stored data, before replication (data_bytes); 0 if Ceph does not give it.</summary>
     public long Stored { get; init; }
 
+    /// <summary>Copies kept of each data item, averaged over the pools by their data; null if the pools are not read.</summary>
+    public double? Copies { get; init; }
+
     /// <summary>"nearfull" threshold of an OSD: Ceph default value (the Proxmox API does not give the cluster's one).</summary>
     public double NearfullRatio { get; init; } = 0.85;
 

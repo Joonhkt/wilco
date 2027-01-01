@@ -74,11 +74,12 @@
         _Tick?.Dispose();
     }
 
-    private async Task<OperationTarget?> TargetAsync()
+    private async Task<OperationTarget?> TargetAsync(JobDto job)
     {
-        var job = Job!;
-        _Datacenter ??= (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
-        var protection = _Datacenter?.Protection ?? DatacenterProtection.Production;
+        // Kept from one answer to the next, but only for the same datacenter: its protection decides on the arming.
+        var datacenter = _Datacenter?.Id == job.DatacenterId ? _Datacenter : (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
+        _Datacenter = datacenter;
+        var protection = datacenter?.Protection ?? DatacenterProtection.Production;
         // Job running under its authorisation, started by the person who answers: no re-arming, the API checks it again.
         return new OperationTarget(new DatacenterRef(job.DatacenterId, job.DatacenterName, protection), job.Title,
             ArmingRequired: !JobArmingRules.AnswersWithoutArming(job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow), Passkey: PasskeyPlan.ForTool(job.Tool));
@@ -87,13 +88,15 @@
     /// <summary>Answer to a choice question: confirmation (target datacenter, arming), then the choice identifier to the waiting step.</summary>
     private async Task ChooseAsync(JobStepDto step, JobManualChoiceDto choice)
     {
+        if (Job is not { } job)
+            return;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(choice.Label, step.Manual?.Instruction ?? "", choice.Label, Danger: choice.Danger,
-            Target: await TargetAsync(), Icon: choice.Icon));
+            Target: await TargetAsync(job), Icon: choice.Icon));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.ResolveJobChoiceAsync(Job!.Id, step.Index, choice.Id);
+        var response = await _Api.ResolveJobChoiceAsync(job.Id, step.Index, choice.Id);
         _Busy = false;
         if (!response.Success)
             _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);

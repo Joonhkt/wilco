@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.RegularExpressions;
 using Entities.Models;
+using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -69,6 +70,34 @@ public sealed class DiskEditIntegrationTests
     }
 
     [Test]
+    public async Task DiskWrites_WhenAnotherVolumeTookThePlaceOfTheOneShown_ShouldRefuseAndChangeNothing()
+    {
+        var config = Config(_Vm);
+        var key = DataDisk(config)!;
+        var seen = config[key].Split(',')[0];
+        const string other = "ailleurs:vm-1-disk-9";
+        const string unused = "unused7";
+        config[unused] = seen + "-libre";
+        var before = new Dictionary<string, string>(config);
+
+        using var edit = await _Client.PostAsJsonAsync($"{Root}/disks/edit", new UpdateDiskRequest { Disk = key, Cache = "directsync", ShownVolume = other }, ApiFactory.Json);
+        using var detach = await _Client.PostAsJsonAsync($"{Root}/disks/detach", new DetachDiskRequest { Disk = key, ShownVolume = other }, ApiFactory.Json);
+        using var attach = await _Client.PostAsJsonAsync($"{Root}/disks/attach", new AttachDiskRequest { Unused = unused, Bus = "scsi", ShownVolume = other }, ApiFactory.Json);
+        using var remove = await _Client.PostAsJsonAsync($"{Root}/disks/remove", new RemoveDiskRequest { Disk = key, ConfirmName = key, ShownVolume = other }, ApiFactory.Json);
+        using var removeUnused = await _Client.PostAsJsonAsync($"{Root}/disks/remove", new RemoveDiskRequest { Disk = unused, ConfirmName = unused, ShownVolume = other }, ApiFactory.Json);
+        var after = new Dictionary<string, string>(Config(_Vm));
+        Config(_Vm).Remove(unused);
+        using var same = await _Client.PostAsJsonAsync($"{Root}/disks/edit", new UpdateDiskRequest { Disk = key, Cache = "directsync", ShownVolume = seen }, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(new[] { edit, detach, attach, remove, removeUnused }.Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(after, Is.EquivalentTo(before), "rien n'a changé");
+            Assert.That(same.StatusCode, Is.EqualTo(HttpStatusCode.OK), BodyOf(same));
+        });
+    }
+
+    [Test]
     public async Task DetachAttach_ShouldKeepTheVolumeThenGiveItBackAtANewSlot()
     {
         // Disk added for the test: detaching then reattaching it does not touch the original disks.
@@ -131,6 +160,95 @@ public sealed class DiskEditIntegrationTests
             Assert.That(empty.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
             Assert.That(audit, Does.Contain(AuditActions.BootOrder));
         });
+    }
+
+    [Test]
+    public async Task Detach_WhenProxmoxRefusesTheRemoval_ShouldLeaveTheBootOrderAsItWas()
+    {
+        var config = Config(_Vm);
+        var key = DataDisk(config)!;
+        var boot = config.GetValueOrDefault("boot");
+        config["boot"] = $"order={key};net0";
+        config["protection"] = "1";
+        var before = new Dictionary<string, string>(config);
+
+        using var response = await _Client.PostAsJsonAsync($"{Root}/disks/detach", new DetachDiskRequest { Disk = key }, ApiFactory.Json);
+        var after = new Dictionary<string, string>(Config(_Vm));
+        Config(_Vm).Remove("protection");
+        Restore("boot", boot);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(BodyOf(response), Does.Contain("protection mode enabled"), "refused by Proxmox, not before");
+            Assert.That(after, Is.EquivalentTo(before), "all or nothing: the VM still starts on its disk");
+        });
+    }
+
+    [Test]
+    public async Task ConfigWrites_WhenTheConfigurationChangedSinceTheWindow_ShouldRefuseAndChangeNothing()
+    {
+        var config = Config(_Vm);
+        var key = DataDisk(config)!;
+        const string unused = "unused6";
+        config[unused] = config[key].Split(',')[0] + "-libre";
+        config["boot"] = "order=net0";
+        var shown = await VersionAsync();
+        config["description"] = "changed meanwhile";
+        var before = new Dictionary<string, string>(config);
+
+        using var edit = await _Client.PostAsJsonAsync($"{Root}/disks/edit", new UpdateDiskRequest { Disk = key, Cache = "writethrough", ShownConfig = shown }, ApiFactory.Json);
+        using var detach = await _Client.PostAsJsonAsync($"{Root}/disks/detach", new DetachDiskRequest { Disk = key, ShownConfig = shown }, ApiFactory.Json);
+        using var attach = await _Client.PostAsJsonAsync($"{Root}/disks/attach", new AttachDiskRequest { Unused = unused, Bus = "scsi", ShownConfig = shown }, ApiFactory.Json);
+        using var remove = await _Client.PostAsJsonAsync($"{Root}/disks/remove", new RemoveDiskRequest { Disk = key, ConfirmName = key, ShownConfig = shown }, ApiFactory.Json);
+        using var boot = await _Client.PostAsJsonAsync($"{Root}/boot-order", new BootOrderRequest { Order = [key], ShownConfig = shown }, ApiFactory.Json);
+        using var memory = await _Client.PutAsJsonAsync($"{Root}/config", new GuestConfigUpdateRequest { MemoryMb = 3072, ShownConfig = shown }, ApiFactory.Json);
+        var after = new Dictionary<string, string>(Config(_Vm));
+        using var reread = await _Client.PostAsJsonAsync($"{Root}/boot-order", new BootOrderRequest { Order = [key], ShownConfig = await VersionAsync() }, ApiFactory.Json);
+        Config(_Vm).Remove(unused);
+        Config(_Vm).Remove("description");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(new[] { edit, detach, attach, remove, boot, memory }.Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(after, Is.EquivalentTo(before), "nothing written");
+            Assert.That(reread.StatusCode, Is.EqualTo(HttpStatusCode.OK), BodyOf(reread));
+        });
+    }
+
+    [Test]
+    public async Task BootOrder_WhenTheConfigurationChangesJustBeforeTheWrite_ShouldBeRefusedByItsVersion()
+    {
+        var key = DataDisk(Config(_Vm))!;
+        Config(_Vm)["boot"] = "order=net0";
+        _Factory.FakePveState.OnWrite = (method, path) =>
+        {
+            if (method == "PUT" && path.EndsWith("/config", StringComparison.Ordinal))
+                Config(_Vm)["boot"] = "order=net0;ide2";
+            return WriteFault.None;
+        };
+
+        using var response = await _Client.PostAsJsonAsync($"{Root}/boot-order", new BootOrderRequest { Order = [key] }, ApiFactory.Json);
+        _Factory.FakePveState.OnWrite = null;
+        var boot = Config(_Vm)["boot"];
+        Restore("boot", $"order={key}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), BodyOf(response));
+            Assert.That(boot, Is.EqualTo("order=net0;ide2"), "the change of the other person stays");
+        });
+    }
+
+    /// <summary>Version of the configuration, as the page shows it.</summary>
+    private async Task<string?> VersionAsync() =>
+        (await _Client.GetFromJsonAsync<ApiResponse<GuestDetailDto>>(Root, ApiFactory.Json))!.Data!.ConfigVersion;
+
+    private void Restore(string key, string? value)
+    {
+        if (value is null)
+            Config(_Vm).Remove(key);
+        else
+            Config(_Vm)[key] = value;
     }
 
     [Test]

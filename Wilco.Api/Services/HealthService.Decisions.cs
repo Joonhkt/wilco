@@ -30,6 +30,7 @@ internal sealed partial class HealthService : IDisposable
             // "Everywhere" only to whoever sees at least one whole block (whole datacenter, PBS on "all"): never to an account restricted to a VM.
             .Where(d => d.Scope == HealthIgnoreScope.Check ? visible.Count > 0 : d.SectionId is { } id && visible.Contains(id))
             .Where(d => !hidden.Contains(d.Check))
+            .Select(d => HealthAlertRules.SeenBy(d, SeesEverything()))
             .ToList();
     }
 

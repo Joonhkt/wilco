@@ -145,6 +145,9 @@ public static class OperationCatalog
         return string.Format(CultureInfo.CurrentCulture, format, subject);
     }
 
+    /// <summary>Name of the action ("Restore", "Reboot"), its label otherwise ("Move a disk"); null for an unknown action.</summary>
+    public static string? Name(OperationCode code) => Noun(code)?.Text ?? (FunctionLabel(code) is { } label ? Capitalized(label) : null);
+
     /// <summary>
     ///     Name of the action ("Reboot") and its gender, or its verb ("Shut down", marked "/v"); null for an unknown action.
     /// </summary>

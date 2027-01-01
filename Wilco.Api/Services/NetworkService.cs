@@ -62,6 +62,9 @@ public interface INetworkService
     /// <summary>Addresses of all the VMs of a datacenter in the last reading, without scope (test of the background services).</summary>
     IReadOnlyList<GuestIpsDto> LatestGuestIps(string datacenterId);
 
+    /// <summary>When the last reading of the Network report of a datacenter started; null if it has not been read yet.</summary>
+    DateTimeOffset? LatestStart(string datacenterId);
+
     /// <summary>
     ///     Last reading of the Network report of a datacenter as is (without re-reading), null if it has not been read yet: addresses of the
     ///     other datacenters discarded by "New VM…", without waiting or failing for them.
@@ -180,6 +183,8 @@ internal sealed class NetworkService(
             ? [.. read.Facts.Guests.Where(g => g.Ips.Count > 0 && Current(datacenterId, g.VmId, read)).Select(g => new GuestIpsDto(g.VmId, g.Ips))]
             : [];
 
+    public DateTimeOffset? LatestStart(string datacenterId) => _Datacenters.Latest(datacenterId) is { } read ? read.Started ?? read.At : null;
+
     /// <summary>
     ///     Is the reading about the current VM of the number? No if it started before the end of the previous VM (<see cref="_Ended" />).
     /// </summary>
@@ -238,7 +243,9 @@ internal sealed class NetworkService(
                 ? facts
                 : new Read<NetworkDatacenterFacts>(new NetworkDatacenterFacts { Id = d.Id, Name = d.Name, Reachable = false, Error = SlowReads.Message(d, limit) },
                     time.GetUtcNow())));
-        var pbsTask = Task.WhenAll(servers.Select(s => refresh ? RefreshServerAsync(s, ct) : _Servers.GetAsync(s.Id, token => Timed(ReadServerAsync(s, token)), ct)));
+        var parallel = settings.GetInteger(ReseauSettings.ParallelReads);
+        var pbsTask = BoundedReads.WhenAllAsync(servers, parallel,
+            s => refresh ? RefreshServerAsync(s, ct) : _Servers.GetAsync(s.Id, token => Timed(ReadServerAsync(s, token)), ct), ct);
         var (devices, tunnels, vlans) = (await store.GetDevicesAsync(ct), await store.GetTunnelsAsync(ct), await store.GetVlansAsync(ct));
         // Firewalls and UniFi: read again on request ("Refresh") with the rest, otherwise their last background reading.
         if (refresh)
@@ -331,8 +338,9 @@ internal sealed class NetworkService(
         _Servers.Keep([.. servers.Select(s => s.Id)]);
         foreach (var stale in StaleEnds(_Ended, all.Select(d => d.Id).ToHashSet(StringComparer.Ordinal), id => _Datacenters.Latest(id) is { } read ? read.Started ?? read.At : null))
             _Ended.TryRemove(stale);
-        var dcTask = Task.WhenAll(all.Select(d => RefreshDatacenterAsync(d, ct)));
-        var pbsTask = Task.WhenAll(servers.Select(s => RefreshServerAsync(s, ct)));
+        var parallel = settings.GetInteger(ReseauSettings.ParallelReads);
+        var dcTask = BoundedReads.WhenAllAsync(all, parallel, d => RefreshDatacenterAsync(d, ct), ct);
+        var pbsTask = BoundedReads.WhenAllAsync(servers, parallel, s => RefreshServerAsync(s, ct), ct);
         var facts = await dcTask;
         var pbs = await pbsTask;
 
@@ -400,7 +408,8 @@ internal sealed class NetworkService(
         var vnetsTask = TryAsync(() => reader.GetAsync<JsonElement>("cluster/sdn/vnets", new Dictionary<string, string?> { ["pending"] = "1" }, ct),
             unread, null);
         var zonesTask = TryAsync(() => reader.GetAsync<JsonElement>("cluster/sdn/zones", ct: ct), unread, null);
-        var nodesTask = Task.WhenAll(nodes.Select(n => ReadNodeAsync(reader, n, ct)));
+        var parallel = settings.GetInteger(ReseauSettings.ParallelReads);
+        var nodesTask = BoundedReads.WhenAllAsync(nodes, parallel, n => ReadNodeAsync(reader, n, ct), ct);
         var guestsTask = ReadGuestsAsync(record, reader, guests.Where(g => !g.IsTemplate).ToList(), unread, ct);
 
         var version = await versionTask;
@@ -414,10 +423,10 @@ internal sealed class NetworkService(
         var vnets = NetworkParsers.PendingVnets(await vnetsTask);
         var zones = NetworkParsers.Zones(await zonesTask);
         // Subnets of each VNet (network and gateway of the VLAN): one read per VNet, absent without SDN.
-        var subnets = await Task.WhenAll(vnets.Select(async vnet =>
+        var subnets = await BoundedReads.WhenAllAsync(vnets, parallel, async vnet =>
             await TryAsync(() => reader.GetAsync<JsonElement>($"cluster/sdn/vnets/{Uri.EscapeDataString(vnet.Name)}/subnets", ct: ct), unread, null) is { } json
                 ? NetworkParsers.Subnets(vnet.Name, json)
-                : []));
+                : [], ct);
 
         return new NetworkDatacenterFacts
         {
@@ -484,20 +493,9 @@ internal sealed class NetworkService(
     private async Task<IReadOnlyList<NetworkGuestFacts>> ReadGuestsAsync(DatacenterRecord record, ProxmoxClient reader, IReadOnlyList<GuestSummary> guests,
         Unread unread, CancellationToken ct)
     {
-        using var gate = new SemaphoreSlim((int)Math.Max(1, settings.GetInteger(ReseauSettings.ParallelReads)));
         var agentTimeout = TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(OperationsSettings.AgentTimeoutSeconds)));
-        var read = await Task.WhenAll(guests.Select(async guest =>
-        {
-            await gate.WaitAsync(ct);
-            try
-            {
-                return await ReadGuestAsync(record, reader, guest, agentTimeout, unread, ct);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }));
+        var read = await BoundedReads.WhenAllAsync(guests, settings.GetInteger(ReseauSettings.ParallelReads),
+            guest => ReadGuestAsync(record, reader, guest, agentTimeout, unread, ct), ct);
         return read.OrderBy(g => g.VmId).ToList();
     }
 
@@ -579,24 +577,24 @@ internal sealed class NetworkService(
     ///     Aliases, address lists (and their entries), security groups (and their rules) of a firewall ("cluster/firewall" or that of a
     ///     VM, without groups); an unreadable part is reported, the rest is still used.
     /// </summary>
-    private static async Task<(IReadOnlyList<FirewallAliasDto> Aliases, IReadOnlyList<FirewallIpSetDto> Sets, IReadOnlyList<(string Name, IReadOnlyList<NetworkFirewallRule> Rules)> Groups)>
+    private async Task<(IReadOnlyList<FirewallAliasDto> Aliases, IReadOnlyList<FirewallIpSetDto> Sets, IReadOnlyList<(string Name, IReadOnlyList<NetworkFirewallRule> Rules)> Groups)>
         ReadFirewallObjectsAsync(ProxmoxClient reader, string path, bool groups, Unread unread, string what, CancellationToken ct)
     {
         var aliases = await TryAsync(() => reader.GetAsync<JsonElement>($"{path}/aliases", ct: ct), unread, what);
         var setNames = await TryAsync(() => reader.GetAsync<JsonElement>($"{path}/ipset", ct: ct), unread, what);
-        var sets = await Task.WhenAll(ClusterFirewallParsers.Names(setNames, "name").Select(async set =>
+        var sets = await BoundedReads.WhenAllAsync([.. ClusterFirewallParsers.Names(setNames, "name")], settings.GetInteger(ReseauSettings.ParallelReads), async set =>
         {
             var entries = await TryAsync(() => reader.GetAsync<JsonElement>($"{path}/ipset/{Uri.EscapeDataString(set.Name)}", ct: ct), unread,
                 what);
             return new FirewallIpSetDto { Name = set.Name, Comment = set.Comment, Entries = ClusterFirewallParsers.Entries(entries) };
-        }));
+        }, ct);
         if (!groups)
             return (ClusterFirewallParsers.Aliases(aliases), sets, []);
         var groupNames = await TryAsync(() => reader.GetAsync<JsonElement>($"{path}/groups", ct: ct), unread, what);
-        var read = await Task.WhenAll(ClusterFirewallParsers.Names(groupNames, "group").Select(async group =>
+        var read = await BoundedReads.WhenAllAsync([.. ClusterFirewallParsers.Names(groupNames, "group")], settings.GetInteger(ReseauSettings.ParallelReads), async group =>
             (group.Name, (IReadOnlyList<NetworkFirewallRule>)NetworkParsers.Rules(
                 await TryAsync(() => reader.GetAsync<JsonElement>($"{path}/groups/{Uri.EscapeDataString(group.Name)}", ct: ct), unread,
-                    what)))));
+                    what))), ct);
         return (ClusterFirewallParsers.Aliases(aliases), sets, read);
     }
 

@@ -33,7 +33,17 @@ public sealed record GuestDetailDto
     /// <summary>Active vCPUs of a VM ("vcpus", CPU hotplug), null without them: sockets × cores then run.</summary>
     public int? Vcpus { get; init; }
 
+    /// <summary>Cores used at most ("cpulimit"), 0 without a limit.</summary>
+    public double CpuLimit { get; init; }
+
+    /// <summary>Weight of the CPU ("cpuunits"), null when not set.</summary>
+    public int? CpuUnits { get; init; }
+
     public long MemoryMb { get; init; }
+
+    /// <summary>Weight of the dynamic RAM ("shares"), null when not set.</summary>
+    public int? MemoryShares { get; init; }
+
     public string? Bios { get; init; }
     public string? Machine { get; init; }
     public bool? Agent { get; init; }
@@ -57,6 +67,9 @@ public sealed record GuestDetailDto
 
     /// <summary>"boot" value ("order=scsi0;ide2") of a VM, for the "boots from CD" badge; null without it.</summary>
     public string? BootOrder { get; init; }
+
+    /// <summary>Configuration read (<see cref="Services.GuestLockRules.ConfigVersion" />), sent back by a window that rewrites a line of it.</summary>
+    public string? ConfigVersion { get; init; }
 
     /// <summary>The VM has a serial port (serial0): its terminal can be opened (automatic console).</summary>
     public bool HasSerial { get; init; }
@@ -290,6 +303,13 @@ public sealed record BackupStorageDto
 
     /// <summary>Probable refusal by PBS: same datastore as the VM's scheduled job, different user (null: nothing to report).</summary>
     public string? OwnerWarning { get; init; }
+
+    /// <summary>Its maximum of backups of this VM, reached: Proxmox refuses one more without a prune (null: not reached, or not known).</summary>
+    public int? Full { get; init; }
+
+    /// <summary>Most backups of a VM that its retention accepts without a prune; null: no limit, or not known.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? Limit { get; init; }
 }
 
 /// <summary>vzdump backup archive.</summary>
@@ -432,6 +452,12 @@ public sealed record MigrationCandidate
     public bool MemUnknown { get; init; }
 
     public IReadOnlyList<string> Reasons { get; init; } = [];
+
+    /// <summary>What is said before leaving for this node (copies, room): codes and values, their sentences are written by <c>MoveTexts</c>.</summary>
+    public MoveCheck Move { get; init; } = new();
+
+    /// <summary>The snapshots of the local disks are already copied to this node: none has to be deleted to go there.</summary>
+    public bool KeepsSnapshots { get; init; }
 
     /// <summary>Bulk migration: VMs that would leave for this node (those already there stay); 0 for a single VM.</summary>
     public int Moving { get; init; }

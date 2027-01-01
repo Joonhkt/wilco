@@ -105,6 +105,20 @@ public sealed class RestaurationPortailTests
         });
     }
 
+    // Storage written by several datacenters: a volume not proven to be of the server is neither listed nor accepted, only counted as hidden.
+    [Test]
+    public void Construire_WhenTheOriginOfAVolumeIsNotProven_ShouldHideItAndCountIt()
+    {
+        var (poussee, carte) = VuesPortail.Construire([new ClientPortail(VuesPortailTests.Client("alpha"), [VuesPortailTests.Vm(101, "alpha")],
+            [Copie(101, Vzdump101, 1), Copie(101, Pbs101, 2)]) { Creations = Nees(101), NonProuvees = new HashSet<string> { Vzdump101 } }], _Ids, _Maintenant);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(carte.Values.Single().Sauvegardes!.Values, Is.EqualTo(new[] { Pbs101 }));
+            Assert.That(poussee.Vues[0].Serveurs.Single().SauvegardesMasquees, Is.EqualTo(1));
+        });
+    }
+
     // "None" means none; backups hidden by the ownership rule are pushed as counted.
     [Test]
     public void Construire_WhenTheRuleHidesBackups_ShouldPushTheirCountInsteadOfLookingEmpty()
@@ -144,7 +158,7 @@ public sealed class RestaurationPortailTests
         var serveur = poussee.Vues[0].Serveurs.Single();
         var sauvegarde = serveur.Sauvegardes![0].Id;
 
-        var jugement = JugeDemandes.Juger(Demande("alpha", serveur.Id, new Restauration(sauvegarde, ModeRestauration.ACote, true)), carte,
+        var jugement = JugeDemandes.Juger(Demande("alpha", serveur.Id, new Restauration(sauvegarde, ModeRestauration.ACote, false)), carte,
             new HashSet<GestePortail> { GestePortail.Restaurer }, _Maintenant, TimeSpan.FromMinutes(10));
 
         Assert.That(jugement.Issue.Statut, Is.EqualTo(StatutDemande.Acceptee));
@@ -156,8 +170,21 @@ public sealed class RestaurationPortailTests
             Assert.That(geste.Arguments.Single(a => a.Nom == GestesVm.Force).Valeur, Is.EqualTo("0"));
             Assert.That(geste.Arguments.Single(a => a.Nom == GestesVm.Nom).Valeur, Is.EqualTo("srv1-restauration"));
             Assert.That(geste.Arguments.Single(a => a.Nom == GestesVm.Pool).Valeur, Is.EqualTo("alpha"));
-            Assert.That(geste.Arguments.Single(a => a.Nom == GestesVm.DemarrerApres).Valeur, Is.EqualTo("1"));
+            Assert.That(geste.Arguments.Single(a => a.Nom == GestesVm.DemarrerApres).Valeur, Is.EqualTo("0"));
         });
+    }
+
+    // Older portal, which still has the box: started, the copy would take the addresses of its server.
+    [Test]
+    public void Juger_WhenTheCopyMustBeStarted_ShouldRefuse()
+    {
+        var (poussee, carte) = Construire();
+        var serveur = poussee.Vues[0].Serveurs.Single();
+
+        var jugement = JugeDemandes.Juger(Demande("alpha", serveur.Id, new Restauration(serveur.Sauvegardes![0].Id, ModeRestauration.ACote, true)), carte,
+            new HashSet<GestePortail> { GestePortail.Restaurer }, _Maintenant, TimeSpan.FromMinutes(10));
+
+        Assert.That((jugement.Issue.Statut, jugement.Issue.Code, jugement.Geste), Is.EqualTo((StatutDemande.Refusee, CodesDemande.CopieDemarree, (Geste?)null)));
     }
 
     [Test]
@@ -234,12 +261,14 @@ public sealed class RestaurationPortailTests
     private static ProxmoxWriteLike? Ecrire(Geste geste) => CatalogueVm.Ecriture(geste, false, new Dictionary<string, ServiceVm>(), _Maintenant.AddDays(-30)) is { } w
         ? new ProxmoxWriteLike(w.Path, string.Join("&", (w.Form ?? []).Select(p => $"{p.Key}={p.Value}"))) : null;
 
-    [Test]
-    public void Ecriture_WhenCopyOfTheVmsOwnBackup_ShouldPostANewVmWithPoolAndNameAndNeverForce()
+    // Never started with its node: it has the addresses of its server. "1": order of an older core.
+    [TestCase("0", "")]
+    [TestCase("1", "&start=1")]
+    public void Ecriture_WhenCopyOfTheVmsOwnBackup_ShouldPostANewVmWithPoolAndNameAndNeverForce(string demarrer, string fin)
     {
-        var w = Ecrire(Restauration("150", "101", Vzdump101, "0", "srv1-restauration", "alpha", "1"));
+        var w = Ecrire(Restauration("150", "101", Vzdump101, "0", "srv1-restauration", "alpha", demarrer));
 
-        Assert.That(w, Is.EqualTo(new ProxmoxWriteLike("nodes/pve1/qemu", $"vmid=150&archive={Vzdump101}&name=srv1-restauration&pool=alpha&start=1")));
+        Assert.That(w, Is.EqualTo(new ProxmoxWriteLike("nodes/pve1/qemu", $"vmid=150&archive={Vzdump101}&name=srv1-restauration&pool=alpha&onboot=0{fin}")));
     }
 
     [Test]

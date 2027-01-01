@@ -68,7 +68,7 @@ public sealed class ReportsSummaryTilesTests
         settings.GetInteger(Arg.Any<SettingDefinition>()).Returns(10);
         settings.GetText(Arg.Any<SettingDefinition>()).Returns("");
         settings.GetDecimal(Arg.Any<SettingDefinition>()).Returns(1.5);
-        var service = new ReportsService(datacenters, tools, servers, Substitute.For<IPbsService>(), Substitute.For<IInventoryService>(), ceph, network, access,
+        var service = new ReportsService(datacenters, tools, servers, Substitute.For<IPbsService>(), Substitute.For<IPbsScope>(), Substitute.For<IInventoryService>(), ceph, network, access,
             Substitute.For<IJobRunner>(), settings, Substitute.For<IHealthDecisionRepository>(), TimeProvider.System, NullLogger<ReportsService>.Instance);
         return (service, tools, ceph);
     }

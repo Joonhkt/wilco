@@ -119,7 +119,7 @@ public static partial class ClipboardText
         ArgumentNullException.ThrowIfNull(output);
         var header = Join(
             string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.ClientOps_Clipboard_Run, OneLine(run.Label), OneLine(run.ClientName), run.ClientCode),
-            string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Clipboard_SemaphoreTask, run.TaskId),
+            run.TaskId > 0 ? string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Clipboard_SemaphoreTask, run.TaskId) : null,
             Field(Messages.Clipboard_Status, ConnectorText.TaskStatus(run.Status)),
             Field(Messages.Clipboard_Started, DisplayFormat.DateTime(run.StartedAt)),
             Field(Messages.Clipboard_Ended, run.EndedAt is { } end ? DisplayFormat.DateTime(end) : null),

@@ -122,7 +122,7 @@ internal sealed class ClientDirectoryGroups(
         return personne is null ? [] : (await access.ResolveAsync(personne.Id, personne.DisplayName, personne.AppRoles, personne.GroupKeys, ct)).Grants;
     }
 
-    private static IEnumerable<AccessGrant> Voulus(PortalRole role, IEnumerable<string> codes) =>
+    internal static IEnumerable<AccessGrant> Voulus(PortalRole role, IEnumerable<string> codes) =>
         codes.SelectMany(c => RegleGroupesClients.Fonctions(role).Select(f => new AccessGrant(f, ScopeType.Client, c, null)));
 
     private async Task<ClientDirectoryLinkDto> SaveAsync(string? groupId, ClientDirectoryLinkRequest request, AppUser user, CancellationToken ct)
@@ -140,6 +140,10 @@ internal sealed class ClientDirectoryGroups(
                 : refus == nameof(Messages.Error_ClientGroup_AlreadyLinked) ? ApiException.Conflict(message) : ApiException.Validation(message);
         }
 
+        // Code as the registry writes it: another case would name the same client or partner, but match none of its attachments below.
+        var codes = demande.ScopeType == PortalScopeType.Client ? clients : partners;
+        demande = demande with { ScopeCode = codes.TryGetValue(demande.ScopeCode, out var connu) ? connu : demande.ScopeCode };
+
         // Cap of "Permissions and accounts": one only gives (or removes, by changing the link) the functions one holds on these clients.
         await EnsureHeldAsync(db, user, demande.Role, demande.ScopeType, demande.ScopeCode, AuditActions.RightGrant, row, ct);
         if (row is not null)
@@ -154,8 +158,7 @@ internal sealed class ClientDirectoryGroups(
         row.GroupName = demande.GroupName ?? row.GroupName;
         row.Role = (int)demande.Role;
         row.ScopeType = (int)demande.ScopeType;
-        row.ScopeCode = demande.ScopeType == PortalScopeType.Client ? clients.First(c => string.Equals(c, demande.ScopeCode, StringComparison.OrdinalIgnoreCase))
-            : partners.First(p => string.Equals(p, demande.ScopeCode, StringComparison.OrdinalIgnoreCase));
+        row.ScopeCode = demande.ScopeCode;
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = user.Email;
         await db.SaveChangesAsync(ct);

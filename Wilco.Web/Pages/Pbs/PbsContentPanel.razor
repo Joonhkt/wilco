@@ -253,7 +253,7 @@
                                         <span class="vm-more-menu pbs-more-menu dk-menu-fixed" role="menu">
                                             @if (CanRecover(group))
                                             {
-                                                <button type="button" class="vm-more-item act-yellow" role="menuitem" @onclick="() => RecoverAsync(group)">
+                                                <button type="button" class="vm-more-item act-yellow" role="menuitem" @onclick="() => { _Menu = null; return RecoverAsync(group); }">
                                                     <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Récupérer la VM")
                                                 </button>
                                             }
@@ -431,13 +431,20 @@
                         }
                         @T(": PBS refuse alors la sauvegarde (« backup owner check failed ({0} != {1}) »){2}.", alert.ExpectedOwner, alert.Owner, (alert.ConfirmedByTask ? T(", comme le dit l'échec vzdump récent") : ""))
                     </p>
-                    <p class="mb-1">
-                        @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu › clic droit sur le groupe ›", Store) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
-                    </p>
-                    <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
-                    <p class="small mb-0 mt-2">
-                        <i class="bi bi-exclamation-triangle"></i> @T("Avant de changer le propriétaire, vérifiez que ce groupe contient bien les sauvegardes de cette VM : deux clusters qui écrivent dans le même namespace avec le même VMID mélangent leurs sauvegardes dans un même groupe (donnez un namespace à chaque cluster).")
-                    </p>
+                    @if (alert.Contested is { } contested)
+                    {
+                        <p class="mb-0 cm-multiline">@contested</p>
+                    }
+                    else
+                    {
+                        <p class="mb-1">
+                            @T("Corrigez le propriétaire dans PBS (Datastore « {0} » › Contenu › clic droit sur le groupe ›", Store) <em>@T("Changer le propriétaire")</em>@T("), ou avec un compte qui a Datastore.Modify sur ce datastore :")
+                        </p>
+                        <div class="copy-block"><pre>@alert.ChangeOwnerCommand</pre><CopyButton Text="@alert.ChangeOwnerCommand" Compact Title="@T("Copier la commande")"/></div>
+                        <p class="small mb-0 mt-2">
+                            <i class="bi bi-exclamation-triangle"></i> @T("Avant de changer le propriétaire, vérifiez que ce groupe contient bien les sauvegardes de cette VM : deux clusters qui écrivent dans le même namespace avec le même VMID mélangent leurs sauvegardes dans un même groupe (donnez un namespace à chaque cluster).")
+                        </p>
+                    }
                 </div>
             }
             @if (group.LastFailure is { } failure)

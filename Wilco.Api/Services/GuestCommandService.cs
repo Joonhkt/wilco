@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
@@ -65,7 +66,12 @@ internal sealed class GuestCommandService(IInventoryService inventory, IGuestCom
         // The system comes from the VM configuration (ostype), never from the request: Windows receives PowerShell, the rest journalctl.
         string? osType = null;
         if (context.Guest is { Type: GuestType.Qemu, IsRunning: true })
+        {
+            // No agent to run it: said without sending anything, and without a failure in the audit at each opening of the logs.
+            if (await AgentMissingAsync(context, ct))
+                throw new GuestAgentAbsentException(F(Messages.GuestCommand_NoAgent, $"VM {context.Guest.VmId} {context.Guest.Name}"));
             osType = GuestConfigParser.Parse(context.Guest.Type, await clients.RawConfigAsync(context, ct)).OsType;
+        }
 
         var windows = GuestErrorsRules.IsWindows(context.Guest.Type, osType);
         var command = GuestErrorsRules.CommandFor(context.Guest.Type, osType, settings.GetInteger(GuestCommandSettings.ErrorLines));
@@ -74,6 +80,24 @@ internal sealed class GuestCommandService(IInventoryService inventory, IGuestCom
         // Linux: the real reason in plain terms when nothing is readable (SELinux of the QEMU agent, no log), instead of the command's mark.
         var output = windows ? GuestTextDecoder.Repair(result.Output) : GuestErrorsRules.Explain(result.Output);
         return result with { Output = AiExplainRules.RedactSecrets(output) };
+    }
+
+    /// <summary>Proxmox itself says that no agent answers in the VM (500); a right missing for this reading or a cut says nothing about the agent.</summary>
+    private async Task<bool> AgentMissingAsync(GuestContext context, CancellationToken ct)
+    {
+        try
+        {
+            await clients.CreateReader(context.Datacenter).GetAsync<JsonElement>($"{context.Path}/agent/get-osinfo", null, settings.AgentTimeout(), ct);
+            return false;
+        }
+        catch (ProxmoxApiException ex) when (ex.ProxmoxStatus == 500)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return false;
+        }
     }
 
     public async Task RestartServiceAsync(string datacenterId, int vmId, string service, AppUser user, CancellationToken ct)
@@ -124,7 +148,8 @@ internal sealed class GuestCommandService(IInventoryService inventory, IGuestCom
         // Under "Production arming by passkey", the exact command is signed: a test datacenter does not offer it (refusal up front, before
         // any step); elsewhere the veto judges the real command against the signed scope, the pre-check without a command would wrongly refuse it.
         var passkey = settings.GetBoolean(ZoneSettings.ProductionPasskey);
-        if (passkey && context.Datacenter.Protection == DatacenterProtection.Test)
+        // The cleanup of a template, always the same text, is judged with its template, on a test datacenter too.
+        if (passkey && context.Datacenter.Protection == DatacenterProtection.Test && command != ReadyTemplateRules.CleanCommand)
             throw await RefuseAsync(ApiException.Forbidden(Messages.GuestCommand_PasskeyOnTest));
         // Arming first: refused, nothing is run (the veto traces its refusal).
         if (!passkey)

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Entities.Services;
@@ -19,35 +18,6 @@ public static partial class NodeSshRules
     /// <summary>"ceph-crash-archive": maximum identifiers per call (bound of the script).</summary>
     public const int CrashArchiveMax = 50;
 
-    /// <summary>"ceph-crash-list": maximum size of the list read, in bytes (bound of the script).</summary>
-    public const int CrashListBytes = 400_000;
-
-    /// <summary>
-    ///     Case placed in the script's "case". Messages in ASCII, without accents even in the comments.
-    /// </summary>
-    public const string CephCrashCommands =
-        """
-        ceph-crash-list) no_arg
-            command -v ceph >/dev/null 2>&1 && [ -f /etc/pve/ceph.conf ] || { echo "no ceph on $node" >&2; exit 3; }
-            crash_out=$(LC_ALL=C timeout 20 ceph crash ls-new -f json 2>&1) || { echo "ceph crash ls-new failed on $node: $(printf '%s' "$crash_out" | tail -n 1 | cut -c1-200)" >&2; exit 1; }
-            echo "crash-begin"
-            printf '%s\n' "$crash_out" | head -c @CRASHBYTES@
-            echo "crash-end" ;;
-        ceph-crash-archive) crash_ids=$(printf '%s' "$arg" | tr ',' ' ')
-            [ -n "$crash_ids" ] || refuse
-            crash_count=0
-            for crash_id in $crash_ids; do
-              printf '%s' "$crash_id" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,16}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || refuse
-              crash_count=$((crash_count + 1))
-            done
-            [ "$crash_count" -le @CRASHMAX@ ] || refuse
-            command -v ceph >/dev/null 2>&1 && [ -f /etc/pve/ceph.conf ] || { echo "no ceph on $node" >&2; exit 3; }
-            for crash_id in $crash_ids; do
-              LC_ALL=C timeout 20 ceph crash archive "$crash_id" >/dev/null 2>&1 || { echo "cannot archive $crash_id on $node" >&2; exit 1; }
-              echo "archived=$crash_id"
-            done ;;
-        """;
-
     /// <summary>Form of a Ceph crash identifier ("2026-10-24T10:15:02.123456Z_uuid"), as the script checks it.</summary>
     public static bool IsCrashId(string? id) => id is not null && CrashIdRegex().IsMatch(id);
 
@@ -60,9 +30,4 @@ public static partial class NodeSshRules
 
     [GeneratedRegex(@"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,16}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z", RegexOptions.CultureInvariant)]
     private static partial Regex CrashIdRegex();
-
-    /// <summary>Templates placed in the script (after the Ceph troubleshooting commands).</summary>
-    private static string CephCrashText() => CephCrashCommands.Replace("\r\n", "\n", StringComparison.Ordinal)
-        .Replace("@CRASHBYTES@", CrashListBytes.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-        .Replace("@CRASHMAX@", CrashArchiveMax.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 }

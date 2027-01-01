@@ -44,6 +44,10 @@
         {
             <p class="hbc-problem"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @readError</p>
         }
+        @if (s.NightHeld is { } held)
+        {
+            <p class="hbc-problem"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @held</p>
+        }
         <div class="hbc-block">
             <span class="hbc-label">@T("{0} dernières nuits", s.Nights.Count)</span>
             <div class="hbc-nights" role="img" aria-label="@NightsLabel(s)">

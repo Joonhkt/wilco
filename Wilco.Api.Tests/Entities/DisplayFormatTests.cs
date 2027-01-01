@@ -27,6 +27,7 @@ public sealed class DisplayFormatTests
     {
         Scenarios.Run(
             ("DateFormats_ShouldGiveTheLocalDateAndTime", DateFormats_ShouldGiveTheLocalDateAndTime),
+            ("NextRun_WhenItIsNextYear_ShouldSayTheYear", NextRun_WhenItIsNextYear_ShouldSayTheYear),
             ("AmountIsSingular_WhenUnderTwoOnceRounded_ShouldAgreeTheVerb", AmountIsSingular_WhenUnderTwoOnceRounded_ShouldAgreeTheVerb),
             ("CompactPercent_WhenBigFigure_ShouldDropDecimalsAboveTenPercent", CompactPercent_WhenBigFigure_ShouldDropDecimalsAboveTenPercent),
             ("Of_WhenInEnglish_ShouldGiveTheNameAloneForTheTranslatedOf", Of_WhenInEnglish_ShouldGiveTheNameAloneForTheTranslatedOf),
@@ -110,6 +111,18 @@ public sealed class DisplayFormatTests
                 Assert.That(DisplayFormat.TimeSeconds(at), Is.EqualTo("23:32:30"));
                 Assert.That(DisplayFormat.ShortDateTime(at), Is.EqualTo("11/09 23:32"));
                 Assert.That(DisplayFormat.DateMinutes(at), Is.EqualTo("11/09/2026 23:32"));
+            });
+        }
+
+        void NextRun_WhenItIsNextYear_ShouldSayTheYear()
+        {
+            var year = DateTime.Now.Year;
+            var (now, next) = (new DateTime(year, 6, 15, 2, 0, 0, DateTimeKind.Local), new DateTime(year + 1, 1, 2, 2, 0, 0, DateTimeKind.Local));
+            Assert.Multiple(() =>
+            {
+                Assert.That(DisplayFormat.NextRun(now), Does.EndWith(" 15/06 02:00"));
+                Assert.That(DisplayFormat.NextRun(next), Does.EndWith($" 02/01/{year + 1} 02:00"));
+                Assert.That(DisplayFormat.ShortDateTime(next), Is.EqualTo($"02/01/{year + 1} 02:00"));
             });
         }
 

@@ -12,13 +12,15 @@ namespace Wilco.Api.Services;
 /// <summary>
 ///     Arming of an MCP key by a code typed in Claude Code: only the person owning the key gives it, and only if
 ///     their own arming covers the request (the "Allow" rule for them, without the limit of the key); the approval is that of "Allow"
-///     (this key, these actions, these targets, the set duration), audited under the number of the request. Never the code in the audit.
+///     (this key, these actions, these targets, the set duration), audited under the number of the request. Never the code in the audit. Never on
+///     a production armed by passkey: there the person signs the request on its page.
 /// </summary>
 internal sealed partial class TokenArmingService
 {
     /// <summary>
     ///     Pending request of this key that a code can grant: the key's person can arm (roles) and their Arming function, computed
-    ///     without the limit of the key, covers each target of the request; null otherwise (the link alone then applies).
+    ///     without the limit of the key, covers each target of the request, whose VMs are still the same; null otherwise and on a production armed by
+    ///     passkey (the link alone then applies).
     /// </summary>
     internal async Task<TokenArmingRequestDto?> CodeRequestAsync(long id, AppUser user, CancellationToken ct)
     {
@@ -33,14 +35,16 @@ internal sealed partial class TokenArmingService
             token = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tokenId && t.RevokedAt == null && t.ExpiresAt > now, ct);
         }
 
-        if (row is not { State: TokenArmingState.Pending } || row.ExpiresAt <= now || token is null || !ArmsWith(row, user.Roles))
+        if (row is not { State: TokenArmingState.Pending } || row.ExpiresAt <= now || token is null || !Live(token, now) || !ArmsWith(row, user.Roles))
             return null;
         var datacenter = await DatacenterAsync(row.DatacenterId, ct);
+        if (PasskeyArmed(datacenter))
+            return null;
         var account = token.OwnerId.StartsWith(RightsService.UserPrincipalPrefix, StringComparison.Ordinal);
         var roles = account ? [] : TokenArmingRules.SplitText(token.Roles).Distinct(StringComparer.Ordinal).ToList();
         var grants = (await resolver.ResolveAsync(new AccessInputs(token.OwnerId, token.OwnerLogin, roles, TokenArmingRules.SplitText(token.Groups)), ct)).Grants;
         var guests = await GuestsAsync(datacenter, ct);
-        return await CoversAsync(row, datacenter, guests, grants, ct) ? ToDto(row, datacenter, now, false) : null;
+        return !Changed(row, guests) && await CoversAsync(row, datacenter, guests, grants, ct) ? ToDto(row, datacenter, now, false) : null;
     }
 
     /// <summary>Right code: the request is granted as by "Allow" (a single answer), audited "by code in Claude Code".</summary>

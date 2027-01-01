@@ -136,7 +136,9 @@ internal sealed class WallService(IDbContextFactory<WilcoDbContext> contexts, IA
         db.Walls.Add(copy);
         await SaveUniqueAsync(db, copy.Name, ct);
         await LogAsync(user, copy, AuditDetail.Of(nameof(Messages.AuditText_Wall_Duplicated), source.Name));
-        return ToDto(copy);
+        // Response bounded like a read: a limited account never receives the blocks it does not see.
+        var scope = access.Scope(Capabilities.Infrastructure);
+        return scope.IsEverything ? ToDto(copy) : WallScope.Restrict(ToDto(copy), await VisibleNumbersAsync(scope, ct));
     }
 
     /// <summary>"Wall screen" audit line (code 9494): the wall by its name, its title and what changed.</summary>

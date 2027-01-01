@@ -51,6 +51,36 @@ public sealed class RepositoriesFixIntegrationTests
         });
     }
 
+    /// <summary>"apt update" ended with warnings: the packages were read, the repositories stay; stopped by hand, they go back as before.</summary>
+    [TestCase("WARNINGS: 1", "no-subscription", ExpectedResult = true)]
+    [TestCase("interrupted by signal", "enterprise", ExpectedResult = false)]
+    public async Task<bool> RepositoriesFix_WhenAptUpdateDoesNotEndWithOk_ShouldOnlyGoBackIfItDidNotFinish(string exit, string repository)
+    {
+        await using var factory = new ApiFactory(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true" });
+        await factory.InitializeFakePveAsync(o => o with { NoSubscription = true });
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        Assert.That((await client.PostAsync("/api/node-ssh/key", null)).IsSuccessStatusCode, Is.True);
+        Assert.That((await client.PostAsync($"/api/node-ssh/test/{dc.Id}/pve-node-01", null)).IsSuccessStatusCode, Is.True);
+        Assert.That((await client.PostAsync("/api/health/refresh", null)).IsSuccessStatusCode, Is.True);
+        var url = $"/api/health/fix/host-repo-enterprise/pve-node-01?target={dc.Id}";
+        var fix = (await client.GetFromJsonAsync<ApiResponse<HealthFixDto>>(url, ApiFactory.Json))!.Data!;
+        foreach (var other in fix.Repos.Where(r => r.Node != "pve-node-01"))
+            await client.PostAsync($"/api/node-ssh/test/{dc.Id}/{other.Node}", null);
+        factory.FakePveState.EndsAs["aptupdate"] = exit;
+
+        var done = await client.PostAsJsonAsync(url, new { fix.Shown }, ApiFactory.Json);
+        var body = await done.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
+        Assert.That(body?.Data?.Job, Is.Not.Null, body?.Error?.Message);
+        var finished = (await WaitAsync(client, body!.Data!.Job!.Id))!;
+        using var pve = factory.CreateFakePveClient();
+        var after = await pve.GetStringAsync("api2/json/nodes/pve-node-01/apt/repositories");
+
+        Assert.That(System.Text.RegularExpressions.Regex.Matches(after, """\{[^{}]*"status":\s*1[^{}]*\}""").Select(m => m.Value), Has.Some.Contains($"\"{repository}\""),
+            string.Join(" | ", finished.Steps.Select(s => s.Message)));
+        return finished.State == JobState.Ok;
+    }
+
     private static async Task<JobDto?> WaitAsync(HttpClient client, string id)
     {
         var deadline = DateTime.UtcNow.AddSeconds(60);

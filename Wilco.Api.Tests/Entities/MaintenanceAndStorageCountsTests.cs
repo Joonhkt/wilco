@@ -118,4 +118,19 @@ public sealed class MaintenanceAndStorageCountsTests
             Assert.That(net.Replication, Is.EqualTo(2.7));
         });
     }
+
+    // Data that takes less room than its three copies (zeros, compression): 180 of raw space hold 60, not 65.
+    [Test]
+    public void CephNet_WhenTheDataTakesLessThanItsCopies_ShouldNotCountMoreRoomThanTheCopiesLeave()
+    {
+        const long gb = 1_000_000_000L;
+        var pools = new[] { new CephPoolDto { Name = "vm", Size = 3, StoredBytes = 7 * gb }, new CephPoolDto { Name = "empty", Size = 2 } };
+        var capacity = new CephCapacityDto { Total = 180 * gb, Used = 18 * gb, Stored = 7 * gb, Copies = CephPoolRules.AverageCopies(pools) };
+        Assert.Multiple(() =>
+        {
+            Assert.That(DatacenterSheetRules.CephNet(capacity)!.Total, Is.EqualTo(60 * gb).Within(1));
+            Assert.That(DatacenterSheetRules.CephNet(capacity)!.Used, Is.EqualTo(7 * gb).Within(1));
+            Assert.That(CephPoolRules.AverageCopies([]), Is.Null);
+        });
+    }
 }

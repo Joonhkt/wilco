@@ -648,4 +648,54 @@ public sealed class ClusterMigrationPlannerTests
                 new Dictionary<string, IReadOnlyList<string>> { ["n2"] = ["Arrêtée, disque local sur zfs : aucun stockage du même type"] }, [],
                 LocalStorages: ["zfs"], LocalDiskLargest: diskGib * Gib, LocalDiskTotal: diskGib * Gib),
             new StoppedDiskMove(["n2"], diskGib * Gib, shared));
+
+    [Test]
+    public void Plan_WhenASnapshotWasTakenSinceThePlanShown_ShouldKeepTheVmAndNameIt()
+    {
+        var guest = Guest(101, "n1", 4 * Gib);
+        guest = guest with { Candidate = guest.Candidate with { Snapshots = ["avant-maj", "nuit"] } };
+        ClusterPlanDto With(IReadOnlyList<string> seen) => Plan(["n1", "n2", "n3"], [Node("n1", 10 * Gib), Node("n2", 10 * Gib), Node("n3", 10 * Gib)], [guest],
+            _Defaults with { DeleteSnapshots = true, SnapshotsSeen = new Dictionary<int, IReadOnlyList<string>> { [101] = seen } });
+
+        var known = With(["avant-maj", "nuit"]).Steps[0].Guests.Single();
+        var late = With(["avant-maj"]).Steps[0].Guests.Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((known.Target, late.Target), Is.EqualTo((known.Target ?? "un nœud", (string?)null)));
+            Assert.That(known.Snapshots, Is.EqualTo(new[] { "avant-maj", "nuit" }), "nommés : ce sont eux qui partent avec le lancement");
+            Assert.That(late.Reason, Does.Contain("nuit").And.Not.Contain("avant-maj"));
+        });
+    }
+
+    [Test]
+    public void Plan_WhenTheSnapshotsOfOneVmAreGivenUp_ShouldMoveThatOneAlone()
+    {
+        ClusterPlanGuest[] guests = [.. new[] { 101, 102 }.Select(id => Guest(id, "n1", 2 * Gib)).Select(g => g with { Candidate = g.Candidate with { Snapshots = ["avant-maj"] } })];
+
+        var moved = Plan(["n1", "n2", "n3"], [Node("n1", 10 * Gib), Node("n2", 10 * Gib), Node("n3", 10 * Gib)], guests,
+            _Defaults with { DeleteSnapshotVmIds = [101], SnapshotsSeen = new Dictionary<int, IReadOnlyList<string>> { [101] = ["avant-maj"] } }).Steps[0].Guests;
+
+        Assert.That(moved.Select(g => (g.VmId, g.Target is not null)), Is.EquivalentTo(new[] { (101, true), (102, false) }));
+    }
+
+    /// <summary>Snapshots kept: the VM stays with its disks, on while the servers are only emptied, shut down when they restart; nothing blocks.</summary>
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public void Plan_WhenTheSnapshotsAreKept_ShouldLeaveTheVmOnItsServerWithoutBlocking(bool moveOnly, bool shutDown)
+    {
+        var vm = Guest(101, "n1", 2 * Gib);
+        vm = vm with { Candidate = vm.Candidate with { Snapshots = ["avant-maj"], LocalStorages = ["local-lvm"] } };
+
+        var plan = Plan(["n1", "n2", "n3"], [Node("n1", 10 * Gib), Node("n2", 10 * Gib), Node("n3", 10 * Gib)], [vm],
+            _Defaults with { MoveOnly = moveOnly, LocalDisks = new Dictionary<int, MaintenanceLocalDisks> { [101] = MaintenanceLocalDisks.Shutdown } });
+        var left = plan.Steps[0].Guests.Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(left.Target, Is.Null);
+            Assert.That(left.ShutdownChosen, Is.EqualTo(shutDown));
+            Assert.That(plan.Steps[0].Verdict, Is.Not.EqualTo(ClusterPlanVerdict.Impossible), plan.Steps[0].Reason);
+        });
+    }
 }

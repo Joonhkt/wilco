@@ -85,7 +85,7 @@
                                 <span class="ir-version">@version.Version</span>
                                 @if (version.Count > 0)
                                 {
-                                    <span class="ir-vulns"><span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(version.Severity))">@VulnerabilityDisplay.Label(version.Severity)</span> <span class="ir-count">@version.Count</span></span>
+                                    <span class="ir-vulns"><span class="@VulnerabilityDisplay.Css(VulnerabilityDisplay.Risk(version.Severity))">@VulnerabilityDisplay.FullLabel(VulnerabilityDisplay.Risk(version.Severity))</span> <span class="ir-count">@version.Count</span></span>
                                 }
                                 else
                                 {

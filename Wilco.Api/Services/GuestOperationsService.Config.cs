@@ -37,24 +37,37 @@ internal sealed partial class GuestOperationsService
             throw ApiException.Validation(error);
 
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
+        if (request.CpuType is { } wanted && context.Guest.Type == GuestType.Qemu)
+        {
+            var type = NewVmRules.CpuTypeFor(wanted, await cpus.GetAsync(context.Datacenter, ct), out var refusal);
+            if (refusal is not null)
+                throw ApiException.Validation(refusal);
+            request = request with { CpuType = type };
+        }
+
         var raw = await clients.RawConfigAsync(context, ct);
+        await EnsureShownConfigAsync(context, raw, request.ShownConfig, user, AuditActions.UpdateConfig);
         var plan = PlanConfigChanges(context.Guest.Type, raw, request);
+        // Growth counted from an unsaid size: the same request sent again would grow the disk a second time.
+        if (plan.Resizes.FirstOrDefault(r => r.FromBytes is not null && request.DiskResizes.Any(a => a.Disk == r.Disk && a.FromBytes is null)) is { } unsaid)
+            throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_DiskFromMissing, unsaid.Disk, unsaid.FromBytes));
         if (plan.Form.Count == 0 && plan.Resizes.Count == 0)
             throw ApiException.Validation(Messages.Validation_NothingToChange);
 
         OperationResult? result = null;
         if (plan.Form.Count > 0)
         {
-            result = await ExecuteAsync(context, user, AuditActions.UpdateConfig, "", string.Join("; ", plan.Changes),
-                client => client.PutAsync($"{context.Path}/config", plan.Form, ct), ct: ct);
+            result = await WriteFromReadingAsync(context, user, AuditActions.UpdateConfig, "", string.Join("; ", plan.Changes), raw, plan.Form, ct);
         }
 
         foreach (var resize in plan.Resizes)
         {
             var size = "+" + resize.AddGb.ToString(CultureInfo.InvariantCulture) + "G";
+            // Final size when the current one is known: sent twice, it grows the disk once.
+            var asked = GuestConfigEdit.GrownSize(resize.FromBytes, resize.AddGb) ?? size;
             result = await ExecuteAsync(context, user, AuditActions.ResizeDisk,
                 string.Format(CultureInfo.CurrentCulture, Messages.Task_ResizeDisk, context.Guest.Name, resize.Disk, size), $"{resize.Disk} {size}",
-                client => client.PutAsync($"{context.Path}/resize", new Dictionary<string, string?> { ["disk"] = resize.Disk, ["size"] = size }, ct), ct: ct);
+                client => client.PutAsync($"{context.Path}/resize", new Dictionary<string, string?> { ["disk"] = resize.Disk, ["size"] = asked }, ct), ct: ct);
         }
 
         return result!;
@@ -104,10 +117,9 @@ internal sealed partial class GuestOperationsService
         var key = DiskAddRules.NextKey(config.Disks, raw.Keys) ?? throw ApiException.Conflict(Messages.Disk_NoFreeSlot);
         var value = DiskAddRules.Value(storage.Storage, request.SizeGb, key, raw.GetValueOrDefault("scsihw"),
             request.Options ?? DiskOptions.Default(settings.GetBoolean(NouvelleVmSettings.DiskWriteBack)));
-        return await ExecuteAsync(context, user, AuditActions.AddDisk,
+        return await WriteFromReadingAsync(context, user, AuditActions.AddDisk,
             string.Format(CultureInfo.CurrentCulture, Messages.Task_AddDisk, context.Guest.Name, key, request.SizeGb, storage.Storage),
-            $"{key} = {value}",
-            client => client.PutAsync($"{context.Path}/config", new Dictionary<string, string?> { [key] = value }, ct), ct: ct);
+            $"{key} = {value}", raw, new Dictionary<string, string?> { [key] = value }, ct);
     }
 
     /// <summary>
@@ -122,9 +134,13 @@ internal sealed partial class GuestOperationsService
             throw ApiException.Validation(Messages.Disk_RemoveConfirm);
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         var path = $"{context.Path}/config";
-        var config = GuestConfigParser.Parse(context.Guest.Type, PveJson.TextMap(await clients.CreateReader(context.Datacenter).GetAsync<JsonElement>(path, ct: ct)));
+        var read = PveJson.TextMap(await clients.CreateReader(context.Datacenter).GetAsync<JsonElement>(path, ct: ct));
+        var config = GuestConfigParser.Parse(context.Guest.Type, read);
         var disk = config.Disks.FirstOrDefault(d => d.Key == request.Disk)
                    ?? throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Disk_NotFound, request.Disk));
+        if (!DiskEditRules.IsShown(disk, request.ShownVolume))
+            throw await RefusedAsync(context, user, AuditActions.RemoveDisk, ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Disk_ShownChanged, disk.Key)));
+        await EnsureShownConfigAsync(context, read, request.ShownConfig, user, AuditActions.RemoveDisk);
         if (DiskMoveRules.RemoveRefusal(disk, context.Guest.IsTemplate) is { } refusal)
             throw await RefusedAsync(context, user, AuditActions.RemoveDisk, ApiException.InvalidState(refusal));
         if (disk.IsUnused)
@@ -325,6 +341,10 @@ internal sealed partial class GuestOperationsService
             ct: ct);
     }
 
+    /// <summary>Weight of the dynamic RAM, null when it is not set.</summary>
+    private static int? Shares(IReadOnlyDictionary<string, string> raw) =>
+        int.TryParse(raw.GetValueOrDefault("shares"), NumberStyles.None, CultureInfo.InvariantCulture, out var shares) ? shares : null;
+
     /// <summary>
     ///     What really changes compared with the config read: PUT config form (sockets, cores, memory, netN rewritten
     ///     keeping model, MAC and options), readable list for the audit, and disks to grow.
@@ -335,6 +355,10 @@ internal sealed partial class GuestOperationsService
         var config = GuestConfigParser.Parse(type, raw);
         if (type == GuestType.Lxc && request.Sockets is not null)
             throw ApiException.Validation(Messages.Error_Config_SocketsOnContainer);
+        if (type == GuestType.Lxc && request.CpuType is not null)
+            throw ApiException.Validation(Messages.CpuType_ContainerHasNone);
+        if (type == GuestType.Lxc && (request.BalloonMb is not null || request.MemoryShares is not null))
+            throw ApiException.Validation(Messages.Balloon_ContainerHasNone);
 
         var form = new Dictionary<string, string?>(StringComparer.Ordinal);
         var changes = new List<string>();
@@ -349,10 +373,39 @@ internal sealed partial class GuestOperationsService
 
         Set("sockets", request.Sockets, config.Sockets);
         Set("cores", request.Cores, config.Cores);
+        if (request.CpuType is { } cpu && CpuTypeRules.TypeOf(raw.GetValueOrDefault("cpu")) is var before && before != cpu)
+        {
+            form["cpu"] = CpuTypeRules.WithType(raw.GetValueOrDefault("cpu"), cpu);
+            changes.Add($"cpu {before} → {cpu}");
+        }
+
+        var share = CpuBulkRules.Shape(raw);
+        if (request.CpuLimit is { } limit && limit != share.Limit)
+        {
+            // No limit: the key goes. Written at 0, Proxmox refuses it on a running container.
+            if (limit == 0)
+                form["delete"] = "cpulimit";
+            else
+                form["cpulimit"] = limit.ToString("0.##", CultureInfo.InvariantCulture);
+            changes.Add(string.Create(CultureInfo.InvariantCulture, $"cpulimit {share.Limit:0.##} → {limit:0.##}"));
+        }
+
+        Set("cpuunits", request.CpuUnits, share.Units ?? CpuBulkRules.DefaultUnits);
+        Set("shares", request.MemoryShares, Shares(raw) ?? BalloonRules.DefaultShares);
         Set("memory", request.MemoryMb, config.MemoryMb);
+        long? minimum = long.TryParse(raw.GetValueOrDefault("balloon"), NumberStyles.None, CultureInfo.InvariantCulture, out var read) ? read : null;
+        if (request.BalloonMb is { } asked && asked != minimum)
+        {
+            var memory = request.MemoryMb ?? config.MemoryMb;
+            if (asked != 0 && !BalloonRules.IsValidMinimum(asked, memory))
+                throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Balloon_MinimumRange, BalloonRules.MinimumFloorMb, memory));
+            form["balloon"] = asked.ToString(CultureInfo.InvariantCulture);
+            changes.Add(string.Create(CultureInfo.InvariantCulture, $"balloon {minimum?.ToString(CultureInfo.InvariantCulture) ?? "—"} → {asked}"));
+            minimum = asked;
+        }
+
         // Ballooning: Proxmox refuses a RAM below the minimum RAM ("balloon value too large"), said clearly before writing.
-        if (type == GuestType.Qemu && form.ContainsKey("memory") && request.MemoryMb is { } wantedMb
-            && long.TryParse(raw.GetValueOrDefault("balloon"), NumberStyles.None, CultureInfo.InvariantCulture, out var balloonMb) && balloonMb > wantedMb)
+        if (type == GuestType.Qemu && form.ContainsKey("memory") && request.MemoryMb is { } wantedMb && minimum is { } balloonMb && balloonMb > wantedMb)
             throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_BelowBalloon, DisplayFormat.Bytes(balloonMb << 20)));
         // Named form ("current=4096,max=65536"): the hotplug maximum stays.
         if (form.ContainsKey("memory") && request.MemoryMb is { } memoryMb)
@@ -382,12 +435,16 @@ internal sealed partial class GuestOperationsService
         var resizes = new List<DiskResize>();
         foreach (var resize in request.DiskResizes)
         {
-            if (!config.Disks.Any(d => d.Key == resize.Disk && d is { IsCdrom: false, IsCloudInit: false, IsUnused: false, Storage: not null }))
-                throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_UnknownDisk, resize.Disk));
+            var disk = config.Disks.FirstOrDefault(d => d.Key == resize.Disk && d is { IsCdrom: false, IsCloudInit: false, IsUnused: false, Storage: not null })
+                       ?? throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_UnknownDisk, resize.Disk));
+            // Already grown since it was shown (request sent again, somebody else): never a second time.
+            if (resize.FromBytes is { } shown && disk.SizeBytes is { } current && current != shown)
+                throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_DiskGrown, resize.Disk, DisplayFormat.Bytes(current),
+                    DisplayFormat.Bytes(shown)));
             // The same disk twice: two "+N" growths would add up.
             if (resizes.Any(r => r.Disk == resize.Disk))
                 throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Config_DiskTwice, resize.Disk));
-            resizes.Add(resize);
+            resizes.Add(resize with { FromBytes = disk.SizeBytes });
         }
 
         return (form, changes, resizes);

@@ -50,6 +50,9 @@ public sealed partial class ProxmoxApiClient(HttpClient http, IConfiguration con
     public Task<ApiResponse<bool>> DeleteDatacenterAsync(string id, CancellationToken ct = default) =>
         SendApiAsync<bool>(() => http.DeleteAsync(Url($"/datacenters/{E(id)}"), ct), ct);
 
+    public Task<ApiResponse<DatacenterDto>> AllowAutomaticTasksAsync(EndpointKind kind, string id, CancellationToken ct = default) =>
+        PostAsync<DatacenterDto>($"/{(kind == EndpointKind.Pbs ? "pbs" : "datacenters")}/{E(id)}/automatic-tasks", new { }, ct);
+
     public Task<ApiResponse<ConnectionTestResult>> TestConnectionAsync(ConnectionTestRequest request, CancellationToken ct = default) =>
         PostAsync<ConnectionTestResult>("/datacenters/test", request, ct);
 
@@ -212,10 +215,10 @@ public sealed partial class ProxmoxApiClient(HttpClient http, IConfiguration con
         CancellationToken ct = default) =>
         PostAsync<OperationResult>($"{Guest(datacenterId, vmId)}/snapshots/{E(snapshot)}/rollback", request, ct);
 
-    public Task<ApiResponse<OperationResult>> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot, string confirmName,
+    public Task<ApiResponse<OperationResult>> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot, string confirmName, DateTimeOffset? created,
         CancellationToken ct = default) =>
-        SendApiAsync<OperationResult>(() => http.DeleteAsync(Url($"{Guest(datacenterId, vmId)}/snapshots/{E(snapshot)}?confirmName={E(confirmName)}"),
-            ct), ct);
+        SendApiAsync<OperationResult>(() => http.DeleteAsync(Url($"{Guest(datacenterId, vmId)}/snapshots/{E(snapshot)}?confirmName={E(confirmName)}"
+            + (created is { } at ? $"&created={E(at.ToString("O", CultureInfo.InvariantCulture))}" : "")), ct), ct);
 
     public Task<ApiResponse<GuestBackupsDto>> GetBackupsAsync(string datacenterId, int vmId, CancellationToken ct = default) =>
         GetAsync<GuestBackupsDto>($"{Guest(datacenterId, vmId)}/backups", ct);
@@ -260,8 +263,8 @@ public sealed partial class ProxmoxApiClient(HttpClient http, IConfiguration con
     public Task<ApiResponse<OperationResult>> UpdateNetworkAsync(string datacenterId, int vmId, string key, UpdateNetworkRequest request, CancellationToken ct = default) =>
         PutAsync<OperationResult>($"{Guest(datacenterId, vmId)}/network/{E(key)}", request, ct);
 
-    public Task<ApiResponse<OperationResult>> RemoveNetworkAsync(string datacenterId, int vmId, string key, CancellationToken ct = default) =>
-        SendApiAsync<OperationResult>(() => http.DeleteAsync(Url($"{Guest(datacenterId, vmId)}/network/{E(key)}"), ct), ct);
+    public Task<ApiResponse<OperationResult>> RemoveNetworkAsync(string datacenterId, int vmId, string key, string? mac, CancellationToken ct = default) =>
+        SendApiAsync<OperationResult>(() => http.DeleteAsync(Url($"{Guest(datacenterId, vmId)}/network/{E(key)}{(mac is null ? "" : $"?mac={E(mac)}")}"), ct), ct);
 
     public Task<ApiResponse<OperationResult>> UpdateContainerOptionsAsync(string datacenterId, int vmId, UpdateContainerOptionsRequest request, CancellationToken ct = default) =>
         PutAsync<OperationResult>($"{Guest(datacenterId, vmId)}/container/options", request, ct);
@@ -736,9 +739,20 @@ public sealed partial class ProxmoxApiClient(HttpClient http, IConfiguration con
     /// </summary>
     private void FlowViewAs() => ViewAsFlow.Target = viewAs.Target;
 
+    /// <summary>An order to a module that has to be signed: the person signs, and the same request leaves again, once. Given up: its refusal.</summary>
     private async Task<ApiResponse<T>> SendApiAsync<T>(Func<Task<HttpResponseMessage>> send, CancellationToken ct)
     {
+        var answer = await SendOnceAsync<T>(send, null, ct);
+        return ModuleOrderSigner.ToSign(answer.Error) is { } order && services?.GetService(typeof(ModuleOrderSigner)) is ModuleOrderSigner signer
+            && await signer.SignAsync(order) is { } proof
+                ? await SendOnceAsync<T>(send, proof, ct)
+                : answer;
+    }
+
+    private async Task<ApiResponse<T>> SendOnceAsync<T>(Func<Task<HttpResponseMessage>> send, ModuleProofDto? proof, CancellationToken ct)
+    {
         FlowViewAs();
+        ModuleProofFlow.Proof = proof;
         try
         {
             using var response = await send();

@@ -109,7 +109,7 @@
     [Parameter]
     public GuestDetailDto? Guest { get; set; }
 
-    /// <summary>Vulnerabilities of a node: its name, in place of <see cref="Guest" />; its packages are filed under a negative no., without re-reading nor update here.</summary>
+    /// <summary>Vulnerabilities of a node: its name, in place of <see cref="Guest" />; its packages are filed under a negative no., without re-reading here.</summary>
     [Parameter]
     public string? HostNode { get; set; }
 
@@ -175,6 +175,35 @@
 
     /// <summary>Open lines (vulnerabilities, what runs, Installed, KB): several at once, a new click closes.</summary>
     private readonly HashSet<string> _Open = new(StringComparer.Ordinal);
+
+    /// <summary>Software whose row opens on arrival ("?flaw=nginx", badge of Reports › Services).</summary>
+    [SupplyParameterFromQuery(Name = "flaw")]
+    public string? Flaw { get; set; }
+
+    private const string ArrivalId = "gsw-flaw";
+
+    /// <summary>The row opened for <see cref="Flaw" />, brought on screen once.</summary>
+    private string? _Arrival;
+    private bool _Revealed;
+
+    protected override void OnParametersSet()
+    {
+        if (_Arrival is not null || Flaw is null || Software is null)
+            return;
+        // Without a vulnerability (end of support), its row is in "What runs".
+        _Arrival = Software.Software.FirstOrDefault(s => s.Key == Flaw) is { Count: 0 } quiet ? Key(quiet) : "find|" + Flaw;
+        _Open.Add(_Arrival);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_Arrival is null || _Revealed)
+            return;
+        _Revealed = true;
+        await _Js.TryVoidAsync("scrollHelper.reveal", ArrivalId);
+    }
+
+    private string? RowId(string key) => key == _Arrival ? ArrivalId : null;
 
     /// <summary>"Real risk" sorting of the detected vulnerabilities (otherwise "Severity"): the one of the address, otherwise of the session.</summary>
     private bool _RealRisk;
@@ -468,7 +497,7 @@
                         {
                             var key = "find|" + finding.Key;
                             var open = _Open.Contains(key);
-                            <tr class="gsw-clickable @(open ? "gsw-open" : "")" @key="key" @onclick="() => Toggle(key)">
+                            <tr id="@RowId(key)" class="gsw-clickable @(open ? "gsw-open" : "")" @key="key" @onclick="() => Toggle(key)">
                                 <td class="gsw-chev-col">@Chevron(key, T("Failles de {0}", finding.Name))</td>
                                 <td>
                                     <span class="gsw-cat">@VulnerabilityDisplay.Category(finding.Category)</span>
@@ -568,7 +597,7 @@
                     var key = Key(software);
                     var open = _Open.Contains(key);
                     var canOpen = software.Count > 0 || software.Advice is not null;
-                    <tr class="@(open ? "gsw-open" : "") @(canOpen ? "gsw-clickable" : "")" @onclick="() => { if (canOpen) Toggle(key); }">
+                    <tr id="@RowId(key)" class="@(open ? "gsw-open" : "") @(canOpen ? "gsw-clickable" : "")" @onclick="() => { if (canOpen) Toggle(key); }">
                         <td class="gsw-chev-col">
                             @if (canOpen)
                             {

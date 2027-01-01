@@ -88,14 +88,19 @@ Créez le jeton sur la [carte Prometheus](#cartes-observabilite), puis ajoutez c
 ```yaml
 scrape_configs:
   - job_name: wilco
-    scheme: https
+    scheme: http
     metrics_path: /metrics
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/wilco.token
     static_configs:
-      - targets: ["wilco.example.org"]
+      - targets: ["api:8080"]
 ```
+
+L'adresse est celle de l'API sur le réseau des conteneurs. L'interface (port 8443) ne sert pas cette page, et {app} ne publie aucun port pour elle.
+
+- **Prometheus sur le même hôte Docker** : reliez son conteneur au réseau `wilco_interne` (nom du projet Compose, puis `_interne`), et gardez `api:8080`.
+- **Prometheus sur une autre machine** : placez sur ce réseau un proxy inverse en HTTPS qui ne transmet que `/metrics` vers `http://api:8080`, puis mettez son adresse à la place de `api:8080`, avec `scheme: https`.
 
 Les mesures les plus coûteuses sont gardées 120 s (**Mesures : durée de garde**). Les collecter plus souvent ne charge donc pas Proxmox. La page est limitée en débit comme le reste de l'API.
 

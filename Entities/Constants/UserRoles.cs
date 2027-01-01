@@ -168,6 +168,9 @@ public static class UserRoles
     /// <summary>Open a VM's console.</summary>
     public const string ConsoleVm = $"{Infra},{Fn.VmConsole}";
 
+    /// <summary>Docker relay: logs ("VM console") or terminal ("VM command"); the function of the session is then checked on the VM.</summary>
+    public const string DockerSession = $"{Infra},{Fn.VmConsole},{Fn.VmCommand}";
+
     /// <summary>Console relay: infrastructure or client VM.</summary>
     public const string ConsoleRelay = $"{Infra},{Fn.ClientsAccess},{Fn.VmConsole}";
 

@@ -55,6 +55,7 @@
     </div>
 
     <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+    <ApiErrorAlert Error="_MaintenancesError" OnRetry="LoadMaintenancesAsync"/>
 
     @if (_Agenda)
     {
@@ -151,7 +152,7 @@
                                             {
                                                 <i class="bi bi-arrow-right ap-arrow" aria-hidden="true"></i>
                                             }
-                                            <span class="ap-step" style="--ap-tone:@ActionPlannerForm.ToneVar(item.Steps[i].Kind)">@ActionScheduleRules.Label(item.Steps[i].Kind)</span>
+                                            <span class="ap-step" style="--ap-tone:@ActionPlannerForm.ToneVar(item.Steps[i].Kind)">@StepLabel(item.TargetKind, item.Steps[i].Kind)</span>
                                         }
                                         @if (item.Steps.Count == 0)
                                         {
@@ -197,7 +198,7 @@
                                     @item.DatacenterName
                                 }</td>
                                 <td>@WhenLabel(item.When)</td>
-                                <td class="ap-col-next">@(item.NextRunAt is { } next ? next.ToLocalTime().ToString("ddd dd/MM HH:mm", CultureInfo.CurrentCulture) : "")</td>
+                                <td class="ap-col-next">@(item.NextRunAt is { } next ? DisplayFormat.NextRun(next) : "")</td>
                                 <td><span class="ap-state ap-state-@state.Css">@state.Label</span></td>
                                 <td class="ap-more-col" @onclick:stopPropagation="true">
                                     @if (canManage && !_Access.IsViewingAs)
@@ -267,14 +268,14 @@
                     </table>
                 </div>
             }
-            <p class="ap-foot">@T("Rien ne touche Proxmox avant l'heure dite. Le datacenter doit alors être armé, sinon la programmation est refusée. Un clic sur une ligne la modifie.")</p>
+            <p class="ap-foot">@T("Rien ne touche Proxmox avant l'heure dite. En production, l'accord se donne une seule fois, en enregistrant, et vaut pour tous les passages.") @(_CanSchedule && !_Access.IsViewingAs ? T("Un clic sur une ligne la modifie.") : "")</p>
         </section>
     }
 </div>
 
 @code {
     private static readonly ActionStepKind[] ActionPlannerLegend =
-        [ActionStepKind.Snapshot, ActionStepKind.PackagesUpdate, ActionStepKind.Backup, ActionStepKind.Start, ActionStepKind.Shutdown, ActionStepKind.Migrate];
+        [ActionStepKind.Snapshot, ActionStepKind.PackagesUpdate, ActionStepKind.Backup, ActionStepKind.Start, ActionStepKind.Reboot, ActionStepKind.Shutdown, ActionStepKind.Migrate];
 
     private IReadOnlyList<DatacenterDto> _Datacenters = [];
     private IReadOnlyList<ActionScheduleDto> _Schedules = [];
@@ -282,6 +283,7 @@
     private IReadOnlyList<PlanningAgendaItem> _Items = [];
     private PlanningRange _Range = PlanningAgendaRules.RangeOf(PlanningView.Week, DateOnly.FromDateTime(DateTime.Now));
     private ErrorDetail? _Error;
+    private ErrorDetail? _MaintenancesError;
     private string? _Datacenter;
     private ActionScheduleSource? _Source;
     private PlanTargetKind? _Type;
@@ -344,8 +346,13 @@
     }
 
     /// <summary>Scheduled maintenances and evacuations: the wizard to reopen and the state (in progress, refused) of each included row.</summary>
-    private async Task LoadMaintenancesAsync() =>
-        _Maintenances = (await _Api.GetScheduledMaintenancesAsync()).Data?.ToDictionary(m => m.Id) ?? new Dictionary<int, ScheduledMaintenanceDto>();
+    private async Task LoadMaintenancesAsync()
+    {
+        var response = await _Api.GetScheduledMaintenancesAsync();
+        // Unreadable: said, the ones read before stay (otherwise "Cancel the schedule" silently disappears from their rows).
+        _MaintenancesError = response.Success ? null : response.Error;
+        _Maintenances = response.Data?.ToDictionary(m => m.Id) ?? _Maintenances;
+    }
 
     /// <summary>Operation page of an included row (the wizard reopened on it); nothing while it is being started or refused.</summary>
     private string? LinkOf(ActionScheduleDto item)
@@ -421,7 +428,7 @@
             return;
         if (schedules is not null)
             _Schedules = schedules;
-        _Backups ??= (await _Api.GetBackupPlannerAsync()).Data ?? new BackupPlannerDto();
+        _Backups ??= (await _Api.GetBackupPlannerAsync()).Data;
         if (!_AgendaReads.IsCurrent(request))
             return;
         _Passages = [.. (response.Data ?? []).Where(i => OfType(i.Source, i.TargetKind))];
@@ -516,12 +523,12 @@
         await _Change.ShowMoveAsync(new PlannerChangeDialog.ActionMove(schedule.Id, request, MoveTarget(schedule), await PbsTargetAsync(schedule)), detail);
     }
 
-    /// <summary>Target and arming, like the form: asked at saving, checked again at the scheduled time, passkey signature of the plan.</summary>
+    /// <summary>Target and arming, like the form: asked at saving, for all its runs, passkey signature of the plan.</summary>
     private OperationTarget MoveTarget(ActionScheduleDto schedule)
     {
         var dc = _Datacenters.FirstOrDefault(d => d.Id == schedule.DatacenterId);
         return new OperationTarget(new DatacenterRef(schedule.DatacenterId, schedule.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), TargetText(schedule),
-            ArmingRequired: true, Detail: T("Armement demandé à la création, revérifié à l'heure dite"), Passkey: PasskeyPlan.ForActionPlanRuns(), PasskeyJob: "plan");
+            ArmingRequired: true, Detail: T("Armement demandé à l'enregistrement, valable pour tous ses passages"), Passkey: PasskeyPlan.ForActionPlanRuns(schedule.Steps.Select(s => s.Kind)), PasskeyJob: "plan");
     }
 
     /// <summary>Schedule on a PBS server: the PBS is armed with the datacenter (as in the form); null otherwise.</summary>
@@ -530,14 +537,17 @@
         if (schedule.TargetKind != PlanTargetKind.Pbs || schedule.TargetId is not { } id
             || (await _Api.GetPbsOverviewsAsync()).Data?.FirstOrDefault(p => p.Server.Id == id)?.Server is not { } server)
             return null;
-        return new OperationTarget(new DatacenterRef(id, server.Name, server.Protection), server.Name, EndpointKind.Pbs,
-            Passkey: PasskeyPlan.ForAudits([AuditActions.ActionScheduleCreate, AuditActions.ActionScheduleUpdate], count: 1, kind: EndpointKind.Pbs));
+        return new OperationTarget(new DatacenterRef(id, server.Name, server.Protection), server.Name, EndpointKind.Pbs);
     }
+
+    /// <summary>Label of a step: "Stop the VMs" on a node, where "Stop" would read as the node itself.</summary>
+    private string StepLabel(PlanTargetKind target, ActionStepKind kind) =>
+        PlannableActions.NodeGuests(target, kind) is { } guests ? T(guests.Label) : ActionScheduleRules.Label(kind);
 
     /// <summary>A run: "22:00 Update · 12 VMs"; color of its first action (orange if it overlaps, grey without a known duration); a click opens the schedule (or the maintenance page).</summary>
     private PlanningAgendaItem ToItem(ActionAgendaItemDto item, bool overlap)
     {
-        var first = item.Steps.Count > 0 ? ActionScheduleRules.Label(item.Steps[0]) : item.Title;
+        var first = item.Steps.Count > 0 ? StepLabel(item.TargetKind, item.Steps[0]) : item.Title;
         var more = item.Steps.Count > 1 ? $" +{(item.Steps.Count - 1).ToString(CultureInfo.CurrentCulture)}" : "";
         var maintenance = item.Source == ActionScheduleSource.Maintenance;
         var title = maintenance ? item.Title
@@ -550,7 +560,7 @@
         return new PlanningAgendaItem(KeyOf(item), item.At.ToLocalTime().DateTime, minutes, title)
         {
             Tooltip = $"{item.Title} · {item.DatacenterName} · {DisplayFormat.DateTimeMinutes(item.At)} · {length}"
-                      + (item.Steps.Count > 0 ? " · " + string.Join(" → ", item.Steps.Select(ActionScheduleRules.Label)) : "")
+                      + (item.Steps.Count > 0 ? " · " + string.Join(" → ", item.Steps.Select(s => StepLabel(item.TargetKind, s))) : "")
                       + PassageResult(item)
                       + (overlap ? T(" · même VM ou même nœud au même moment, ou leur sauvegarde") : "")
                       + FixedHint(item, schedule),
@@ -572,6 +582,8 @@
         { JobState: JobState.Error } => $" · {T("Échec")}",
         { JobState: JobState.Warning } => $" · {T("Avertissement")}",
         { JobState: JobState.Ok } => $" · {T("Réussi")}",
+        { JobState: JobState.Waiting } => $" · {T("Action attendue")}",
+        { JobState: JobState.Cancelled or JobState.Interrupted or JobState.Skipped } => $" · {T("Interrompue")}",
         _ => ""
     };
 
@@ -615,7 +627,19 @@
     private static (string Label, string Css) StateOf(ActionScheduleDto item) => ActionScheduleRules.State(item) switch
     {
         ActionScheduleState.Refused => (T("Refusée"), "bad"),
-        ActionScheduleState.Done => (T("Faite"), "off"),
+        // Started once: what its job became, as in the agenda and in Tasks.
+        ActionScheduleState.Done => item.LastJobState switch
+        {
+            JobState.Error => (T("Échec"), "bad"),
+            JobState.Warning => (T("Avertissement"), "warn"),
+            JobState.Pending or JobState.Running => (T("En cours"), "on"),
+            JobState.Waiting => (T("Action attendue"), "warn"),
+            JobState.Cancelled or JobState.Interrupted or JobState.Skipped => (T("Interrompue"), "warn"),
+            JobState.Ok when item.LastJobOnlyPassed => (T("Passée"), "off"),
+            JobState.Ok => (T("Faite"), "off"),
+            // Its job is not known (no longer kept, or not found): started, nothing more is claimed.
+            _ => (T("Lancée"), "off")
+        },
         ActionScheduleState.Paused => (T("En pause"), "off"),
         ActionScheduleState.Scheduled => (T("Programmée"), "on"),
         _ => (T("Active"), "on")
@@ -627,7 +651,7 @@
         var time = when.Time?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "";
         return when.Repeat switch
         {
-            ActionRepeat.Once => when.RunAt is { } at ? T("Une fois : {0}", at.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)) : T("Une fois"),
+            ActionRepeat.Once => when.RunAt is { } at ? T("Une fois : {0}", DisplayFormat.ShortDateTime(at)) : T("Une fois"),
             ActionRepeat.Daily => T("Chaque jour {0}", time),
             ActionRepeat.Weekly => T("Chaque {0} {1}", ObjectList.Values(ActionPlannerForm.OrderedDays(when.Days).Select(d => CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(d))), time),
             _ => when.DayOfMonth == 1 ? T("Le 1er de chaque mois {0}", time) : T("Le {0} de chaque mois {1}", when.DayOfMonth ?? 1, time)
@@ -661,7 +685,9 @@
         try
         {
             var dc = _Datacenters.FirstOrDefault(d => d.Id == item.DatacenterId);
-            var target = new OperationTarget(new DatacenterRef(item.DatacenterId, item.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), item.Name, ArmingRequired: true);
+            // Armed by passkey: the run goes under what was signed when it was scheduled.
+            var target = new OperationTarget(new DatacenterRef(item.DatacenterId, item.DatacenterName, dc?.Protection ?? DatacenterProtection.Production), item.Name,
+                ArmingRequired: dc?.Arming.Passkey != true);
             var done = await _Runner.RunClientAsync(new ConfirmDialogRequest($"{T("Exécuter maintenant")} : {item.Name}",
                     T("La suite part tout de suite, avec vos droits ; sa prochaine heure ne change pas."), T("Exécuter maintenant"), Danger: false, Target: target),
                 () => _Api.RunActionScheduleNowAsync(item.Id), item.Name, T("{0} : lancée, suivez-la dans Opérations.", item.Name));
@@ -707,7 +733,7 @@
     private string BuildCsv() => CsvExport.Build(Shown,
     [
         new CsvColumn<ActionScheduleDto>(T("Programmation"), NameOf),
-        new(T("Suite d'actions"), i => string.Join(" > ", i.Steps.Select(s => ActionScheduleRules.Label(s.Kind)))),
+        new(T("Suite d'actions"), i => string.Join(" > ", i.Steps.Select(s => StepLabel(i.TargetKind, s.Kind)))),
         new(T("DC"), i => i.DatacenterName),
         new(T("Cible"), i => i.Source == ActionScheduleSource.Planner ? TargetText(i)
             : _Maintenances.TryGetValue(i.Id, out var targeted) && targeted.Node.Length > 0 ? targeted.Node : i.DatacenterName),

@@ -122,6 +122,26 @@ function nativeDialog(element, method) {
 }
 
 window.dialogHelper = {
+    // Panel unfolded inside an open window: brought on screen, its first field ready to type in.
+    reveal: function (panel) {
+        if (!panel || !panel.isConnected) {
+            return;
+        }
+        panel.scrollIntoView({ block: 'nearest' });
+        // Only when the form starts with it: never a value further down, which a key typed by mistake would change.
+        var field = panel.querySelector('.dialog-content :is(input:not([type=hidden]), button, textarea):not([disabled])');
+        if (field && field.matches('input:not([type=checkbox]):not([type=radio]):not([readonly])')) {
+            field.focus({ preventScroll: true });
+        }
+    },
+    // Panel closed: what was typed in it no longer holds Escape.
+    settle: function (panel) {
+        var dialog = panel && panel.closest ? panel.closest('dialog') : null;
+        if (dialog) {
+            delete dialog.dataset.dirty;
+            hideEscHint(dialog);
+        }
+    },
     showModal: function (dialog) {
         if (!nativeDialog(dialog, 'showModal')) {
             return;

@@ -40,6 +40,7 @@
   <ItemGroup>
     <!-- Real responses collected (Debian security tracker), reduced: tests of the pure core. -->
     <EmbeddedResource Include="Entities\Data\*.json" />
+    <EmbeddedResource Include="..\Wilco.Contrats.Tests\Fixtures\module-vectors.json" LogicalName="module-vectors.json" />
   </ItemGroup>
 
   <ItemGroup>

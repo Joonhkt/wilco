@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -31,6 +32,7 @@ internal sealed class PoolsService(
     IProxmoxClientFactory clients,
     IAuditService audit,
     IGuestOperationsService guests,
+    IRightsService rights,
     ILogger<PoolsService> logger) : IPoolsService
 {
     public async Task<ResourcePoolsDto> GetAsync(string datacenterId, CancellationToken ct)
@@ -53,7 +55,7 @@ internal sealed class PoolsService(
         if (ProxmoxValidator.Pool(request, isCreate) is { } invalid)
             throw ApiException.Validation(invalid);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var pools = await ReadAsync(clients.CreateReader(datacenter), ct);
+        var pools = await ReadAsync(clients.CreateReader(datacenter), ct, sure: request.Id);
         var current = pools.FirstOrDefault(p => p.Id == request.Id);
         if (isCreate && current is not null)
             throw ApiException.Conflict(F(Messages.ClusterConfig_Exists, request.Id));
@@ -76,7 +78,7 @@ internal sealed class PoolsService(
                 form["comment"] = comment;
             await WriteAsync(datacenter, user, AuditActions.PoolCreate, request.Id, details, async writer =>
             {
-                await writer.PostAsync("pools", form, ct);
+                await CreateAsync(clients.CreateReader(datacenter), writer, rights, datacenterId, form, ct);
                 await StoragesAsync(writer, path, changes, ct);
             });
         }
@@ -101,7 +103,7 @@ internal sealed class PoolsService(
     public async Task<ResourcePoolsDto> DeleteAsync(string datacenterId, string id, string? confirm, AppUser user, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var pool = (await ReadAsync(clients.CreateReader(datacenter), ct)).FirstOrDefault(p => p.Id == id)
+        var pool = (await ReadAsync(clients.CreateReader(datacenter), ct, sure: id)).FirstOrDefault(p => p.Id == id)
                    ?? throw ApiException.NotFound(F(Messages.Pools_NotFound, id));
         if (!ConfirmNameRules.Matches(confirm, id))
             throw ApiException.ConfirmationRequired(F(Messages.ClusterConfig_ConfirmName, id));
@@ -109,7 +111,36 @@ internal sealed class PoolsService(
             throw ApiException.InvalidState(F(Messages.Pools_NotEmpty, id));
         await WriteAsync(datacenter, user, AuditActions.PoolDelete, id, $"pools/{id}{(pool.Comment is { } c ? $" ({c})" : "")}",
             writer => writer.DeleteAsync($"pools/{Uri.EscapeDataString(id)}", ct: ct));
+        // Deleted: what was given on it goes too, even if the request is cut.
+        await rights.SuspendPoolAsync(datacenterId, id, CancellationToken.None);
         return await GetAsync(datacenterId, ct);
+    }
+
+    /// <summary>
+    ///     Creates the pool of this form, which gets nothing from a former one of its name deleted outside wilco. The rights of that one are
+    ///     suspended before when Proxmox says that no pool has the name, so that nothing can fail in between; otherwise (a pool that the token may
+    ///     not see) as soon as Proxmox has created it.
+    /// </summary>
+    internal static async Task CreateAsync(ProxmoxClient reader, ProxmoxClient writer, IRightsService rights, string datacenterId, Dictionary<string, string?> form,
+        CancellationToken ct)
+    {
+        var pool = form["poolid"]!;
+        var absent = false;
+        try
+        {
+            await reader.GetAsync<JsonElement>($"pools/{Uri.EscapeDataString(pool)}", ct: ct);
+        }
+        catch (ProxmoxApiException ex)
+        {
+            // "pool 'labo' does not exist"; a refusal does not say it.
+            absent = ex.Message.Contains("does not exist", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (absent)
+            await rights.SuspendPoolAsync(datacenterId, pool, ct);
+        await writer.PostAsync("pools", form, ct);
+        if (!absent)
+            await rights.SuspendPoolAsync(datacenterId, pool, CancellationToken.None);
     }
 
     /// <summary>Storages added, then removed (delete=1), in two calls at most.</summary>
@@ -122,7 +153,8 @@ internal sealed class PoolsService(
     }
 
     /// <summary>Pools of the datacenter: GET /pools (members included since PVE 8.1), otherwise each pool read again (GET /pools/{poolid}).</summary>
-    private async Task<IReadOnlyList<ResourcePoolDto>> ReadAsync(ProxmoxClient reader, CancellationToken ct)
+    /// <remarks><paramref name="sure" />: pool about to be changed or deleted; if it cannot be read it is an error, never an empty pool.</remarks>
+    private async Task<IReadOnlyList<ResourcePoolDto>> ReadAsync(ProxmoxClient reader, CancellationToken ct, string? sure = null)
     {
         var list = await reader.GetAsync<List<PvePool>>("pools", ct: ct);
         var pools = new List<ResourcePoolDto>();
@@ -135,7 +167,7 @@ internal sealed class PoolsService(
                 {
                     full = await reader.GetAsync<PvePool>($"pools/{Uri.EscapeDataString(pool.Poolid!)}", ct: ct);
                 }
-                catch (ApiException ex)
+                catch (ApiException ex) when (pool.Poolid != sure)
                 {
                     logger.LogInformation("Pool {Pool} illisible : {Message}", pool.Poolid, ex.Message);
                 }

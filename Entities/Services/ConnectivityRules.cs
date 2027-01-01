@@ -126,9 +126,14 @@ public static class ConnectivityRules
                 F(Messages.Connectivity_FailedOnce, check.Failures, error));
         }
 
-        return check.Failure == ProbeFailure.BadAnswer
-            ? Issue(ConnectivityIssueKind.BadAnswer, InfraState.Down, Messages.Connectivity_Short_BadAnswer, F(Messages.Connectivity_BadAnswer, check.Failures, error))
-            : Issue(ConnectivityIssueKind.Unreachable, InfraState.Down, Messages.Connectivity_Short_Unreachable, F(Messages.Connectivity_Down, check.Failures, error));
+        return check.Failure switch
+        {
+            ProbeFailure.BadAnswer => Issue(ConnectivityIssueKind.BadAnswer, InfraState.Down, Messages.Connectivity_Short_BadAnswer,
+                F(Messages.Connectivity_BadAnswer, check.Failures, error)),
+            ProbeFailure.Module => Issue(ConnectivityIssueKind.ModuleUnreachable, InfraState.Down, Messages.Connectivity_Short_ModuleUnreachable,
+                F(Messages.Connectivity_ModuleUnreachable, check.Failures, error)),
+            _ => Issue(ConnectivityIssueKind.Unreachable, InfraState.Down, Messages.Connectivity_Short_Unreachable, F(Messages.Connectivity_Down, check.Failures, error))
+        };
     }
 
     private static List<ConnectivityIssueDto> Degradations(ConnectivityCheck check, ConnectivityThresholds thresholds)
@@ -315,7 +320,7 @@ public static class ConnectivityRules
     {
         ConnectivityIssueKind.TokenRefused or ConnectivityIssueKind.RightsIncomplete => "bi-key-fill",
         ConnectivityIssueKind.CertificateRefused => "bi-shield-fill-x",
-        ConnectivityIssueKind.Unreachable or ConnectivityIssueKind.FailedOnce => "bi-x-lg",
+        ConnectivityIssueKind.Unreachable or ConnectivityIssueKind.ModuleUnreachable or ConnectivityIssueKind.FailedOnce => "bi-x-lg",
         ConnectivityIssueKind.BadAnswer or ConnectivityIssueKind.QuorumLost => "bi-exclamation-lg",
         ConnectivityIssueKind.NodesOffline or ConnectivityIssueKind.EntriesDown => "bi-dash-lg",
         ConnectivityIssueKind.Fallback => "bi-signpost-split-fill",
@@ -347,6 +352,17 @@ public static class ConnectivityRules
     {
         Id = status.Id, Name = Messages.FunctionGroup_Labo, Kind = status.Kind, State = status.State, CheckedAt = status.CheckedAt, StateOnly = true
     };
+
+    /// <summary>
+    ///     Outside the infrastructure team: the state and the short text of the problems (no URL, no detail, which may quote an internal address).
+    ///     <paramref name="partial" />: seen through a pool or a VM only, the number of nodes but neither their names, the cluster nor its version.
+    /// </summary>
+    public static InfraStatusDto Reduced(InfraStatusDto status, bool partial)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        var reduced = status with { ActiveUrl = null, Entries = [], Link = null, Reason = null, Issues = [.. status.Issues.Select(i => i with { Detail = null })] };
+        return partial ? reduced with { ClusterName = null, Version = null, NodesOffline = [] } : reduced;
+    }
 
     /// <summary>
     ///     Lab account: its only rights are those of the Lab (use, extensions). Only such an account sees the state of the lab datacenter

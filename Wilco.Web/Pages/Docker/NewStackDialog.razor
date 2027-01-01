@@ -18,7 +18,7 @@
         {
             <span class="nsd-why" role="status">@why</span>
         }
-        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready || _Form?.CanCreate != true)" title="@(_Form?.Blocker ?? (!_Ready ? T("Complétez d'abord la confirmation de la cible, en haut de la fenêtre.") : null))" @onclick="CreateAsync"><i class="bi bi-stack" aria-hidden="true"></i> @T("Créer la pile")</button>
+        <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready || _Form?.CanCreate != true)" title="@(_Form?.Blocker ?? (!_Ready ? T("Complétez d'abord la confirmation de la cible, dans cette fenêtre.") : null))" @onclick="CreateAsync"><i class="bi bi-stack" aria-hidden="true"></i> @T("Créer la pile")</button>
     </Footer>
 </DetailDialog>
 

@@ -608,8 +608,8 @@ a:hover { color: var(--primary-hover); }
     --pbs-warn-text: var(--warning-text);
     --pbs-crit-text: var(--danger);
 
-    /* Login and pages outside the application (same values in both themes): navy slide and
-       light form panel, for contrast. */
+    /* Login and pages outside the application: navy slide in both themes; light card of the error and password
+       pages (--login-panel-*); the form next to the slide follows the theme (--login-side-*). */
     --login-hero-bg: #0E1A2B;
     --login-shape: #1B2A40;
     --login-shape-deep: #0A1422;
@@ -637,6 +637,30 @@ a:hover { color: var(--primary-hover); }
     --login-warning: #D97706;
     --login-warning-bg: #FEF3C7;
     --login-warning-text: #92400E;
+
+    --login-side-bg: var(--login-panel-bg);
+    --login-side-soft: var(--login-panel-soft);
+    --login-side-text: var(--login-panel-text);
+    --login-side-muted: var(--login-panel-secondary);
+    --login-side-border: var(--login-panel-border);
+    --login-side-input-border: #7A8594;    /* outline of a field or a button: 3.8:1 */
+    --login-side-link: var(--login-panel-link);
+    --login-side-selected: #F9EEE8;
+    --login-side-danger: var(--login-danger);
+    --login-side-danger-bg: var(--login-danger-bg);
+    --login-side-danger-text: var(--login-danger-text);
+    --login-side-warning-bg: var(--login-warning-bg);
+    --login-side-warning-text: var(--login-warning-text);
+
+    /* Drawing of the slide (clusters linked to one application) and its command block: derived from its navy, so that they stay
+       visible with any theme. */
+    --login-art-case: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 7%);
+    --login-art-handle: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 15%);
+    --login-art-grille: color-mix(in srgb, var(--login-hero-bg), #000 25%);
+    --login-art-slot: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 3%);
+    --login-art-frame: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 22%);
+    --login-art-link: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 38%);
+    --login-code-bg: color-mix(in srgb, var(--login-hero-bg), #000 45%);
 
     /* Administration page: navy badge of the tiles and colour of each page (same values in both
        themes, the badge staying navy). */
@@ -761,6 +785,20 @@ a:hover { color: var(--primary-hover); }
 
     --badge-neutral-bg: #262A33;
     --badge-neutral-text: #C8CDD7;
+
+    --login-side-bg: var(--login-hero-bg);
+    --login-side-soft: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 5%);
+    --login-side-text: var(--login-hero-text);
+    --login-side-muted: var(--login-hero-muted);
+    --login-side-border: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 13%);
+    --login-side-input-border: #8A95A5;
+    --login-side-link: #E8895A;
+    --login-side-selected: #2F272D;
+    --login-side-danger: var(--danger);
+    --login-side-danger-bg: var(--danger-bg);
+    --login-side-danger-text: var(--danger-text);
+    --login-side-warning-bg: var(--warning-bg);
+    --login-side-warning-text: var(--warning-text);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -875,6 +913,20 @@ a:hover { color: var(--primary-hover); }
 
         --badge-neutral-bg: #262A33;
         --badge-neutral-text: #C8CDD7;
+
+        --login-side-bg: var(--login-hero-bg);
+        --login-side-soft: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 5%);
+        --login-side-text: var(--login-hero-text);
+        --login-side-muted: var(--login-hero-muted);
+        --login-side-border: color-mix(in srgb, var(--login-hero-bg), var(--login-hero-text) 13%);
+        --login-side-input-border: #8A95A5;
+        --login-side-link: #E8895A;
+        --login-side-selected: #2F272D;
+        --login-side-danger: var(--danger);
+        --login-side-danger-bg: var(--danger-bg);
+        --login-side-danger-text: var(--danger-text);
+        --login-side-warning-bg: var(--warning-bg);
+        --login-side-warning-text: var(--warning-text);
     }
 }
 
@@ -884,8 +936,6 @@ a:hover { color: var(--primary-hover); }
     --gauge-track-dark: rgba(255, 255, 255, 0.14);
     --thm-mini-nav: rgba(255, 255, 255, 0.25);
     --wall-tile-bg: rgba(255, 255, 255, 0.06);
-    --fl-pv-side-bg: rgba(255, 255, 255, 0.14);
-    --fl-pv-side-on-bg: rgba(255, 255, 255, 0.32);
 }
 
 /* Sizes set by the interface: provider button of the sign-in page, twice its previous height (3.375 rem). */

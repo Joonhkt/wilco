@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Entities.Constants;
 using Entities.Localization;
@@ -303,28 +305,60 @@ public static partial class ClientOperationRules
 
     /// <summary>
     ///     Extra variables of a task re-read from Semaphore (Integrations › Semaphore): the value of a key the catalog declares secret
-    ///     is masked (old tasks, whose secret was still sent in "environment"); text returned as is if it is not a JSON object.
+    ///     is masked at every level (old tasks, whose secret was still sent in "environment"); text returned as is if nothing is masked, all
+    ///     of it masked if it is not readable JSON.
     /// </summary>
     public static string? MaskSecrets(string? variablesJson, IReadOnlySet<string> secretNames)
     {
         ArgumentNullException.ThrowIfNull(secretNames);
         if (string.IsNullOrWhiteSpace(variablesJson) || secretNames.Count == 0)
             return variablesJson;
-        JsonObject? json;
         try
         {
-            json = JsonNode.Parse(variablesJson) as JsonObject;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return variablesJson;
-        }
+            // Read element by element: a name written twice in the same object keeps both values, each one masked.
+            using var document = JsonDocument.Parse(variablesJson);
+            using var stream = new MemoryStream();
+            var masked = false;
+            using (var writer = new Utf8JsonWriter(stream))
+                Copy(document.RootElement, writer);
+            return masked ? Encoding.UTF8.GetString(stream.ToArray()) : variablesJson;
 
-        if (json is null || !json.Any(p => secretNames.Contains(p.Key)))
-            return variablesJson;
-        foreach (var key in json.Select(p => p.Key).Where(secretNames.Contains).ToList())
-            json[key] = Masked;
-        return json.ToJsonString();
+            void Copy(JsonElement element, Utf8JsonWriter writer)
+            {
+                switch (element.ValueKind)
+                {
+                    case JsonValueKind.Object:
+                        writer.WriteStartObject();
+                        foreach (var property in element.EnumerateObject())
+                        {
+                            writer.WritePropertyName(property.Name);
+                            if (secretNames.Contains(property.Name))
+                            {
+                                writer.WriteStringValue(Masked);
+                                masked = true;
+                            }
+                            else
+                                Copy(property.Value, writer);
+                        }
+
+                        writer.WriteEndObject();
+                        break;
+                    case JsonValueKind.Array:
+                        writer.WriteStartArray();
+                        foreach (var item in element.EnumerateArray())
+                            Copy(item, writer);
+                        writer.WriteEndArray();
+                        break;
+                    default:
+                        element.WriteTo(writer);
+                        break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return Masked;
+        }
     }
 
     /// <summary>Parameters of a launch as they are kept and displayed: those requested and filled in, with secrets masked.</summary>

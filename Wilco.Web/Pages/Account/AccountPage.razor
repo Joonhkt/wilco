@@ -450,7 +450,9 @@ else
         _PendingFragment = new Uri(_Navigation.Uri).Fragment.TrimStart('#') is { Length: > 0 } fragment ? fragment : null;
         if (PasswordChanged == "1")
         {
-            _Toasts.ShowSuccess(T("Mot de passe changé : vos clés API/MCP sont révoquées"));
+            // Said only when the password really has just changed: the address alone proves nothing.
+            if (_Account?.PasswordChangedAt is { } changedAt && DateTimeOffset.UtcNow - changedAt < TimeSpan.FromMinutes(2))
+                _Toasts.ShowSuccess(T("Mot de passe changé : vos clés API/MCP sont révoquées"));
             _Navigation.NavigateTo("/account", replace: true);
         }
     }

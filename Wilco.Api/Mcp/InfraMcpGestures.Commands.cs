@@ -7,6 +7,7 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Entities.Validation;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol.Server;
 using Wilco.Api.Controllers;
@@ -39,7 +40,8 @@ internal sealed class InfraMcpCommands(InfraMcpGate gate, IGuestCommandService c
             var dc = await gate.DatacenterAsync(datacenter, ct, Tool());
             await gate.CheckAsync(Mirror(), new McpTarget(dc.Id, vmId), Tool(), true, ct);
             var guest = await gate.GuestAsync(dc.Id, vmId, ct);
-            return await gate.RunArmedAsync([new McpGesture(guest.Datacenter, TokenArmingRules.Command, vmId)], async () =>
+            await RefuseInvalidAsync(command);
+            return await gate.RunArmedAsync([new McpGesture(guest.Datacenter, TokenArmingRules.Command, vmId, Content: command)], async () =>
                 Answer(await commands.RunAsync(dc.Id, vmId, new GuestCommandRequest { Command = command }, gate.User, ct)), ct);
         });
 
@@ -57,7 +59,8 @@ internal sealed class InfraMcpCommands(InfraMcpGate gate, IGuestCommandService c
             var dc = await gate.DatacenterAsync(datacenter, ct, Tool());
             await gate.CheckAsync(Mirror(), new McpTarget(dc.Id, vmId), Tool(), true, ct);
             var guest = await gate.GuestAsync(dc.Id, vmId, ct);
-            return await gate.RunArmedAsync([new McpGesture(guest.Datacenter, TokenArmingRules.Command, vmId)], async () =>
+            await RefuseInvalidAsync(command, container.Trim());
+            return await gate.RunArmedAsync([new McpGesture(guest.Datacenter, TokenArmingRules.Command, vmId, container.Trim(), Content: command)], async () =>
                 Answer(await docker.ExecAsync(dc.Id, vmId, container.Trim(), command, gate.User, ct)), ct);
         });
 
@@ -84,6 +87,14 @@ internal sealed class InfraMcpCommands(InfraMcpGate gate, IGuestCommandService c
     {
         if (settings.GetBoolean(ZoneSettings.ProductionPasskey))
             throw ApiException.Forbidden(Messages.Mcp_Command_SignInUi);
+    }
+
+    /// <summary>Command or container name that the service would refuse: said before asking for an approval, nobody approves what cannot run.</summary>
+    private async Task RefuseInvalidAsync(string command, string? container = null, [CallerMemberName] string method = "")
+    {
+        var name = container is null ? null : DockerValidator.Name(DockerTargetKind.Container, container);
+        if ((name ?? GuestCommandRules.Problem(command, settings.GetInteger(GuestCommandSettings.MaxCommandBytes))) is { } problem)
+            throw await gate.RefusedAsync(Tool(method), StatusCodes.Status400BadRequest, problem);
     }
 
     /// <summary>Tool response: exit code, duration, truncation, timeout, then the output.</summary>

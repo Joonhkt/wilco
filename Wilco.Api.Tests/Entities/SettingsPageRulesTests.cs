@@ -19,6 +19,20 @@ public sealed class SettingsPageRulesTests
     }
 
     [Test]
+    public void PasskeySchedules_WhenSomeContinueAndOthersMustBeSigned_ShouldSayBothAndShortenTheList()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(SettingsPageRules.PasskeySchedules(new PasskeySchedulesDto(0, [])), Is.Null);
+            Assert.That(SettingsPageRules.PasskeySchedules(new PasskeySchedulesDto(3, [])), Is.EqualTo("Programmations qui continuent sans rien redemander : 3."));
+            Assert.That(SettingsPageRules.PasskeySchedules(new PasskeySchedulesDto(0, [.. Enumerable.Range(1, 12).Select(i => $"p{i}")])),
+                Is.EqualTo("À ouvrir et à signer, derrière un connecteur distant : p1, p2, p3, p4, p5, p6, p7, p8, p9, p10 et 2 de plus."));
+            Assert.That(SettingsPageRules.PasskeySchedules(new PasskeySchedulesDto(1, [], true)), Is.EqualTo("Programmations qui continuent sans rien redemander : 1. "
+                + "Sur un serveur servi par un module PBS, Docker ou HAProxy, une action qui demande plusieurs signatures sera refusée."));
+        });
+    }
+
+    [Test]
     public void Id_WhenTheKeyHasDots_ShouldGiveAnHtmlIdentifier()
     {
         Assert.That(SettingsPageRules.Id("operations.migrations.reserve-ram"), Is.EqualTo("setting-operations-migrations-reserve-ram"));

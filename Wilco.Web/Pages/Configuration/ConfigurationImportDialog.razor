@@ -2,13 +2,14 @@
 @inject IProxmoxApiClient _Api
 @inject IToastService _Toasts
 @inject PublicSettingsState _Settings
+@implements IDisposable
 
 @*
     Import a configuration: the dropped file is checked by the API (nothing is written); each part shows what
     it adds, replaces, removes or ignores, and is chosen as Merge or Replace; Import applies the checked parts at once.
     A file with the full database can replace it entirely: confirmation code, arming, automatic backup first.
 *@
-<DetailDialog @ref="_Dialog" Title="@(_Report is { Applied: true } ? T("Import terminé") : T("Importer une configuration"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")">
+<DetailDialog @ref="_Dialog" Title="@(_Report is { Applied: true } ? T("Import terminé") : T("Importer une configuration"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")" OnClose="Forget">
     <ChildContent>
         <p class="cfg-lead">@T("Fusionner ajoute et met à jour ; Remplacer retire aussi ce qui n'est pas dans le fichier.")</p>
         <div class="cfg-file">
@@ -39,7 +40,7 @@
                 </button>
             </div>
         }
-        @if (_Error is { } error)
+        @if (_Report is null && _Error is { } error)
         {
             <p class="cfg-bad" role="alert"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i> @error</p>
         }
@@ -95,11 +96,11 @@
             </ul>
             @if (_Database && !report.Applied)
             {
-                <p class="cfg-warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Toute la base est remplacée : comptes, sessions, journal d'audit et tâches. Tout le monde est déconnecté, vous aussi.")</p>
+                <p class="cfg-warn"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @T("Toute la base est remplacée : comptes, sessions, journal d'audit et tâches. Tout le monde devra se reconnecter dans les minutes qui suivent, vous aussi.")</p>
                 <p class="cfg-note">@T("Sauvegarde automatique avant, remise si l'import échoue. La base complète demande l'armement de chaque datacenter.")</p>
                 <div class="cfg-password">
-                    <input type="text" class="form-control" autocomplete="off" inputmode="numeric" placeholder="@T("Code de confirmation : tapez {0}", report.ConfirmationCode ?? "")"
-                           @bind="_Code" @bind:event="oninput"/>
+                    <label class="cfg-field"><span class="form-label">@T("Code de confirmation : tapez {0}", report.ConfirmationCode ?? "")</span>
+                        <input type="text" class="form-control" autocomplete="off" inputmode="numeric" @bind="_Code" @bind:event="oninput"/></label>
                 </div>
                 @* Arming of each datacenter in the same window. *@
                 <div class="cfg-arming">
@@ -137,6 +138,11 @@
         }
     </ChildContent>
     <Footer>
+        @* Import refused: said beside the button that was clicked, the top of the window is out of sight. *@
+        @if (_Report is not null && _Error is { } refused)
+        {
+            <p class="cfg-bad cfg-refused" role="alert"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i> @refused</p>
+        }
         @if (_Report is not { Applied: true })
         {
             <button type="button" class="btn btn-cmd @(_Database ? ActionTones.Css(ActionTone.Force) : ActionTones.Css(ActionTone.Blue))" disabled="@(!CanImport)" @onclick="ImportAsync">
@@ -157,13 +163,16 @@
     private string? _Error;
     private ConfigurationImportReportDto? _Report;
     private Dictionary<string, ConfigurationImportMode> _Modes = [];
+
+    /// <summary>The report is that of the parts ticked now; refused, the list stays (to tick or untick a part) but nothing is imported.</summary>
+    private bool _Verified;
     private bool _Database;
     private string _Code = "";
 
     private IReadOnlyList<ConfigurationArmTarget> _Targets = [];
     private readonly HashSet<string> _Armed = [];
 
-    private bool CanImport => !_Busy && _Report is { } report && ConfigurationImportRules.Accepts(report.Version)
+    private bool CanImport => !_Busy && _Verified && _Report is { } report && ConfigurationImportRules.Accepts(report.Version)
                               && (_Database ? _Code.Trim() == report.ConfirmationCode && AllArmed : _Modes.Count > 0 && (!ConfigurationImportRules.ImportNeedsArming(_Modes.Keys) || AllArmed));
 
     private bool AllArmed => _Targets.All(t => _Armed.Contains(t.Datacenter.Id));
@@ -185,16 +194,29 @@
 
     public async Task ShowAsync()
     {
-        (_FileName, _Content, _Password, _NeedPassword, _Error, _Report, _Modes, _Database, _Code) = (null, null, "", false, null, null, [], false, "");
+        Forget();
         // The datacenters are read again with the next file: a previous import may have added some.
         _Targets = [];
         _Armed.Clear();
         await _Dialog!.ShowAsync();
     }
 
+    /// <summary>Changes at each opening and closing: an answer about the file of a closed window is dropped.</summary>
+    private int _Opening;
+
+    private int _Verification;
+
+    /// <summary>Window closed: neither the file, its password nor the code stays in the page.</summary>
+    private void Forget()
+    {
+        _Opening++;
+        (_FileName, _Content, _Password, _NeedPassword, _Error, _Report, _Modes, _Database, _Code, _Busy) = (null, null, "", false, null, null, [], false, "", false);
+    }
+
     private async Task PickAsync(InputFileChangeEventArgs e)
     {
         (_FileName, _Content, _Report, _Error, _NeedPassword, _Password, _Busy, _Database, _Code) = (e.File.Name, null, null, null, false, "", true, false, "");
+        var opening = _Opening;
         StateHasChanged();
         // The limit from the setting (Settings › Security) is read before the file: a file that is too big is never read in full.
         var limit = await _Settings.GetIntegerAsync(ConfigurationTransferSettings.ImportMaxMegabytes) * Megabyte;
@@ -209,6 +231,8 @@
             await using var stream = e.File.OpenReadStream(limit);
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer);
+            if (opening != _Opening)
+                return;
             _Content = Convert.ToBase64String(buffer.ToArray());
         }
         catch (IOException)
@@ -228,18 +252,29 @@
     {
         if (_Content is null)
             return;
-        (_Busy, _Error) = (true, null);
+        (_Busy, _Error, _Verified) = (true, null, false);
+        // Closed, or parts changed since: only the last verification counts, its token covers what is checked now.
+        var verification = ++_Verification;
+        var opening = _Opening;
         var response = await _Api.VerifyConfigurationAsync(Request());
+        if (opening != _Opening || verification != _Verification)
+            return;
         _Busy = false;
         if (response.Success && response.Data is { } report)
         {
             _Report = report;
+            _Verified = true;
             _NeedPassword = false;
+            // Only the parts of the file are ticked and imported: the API judges the arming on them alone.
+            foreach (var absent in _Modes.Keys.Except(report.Parts.Select(p => p.Key), StringComparer.Ordinal).ToList())
+                _Modes.Remove(absent);
             return;
         }
 
-        _Report = null;
-        _NeedPassword |= response.Error?.Code is ApiErrorCodes.ConfigurationPasswordRequired or ApiErrorCodes.ConfigurationPasswordWrong;
+        var password = response.Error?.Code is ApiErrorCodes.ConfigurationPasswordRequired or ApiErrorCodes.ConfigurationPasswordWrong;
+        if (password)
+            _Report = null;
+        _NeedPassword |= password;
         _Error = response.Error?.Message ?? T("Vérification impossible.");
     }
 
@@ -267,7 +302,18 @@
             return;
 
         (_Busy, _Error) = (true, null);
+        var opening = _Opening;
         var response = await _Api.ImportConfigurationAsync(Request());
+        if (opening != _Opening)
+        {
+            // Closed meanwhile: the import is said by a toast, nothing comes back in the window.
+            if (response is { Success: true, Data: { } done })
+                _Toasts.ShowSuccess(Told(done));
+            else
+                _Toasts.ShowError(response.Error, T("Import impossible : rien n'a été modifié."));
+            return;
+        }
+
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -283,6 +329,23 @@
         _Password = "";
         _Toasts.ShowSuccess(T("Configuration importée."));
     }
+
+    /// <summary>
+    ///     The page goes away with the window still open: a file that takes this right from the person who imports it closes the page at once. The result
+    ///     is then said by a toast, which stays.
+    /// </summary>
+    public void Dispose()
+    {
+        var shown = _Report;
+        Forget();
+        if (shown is { Applied: true })
+            _Toasts.ShowSuccess(Told(shown));
+    }
+
+    /// <summary>"Configuration imported. Permissions and groups: 2 removed" : the parts that changed something.</summary>
+    private static string Told(ConfigurationImportReportDto report) =>
+        string.Join(" ", new[] { T("Configuration importée.") }.Concat(report.Parts.Where(p => p.Diff.Added + p.Diff.Replaced + p.Diff.Removed > 0)
+            .Select(p => T("{0} : {1}.", ConfigurationPage.PartName(p.Key), Counts(p.Diff)))));
 
     private ConfigurationImportRequest Request() => new()
     {

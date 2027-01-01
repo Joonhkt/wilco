@@ -75,11 +75,14 @@ public sealed record GuestSummary
     /// <summary>Paused (Proxmox sometimes lists it as "paused"): it is still running, stop it before replacing or deleting it.</summary>
     public bool IsPaused => Status == GuestStatuses.Paused;
 
+    /// <inheritdoc cref="GuestStatuses.HoldsMemory" />
+    public bool HoldsMemory => GuestStatuses.HoldsMemory(Status);
+
     /// <summary>
-    ///     Really stopped: neither running nor paused. A paused VM keeps its memory: powering off its host, deleting it or moving it
-    ///     would lose it (a single rule for cluster shutdown, maintenance and deletion).
+    ///     Seen stopped: neither running, nor paused, nor "unknown" (Proxmox hears nothing more of the node: the VM may run). A paused VM keeps
+    ///     its memory: powering off its host, deleting it or moving it would lose it (a single rule for cluster shutdown, maintenance and deletion).
     /// </summary>
-    public bool IsStopped => !IsRunning && !IsPaused;
+    public bool IsStopped => Status == GuestStatuses.Stopped;
 
     /// <summary>CPU load, fraction 0..1 of the allocated vCPUs.</summary>
     public double CpuUsage { get; init; }

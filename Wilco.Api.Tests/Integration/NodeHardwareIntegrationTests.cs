@@ -3,12 +3,15 @@ using System.Net.Http.Json;
 using System.Globalization;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Entities.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Services;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -195,6 +198,72 @@ public sealed class NodeHardwareIntegrationTests
         Assert.That(audit.Select(a => a.Success), Does.Contain(true).And.Contain(false));
     }
 
+    /// <summary>Off because somebody works on it, or because it leaves the cluster (its VMs were moved, they would run twice).</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PowerOn_WhenTheNodeIsInMaintenanceOrBeingRemoved_ShouldRefuseUntilItEnds(bool removal)
+    {
+        const string node = "pve-node-07";
+        await SaveAsync(_Test, node);
+        var card = Bmcs.Get(node);
+        lock (card.Lock)
+            card.PowerState = "Off";
+        var actions = card.Actions.Count;
+        var services = _Factory.Services;
+        var end = new TaskCompletionSource();
+        var datacenter = await services.GetRequiredService<IInventoryService>().GetDatacenterAsync(_Test.Id, CancellationToken.None);
+        var job = await services.GetRequiredService<IJobRunner>().StartAsync(removal ? ToolIds.NodeRemove : ToolIds.Maintenance, "work under way", datacenter, AppUser.System,
+            [new JobStep("work", async (_, _) => { await end.Task; return null; })], 1, null);
+        var maintenances = services.GetRequiredService<MaintenanceRegistry>();
+        if (removal)
+            maintenances.RegisterRemoval(_Test.Id, node, job.Id);
+        else
+            maintenances.Register(_Test.Id, node, job.Id);
+
+        var (held, _, raw) = await SendAsync<NodeHardwareDto>(HttpMethod.Post, Path(_Test, node) + "/power-on");
+        var during = card.Actions.Count;
+        end.SetResult();
+        await ApiCalls.WaitUntilAsync(() => Task.FromResult(services.GetRequiredService<IJobRunner>().Get(job.Id) is null or { IsFinished: true }));
+        var (free, _, freeRaw) = await SendAsync<NodeHardwareDto>(HttpMethod.Post, Path(_Test, node) + "/power-on");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(held, Is.EqualTo(HttpStatusCode.Conflict), raw);
+            Assert.That(during, Is.EqualTo(actions), "the card was not touched");
+            Assert.That(free, Is.EqualTo(HttpStatusCode.OK), freeRaw);
+        });
+    }
+
+    /// <summary>Stopped by a schedule: its maintenance waits for the start of the morning, nobody works on the node.</summary>
+    [Test]
+    public async Task PowerOn_WhenAScheduleStoppedTheNode_ShouldStartItDuringItsMaintenance()
+    {
+        const string node = "pve-node-07";
+        await SaveAsync(_Test, node);
+        var card = Bmcs.Get(node);
+        lock (card.Lock)
+            card.PowerState = "Off";
+        var services = _Factory.Services;
+        var end = new TaskCompletionSource();
+        var datacenter = await services.GetRequiredService<IInventoryService>().GetDatacenterAsync(_Test.Id, CancellationToken.None);
+        var job = await services.GetRequiredService<IJobRunner>().StartAsync(ToolIds.Maintenance, "stop of the evening", datacenter, AppUser.System,
+            [new JobStep("start the node", async (_, _) => { await end.Task; return null; })], 1, null);
+        var maintenances = services.GetRequiredService<MaintenanceRegistry>();
+        maintenances.Register(_Test.Id, node, job.Id);
+        maintenances.NoteScheduledStop(job.Id);
+
+        var (status, _, raw) = await SendAsync<NodeHardwareDto>(HttpMethod.Post, Path(_Test, node) + "/power-on");
+        var open = maintenances.Active(_Test.Id, node);
+        end.SetResult();
+        await ApiCalls.WaitUntilAsync(() => Task.FromResult(services.GetRequiredService<IJobRunner>().Get(job.Id) is null or { IsFinished: true }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(status, Is.EqualTo(HttpStatusCode.OK), raw);
+            Assert.That(open, Is.Not.Null);
+        });
+    }
+
     [Test]
     public async Task PowerCycle_WhenTheNodeStillAnswersProxmox_ShouldRefuseBeforeTouchingTheCardAndAuditIt()
     {
@@ -280,6 +349,27 @@ public sealed class NodeHardwareIntegrationTests
         Assert.That(await AuditAsync(AuditActions.NodeFirmwareUpdate, _Test), Has.Some.Property(nameof(AuditEntryDto.Details)).Contains("bios-2.21.0.exe"));
     }
 
+    /// <summary>The host is not cut while an image is being written on it.</summary>
+    [Test]
+    public async Task PowerOff_WhenAFirmwareUpdateRuns_ShouldRefuseWithoutTouchingTheHost()
+    {
+        await SaveAsync(_Test, "pve-node-12");
+        var (_, started, raw) = await SendAsync<JobDto>(HttpMethod.Post, Path(_Test, "pve-node-12") + "/firmware-update", new FirmwareUpdateRequest());
+        Assert.That(started.Data, Is.Not.Null, raw);
+        var (off, _, offRaw) = await SendAsync<NodeHardwareDto>(HttpMethod.Post, Path(_Test, "pve-node-12") + "/power-off");
+        var (cycle, _, cycleRaw) = await SendAsync<NodeHardwareDto>(HttpMethod.Post, Path(_Test, "pve-node-12") + "/power-cycle");
+        var job = await WaitAsync(started.Data!.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(off, Is.EqualTo(HttpStatusCode.Conflict), offRaw);
+            Assert.That(cycle, Is.EqualTo(HttpStatusCode.Conflict), cycleRaw);
+            Assert.That(offRaw, Does.Contain("mise à jour").IgnoreCase);
+            Assert.That(job.State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => $"{s.Label} : {s.Message}")));
+            Assert.That(Bmcs.Get("pve-node-12").Actions.Where(a => a.StartsWith("Reset", StringComparison.Ordinal)), Is.EqualTo(new[] { "Reset GracefulRestart" }));
+        });
+    }
+
     [Test]
     public async Task UpdateFirmware_WhenVmsRunOnTheNodeWithoutDrain_ShouldRefuseBeforeAnyUpdate()
     {
@@ -342,6 +432,7 @@ public sealed class NodeHardwareIntegrationTests
         {
             Assert.That(job.Title, Is.EqualTo(string.Format(CultureInfo.CurrentCulture, Messages.Hardware_Drain_Title, busy)));
             Assert.That(job.Tool, Is.EqualTo(ToolIds.Maintenance), "la Maintenance existante vide et ramène");
+            Assert.That(job.OperationNumber, Does.StartWith("2397"), "vider le nœud est une maintenance, signée comme telle");
             Assert.That(job.State, Is.Not.EqualTo(JobState.Error), string.Join(" | ", job.Steps.Where(s => s.State == JobState.Error).Select(s => $"{s.Label} : {s.Message}")));
             Assert.That(job.Steps.Where(s => s.State == JobState.Error), Is.Empty);
             Assert.That(job.Phases.Select(p => p.Label), Is.EqualTo(new[]
@@ -451,6 +542,31 @@ public sealed class NodeHardwareIntegrationTests
     }
 
     [Test]
+    public async Task DeleteCard_WhenProductionNotArmed_ShouldRefuseAndKeepTheCard()
+    {
+        var production = await ApiFactory.CreateDatacenterAsync(_Client);
+        await _Client.ArmAsync(production.Id);
+        await SendAsync<NodeHardwareDto>(HttpMethod.Put, Path(production, "pve-node-13") + "/card", Card("pve-node-13"));
+        using (await _Client.DeleteAsync($"/api/datacenters/{production.Id}/arming"))
+        {
+        }
+
+        using var refused = await _Client.DeleteAsync(Path(production, "pve-node-13") + "/card");
+        var (_, read, _) = await SendAsync<NodeHardwareDto>(HttpMethod.Get, Path(production, "pve-node-13"));
+        await _Client.ArmAsync(production.Id);
+        using var armed = await _Client.DeleteAsync(Path(production, "pve-node-13") + "/card");
+        var (_, after, _) = await SendAsync<NodeHardwareDto>(HttpMethod.Get, Path(production, "pve-node-13"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(read.Data!.Card, Is.Not.Null, "la carte reste sans armement");
+            Assert.That(armed.IsSuccessStatusCode, Is.True);
+            Assert.That(after.Data!.Card, Is.Null);
+        });
+    }
+
+    [Test]
     public async Task SavePbsCard_WhenProductionNotArmed_ShouldRefuseAndKeepNoCard()
     {
         var create = await _Client.PostAsJsonAsync("/api/pbs", ApiFactory.FakePbsServer("PBS carte " + Guid.NewGuid().ToString("N")[..6], DatacenterProtection.Production), ApiFactory.Json);
@@ -468,5 +584,49 @@ public sealed class NodeHardwareIntegrationTests
             Assert.That(state.Card, Is.Null, "rien n'est enregistré sans armement");
             Assert.That(armed.StatusCode, Is.EqualTo(HttpStatusCode.OK), armedRaw);
         });
+    }
+
+    /// <summary>The card of a node or of a PBS is only kept here: the core asks for the signature of that action, on that server.</summary>
+    [Test]
+    public async Task SaveCard_WhenAnotherActionIsSigned_ShouldRefuseAndKeepNoCard()
+    {
+        async Task<string> PbsAsync()
+        {
+            var create = await _Client.PostAsJsonAsync("/api/pbs", ApiFactory.FakePbsServer("PBS carte " + Guid.NewGuid().ToString("N")[..6], DatacenterProtection.Production), ApiFactory.Json);
+            return (await create.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json))!.Data!.Id;
+        }
+
+        var (node, pbs, otherPbs) = (await ApiFactory.CreateDatacenterAsync(_Client), await PbsAsync(), await PbsAsync());
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            async Task<HttpStatusCode> SaveAsync(string id, string signedOn, PasskeyPlan plan)
+            {
+                await ProductionPasskeyTestSetup.SignAsync(_Client, signedOn, plan);
+                using var saved = id == node.Id
+                    ? await _Client.PutAsJsonAsync(Path(node, "pve-node-13") + "/card", Card("pve-node-13"), ApiFactory.Json)
+                    : await _Client.PutAsJsonAsync($"/api/pbs/{id}/mute/card", Card("pbs"), ApiFactory.Json);
+                return saved.StatusCode;
+            }
+
+            var card = PasskeyPlan.ForAudit(AuditActions.PbsManagementCard, kind: EndpointKind.Pbs);
+            var refused = new[]
+            {
+                await SaveAsync(node.Id, node.Id, PasskeyPlan.ForAudit(AuditActions.CephPool)),
+                await SaveAsync(pbs, pbs, PasskeyPlan.ForAudit(AuditActions.PbsRemote, kind: EndpointKind.Pbs)),
+                await SaveAsync(pbs, otherPbs, card)
+            };
+            var accepted = new[] { await SaveAsync(node.Id, node.Id, PasskeyPlan.ForNodeHardware(false)), await SaveAsync(pbs, pbs, card) };
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused, Is.All.EqualTo(HttpStatusCode.Forbidden), "pool Ceph, remote PBS, carte d'un autre PBS");
+                Assert.That(accepted, Is.All.EqualTo(HttpStatusCode.OK), "ce que la fenêtre fait signer");
+            });
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
     }
 }

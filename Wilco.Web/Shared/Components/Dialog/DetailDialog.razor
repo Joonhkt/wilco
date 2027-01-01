@@ -3,7 +3,8 @@
 
 @* Any closing calls OnClose once: button, cross, Escape (native closing of the <dialog>) or CloseAsync.
    An action lasting more than 2 s (ArmedSubmit, Busy) shows the large loading indicator in the body (DialogBusyOverlay). *@
-<dialog @ref="_DialogRef" class="@(Form ? "form-dialog" : "detail-dialog") @CssClass" aria-label="@AriaLabel" data-esc-text="@T("Échap encore pour abandonner la saisie")" @onclose="OnNativeCloseAsync">
+@{
+    RenderFragment window = @<text>
     <CascadingValue Value="_BusyScope" IsFixed="true">
     <header class="dialog-header">
         <h3>@if (TitleIcon is not null)
@@ -42,7 +43,7 @@
             @FooterStart
         }
         <button type="button" class="btn btn-secondary dialog-close-action" @onclick="HandleCloseAsync">
-            <i class="bi bi-x-lg" aria-hidden="true"></i> @(phase switch { ArmingPhase.ReadOnly => T("Fermer"), ArmingPhase.Code => T("Annuler"), _ => T(CloseLabel) })
+            <i class="bi bi-x-lg" aria-hidden="true"></i> @(phase switch { ArmingPhase.ReadOnly when !Inline => T("Fermer"), ArmingPhase.ReadOnly or ArmingPhase.Code => T("Annuler"), _ => T(CloseLabel) })
         </button>
         @if (phase != ArmingPhase.ReadOnly)
         {
@@ -51,7 +52,21 @@
         }
     </footer>
     </CascadingValue>
-</dialog>
+    </text>;
+}
+@if (!Inline)
+{
+    <dialog @ref="_DialogRef" class="@(Form ? "form-dialog" : "detail-dialog") @CssClass" aria-label="@AriaLabel" data-esc-text="@T("Échap encore pour abandonner la saisie")" @onclose="OnNativeCloseAsync">
+        @window
+    </dialog>
+}
+else if (_Open)
+{
+    @* Unfolded in the window that hosts it, under its line: never a window opened from a window. *@
+    <section @ref="_DialogRef" class="dialog-inline" aria-label="@(AriaLabel ?? Title)">
+        @window
+    </section>
+}
 
 @code {
     private ElementReference _DialogRef;
@@ -64,12 +79,23 @@
     // Targets of the content (OperationTargetCard): their arming step makes the footer; put back to read-only at each opening and closing.
     private readonly ArmingScope _Arming = ArmingScope.StartClosed();
 
-    protected override void OnInitialized() => _Arming.Changed += OnArmingChanged;
+    protected override void OnInitialized()
+    {
+        if (Inline)
+        {
+            _Open = true;
+            _Arming.Open();
+        }
+
+        _Arming.Changed += OnArmingChanged;
+    }
 
     private void OnArmingChanged() => _ = InvokeAsync(StateHasChanged);
 
     public void Dispose()
     {
+        // A call that ends after its panel was left must not close the one opened since.
+        _Open = false;
         _Arming.Changed -= OnArmingChanged;
         _BusyScope.Dispose();
     }
@@ -120,6 +146,10 @@
     [Parameter]
     public string CloseLabel { get; set; } = T("Fermer");
 
+    /// <summary>Hosted by another window (<see cref="PanelWindow"/>): shown in it, under the line concerned, as soon as it is placed there, instead of in a window of its own.</summary>
+    [CascadingParameter(Name = PanelWindow.Hosted)]
+    public bool Inline { get; set; }
+
     /// <summary>Is the window open?</summary>
     public bool IsOpen => _Open;
 
@@ -131,8 +161,20 @@
         await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && Inline)
+            await _Js.TryVoidAsync("dialogHelper.reveal", _DialogRef);
+    }
+
     /// <summary>Closes the window; OnClose follows through the native "close" event.</summary>
-    public async Task CloseAsync() => await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    public async Task CloseAsync()
+    {
+        if (Inline)
+            await HandleCloseAsync();
+        else
+            await _Js.TryVoidAsync("dialogHelper.close", _DialogRef);
+    }
 
     private async Task HandleCloseAsync()
     {
@@ -141,7 +183,10 @@
         _Open = false;
         _Arming.Reset();
         _Arming.Close();
-        await CloseAsync();
+        if (Inline)
+            await _Js.TryVoidAsync("dialogHelper.settle", _DialogRef);
+        else
+            await CloseAsync();
         await OnClose.InvokeAsync();
     }
 

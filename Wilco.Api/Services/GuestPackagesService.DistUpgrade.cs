@@ -167,7 +167,12 @@ internal sealed partial class GuestPackagesService
                 {
                     throw Stop(run, VmUpgradeStep.Reboot, ex.Message);
                 }
-            }) { Guard = true, TokenWrite = new TokenArmingWrite(TokenArmingRules.Reboot, run.Guest.VmId, null) },
+            })
+            {
+                Guard = true, TokenWrite = new TokenArmingWrite(TokenArmingRules.Reboot, run.Guest.VmId, null),
+                // Restart accepted then failed in Proxmox: what to do next is said too.
+                Explain = (message, _) => Task.FromResult<string?>(Stop(run, VmUpgradeStep.Reboot, message ?? "").Message)
+            },
             new JobStep(Messages.Dist_Step_After, async (context, token) =>
             {
                 await DistAfterAsync(run, context, token);

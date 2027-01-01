@@ -52,6 +52,24 @@ public sealed class PveDatacenterRulesTests
     }
 
     [Test]
+    public void Changes_WhenThePoolChangedSinceTheWindowOpened_ShouldOnlyApplyWhatThePersonChanged()
+    {
+        // Opened on 100, 102 and "nas"; meanwhile 101 and "zfs" came in and 102 left. The person adds 103 and takes 100 out.
+        var changes = PoolRules.Changes(Pool("delta", [100, 101], "nas", "zfs"), new PoolRequest
+        {
+            Id = "delta", Comment = "c", VmIds = [102, 103], Storages = ["nas"], SeenVmIds = [100, 102], SeenStorages = ["nas"]
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changes.Added, Is.EqualTo(new[] { 103 }));
+            Assert.That(changes.Removed, Is.EqualTo(new[] { 100 }));
+            Assert.That(changes.StoragesAdded, Is.Empty);
+            Assert.That(changes.StoragesRemoved, Is.Empty);
+        });
+    }
+
+    [Test]
     public void Changes_WhenSame_ShouldBeNone() =>
         Assert.That(PoolRules.Changes(Pool("d", [1], "s"), new PoolRequest { Id = "d", Comment = "c", VmIds = [1], Storages = ["s"] }).None, Is.True);
 

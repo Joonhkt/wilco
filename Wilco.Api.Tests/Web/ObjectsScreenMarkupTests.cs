@@ -91,7 +91,5 @@ public sealed class ObjectsScreenMarkupTests
         // "@": without it, the identifier passed is the string "_Id" and the group itself is offered.
         Assert.That(Read("ObjectGroupEditor.razor"), Does.Contain("EditedId=\"@_Id\""));
         Assert.That(Read("RolesTab.razor"), Does.Contain("scopes.Where(s => !RightsValidator.IsLegacyScope(s))"));
-        // Mandate without an arming code (disabled): step 2 is not titled "Confirm with your code".
-        Assert.That(ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Web", "Pages", "Account", "ApiTokenMandateDialog.razor")), Does.Contain("Required: true } ? T(\"Confirmer avec votre code\") : T(\"Confirmer le mandat\")"));
     }
 }

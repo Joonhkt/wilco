@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Entities.Constants;
 using Entities.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
@@ -160,6 +162,82 @@ public sealed class CoffreSecoursIntegrationTests
         });
     }
 
+    /// <summary>One destination that cannot be read leaves its own secret aside, never the whole copy.</summary>
+    [TestCase("""{"Addresses":null,"Terms":[]}""")]
+    [TestCase("""{"Terms":[]}""")]
+    [TestCase("""{"Addresses":[],"Terms":null}""")]
+    [TestCase("{}")]
+    [TestCase("null")]
+    [TestCase("[]")]
+    public async Task Restore_WhenOneDestinationCannotBeRead_ShouldLeaveOnlyThatSecretAside(string destination)
+    {
+        var (factory, client, dc) = await ArmedAsync();
+        await using var _ = factory;
+        using var __ = client;
+        var other = (await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test)).Id;
+        var coffre = factory.Services.GetRequiredService<ICoffreSecrets>();
+        var created = await CreateAsync(client);
+        var kept = coffre.Lire(CleSecret.DuPointAcces(other));
+        await using (var db = await factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+        {
+            var row = await db.CoffreSecours.SingleAsync();
+            var line = JsonSerializer.Deserialize<CoffreSecoursLigne>(row.Value)!;
+            var key = Convert.FromBase64String(coffre.Lire(CoffreSecoursService.DataKey)!);
+            var copy = JsonSerializer.Deserialize<Dictionary<string, string>>(CoffreSecoursCrypto.Open(key, Convert.FromBase64String(line.Copy))!)!;
+            copy[$"Destination:{CleSecret.DuPointAcces(dc).Texte}"] = destination;
+            row.Value = JsonSerializer.Serialize(line with { Copy = Convert.ToBase64String(CoffreSecoursCrypto.Seal(key, JsonSerializer.SerializeToUtf8Bytes(copy))) });
+            await db.SaveChangesAsync();
+        }
+
+        coffre.Effacer(CleSecret.DuPointAcces(dc));
+        coffre.Effacer(CleSecret.DuPointAcces(other));
+        using var response = await client.PostAsJsonAsync("/api/coffre/secours/restaurer", new CoffreSecoursRestaurerRequest { Code = created.Code });
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+        var restored = (await response.Content.ReadFromJsonAsync<ApiResponse<CoffreSecoursRestaureDto>>(ApiFactory.Json))!.Data!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(restored.SetAside, Is.EqualTo(1));
+            Assert.That(coffre.Lire(CleSecret.DuPointAcces(dc)), Is.Null.Or.Empty);
+            Assert.That(coffre.Lire(CleSecret.DuPointAcces(other)), Is.EqualTo(kept).And.Not.Empty);
+        });
+    }
+
+    // Whole way of a repair: vault gone with the key of the audit, API restarted, nobody armed yet. Writes are refused only while the audit
+    // cannot be written: a lost key must not close arming, which the restore asks for.
+    [Test]
+    public async Task Restore_WhenTheApiRestartsWithoutItsVault_ShouldLetProductionBeArmedAndTheAuditKeyComeBack()
+    {
+        var (factory, client, dc) = await ArmedAsync();
+        await using var _ = factory;
+        using var __ = client;
+        var created = await CreateAsync(client);
+        var original = factory.Services.GetRequiredService<AuditChainVault>().Key!.ToArray();
+        // Same database and same master key, another data folder: an empty vault.
+        await using var restarted = new ApiFactory(settings: new Dictionary<string, string>
+        {
+            ["ConnectionStrings:Wilco"] = factory.ConnectionString,
+            ["Encryption:MasterKey"] = factory.Services.GetRequiredService<IConfiguration>()["Encryption:MasterKey"]!
+        });
+        await restarted.InitializeFakePveAsync();
+        using var again = restarted.CreateClient();
+        var chain = restarted.Services.GetRequiredService<AuditChainVault>();
+        var lost = chain.Key!.ToArray();
+
+        await again.ArmAsync(dc);
+        using var response = await again.PostAsJsonAsync("/api/coffre/secours/restaurer", new CoffreSecoursRestaurerRequest { Code = created.Code });
+        var restored = (await response.Content.ReadFromJsonAsync<ApiResponse<CoffreSecoursRestaureDto>>(ApiFactory.Json))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lost, Is.Not.EqualTo(original), "the key was lost");
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), restored.Error?.Message);
+            Assert.That(restored.Data?.ChainKeyRestored, Is.True);
+            Assert.That(chain.Key, Is.EqualTo(original));
+            Assert.That(async () => await restarted.Services.GetRequiredService<IAuditService>().EnsureWritableAsync(CancellationToken.None), Throws.Nothing);
+        });
+    }
+
     [Test]
     public async Task Restore_WhenTheCodeIsWrong_ShouldRefuseCountAndLockAfterTheSetting()
     {
@@ -201,6 +279,53 @@ public sealed class CoffreSecoursIntegrationTests
             Assert.That(second.Code, Is.Not.EqualTo(first.Code));
             Assert.That(old.StatusCode, Is.EqualTo(StatusCodes.Status400BadRequest), "l'ancien code n'ouvre plus rien");
             Assert.That(fresh.ChainKeyRestored, Is.False, "coffre intact : la clé est déjà la bonne");
+        });
+    }
+
+    [Test]
+    public async Task Create_WhenTheVaultLostASecret_ShouldKeepItInTheNewCopy()
+    {
+        var (factory, client, dc) = await ArmedAsync();
+        await using var _ = factory;
+        using var __ = client;
+        var coffre = factory.Services.GetRequiredService<ICoffreSecrets>();
+        var key = CleSecret.DuPointAcces(dc);
+        var token = coffre.Lire(key);
+        await CreateAsync(client);
+        coffre.Effacer(key);
+
+        var second = await CreateAsync(client);
+        await factory.Services.GetRequiredService<ICoffreSecours>().RestaurerAsync(Admin, second.Code, CancellationToken.None);
+
+        Assert.That(coffre.Lire(key), Is.EqualTo(token));
+    }
+
+    [Test]
+    public async Task Create_WhenTheVaultCannotOpenTheOldCopy_ShouldNameTheLossAndWaitForItsAcceptance()
+    {
+        var (factory, client, dc) = await ArmedAsync();
+        await using var _ = factory;
+        using var __ = client;
+        var coffre = factory.Services.GetRequiredService<ICoffreSecrets>();
+        var secours = factory.Services.GetRequiredService<ICoffreSecours>();
+        var key = CleSecret.DuPointAcces(dc);
+        await CreateAsync(client);
+        var row = await RowAsync(factory);
+        coffre.Effacer(key);
+        coffre.Effacer(CoffreSecoursService.DataKey);
+
+        var refused = await Refusal(() => secours.CreerAsync(Admin, CancellationToken.None));
+        var otherWord = await Refusal(() => secours.CreerAsync(Admin, CancellationToken.None, "autre"));
+        var rowAfter = await RowAsync(factory);
+        var accepted = await secours.CreerAsync(Admin, CancellationToken.None, refused.Context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Code, Is.EqualTo(ApiErrorCodes.RescueCopyWouldBeLost));
+            Assert.That(refused.Message, Does.Contain(key.Texte), "le secret perdu est nommé");
+            Assert.That(otherWord.Code, Is.EqualTo(ApiErrorCodes.RescueCopyWouldBeLost));
+            Assert.That(rowAfter, Is.EqualTo(row), "l'ancienne copie n'a pas bougé");
+            Assert.That(accepted.Code, Is.Not.Empty);
         });
     }
 

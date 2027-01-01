@@ -100,7 +100,8 @@ internal sealed partial class MaintenanceService
         // Revalidated by the API: an unknown choice for the VMs on local disk is refused.
         if (request.LocalDisks.Values.Any(c => !MaintenanceLocalDiskRules.IsValid(c)))
             throw ApiException.Validation(Messages.Maintenance_LocalDisks_Invalid);
-        if (!MaintenanceStoppedRules.IsValid(request.StoppedStayVmIds, MaintenanceValidator.MaxShutdownVms))
+        if (!MaintenanceStoppedRules.IsValid(request.StoppedStayVmIds, MaintenanceValidator.MaxShutdownVms)
+            || !MaintenanceStoppedRules.IsValid(request.DeleteSnapshotVmIds, MaintenanceValidator.MaxShutdownVms))
             throw ApiException.Validation(Messages.Maintenance_Validation_Unknown);
         if (request.LocalDiskStorages.Values.Concat(request.ArrivalStorages.Values).Select(ProxmoxValidator.StorageId).OfType<string>().FirstOrDefault() is { } storageError)
             throw ApiException.Validation(storageError);
@@ -125,6 +126,9 @@ internal sealed partial class MaintenanceService
             // "together" without having been shown, nor the reverse); otherwise nothing is started and the refusal says the current verdict.
             if (request is { ByZone: true, ZonesSeen: { } seen } && ClusterZoneRules.Changed(seen, preview.Zones) is { } changed)
                 throw ApiException.InvalidState(changed);
+            // Same for the VMs on local disk: shut down, or disk moved, only if the plan the person read said so.
+            if (MaintenanceLocalDiskRules.Unseen(request.LocalDisksSeen, preview.Plan?.LocalDiskGuests ?? []) is { Count: > 0 } unseen)
+                throw ApiException.InvalidState(F(Messages.Maintenance_LocalDisks_Unseen, ObjectList.Block(unseen)));
             // Migration plan redone on today's RAM: the plan shown is the one that will be carried out, refused if impossible.
             if (preview.Plan is { Verdict: ClusterPlanVerdict.Impossible } plan)
                 throw ApiException.InvalidState(plan.Steps.FirstOrDefault(s => s.Number == plan.BlockedStep) is { } stuck && ClusterPlanQuestionRules.Question(stuck) is { } question
@@ -141,6 +145,7 @@ internal sealed partial class MaintenanceService
                 {
                     LocalDiskMoveIdentities = [.. await Task.WhenAll(maintenance.LocalDiskMoves.Keys.Select(vmId => guests.CaptureIdentityAsync(datacenter.Id, vmId, ct)))]
                 };
+            var known = await LaunchedGuestsAsync(datacenter, null, ct);
             var localDisks = preview.Plan?.LocalDiskGuests ?? [];
             IReadOnlyList<int> ignored = preview.Plan is null ? [] : MaintenanceLocalDiskRules.Ignored(request.LocalDisks, localDisks.Select(g => g.VmId));
             // "Zone by zone": the groups the preview has just retained as "together"; the others go one server at a time.
@@ -149,6 +154,7 @@ internal sealed partial class MaintenanceService
             {
                 NicPins = nicPins ?? [],
                 Zones = zones,
+                Kept = Keep(known),
                 LocalDisksLine = MaintenanceLocalDiskRules.Line(
                     [.. localDisks.Where(g => g.Choice == MaintenanceLocalDisks.Migrate).Select(g => $"{g.Name} ({g.VmId})")],
                     [.. localDisks.Where(g => g.Choice == MaintenanceLocalDisks.Shutdown).Select(g => $"{g.Name} ({g.VmId})")], ignored,
@@ -166,7 +172,7 @@ internal sealed partial class MaintenanceService
             {
                 Node = servers[0], Request = maintenance, Operations = maintenance.Operations, UpdateMode = maintenance.UpdateMode ?? MaintenanceUpdateMode.Manual,
                 Parallelism = cluster.Parallelism, Cluster = servers, Action = request.Action, Since = since, NicPins = nicPins,
-                Zones = zones.Count > 0 ? zones : null
+                Zones = zones.Count > 0 ? zones : null, Guests = known
             });
             var job = await jobs.StartPhasesAsync(ToolIds.Maintenance, nicPins is null ? ClusterTitle(datacenter, request.Action) : F(Messages.NicPin_Title, datacenter.Name),
                 datacenter, user, ClusterPhases(cluster, servers),
@@ -226,7 +232,9 @@ internal sealed partial class MaintenanceService
         return new MaintenanceRequest
         {
             Operations = ClusterMaintenanceActions.Operations(request.Action, request.KeepMoved), UpdateMode = preview.UpdateMode,
-            DeleteSnapshots = request.DeleteSnapshots, ArrivalStorages = request.ArrivalStorages,
+            DeleteSnapshots = request.DeleteSnapshots, DeleteSnapshotVmIds = request.DeleteSnapshotVmIds, ArrivalStorages = request.ArrivalStorages,
+            SnapshotsSeen = !MaintenanceSnapshotRules.AnyAsked(request.DeleteSnapshots, request.DeleteSnapshotVmIds) ? null
+                : request.SnapshotsSeen ?? MaintenanceSnapshotRules.Seen(preview.Plan?.Steps.SelectMany(s => s.Guests).Select(g => (g.VmId, g.Snapshots)) ?? []),
             Reboot = request.Action == ClusterMaintenanceAction.Reboot ? MaintenanceRebootMode.Always : request.Reboot,
             NonMigratable = request.NonMigratable, ShutdownVmIds = request.ShutdownVmIds, StoppedStayVmIds = request.StoppedStayVmIds,
             LocalDiskShutdownVmIds = preview.Plan is null
@@ -259,7 +267,18 @@ internal sealed partial class MaintenanceService
             Rebooted = n.Online && ClusterUpdatePlanner.RebootedSince(n.UptimeSeconds, now, since)
         }), master);
         var modes = await UpdateModesAsync(datacenter, list.All(n => n.Online), ct);
-        var (checks, ceph) = await ClusterChecksAsync(reader, nodes, ct);
+        var (checks, ceph) = await ClusterChecksAsync(reader, nodes, maintenances.ForQuorum(datacenter.Id, nodes), ct);
+        // Network change waiting on a server that will restart: applied by the restart, refused before the first server is emptied.
+        if (action != ClusterMaintenanceAction.MoveOnly
+            && await PendingNetwork.RefusalAsync(reader, list.Where(n => n.Online && ClusterMaintenanceActions.ToDo(action, n) && only?.Contains(n.Node) != false)
+                .Select(n => n.Node), ct) is { } pendingNetwork)
+        {
+            checks = [.. checks, new MaintenanceCheckDto
+            {
+                Code = "network", Label = Messages.Maintenance_Check_Network, Status = MaintenanceCheckStatus.Blocking, Message = pendingNetwork
+            }];
+        }
+
         var active = maintenances.ActiveCluster(datacenter.Id);
         var request = planFor ?? new ClusterUpdateRequest { Action = action };
         var (zones, plan) = await ClusterZonesAsync(datacenter, reader, nodes, list, master, request, ceph, reuseReads, only, ct, reuseReads || reuseCeph);
@@ -313,7 +332,7 @@ internal sealed partial class MaintenanceService
             // All the application entry points in the group, with no other cluster member to go through: never together.
             var everyEntry = EntryDoorRules.IsOnlyDoor(urls, ids)
                              && EntryDoorRules.RerouteDoor(datacenter.ApiUrl, datacenter.FallbackUrls, ids, others, !string.IsNullOrWhiteSpace(datacenter.TlsCaCertificate),
-                                 !string.IsNullOrEmpty(datacenter.TlsFingerprint), datacenter.VerifyTls, MemberDoors(datacenter)) is null;
+                                 !string.IsNullOrEmpty(datacenter.TlsFingerprint), MemberDoors(datacenter)) is null;
             var breaks = QuorumRules.GroupLossBreaksQuorum(votes, group.Nodes, quorum.QDevice);
             // Ceph is only queried if the rest holds (three commands per group); for a group, not read means no.
             var stop = everyEntry || breaks != false ? null : await CephStopAsync(datacenter, group.Nodes, ct, always: true, reuse: reuseCeph);
@@ -393,7 +412,7 @@ internal sealed partial class MaintenanceService
                 request.NonMigratable, request.ShutdownVmIds, request.KeepMoved, LocalDisks: request.LocalDisks,
                 LocalDiskMigrateMax: settings.GetInteger(MaintenanceSettings.LocalDiskMigrateMaxGb) * MaintenanceLocalDiskRules.Gib,
                 MoveOnly: request.Action == ClusterMaintenanceAction.MoveOnly, LocalDiskStorages: request.LocalDiskStorages,
-                StoppedStayVmIds: request.StoppedStayVmIds);
+                StoppedStayVmIds: request.StoppedStayVmIds, SnapshotsSeen: request.SnapshotsSeen, DeleteSnapshotVmIds: request.DeleteSnapshotVmIds);
             var plan = ClusterMigrationPlanner.Plan(order, [.. nodes.Select(n => new PlacementNode(n.Name, n.Online, n.MemUsed, n.MemTotal))], guests,
                 source => NodeKvmRules.Merge(MaintenancePlanner.UnavailableTargets(source, active, haNodes), noKvm, source), options, master,
                 together is { Count: > 0 } ? [.. together.Select(g => g.Nodes)] : null);
@@ -438,10 +457,10 @@ internal sealed partial class MaintenanceService
     /// </summary>
     /// <remarks>The OSD tree is read with the Ceph state: the CRUSH locations of the servers are used by "Zone by zone".</remarks>
     private static async Task<(IReadOnlyList<MaintenanceCheckDto> Checks, CephSnapshot Ceph)> ClusterChecksAsync(ProxmoxClient reader, IReadOnlyList<NodeSummary> nodes,
-        CancellationToken ct)
+        IReadOnlyList<NodeSummary> forQuorum, CancellationToken ct)
     {
         var checks = new List<MaintenanceCheckDto>();
-        var (quorumStatus, quorumMessage) = ClusterUpdatePlanner.QuorumCheck(await ClusterFacts.ReadQuorumAsync(reader, nodes, ct));
+        var (quorumStatus, quorumMessage) = ClusterUpdatePlanner.QuorumCheck(await ClusterFacts.ReadQuorumAsync(reader, forQuorum, ct));
         checks.Add(new MaintenanceCheckDto { Code = "quorum", Label = Messages.Maintenance_Check_Quorum, Status = quorumStatus, Message = quorumMessage });
 
         var ceph = await CephReader.ReadAsync(reader, nodes, CephParts.OsdTree, ct);
@@ -650,10 +669,14 @@ internal sealed partial class MaintenanceService
             }
             else
                 maintenances.MoveTo(datacenter.Id, node, jobId, await NodeIdsAsync(datacenter, node, CancellationToken.None));
-            var survey = await SurveyAsync(datacenter, node, cluster.Request, ct, ownJob: true, ownGroup: server.Zone?.Nodes);
+            var survey = await SurveyAsync(datacenter, node, cluster.Request, ct, ownJob: true, ownGroup: server.Zone?.Nodes,
+                pinning: cluster.NicPins.Any(p => p.Node == node));
             var preview = Preview(datacenter, survey);
             var run = new MaintenanceRun(datacenter, node, cluster.User, cluster.Request, survey.Operations,
-                MaintenancePlanner.UpdateMode(cluster.Request.UpdateMode, survey.Modes), survey.Parallelism) { HasNextNode = server.HasNext, SurveyCephStop = survey.CephStop };
+                MaintenancePlanner.UpdateMode(cluster.Request.UpdateMode, survey.Modes), survey.Parallelism) 
+            {
+                HasNextNode = server.HasNext, SurveyCephStop = survey.CephStop, Kept = cluster.Kept
+            };
             // Set before a possible refusal: "continue anyway" leads to the server actions, not to a server left at 0 / 0.
             server.Run = run;
             // Ceph as the checks read it, noted before this refusal: otherwise the maintenance believed it "missing" (initial value)
@@ -668,6 +691,7 @@ internal sealed partial class MaintenanceService
                 && !(preview.Checks.FirstOrDefault(c => c.Status == MaintenanceCheckStatus.Blocking) is { } first && first.Message == blocked
                      && WaitsForBackup(survey, first)))
                 throw ApiException.InvalidState(blocked);
+            await EnsureScriptAsync(datacenter, node, run.Operations, run.UpdateMode, false, false, ct);
             logger.LogInformation("Maintenance du cluster {Datacenter} : au tour de {Node} ({Operations})", datacenter.Name, node, run.Operations);
             var steps = ChecksSteps(run, survey);
             // Pin and restart: pinned in the restart subtask, once the server is emptied and the guards passed.
@@ -703,7 +727,10 @@ internal sealed partial class MaintenanceService
             throw ApiException.Conflict(busy);
 
         // Identifier given by the caller, once the reservation is released (as at start).
-        var cluster = new ClusterRun(datacenter, user, data.Request, data.Action, data.Since, data.Parallelism) { NicPins = data.NicPins ?? [], Zones = data.Zones ?? [] };
+        var cluster = new ClusterRun(datacenter, user, data.Request, data.Action, data.Since, data.Parallelism)
+        {
+            NicPins = data.NicPins ?? [], Zones = data.Zones ?? [], Kept = Keep(data.Guests)
+        };
         var phases = ClusterPhases(cluster, servers);
         if (JobResume.FirstToRedo(stored) is { } redo && cluster.Servers.Values.FirstOrDefault(s => s.Zone is not null && s.Owns(redo))?.Zone is { } zone)
         {
@@ -730,7 +757,10 @@ internal sealed partial class MaintenanceService
 
                 if (!data.Operations.HasFlag(MaintenanceOperations.Return) && MaintenanceResume.ShutDown(own).Count == 0)
                     operations &= ~MaintenanceOperations.Return;
-                var run = new MaintenanceRun(datacenter, member.Node, user, data.Request, operations, data.UpdateMode, data.Parallelism) { HasNextNode = member.HasNext };
+                var run = new MaintenanceRun(datacenter, member.Node, user, data.Request, operations, data.UpdateMode, data.Parallelism)
+                {
+                    HasNextNode = member.HasNext, Kept = cluster.Kept, ReturnAsked = data.Operations.HasFlag(MaintenanceOperations.Return)
+                };
                 await RestoreAsync(run, own, ct);
                 member.Run = run;
             }
@@ -754,7 +784,7 @@ internal sealed partial class MaintenanceService
                 operations &= ~MaintenanceOperations.Return;
             var run = new MaintenanceRun(datacenter, group, user, data.Request, operations, data.UpdateMode, data.Parallelism)
             {
-                HasNextNode = server.HasNext,
+                HasNextNode = server.HasNext, Kept = cluster.Kept, ReturnAsked = data.Operations.HasFlag(MaintenanceOperations.Return),
                 NicPins = cluster.NicPins.FirstOrDefault(p => p.Node == group)?.Pins ?? []
             };
             await RestoreAsync(run, own, ct);
@@ -961,6 +991,9 @@ internal sealed partial class MaintenanceService
         public TaskCompletionSource<string> JobId { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Dictionary<string, ClusterServer> Servers { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Machines of the datacenter at launch, kept with the job; null: job launched before.</summary>
+        public KeptGuests? Kept { get; init; }
 
         /// <summary>"Pin and restart": cards to pin on each server; empty: ordinary maintenance.</summary>
         public IReadOnlyList<NicPinNode> NicPins { get; init; } = [];

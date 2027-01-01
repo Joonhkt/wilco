@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Http;
 using Wilco.Api.Connectors;
@@ -136,7 +137,7 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
     /// <summary>Databases of released factories, to be dropped by <see cref="DropQueuedAsync" />.</summary>
     private static readonly Channel<string> _ToDrop = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
 
-    /// <summary>Background drop of released databases, started by the first released factory.</summary>
+    /// <summary>Background drop of released databases, started by the first released database.</summary>
     private static readonly Lazy<Task> _Dropper = new(() => Task.Run(DropQueuedAsync), LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>
@@ -155,6 +156,18 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
                 batch.Add(name);
             await Task.WhenAll(batch.Select(DropDatabaseAsync));
         }
+    }
+
+    /// <summary>
+    ///     A database that a test is done with, its own or its factory's: dropped in the background, so that a slow checkpoint neither fails
+    ///     the test nor hides its real error.
+    /// </summary>
+    internal static async Task DropLaterAsync(string name)
+    {
+        if (_ToDrop.Writer.TryWrite(name))
+            _ = _Dropper.Value;
+        else
+            await DropDatabaseAsync(name);
     }
 
     /// <summary>
@@ -303,6 +316,9 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
     /// <summary>Wrapper of the played Docker shell (e.g. a "docker ps" lagging behind a stop); null: the shell played as is.</summary>
     internal Func<Wilco.Api.Services.IDockerShell, Wilco.Api.Services.IDockerShell>? DockerShell { get; init; }
 
+    /// <summary>Identifier of the container that the core believes it runs in; null: the real one, if any.</summary>
+    public string? OwnContainer { get; init; }
+
     /// <summary>
     ///     API clock (a product wait played accelerated: <see cref="Wilco.Api.Tests.Support.ScalableTimeProvider" />); null:
     ///     real time. Set at creation: the same server serves it, without a second host.
@@ -324,6 +340,15 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
     ///     under two names (two datacenters, a single fake Proxmox).
     /// </summary>
     public bool RefusesDuplicateClusters { get; init; }
+
+    /// <summary>
+    ///     Another wilco looked for on the Proxmox that is added, as in production; false by default: many tests act on the fake Proxmox with its token
+    ///     before they declare it.
+    /// </summary>
+    public bool LooksForOtherWilcos { get; init; }
+
+    /// <summary>An SSH fingerprint waits for a person who compares it, as in production; false by default: compared as soon as it is kept.</summary>
+    public bool AsksForHostKeys { get; init; }
 
     private static readonly string[] _FakeServiceClients =
     [
@@ -524,6 +549,10 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
                 services.AddSingleton(databaseEngine);
             if (Clock is { } clock)
                 services.AddSingleton(clock);
+            if (!AsksForHostKeys)
+                services.ConfigureDbContext<WilcoDbContext>(options => options.AddInterceptors(new Wilco.Api.Tests.Support.ComparedHostKeys()));
+            if (!LooksForOtherWilcos)
+                services.RemoveAll<Wilco.Api.Services.OtherWilco>();
             if (!RefusesDuplicateClusters)
                 services.AddSingleton<Wilco.Api.Services.IClusterIdentityGuard>(new Wilco.Api.Tests.Support.NoClusterIdentityGuard());
             if (DockerShell is { } dockerShell)
@@ -531,6 +560,8 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
                 var played = services.Last(d => d.ServiceType == typeof(Wilco.Api.Services.IDockerShell));
                 services.AddSingleton(sp => dockerShell((Wilco.Api.Services.IDockerShell)played.ImplementationFactory!(sp)));
             }
+            if (OwnContainer is { } own)
+                services.AddSingleton(new Wilco.Api.Services.OwnContainer(own));
             if (FakeServices is { } fakeServices)
                 foreach (var name in _FakeServiceClients)
                     services.AddHttpClient(name).ConfigurePrimaryHttpMessageHandler(() =>
@@ -606,7 +637,8 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
 
     public async Task JoinNodesAsync(HttpClient client, string datacenterId)
     {
-        Assert.That((await client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        // One key for every datacenter: already there for a second one.
+        Assert.That((await client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK).Or.EqualTo(System.Net.HttpStatusCode.Conflict));
         foreach (var (name, _) in FakePveState.NodeStates())
         {
             using var tested = await client.PostAsJsonAsync($"/api/node-ssh/test/{datacenterId}/{name}", new { }, Json);
@@ -621,6 +653,10 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
         Assert.That(body?.Success, Is.True, body?.Error?.Message);
         return body!.Data!;
     }
+
+    /// <summary>"Allow the automatic tasks" on a datacenter or a PBS just added.</summary>
+    public static Task<DatacenterDto> AllowAutomaticTasksAsync(HttpClient client, string id, EndpointKind kind = EndpointKind.Pve) =>
+        client.PostDataAsync<DatacenterDto>($"/api/{(kind == EndpointKind.Pbs ? "pbs" : "datacenters")}/{id}/automatic-tasks");
 
     /// <summary>Target of a grouped action with the current name of the VM, as shown to the person (the server refuses a target without a name).</summary>
     public static async Task<GuestTarget> TargetAsync(HttpClient client, string datacenterId, int vmId)
@@ -846,10 +882,7 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
             // The pool of this database only: the factories of the other tests, in parallel, keep theirs.
             await using (var own = new NpgsqlConnection(ConnectionString))
                 NpgsqlConnection.ClearPool(own);
-            if (_ToDrop.Writer.TryWrite(_Database))
-                _ = _Dropper.Value;
-            else
-                await DropDatabaseAsync(_Database);
+            await DropLaterAsync(_Database);
         }
         finally
         {
@@ -934,6 +967,12 @@ internal sealed class ApiFactory(string roles = "DevOps", IReadOnlyDictionary<st
             var response = await base.SendAsync(request, cancellationToken);
             if (network.ClockSkewOf(uri.Host) is { } skew)
                 response.Headers.Date = DateTimeOffset.UtcNow + skew;
+            if (request.Method != HttpMethod.Get && network.LosesAnswer(uri))
+            {
+                response.Dispose();
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "The response ended prematurely.");
+            }
+
             return response;
         }
     }
@@ -953,7 +992,8 @@ internal sealed class FakeNetwork : IDisposable
     private readonly ConcurrentDictionary<string, TimeSpan> _Skews = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (X509Certificate2 Certificate, X509Certificate2[] Chain)> _Certificates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentBag<X509Certificate2> _Owned = [];
-    private readonly ConcurrentDictionary<string, string> _Tampered = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Func<Uri, string?>> _Tampered = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _LostAnswers = new(StringComparer.Ordinal);
     private int _Requests;
 
     /// <summary>Requests sent by the API to the fake Proxmox / PBS (dead hosts included): "the reading does not call Proxmox again".</summary>
@@ -962,12 +1002,21 @@ internal sealed class FakeNetwork : IDisposable
     public void Count() => Interlocked.Increment(ref _Requests);
 
     /// <summary>Any request whose path contains <paramref name="pathFragment" /> receives this body (200): unexpected Proxmox response.</summary>
-    public void Tamper(string pathFragment, string body) => _Tampered[pathFragment] = body;
+    public void Tamper(string pathFragment, string body) => _Tampered[pathFragment] = _ => body;
+
+    /// <summary>Same, decided at each request (null: the real response): what changes between two readings.</summary>
+    public void Tamper(string pathFragment, Func<Uri, string?> body) => _Tampered[pathFragment] = body;
 
     /// <summary>Returns the real response again (factory shared by several tests).</summary>
     public void Untamper(string pathFragment) => _Tampered.TryRemove(pathFragment, out _);
 
-    public string? TamperedBody(Uri uri) => _Tampered.FirstOrDefault(t => uri.AbsolutePath.Contains(t.Key, StringComparison.Ordinal)).Value;
+    /// <summary>The next write whose path ends with <paramref name="pathEnd" /> is carried out by Proxmox, but its answer never arrives.</summary>
+    public void LoseAnswer(string pathEnd) => _LostAnswers[pathEnd] = true;
+
+    public bool LosesAnswer(Uri uri) => _LostAnswers.Keys.Any(end => uri.AbsolutePath.EndsWith(end, StringComparison.Ordinal) && _LostAnswers.TryRemove(end, out _));
+
+    public string? TamperedBody(Uri uri) =>
+        _Tampered.Where(t => uri.AbsolutePath.Contains(t.Key, StringComparison.Ordinal)).Select(t => t.Value(uri)).FirstOrDefault(b => b is not null);
 
     public bool IsDead(string host) => host.StartsWith("dead", StringComparison.OrdinalIgnoreCase) || _Dead.ContainsKey(host);
 
@@ -1016,6 +1065,7 @@ internal sealed class FakeNetwork : IDisposable
         _Skews.Clear();
         _Certificates.Clear();
         _Tampered.Clear();
+        _LostAnswers.Clear();
         Interlocked.Exchange(ref _Requests, 0);
     }
 

@@ -313,8 +313,11 @@ internal sealed class TasksFailedRerunFix(IProxmoxClientFactory clients, IInvent
             return new HealthFixDiagnosis(HealthFixService.CauseOf(context.Finding), Blocker: Messages.Sante_Fix_Why_Tasks, Migrations: migrations);
         var list = ObjectList.Lines(ready.Select(r => Label(r, names)));
         return new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Tasks_Cause, ObjectList.Block(list)), Messages.Sante_Fix_Tasks_Gesture,
-            "bi-arrow-repeat", list, Migrations: migrations);
+            "bi-arrow-repeat", list, Shown: Shown(ready), Migrations: migrations);
     }
+
+    /// <summary>Tasks to redo, as shown: one that failed since the dialog was opened is not redone without having been seen.</summary>
+    private static string Shown(IEnumerable<TaskRerun> ready) => string.Join(',', ready.Select(r => $"{r.Kind}:{r.JobId ?? HealthFixShown.Guests([r.VmId])}").Order(StringComparer.Ordinal));
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
     {
@@ -322,6 +325,7 @@ internal sealed class TasksFailedRerunFix(IProxmoxClientFactory clients, IInvent
         var (ready, names, _) = await ReadAsync(context, ct);
         if (ready.Count == 0)
             throw ApiException.InvalidState(Messages.Sante_Fix_Why_Tasks);
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(Messages.Sante_Fix_Tasks_Gesture, Shown: Shown(ready)));
         return await HealthFixRuns.EachAsync(ready, r => Label(r, names), r =>
         {
             if (!Allowed(context.User, access, context.TargetId, r.Kind))

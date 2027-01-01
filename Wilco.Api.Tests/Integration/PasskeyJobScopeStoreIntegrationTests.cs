@@ -55,7 +55,7 @@ public sealed class PasskeyJobScopeStoreIntegrationTests
     {
         var store = _Factory.Services.GetRequiredService<IPasskeyRemoteRevocationStore>();
         var maintenant = DateTimeOffset.UtcNow;
-        await store.KeepAsync("prod1", [new PorteeRevoquee("a", maintenant.AddHours(1)), new PorteeRevoquee("b", maintenant.AddSeconds(-1))], CancellationToken.None);
+        await store.KeepAsync("prod1", [new PorteeRevoquee("a", maintenant.AddHours(1)), new PorteeRevoquee("b", maintenant.AddDays(-8))], CancellationToken.None);
         await store.KeepAsync("prod1", [new PorteeRevoquee("a", maintenant.AddHours(1))], CancellationToken.None);
         await store.KeepAsync("prod2", [new PorteeRevoquee("c", maintenant.AddHours(1))], CancellationToken.None);
         // Batch with an already stored scope and a duplicate: only the duplicates are ignored, the rest is kept.
@@ -65,6 +65,40 @@ public sealed class PasskeyJobScopeStoreIntegrationTests
         var prod1 = await store.PendingAsync("prod1", CancellationToken.None);
 
         Assert.That(prod1.Select(r => r.Id).Order(), Is.EqualTo(new[] { "a", "d" }));
+        Assert.That(prod1.Single(r => r.Id == "a").Fin, Is.EqualTo(maintenant.AddHours(2)).Within(TimeSpan.FromSeconds(1)), "the latest end is kept");
+    }
+
+    // One unreadable proof does not keep the others from being revoked on the remote connector; a revoked signature is not kept again.
+    [Test]
+    public async Task RevokeAsync_WhenAProofIsUnreadable_ShouldReturnTheOthersAndNeverTakeARevokedOneBack()
+    {
+        var store = _Factory.Services.GetRequiredService<IPasskeyJobScopeStore>();
+        var preuve = Preuve("plan:1", 3);
+        await store.SaveAsync("plan:1", preuve, CancellationToken.None);
+        await store.SaveAsync("plan:2", Preuve("plan:2", 3), CancellationToken.None);
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.PasskeyJobScopes.Where(r => r.Reference == "plan:2").ExecuteUpdateAsync(s => s.SetProperty(r => r.ProofJson, "[1]"));
+
+        IReadOnlyList<PreuvePortee> revoquees = [];
+        Exception? echec = null;
+        try
+        {
+            revoquees = await store.RevokeAsync("oid-alice", null, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            echec = ex;
+        }
+
+        var refus = await Assert.CatchAsync(() => store.SaveAsync("plan:1", preuve, CancellationToken.None));
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(echec, Is.Null);
+            Assert.That(revoquees.Select(r => r.Portee.Job), Is.EqualTo(new[] { "plan:1" }));
+            Assert.That(refus, Is.Not.Null);
+            Assert.That(await store.RevokedAsync("plan:1", CancellationToken.None), Is.True);
+        });
     }
 
     // Disarming revokes the schedules of this datacenter (not the tokens, not another datacenter); disabled account seen as gone.

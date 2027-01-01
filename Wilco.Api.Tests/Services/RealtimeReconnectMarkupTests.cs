@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Wilco.Api.Tests.Services;
 
 /// <summary>
@@ -34,5 +36,15 @@ public sealed class RealtimeReconnectMarkupTests
         }
 
         Assert.That(faults, Is.Empty, string.Join("\n", faults));
+    }
+
+    /// <summary>Page of an operation opened before real time is there: what was pushed between its reading and the first connection reached no one.</summary>
+    [Test]
+    public void JobPage_WhenTheHubConnectsAfterTheReading_ShouldReadTheRunningJobOnceMore()
+    {
+        var markup = ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Web", "Pages/Jobs/JobPage.razor"));
+
+        Assert.That(markup, Does.Contain("if (_Hub.OpenConnection is null)").And.Contain("_Hub.Connected += OnFirstConnectedAsync;"));
+        Assert.That(Regex.Count(markup, Regex.Escape("_Hub.Connected -= OnFirstConnectedAsync;")), Is.EqualTo(2), "une seule relecture, et désabonné dans Dispose");
     }
 }

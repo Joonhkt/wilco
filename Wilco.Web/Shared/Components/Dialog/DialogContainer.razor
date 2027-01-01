@@ -3,9 +3,9 @@
 @inject ILogger<DialogContainer> _Logger
 @inject NavigationManager _Navigation
 
-@if (_Confirm is not null)
+@if (_Confirm is { } shown)
 {
-    <ConfirmDialog @key="_Confirm" @ref="_ConfirmRef" Request="_Confirm" OnResult="OnConfirmResultAsync"/>
+    <ConfirmDialog @key="shown" @ref="_ConfirmRef" Request="shown" OnResult="result => OnConfirmResultAsync(shown, result)"/>
 }
 
 @if (_Detail is not null)
@@ -56,7 +56,7 @@
         catch (Exception ex)
         {
             _Logger.LogError(ex, T("Affichage de la confirmation impossible"));
-            _DialogService.SetConfirmResult(false);
+            _DialogService.Answer(request, false);
         }
     });
 
@@ -77,9 +77,11 @@
         }
     });
 
-    private Task OnConfirmResultAsync(bool result)
+    // Only the window of the current request answers: one replaced while it was arming says nothing for the next one.
+    private Task OnConfirmResultAsync(ConfirmDialogRequest request, bool result)
     {
-        _DialogService.SetConfirmResult(result, _ConfirmRef?.Typed, _ConfirmRef?.Chosen);
+        if (!_DialogService.Answer(request, result, _ConfirmRef?.Typed, _ConfirmRef?.Chosen))
+            return Task.CompletedTask;
         _Confirm = null;
         StateHasChanged();
         return Task.CompletedTask;

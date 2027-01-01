@@ -17,6 +17,9 @@ public sealed class TerminalConsoleSession(IJSRuntime js, Func<Action, Task> dis
     private DotNetObjectReference<TerminalConsoleSession>? _Self;
     private ElementReference? _Element;
 
+    // Each opening and each closing takes a number: left during the loading of the script, nothing is opened.
+    private readonly RequestSequence _Openings = new();
+
     public ConsoleState State { get; private set; }
 
     /// <summary>Closing reason sent by the API (maximum duration, rights removed) or reason for the failure.</summary>
@@ -61,7 +64,10 @@ public sealed class TerminalConsoleSession(IJSRuntime js, Func<Action, Task> dis
     /// </summary>
     public async Task ConnectAsync(ElementReference element, string sessionId, Action render, string? prefill = null)
     {
+        var opening = _Openings.Next();
         await LoadAsync();
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Self ??= DotNetObjectReference.Create(this);
         _Element = element;
         State = ConsoleState.Connecting;
@@ -122,6 +128,7 @@ public sealed class TerminalConsoleSession(IJSRuntime js, Func<Action, Task> dis
     /// <summary>Attempt abandoned (automatic console: another mode takes over): terminal closed silently.</summary>
     public async Task AbandonAsync()
     {
+        _Openings.Next();
         Leaving = true;
         SocketOpen = false;
         if (_Module is not null && _Element is { } element)
@@ -131,6 +138,7 @@ public sealed class TerminalConsoleSession(IJSRuntime js, Func<Action, Task> dis
 
     public async ValueTask DisposeAsync()
     {
+        _Openings.Next();
         Leaving = true;
         try
         {

@@ -25,9 +25,12 @@ public interface IPasskeyTokenScopes
     ///     Signed proof of the token on this datacenter, to carry to a remote connector (which checks it again and counts); null without a proof.
     /// </summary>
     Task<PreuvePasskey?> ProofAsync(long tokenId, string datacenterId, CancellationToken ct) => Task.FromResult<PreuvePasskey?>(null);
+
+    /// <summary>Actions signed for the token that this order, still without a number, can be a call of.</summary>
+    Task<IReadOnlyList<string>> GesturesAsync(long tokenId, Ordre ordre, ProxmoxWrite? write, CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
-internal sealed class PasskeyTokenScopes(ServicePasskeys passkeys, IPasskeyJobScopeStore store) : IPasskeyTokenScopes
+internal sealed class PasskeyTokenScopes(ServicePasskeys passkeys, IPasskeyJobScopeStore store, TimeProvider time) : IPasskeyTokenScopes
 {
     /// <summary>Nature of the token scopes (<see cref="IPasskeyService.JobChallengeAsync" />).</summary>
     public const string Kind = "jeton";
@@ -51,4 +54,10 @@ internal sealed class PasskeyTokenScopes(ServicePasskeys passkeys, IPasskeyJobSc
         && reference.StartsWith(Kind + ":", StringComparison.Ordinal)
             ? garde.Preuve.Contrat()
             : null;
+
+    // The reference of the token is not a job, as in ServicePasskeys.VerifierJetonAsync.
+    public async Task<IReadOnlyList<string>> GesturesAsync(long tokenId, Ordre ordre, ProxmoxWrite? write, CancellationToken ct) =>
+        await store.GetAsync(Owner(tokenId, ordre.Datacenter ?? ""), ct) is { } garde
+            ? [.. (garde.Preuve.Portee with { Job = null }).GestesDe(ordre, write, time.GetUtcNow())]
+            : [];
 }

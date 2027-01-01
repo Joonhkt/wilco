@@ -141,6 +141,9 @@ internal sealed partial class RightsService
             return new RevokeResultDto { Pending = true, Request = (await RequestAdminRevocationAsync(db, pending, check.Losers, check.Gainers, user, ct)).Request };
         }
 
+        // Removing a Blocked gives rights back: not a revocation, refused if the audit cannot be written.
+        if (AccessRules.IsBlocked([ToDto(row)]))
+            await audit.EnsureWritableAsync(ct);
         db.RoleAssignments.Remove(row);
         await db.SaveChangesAsync(ct);
         // Committed: the rest (access key scopes, audit, permission cache) goes to completion, even if the request is cut.

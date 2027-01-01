@@ -78,6 +78,10 @@ internal static class PbsAccessReader
     {
         var storeList = stores.Where(s => PbsValidator.Datastore(s) is null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Take(Math.Max(1, maxStores)).ToList();
+        // A module has its own token: the commands written for that of wilco would not help.
+        var place = await client.PlaceAsync(ct);
+        tokenId = place ?? tokenId;
+        var check = place is null ? TokenCommands.PbsCheck(tokenId) : "";
         try
         {
             var byPath = await TokenPrivileges.ReadManyAsync(client, PbsPrivileges.Paths(storeList), ct);
@@ -86,8 +90,8 @@ internal static class PbsAccessReader
                 await RefusedAsync(client, byPath, ct));
             return new PbsAccessDto
             {
-                TokenId = tokenId, PermissionsRead = true, Checks = checks, FixCommands = TokenCommands.PbsFix(tokenId, checks),
-                CheckCommand = TokenCommands.PbsCheck(tokenId)
+                TokenId = tokenId, PermissionsRead = true, Checks = checks, FixCommands = place is null ? TokenCommands.PbsFix(tokenId, checks) : [],
+                CheckCommand = check
             };
         }
         catch (ProxmoxApiException ex)
@@ -97,7 +101,7 @@ internal static class PbsAccessReader
                 TokenId = tokenId, PermissionsRead = false,
                 PermissionsError = F(Messages.Pbs_Access_Unreadable, ex.Message),
                 PermissionsErrorText = Entities.Localization.LocalText.Format(() => Messages.Pbs_Access_Unreadable, ex.Text),
-                CheckCommand = TokenCommands.PbsCheck(tokenId)
+                CheckCommand = check
             };
         }
     }

@@ -153,13 +153,14 @@ public static class ClientRules
         !string.IsNullOrWhiteSpace(datacenterName)
         && ClientDatacenters(setting).Any(n => string.Equals(n, datacenterName.Trim(), StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Suggested company name: the pool comment (first line, 200 characters at most), otherwise the code.</summary>
+    /// <summary>Suggested company name: the pool comment (first line, 200 characters at most), otherwise the code; the code too if Ansible would
+    ///     read the comment as a template.</summary>
     public static string NameOf(string? comment, string code)
     {
         var line = (comment ?? "").Split('\n', 2)[0].Trim();
         if (line.Length > 200)
             line = line[..200].TrimEnd();
-        return line.Length >= 2 ? line : code;
+        return line.Length >= 2 && ClientOperationRules.TemplateMarker(line) is null ? line : code;
     }
 
     /// <summary>
@@ -461,6 +462,10 @@ public static class ClientRules
 
     private static bool BelongsTo(string name, IReadOnlyCollection<string> allowed, IReadOnlyCollection<string> others) =>
         allowed.Any(n => StartsWithCode(name, n) && !others.Any(o => o.Length > n.Length && StartsWithCode(name, o)));
+
+    /// <summary>The record as shown: seen through a few of its VMs only, without the people, the notes nor the versions of the whole client.</summary>
+    public static ClientDto Shown(ClientDto client, bool partial) =>
+        partial ? client with { Contact = null, Notes = null, AppVersion = null, InstalledVersion = null } : client;
 
     /// <summary>State of a client's probes: the worst one (down, pending, no measurement, maintenance, up); null without a probe.</summary>
     public static ClientUptimeDto? Uptime(IReadOnlyCollection<UptimeMonitorDto> monitors) =>

@@ -53,15 +53,12 @@
         {
             <button type="button" class="btn btn-secondary vm-dialog-secondary" @onclick="() => _Phase = RelocationPhase.Destination"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</button>
         }
-        @if (_Phase == RelocationPhase.Progress)
-        {
-            <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="CloseAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Fermer")</button>
-        }
-        else if (_Phase == RelocationPhase.Destination && NeedsNetwork)
+        @* In progress or over: the "Close" button of the window is enough. *@
+        @if (_Phase == RelocationPhase.Destination && NeedsNetwork)
         {
             <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanGo)" @onclick="NextAsync"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> @T("Suivant")</button>
         }
-        else
+        else if (_Phase != RelocationPhase.Progress)
         {
             <button type="button" class="btn btn-cmd btn-primary vm-dialog-primary" disabled="@(!CanGo || !ChoicesReady || !_ArmingReady)"
                     title="@NoneReason" @onclick="RelocateAsync">
@@ -152,7 +149,10 @@
     /// <summary>Two steps: several VMs (network and no. of each at the Network step), or a missing VLAN.</summary>
     private bool NeedsNetwork => _Plan?.Mode is not null && Moving.Count > 0 && (Guests.Count > 1 || Absent.Count > 0);
 
-    private bool CanGo => _Plan is { Mode: not null } plan && Moving.Count > 0 && (_Storage ?? plan.Storage) is not null && !_Busy && !_Access.IsViewingAs;
+    /// <summary>The plan shown is the one of the destination and node chosen: another choice is being read otherwise.</summary>
+    private bool PlanIsCurrent => _Plan is { } plan && plan.DestinationId == _DestinationId && plan.Node == _Node;
+
+    private bool CanGo => _Plan is { Mode: not null } plan && PlanIsCurrent && Moving.Count > 0 && (_Storage ?? plan.Storage) is not null && !_Busy && !_Access.IsViewingAs;
 
     /// <summary>Network of each card chosen, new IPs free, no. of each VM free: nothing being checked.</summary>
     private bool ChoicesReady => Changed.All(x => NetworkOf(x.Guest, x.Nic) is not null
@@ -173,6 +173,8 @@
         ? plan.Guests.Count == 1 ? plan.Guests[0].Refusal : T("Aucune de ces VM ne peut partir vers {0}.", chosen.Name)
         : null;
 
+    private static string PendingText(RelocationGuestDto guest) => $"{guest.Name} ({guest.VmId}) : {ObjectList.Values(guest.PendingLeft)}";
+
     private static string Key(RelocationGuestDto guest, RelocationNicDto nic) => $"{guest.VmId}/{nic.Key}";
 
     private static string GroupOf(RelocationNicDto nic) => nic.Vlan is { } vlan ? $"v{vlan}" : $"b{nic.Bridge}";
@@ -186,6 +188,7 @@
     /// <summary>Opens the window and reads the plan (first possible destination).</summary>
     public async Task ShowAsync()
     {
+        _AskDelete = null;
         _Busy = false;
         _Sending = false;
         (_Phase, _Plan, _Error, _ActionError, _Job, _Rows) = (RelocationPhase.Destination, null, null, null, null, []);
@@ -261,6 +264,8 @@
 
     private async Task NextAsync()
     {
+        if (!CanGo)
+            return;
         _Phase = RelocationPhase.Network;
         Propose();
         await CheckAsync();
@@ -422,7 +427,8 @@
 
     private async Task RelocateAsync()
     {
-        if (_Busy)
+        // A click right after a value is typed arrives before the button is greyed out: the values checked are still the previous ones.
+        if (_Busy || !CanGo || !ChoicesReady || !_ArmingReady)
             return;
 
         if (_Plan?.DestinationId is not { } destinationId)
@@ -498,7 +504,25 @@
         }
     }
 
-    /// <summary>Delete the originals kept stopped (a job), in one click: the window carries the target and arming of the origin.</summary>
+    /// <summary>What the buttons of the originals ask to confirm: delete them (true), go back (false), nothing (null).</summary>
+    private bool? _AskDelete;
+
+    private static string DeletionLabel(IReadOnlyList<RelocationDto> kept) =>
+        kept.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", kept.Count);
+
+    private string DeletionText(IReadOnlyList<RelocationDto> kept) => kept.Count == 1
+        ? T("{0} : supprimée à {1}, disques compris. La copie est à {2}.", kept[0].Name, Source.Name, kept[0].DestinationName)
+        : T("Les copies sont à {2}. Supprimées à {1}, disques compris : {0}", ObjectList.Below(kept.Select(k => k.Name)), Source.Name, kept[0].DestinationName);
+
+    private string ReturnText(IReadOnlyList<RelocationDto> kept)
+    {
+        var since = DisplayFormat.DayAt(kept[0].FinishedAt ?? kept[0].StartedAt);
+        return kept.Count == 1
+            ? T("La copie s'arrête à {0}, l'originale reprend sa place à {1}. Ce qui a été écrit sur la copie depuis le {2} n'y est pas.", kept[0].DestinationName, Source.Name, since)
+            : T("Les copies s'arrêtent à {0}, les originales reprennent leur place à {1}. Ce qui a été écrit sur les copies depuis le {2} n'y est pas.", kept[0].DestinationName, Source.Name, since);
+    }
+
+    /// <summary>Delete the originals kept stopped (a job), once confirmed: the window carries the target and arming of the origin.</summary>
     private async Task DeleteKeptAsync(IReadOnlyList<RelocationDto> kept)
     {
         if (_Sending)
@@ -510,6 +534,7 @@
             _ActionError = null;
             var job = await _Runner.RunClientInFormAsync(() => _Api.DeleteKeptRelocationsAsync(new RelocationIdsRequest { Ids = [.. kept.Select(k => k.Id)] }),
                 T("Supprimer les originales"), null, error => _ActionError = error);
+            _AskDelete = null;
             if (job is not null)
                 await LoadRowsAsync();
         }
@@ -531,6 +556,7 @@
             _ActionError = null;
             var job = await _Runner.RunClientInFormAsync(() => _Api.ReturnRelocationsAsync(new RelocationIdsRequest { Ids = [.. kept.Select(k => k.Id)] }),
                 T("Revenir à {0}", Source.Name), null, error => _ActionError = error);
+            _AskDelete = null;
             if (job is not null)
                 await LoadRowsAsync();
         }
@@ -571,7 +597,7 @@
                         @foreach (var d in plan.Destinations)
                         {
                             <PickSquare Icon="bi-buildings" Name="@d.Name" Selected="@(d.Id == plan.DestinationId)" Disabled="@(d.Mode is null)"
-                                        Hint="@(d.Mode switch { RelocationMode.Direct => T("lien direct, à chaud"), RelocationMode.Pbs => T("par le PBS commun, VM arrêtée"), _ => null })"
+                                        Hint="@(d.Mode switch { RelocationMode.Direct => T("lien direct"), RelocationMode.Pbs => T("par le PBS commun, VM arrêtée"), _ => null })"
                                         DisabledReason="@d.Reason" ShowReason Title="@d.Detail" OnClick="() => PickDestinationAsync(d)"/>
                         }
                     </PickSquares>
@@ -579,6 +605,13 @@
             </div>
             @if (chosen is not null && plan.Mode is { } mode)
             {
+                @* Right under the destination: seen without scrolling, before the button. *@
+                @if (Moving.Where(g => g.PendingLeft.Count > 0).ToList() is { Count: > 0 } late)
+                {
+                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div><ObjectLines Text="@T("Changements qui attendent un redémarrage, pas repris à {0} : redémarrez avant pour les garder. En cause :{1}", chosen.Name, ObjectList.Block(late.Select(PendingText)))"/></div>
+                    </div>
+                }
                 @if (single)
                 {
                     <div class="rl-block">
@@ -730,7 +763,7 @@
                         <span class="rl-label">@T("Ce qui va se passer")</span>
                         <div class="rl-box">
                             <div class="rl-lst"><span class="rl-num">1</span><b>@T("Sauvegarde")</b><span class="rl-m">@T("sur {0}, VM arrêtée", plan.PbsStorage)</span><span class="rl-muted">@T("{0} min", estimate.Backup)</span></div>
-                            <div class="rl-lst"><span class="rl-num">2</span><b>@T("Restauration")</b><span class="rl-m">@(single && Moving.FirstOrDefault() is { } one ? T("à {0}, sous le n° {1}", chosen.Name, TargetOf(one)) : T("à {0}", chosen.Name))</span><span class="rl-muted">@T("{0} min", estimate.Restore)</span></div>
+                            <div class="rl-lst"><span class="rl-num">2</span><b>@T("Restauration")</b><span class="rl-m">@(single && Moving.FirstOrDefault() is { } one && TargetOf(one) > 0 ? T("à {0}, sous le n° {1}", chosen.Name, TargetOf(one)) : T("à {0}", chosen.Name))</span><span class="rl-muted">@T("{0} min", estimate.Restore)</span></div>
                             <div class="rl-lst"><span class="rl-num">3</span><b>@T("Démarrage")</b><span class="rl-m">@T("à {0}", chosen.Name)</span><span class="rl-muted">@T("{0} min", estimate.Start)</span></div>
                             <div class="rl-lst"><span class="rl-num">4</span><b>@(single ? T("L'originale") : T("Les originales"))</b><span class="rl-m">@T("arrêtée à {0}, rappel dans {1} jours", plan.SourceName, plan.ReminderDays)</span></div>
                         </div>
@@ -749,7 +782,13 @@
                                 @(single ? T("VM arrêtée : elle arrive arrêtée. L'originale reste à {0}.", plan.SourceName)
                                     : T("VM arrêtées : elles arrivent arrêtées. Les originales restent à {0}.", plan.SourceName))
                             }
-                            else if (single && Absent.Count == 0 && Changed.Count == 0 && Moving.FirstOrDefault() is { } one)
+                            else if (Moving.Any(g => g.Type == GuestType.Lxc && g.Running))
+                            {
+                                @* Proxmox stops a running container, copies it, then starts it on arrival. *@
+                                @(single ? T("Avec coupure : le conteneur est arrêté le temps de la copie, puis redémarre à {0}. L'original reste arrêté à {1}.", chosen.Name, plan.SourceName)
+                                    : T("Avec coupure pour les conteneurs : ils sont arrêtés le temps de leur copie, puis redémarrent à {0}. Les originaux restent arrêtés à {1}.", chosen.Name, plan.SourceName))
+                            }
+                            else if (single && Absent.Count == 0 && Changed.Count == 0 && Moving.FirstOrDefault() is { } one && TargetOf(one) > 0)
                             {
                                 @(TargetOf(one) == one.VmId
                                     ? T("Sans coupure. {0} garde son IP et son n° {1}. L'originale reste arrêtée à {2}.", one.Name, one.VmId, plan.SourceName)
@@ -905,14 +944,14 @@
         var done = steps.Count(s => s.State is JobState.Ok or JobState.Warning);
         var waiting = steps.FirstOrDefault(s => s.State == JobState.Waiting);
         var destination = _Rows.FirstOrDefault()?.DestinationName ?? Chosen?.Name ?? "";
-        var kept = _Rows.Where(r => r.State == RelocationState.Done && r.KeptOnSource).ToList();
+        var kept = _Rows.Where(r => RelocationRules.IsKept(r.State, r.ReminderAt) && r.KeptOnSource).ToList();
         <div class="rl-body">
             <div class="rl-head">
                 @if (job is { IsFinished: true })
                 {
                     @if (done == steps.Count && done > 0)
                     {
-                        <b>@(done == 1 ? T("{0} tourne à {1} depuis {2}.", NameOf(steps[0]), destination, Time(_Rows.Max(r => r.FinishedAt))) : T("Les {0} VM tournent à {1} depuis {2}.", done, destination, Time(_Rows.Max(r => r.FinishedAt))))</b>
+                        <b>@(done == 1 ? T("{0} est à {1} depuis {2}.", NameOf(steps[0]), destination, Time(_Rows.Max(r => r.FinishedAt))) : T("Les {0} VM sont à {1} depuis {2}.", done, destination, Time(_Rows.Max(r => r.FinishedAt))))</b>
                     }
                     else
                     {
@@ -991,13 +1030,24 @@
                     <b>@(kept.Count == 1 ? T("L'originale") : T("Les originales"))</b>
                     <span class="rl-muted">@(kept.Count == 1 ? T("Arrêtée à {0}. Rappel le {1} ; jamais supprimée toute seule.", Source.Name, Day(kept[0].ReminderAt)) : T("Arrêtées à {0}. Rappel le {1} ; jamais supprimées toutes seules.", Source.Name, Day(kept.Min(k => k.ReminderAt))))</span>
                     <span class="rl-actions">
-                        <button type="button" class="btn btn-danger btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => DeleteKeptAsync(kept)">
-                            <i class="bi bi-trash" aria-hidden="true"></i> @(kept.Count == 1 ? T("Supprimer l'originale") : T("Supprimer les {0} originales", kept.Count))
+                        <button type="button" class="btn btn-danger btn-sm" disabled="@(_AskDelete is not null || _Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => _AskDelete = true">
+                            <i class="bi bi-trash" aria-hidden="true"></i> @DeletionLabel(kept)
                         </button>
-                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => ReturnAsync(kept)">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@(_AskDelete is not null || _Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => _AskDelete = false">
                             <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Revenir à {0}", Source.Name)
                         </button>
                     </span>
+                    @if (_AskDelete is { } deletes)
+                    {
+                        // Below the two buttons, which stay in place and grey: a double click can never reach the one that confirms.
+                        <ObjectLines Text="@(deletes ? DeletionText(kept) : ReturnText(kept))"/>
+                        <span class="rl-actions">
+                            <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@_Sending" @onclick="() => _AskDelete = null"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
+                            <button type="button" class="btn @(deletes ? "btn-danger" : "btn-primary") btn-sm" disabled="@(_Sending || !_ArmingReady || _Access.IsViewingAs)" @onclick="() => deletes ? DeleteKeptAsync(kept) : ReturnAsync(kept)">
+                                <i class="bi @(deletes ? "bi-trash" : "bi-arrow-counterclockwise")" aria-hidden="true"></i> @(deletes ? DeletionLabel(kept) : T("Revenir à {0}", Source.Name))
+                            </button>
+                        </span>
+                    }
                 </div>
             }
             else if (job is { IsFinished: false })

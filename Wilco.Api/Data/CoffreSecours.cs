@@ -20,8 +20,12 @@ public interface ICoffreSecours
 {
     Task<CoffreSecoursEtatDto> EtatAsync(CancellationToken ct);
 
-    /// <summary>New code (the old one no longer opens anything); the code is only returned by this call.</summary>
-    Task<CoffreSecoursCreeDto> CreerAsync(AppUser user, CancellationToken ct);
+    /// <summary>
+    ///     New code (the old one no longer opens anything); the code is only returned by this call. What the vault has lost stays in the copy. A copy
+    ///     that the vault can no longer open is refused (<see cref="ApiErrorCodes.RescueCopyWouldBeLost" />), unless <paramref name="giveUp" /> is the
+    ///     context of that very refusal.
+    /// </summary>
+    Task<CoffreSecoursCreeDto> CreerAsync(AppUser user, CancellationToken ct, string? giveUp = null);
 
     /// <summary>Puts back into the vault the secrets that are missing there and the audit chain key;
     /// wrong code counted, lockout after the configured number.</summary>
@@ -128,32 +132,37 @@ internal sealed class CoffreSecoursService(
     /// <summary>Data key in the vault: the copy is taken again without the code as long as the vault is there.</summary>
     internal static readonly CleSecret DataKey = CleSecret.DuCoeur("secours-cle");
 
+    /// <summary>Entry of the copy beside a secret: where it was given for (<see cref="SecretDestination.ToText" />); absent from older copies.</summary>
+    private const string DestinationPrefix = "Destination:";
+
     private readonly SemaphoreSlim _Gate = new(1, 1);
 
     public void Dispose() => _Gate.Dispose();
 
     public async Task<CoffreSecoursEtatDto> EtatAsync(CancellationToken ct) => State(await ReadAsync(ct));
 
-    public async Task<CoffreSecoursCreeDto> CreerAsync(AppUser user, CancellationToken ct)
+    public async Task<CoffreSecoursCreeDto> CreerAsync(AppUser user, CancellationToken ct, string? giveUp = null)
     {
         await _Gate.WaitAsync(ct);
         try
         {
+            var old = await ReadAsync(ct);
+            var previous = old is null ? null : OpenCopy(old);
+            var givenUp = old is not null && previous is null ? await GiveUpAsync(user, old, giveUp, ct) : null;
             var code = CoffreSecoursCrypto.Generate();
             var salt = RandomNumberGenerator.GetBytes(16);
             var dataKey = RandomNumberGenerator.GetBytes(32);
             var wrapped = CoffreSecoursCrypto.Seal(CoffreSecoursCrypto.Derive(CoffreSecoursCrypto.Normalize(code)!, salt, CoffreSecoursCrypto.Iterations), dataKey);
-            var (copy, fingerprint, count) = await SealCopyAsync(dataKey, ct);
+            var (copy, fingerprint, count) = await SealCopyAsync(dataKey, previous, ct);
             var now = time.GetUtcNow();
             var row = new CoffreSecoursLigne(Convert.ToBase64String(salt), CoffreSecoursCrypto.Iterations, Convert.ToBase64String(wrapped),
                 CoffreSecoursCrypto.Fingerprint(dataKey), copy, fingerprint, count, now, now, user.Email, 0, null);
-            // Key into the vault first, then the row: if the database refuses, the previous key comes back (otherwise the vault keeps a key that the
-            // previous row does not know, and the copy is never refreshed again). The old code stays valid: its row has not moved.
+            // The row, then the key into the vault, then the commit: whatever stops in between, the vault keeps the key of the row in place (otherwise the
+            // copy is never refreshed again) and the old code stays valid. Commit refused: the previous key comes back.
             var previousKey = coffre.Lire(DataKey);
-            coffre.Ecrire(DataKey, Convert.ToBase64String(dataKey));
             try
             {
-                await WriteAsync(row, user.Email, ct);
+                await WriteAsync(row, user.Email, ct, () => coffre.Ecrire(DataKey, Convert.ToBase64String(dataKey)));
             }
             catch
             {
@@ -167,6 +176,7 @@ internal sealed class CoffreSecoursService(
             await audit.LogAsync(user, AuditActions.VaultRescueCreate, AuditEntityTypes.Security, "coffre-secours", new AuditContext
             {
                 EntityName = "Coffre", Detail = Entities.Localization.AuditDetail.Of(nameof(Messages.AuditText_CoffreSecours_Created), count)
+                         + (givenUp is null ? null : Entities.Localization.AuditDetail.Of(nameof(Messages.AuditText_CoffreSecours_GivenUp), givenUp))
             });
             // Health: "No vault rescue code" (block of the first datacenter) disappears when the check is run again, not at the next scheduled one.
             if (datacenters is not null)
@@ -197,11 +207,19 @@ internal sealed class CoffreSecoursService(
                         ?? throw new InvalidOperationException("Copie de secours illisible avec la clé de données déballée.");
             var copied = JsonSerializer.Deserialize<Dictionary<string, string>>(plain) ?? [];
 
-            var restored = 0;
+            var (restored, setAside) = (0, 0);
+            var destinations = await DestinationsAsync(ct);
             foreach (var cle in await transfert.ClesConnuesAsync(ct))
             {
                 if (cle.Texte == AuditChainVault.CleDeLaChaine.Texte || !copied.TryGetValue(cle.Texte, out var value) || coffre.Lire(cle) is { Length: > 0 })
                     continue;
+                if (!StillGoesThere(copied, cle, destinations))
+                {
+                    logger.LogWarning("Coffre : secret {Cle} de la copie laissé de côté, sa destination a changé depuis (à ressaisir)", cle);
+                    setAside++;
+                    continue;
+                }
+
                 coffre.Ecrire(cle, value);
                 restored++;
             }
@@ -220,9 +238,10 @@ internal sealed class CoffreSecoursService(
             await audit.LogAsync(user, AuditActions.VaultRescueRestore, AuditEntityTypes.Security, "coffre-secours", new AuditContext
             {
                 EntityName = "Coffre", Detail = Entities.Localization.AuditDetail.Of(nameof(Messages.AuditText_CoffreSecours_Restored), restored, chainKeyRestored ? 1 : 0)
+                         + (setAside == 0 ? null : Entities.Localization.AuditDetail.Of(nameof(Messages.AuditText_CoffreSecours_SetAside), setAside))
             });
             logger.LogWarning("Coffre : restauré par le code de secours, {Count} secret(s) remis, clé de la chaîne remise : {Chain}", restored, chainKeyRestored);
-            return new CoffreSecoursRestaureDto { Restored = restored, ChainKeyRestored = chainKeyRestored };
+            return new CoffreSecoursRestaureDto { Restored = restored, ChainKeyRestored = chainKeyRestored, SetAside = setAside };
         }
         finally
         {
@@ -235,13 +254,10 @@ internal sealed class CoffreSecoursService(
         await _Gate.WaitAsync(ct);
         try
         {
-            if (await ReadAsync(ct) is not { } row || coffre.Lire(DataKey) is not { Length: > 0 } stored)
+            // Vault rebuilt without the key of the copy (loss): the previous copy is kept as is, only the code reopens it.
+            if (await ReadAsync(ct) is not { } row || KeyOf(row) is not { } dataKey)
                 return false;
-            var dataKey = Convert.FromBase64String(stored);
-            // Vault rebuilt without this key (loss): the previous copy is kept as is, only the code reopens it.
-            if (CoffreSecoursCrypto.Fingerprint(dataKey) != row.KeyFingerprint)
-                return false;
-            var (copy, fingerprint, count) = await SealCopyAsync(dataKey, ct);
+            var (copy, fingerprint, count) = await SealCopyAsync(dataKey, OpenCopy(row), ct);
             if (fingerprint == row.CopyFingerprint)
                 return false;
             await WriteAsync(row with { Copy = copy, CopyFingerprint = fingerprint, Secrets = count, CopiedAt = time.GetUtcNow() }, null, ct);
@@ -253,15 +269,80 @@ internal sealed class CoffreSecoursService(
         }
     }
 
-    private async Task<(string Copy, string Fingerprint, int Count)> SealCopyAsync(byte[] dataKey, CancellationToken ct)
+    /// <summary>Key of the copy, null when the vault has lost it or holds another one.</summary>
+    private byte[]? KeyOf(CoffreSecoursLigne row) =>
+        coffre.Lire(DataKey) is { Length: > 0 } stored && Convert.FromBase64String(stored) is var key && CoffreSecoursCrypto.Fingerprint(key) == row.KeyFingerprint
+            ? key
+            : null;
+
+    /// <summary>What the copy holds, null when the vault cannot open it.</summary>
+    private Dictionary<string, string>? OpenCopy(CoffreSecoursLigne row) =>
+        KeyOf(row) is { } key && CoffreSecoursCrypto.Open(key, Convert.FromBase64String(row.Copy)) is { } plain
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(plain)
+            : null;
+
+    /// <summary>
+    ///     The vault cannot open the copy in place, so a new code would erase it with what it alone holds: refused, audited, with the names of the secrets
+    ///     absent from the vault. Returns those names when <paramref name="giveUp" /> accepts this very loss.
+    /// </summary>
+    private async Task<string> GiveUpAsync(AppUser user, CoffreSecoursLigne old, string? giveUp, CancellationToken ct)
+    {
+        var absent = (await transfert.ClesConnuesAsync(ct)).Where(cle => coffre.Lire(cle) is not { Length: > 0 }).Select(cle => cle.Texte)
+            .Order(StringComparer.Ordinal).ToList();
+        var names = absent.Count == 0 ? "-" : string.Join(", ", absent);
+        var word = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{old.CreatedAt.UtcTicks}\n{old.CopiedAt.UtcTicks}\n{names}")));
+        if (giveUp == word)
+        {
+            logger.LogWarning("Coffre : ancienne copie de secours abandonnée, secrets absents du coffre : {Names}", names);
+            return names;
+        }
+
+        await audit.LogAsync(user, AuditActions.VaultRescueCreate, AuditEntityTypes.Security, "coffre-secours", new AuditContext
+        {
+            EntityName = "Coffre", Success = false, Detail = Entities.Localization.AuditDetail.Of(nameof(Messages.AuditText_CoffreSecours_CreateRefused), names)
+        });
+        throw new ApiException(ApiErrorCodes.RescueCopyWouldBeLost, string.Format(System.Globalization.CultureInfo.CurrentCulture,
+            Messages.Error_CoffreSecours_ForeignCopy, names), StatusCodes.Status409Conflict, context: word);
+    }
+
+    /// <summary>
+    ///     Copy of the secrets of the vault, each with its destination. A secret of the <paramref name="previous" /> copy that the vault has lost since, and
+    ///     that its row still expects at the same destination, stays in the copy: a poorer vault never empties it.
+    /// </summary>
+    private async Task<(string Copy, string Fingerprint, int Count)> SealCopyAsync(byte[] dataKey, Dictionary<string, string>? previous, CancellationToken ct)
     {
         var secrets = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var destinations = await DestinationsAsync(ct);
+        var (count, lost) = (0, 0);
         foreach (var cle in await transfert.ClesConnuesAsync(ct))
-            if (coffre.Lire(cle) is { Length: > 0 } value)
-                secrets[cle.Texte] = value;
+        {
+            var value = coffre.Lire(cle);
+            if (value is not { Length: > 0 } && previous is not null && previous.TryGetValue(cle.Texte, out value) && StillGoesThere(previous, cle, destinations))
+                lost++;
+            else if (coffre.Lire(cle) is not { Length: > 0 })
+                continue;
+            secrets[cle.Texte] = value!;
+            if (destinations.TryGetValue(cle, out var destination))
+                secrets[DestinationPrefix + cle.Texte] = destination.ToText();
+            count++;
+        }
+
+        if (lost > 0)
+            logger.LogWarning("Coffre : {Count} secret(s) absent(s) du coffre gardé(s) dans la copie de secours (coffre perdu ? à restaurer avec le code)", lost);
         var plain = JsonSerializer.SerializeToUtf8Bytes(secrets);
-        return (Convert.ToBase64String(CoffreSecoursCrypto.Seal(dataKey, plain)), CoffreSecoursCrypto.Fingerprint([.. dataKey, .. plain]), secrets.Count);
+        return (Convert.ToBase64String(CoffreSecoursCrypto.Seal(dataKey, plain)), CoffreSecoursCrypto.Fingerprint([.. dataKey, .. plain]), count);
     }
+
+    /// <summary>Where each secret of the vault goes today, according to the database.</summary>
+    private async Task<Dictionary<CleSecret, SecretDestination>> DestinationsAsync(CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await SecretDestinations.ReadAsync(db, ct);
+    }
+
+    /// <summary>The secret of a copy may still go where its row sends it today; a copy from before the destinations says nothing: accepted as before.</summary>
+    private static bool StillGoesThere(Dictionary<string, string> copy, CleSecret cle, Dictionary<CleSecret, SecretDestination> today) =>
+        !today.TryGetValue(cle, out var now) || !copy.TryGetValue(DestinationPrefix + cle.Texte, out var text) || SecretDestination.Parse(text)?.Covers(now) == true;
 
     private async Task<ApiException> WrongCodeAsync(AppUser user, CoffreSecoursLigne row, DateTimeOffset now, CancellationToken ct)
     {
@@ -296,7 +377,7 @@ internal sealed class CoffreSecoursService(
         return json is null ? null : JsonSerializer.Deserialize<CoffreSecoursLigne>(json);
     }
 
-    private async Task WriteAsync(CoffreSecoursLigne row, string? author, CancellationToken ct)
+    private async Task WriteAsync(CoffreSecoursLigne row, string? author, CancellationToken ct, Action? vault = null)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var json = JsonSerializer.Serialize(row);
@@ -313,7 +394,7 @@ internal sealed class CoffreSecoursService(
                 existing.UpdatedBy = author;
         }
 
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(vault, ct);
     }
 
     private static CoffreSecoursEtatDto State(CoffreSecoursLigne? row) => row is null

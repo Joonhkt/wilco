@@ -15,6 +15,12 @@ internal interface IRelocationStore
     /// <summary>Relocations of which a VM is still kept stopped (original, or copy after a way back).</summary>
     Task<IReadOnlyList<RelocationRow>> KeptAsync(CancellationToken ct);
 
+    /// <summary>Moves waiting or running; whether their job still runs is for the caller to see.</summary>
+    Task<IReadOnlyList<RelocationRow>> OpenAsync(CancellationToken ct);
+
+    /// <summary>Moves of these VMs (original or copy in this datacenter) that have not arrived; whether their job still runs is for the caller to see.</summary>
+    Task<IReadOnlyList<RelocationRow>> UnfinishedAsync(string datacenterId, IReadOnlyCollection<int> vmIds, CancellationToken ct);
+
     /// <summary>Numbers of the VMs of this datacenter relocated elsewhere (arrival done): the original is no longer "deleted" there when it disappears.</summary>
     Task<IReadOnlySet<int>> MovedAwayAsync(string sourceId, CancellationToken ct);
 
@@ -34,7 +40,8 @@ internal sealed class RelocationStore(IDbContextFactory<WilcoDbContext> contexts
         if (vmIds.Count == 0)
             return;
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var kept = await db.Relocations.Where(x => (x.State == RelocationState.Done || x.State == RelocationState.Returned)
+        var kept = await db.Relocations.Where(x => (x.State == RelocationState.Done || x.State == RelocationState.Returned
+                                                       || (x.State == RelocationState.Failed && x.ReminderAt != null))
                                                    && (x.SourceId == datacenterId || x.DestinationId == datacenterId)).ToListAsync(ct);
         var ended = kept.Where(r => RelocationRules.KeptEnded(r.KeptOnSource ? r.SourceId : r.DestinationId, r.KeptVmId, r.FinishedAt ?? r.StartedAt,
             datacenterId, vmIds, before)).ToList();
@@ -67,6 +74,23 @@ internal sealed class RelocationStore(IDbContextFactory<WilcoDbContext> contexts
         return await db.Relocations.AsNoTracking().Where(x => ids.Contains(x.Id)).OrderBy(x => x.Id).ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<RelocationRow>> OpenAsync(CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.Relocations.AsNoTracking()
+            .Where(x => x.State == RelocationState.Pending || x.State == RelocationState.Running)
+            .OrderBy(x => x.Id).ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<RelocationRow>> UnfinishedAsync(string datacenterId, IReadOnlyCollection<int> vmIds, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.Relocations.AsNoTracking()
+            .Where(x => x.State == RelocationState.Pending || x.State == RelocationState.Running || x.State == RelocationState.Failed)
+            .Where(x => (x.SourceId == datacenterId && vmIds.Contains(x.VmId)) || (x.DestinationId == datacenterId && vmIds.Contains(x.TargetVmId ?? x.VmId)))
+            .OrderByDescending(x => x.Id).ToListAsync(ct);
+    }
+
     public async Task<IReadOnlySet<int>> MovedAwayAsync(string sourceId, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
@@ -84,7 +108,8 @@ internal sealed class RelocationStore(IDbContextFactory<WilcoDbContext> contexts
     public async Task<IReadOnlyList<RelocationRow>> KeptAsync(CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        return await db.Relocations.AsNoTracking().Where(x => x.State == RelocationState.Done || x.State == RelocationState.Returned)
+        return await db.Relocations.AsNoTracking().Where(x => x.State == RelocationState.Done || x.State == RelocationState.Returned
+                                                                    || (x.State == RelocationState.Failed && x.ReminderAt != null))
             .OrderBy(x => x.Id).ToListAsync(ct);
     }
 

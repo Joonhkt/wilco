@@ -49,8 +49,9 @@ public enum ModeRestauration
 public sealed record SauvegardeClient(string Id, DateTimeOffset Creee, long? Taille);
 
 /// <summary>
-///     What the client asks for a restore: a backup from the pushed list (opaque identifier), the mode, whether or not to start the
-///     copy, and for "in place" the server name typed again (the core compares it with the real name). No free field of any other sort.
+///     What the client asks for a restore: a backup from the pushed list (opaque identifier), the mode, whether to start the
+///     copy (older portal: the core refuses it), and for "in place" the server name typed again (the core compares it with the real name).
+///     No free field of any other sort.
 /// </summary>
 public sealed record Restauration(string Sauvegarde, ModeRestauration Mode, bool Demarrer, string? Confirmation = null);
 
@@ -321,6 +322,15 @@ public static class CodesDemande
 
     /// <summary>Action accepted then refused by the connector or failed on Proxmox.</summary>
     public const string Echec = "echec";
+
+    /// <summary>A copy is never started beside its server: it has the same addresses.</summary>
+    public const string CopieDemarree = "copie-demarree";
+
+    /// <summary>Request issued before the start of the core, which no longer knows whether it was done (Rust core): to be asked again.</summary>
+    public const string AvantDemarrage = "avant-demarrage";
+
+    /// <summary>Beyond a ceiling of the core (Rust core).</summary>
+    public const string TropDeDemandes = "trop-de-demandes";
 }
 
 /// <summary>Common rules of the link (bounded formats, port, path).</summary>

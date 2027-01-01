@@ -14,11 +14,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 using Wilco.Api.Configuration;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Connecteur.Coffre;
 
 namespace Wilco.Api.Services;
 
@@ -61,10 +63,16 @@ internal sealed class ConfigurationTransferService(
     IMemoryCache ciphers,
     TimeProvider time,
     CoffreTransfert coffre,
-    Wilco.Connecteur.Coffre.ICoffreSecrets coffreSecrets,
+    ICoffreSecrets coffreSecrets,
     IAccessContext caller,
     ProductionPasskeyGuard passkeyGuard,
-    EndpointUrlRules? urls = null) : IConfigurationTransferService
+    EndpointUrlRules? urls = null,
+    IPbsServerRepository? backupServers = null,
+    IJobRunner? jobs = null,
+    IAuditRepository? journal = null,
+    IEtatWilcoService? state = null,
+    IHttpContextAccessor? http = null,
+    IRightsService? rights = null) : IConfigurationTransferService
 {
     private const long Megabyte = 1024 * 1024;
 
@@ -92,19 +100,20 @@ internal sealed class ConfigurationTransferService(
                 // Value that the Settings screen would refuse (bounds, "javascript:" link, checks specific to a setting): file refused.
                 Invalid = SettingRefusal,
                 // Author and date: whoever imports, now; those of the file count neither for the summary nor for the write.
-                Author = (row, user, now) =>
+                Author = (row, author) =>
                 {
-                    row.UpdatedBy = user.Email;
-                    row.UpdatedAt = now;
+                    row.UpdatedBy = author.User.Email;
+                    row.UpdatedAt = author.Now;
                 }
             }
         ],
         [ConfigurationParts.Datacenters] =
         [
             new Table<EndpointRow>(EndpointsTable, db => db.Endpoints,
-                new Secret(nameof(EndpointRow.TokenSecret), MasterEncrypted: true, [nameof(EndpointRow.ApiUrl), nameof(EndpointRow.TokenId), nameof(EndpointRow.TlsFingerprint)],
-                    Vault: row => Text(row, "Id") is { } id ? Wilco.Connecteur.Coffre.CleSecret.DuPointAcces(id) : null))
+                new Secret(nameof(EndpointRow.TokenSecret), MasterEncrypted: true,
+                    Vault: row => Text(row, "Id") is { } id ? CleSecret.DuPointAcces(id) : null))
             {
+                Destination = SecretDestinations.Of,
                 // Replace only removes what "Delete" would remove (environments and Lab datacenter kept).
                 KeepRefusal = (db, row, ct) => DatacenterService.LaboRefusalAsync(db, row.Id, row.Name, ct),
                 Label = row => row.Name
@@ -121,7 +130,13 @@ internal sealed class ConfigurationTransferService(
                     ? string.Format(CultureInfo.CurrentCulture, Messages.Configuration_UnknownFunction, Text(row, nameof(RoleRow.Name)) ?? "?", unknown)
                     : null
             },
-            new Table<UserRow>("Users", db => db.Users, new Secret(nameof(UserRow.PasswordHash), MasterEncrypted: false)),
+            new Table<UserRow>("Users", db => db.Users, new Secret(nameof(UserRow.PasswordHash), MasterEncrypted: false))
+            {
+                // Password and address of an admin: only their own page, or a reset confirmed by another admin, changes them. The address counts: a reset
+                // goes there. The break-glass mark is never set or removed by a file on an account that is already here.
+                Kept = (row, author) => author.Admins.Contains(row.Id) || row.BreakGlass ? AdminColumns : [nameof(UserRow.BreakGlass)],
+                Label = row => row.Login
+            },
             new Table<GroupRow>("Groups", db => db.Groups),
             new Table<GroupMemberRow>("GroupMembers", db => db.GroupMembers),
             // Object groups, before the permissions granted on them: without them, an imported permission would apply to nothing. A built-in group
@@ -144,20 +159,31 @@ internal sealed class ConfigurationTransferService(
             new Table<ActionScheduleRow>("ActionSchedules", db => db.ActionSchedules)
             {
                 // Owner: whoever imports, never an account written in the file; at the set time, the rest runs with their permissions of the moment.
-                // PBS arming never imported (closed by default): whoever imports re-arms through the normal path (editing the schedule).
+                // Arming never imported (closed by default): whoever imports re-arms through the normal path (editing the schedule).
+                // Switched off: a file starts nothing by itself. The same one here stays as it is.
                 AuthorColumns =
                 [
-                    nameof(ActionScheduleRow.UpdatedAt), nameof(ActionScheduleRow.UserId), nameof(ActionScheduleRow.UserEmail),
-                    nameof(ActionScheduleRow.UserRolesJson), nameof(ActionScheduleRow.AccessJson), nameof(ActionScheduleRow.PbsArmed)
+                    nameof(ActionScheduleRow.Active), nameof(ActionScheduleRow.NextRunAt), nameof(ActionScheduleRow.UpdatedAt), nameof(ActionScheduleRow.UserId), nameof(ActionScheduleRow.UserEmail),
+                    nameof(ActionScheduleRow.UserRolesJson), nameof(ActionScheduleRow.AccessJson), nameof(ActionScheduleRow.PbsArmed),
+                    nameof(ActionScheduleRow.Arming), nameof(ActionScheduleRow.LastOutcome), nameof(ActionScheduleRow.LastMessage), nameof(ActionScheduleRow.StoppedByDeparture)
                 ],
-                Author = (row, user, now) =>
+                Author = (row, author) =>
                 {
-                    row.UserId = user.Id;
-                    row.UserEmail = user.Email;
-                    row.UserRolesJson = JsonSerializer.Serialize(user.Roles, _OwnerJson);
-                    row.AccessJson = JsonSerializer.Serialize(new AccessInputs(user.Id, user.Email, [], []), _OwnerJson);
-                    row.UpdatedAt = now;
+                    row.UserId = author.User.Id;
+                    row.UserEmail = author.User.Email;
+                    row.UserRolesJson = JsonSerializer.Serialize(author.User.Roles, _OwnerJson);
+                    // Imported by an API/MCP key: its limits stay on what it brings.
+                    row.AccessJson = JsonSerializer.Serialize(new AccessInputs(author.User.Id, author.User.Email, [], [], author.Inputs?.Key, author.Inputs?.KeyId),
+                        _OwnerJson);
+                    row.UpdatedAt = author.Now;
                     row.PbsArmed = false;
+                    row.Arming = null;
+                    row.Active = false;
+                    row.NextRunAt = null;
+                    // Off until a person switches it on: nothing that would make it one wilco stopped here.
+                    row.LastOutcome = null;
+                    row.LastMessage = null;
+                    row.StoppedByDeparture = null;
                 }
             }
         ],
@@ -168,25 +194,29 @@ internal sealed class ConfigurationTransferService(
         [ConfigurationParts.Integrations] =
         [
             new Table<IntegrationRow>("Integrations", db => db.Integrations,
-                new Secret(nameof(IntegrationRow.Secret), MasterEncrypted: true, [nameof(IntegrationRow.Url), nameof(IntegrationRow.Username)],
-                    Vault: row => IntegrationKey(row) is { } type ? SecretsIntegrations.Cle(SecretsIntegrations.Integrations, type) : null)),
+                new Secret(nameof(IntegrationRow.Secret), MasterEncrypted: true,
+                    Vault: row => IntegrationKey(row) is { } type ? SecretsIntegrations.Cle(SecretsIntegrations.Integrations, type) : null))
+            {
+                Destination = SecretDestinations.Of
+            },
             new Table<ReverseProxyRow>("ReverseProxies", db => db.ReverseProxies,
-                new Secret(nameof(ReverseProxyRow.Secret), MasterEncrypted: true, [nameof(ReverseProxyRow.Address), nameof(ReverseProxyRow.Username)],
+                new Secret(nameof(ReverseProxyRow.Secret), MasterEncrypted: true,
                     Vault: row => Text(row, "Id") is { } id ? SecretsIntegrations.Cle(SecretsIntegrations.ReverseProxies, id) : null))
             {
+                Destination = SecretDestinations.Of,
                 // Path read by "cat" on the HAProxy host: validated as on saving.
                 Invalid = row => Text(row, nameof(ReverseProxyRow.ConfigPath)) is { } path && !Entities.Validation.ReverseProxyValidator.IsHaproxyConfigPath(path)
                     ? string.Format(CultureInfo.CurrentCulture, Messages.Configuration_BadConfigPath, Text(row, nameof(ReverseProxyRow.Name)) ?? "?")
                     : null
             },
             new Table<DockerKeyRow>("DockerKeys", db => db.DockerKeys,
-                new Secret(nameof(DockerKeyRow.PrivateKey), MasterEncrypted: true, [nameof(DockerKeyRow.PublicKey)],
+                new Secret(nameof(DockerKeyRow.PrivateKey), MasterEncrypted: true,
                     Vault: row => row["Id"] is JsonValue id && id.TryGetValue<int>(out var n)
                         ? SecretsIntegrations.Cle(SecretsIntegrations.Docker, n.ToString(CultureInfo.InvariantCulture))
-                        : null)) { SecretsOnly = true },
+                        : null)) { SecretsOnly = true, Destination = SecretDestinations.Of },
             new Table<NodeSshKeyRow>("NodeSshKeys", db => db.NodeSshKeys,
-                new Secret(nameof(NodeSshKeyRow.PrivateKey), MasterEncrypted: true, [nameof(NodeSshKeyRow.PublicKey)],
-                    Vault: _ => Wilco.Connecteur.Coffre.CleSecret.DeLaCleSsh())) { SecretsOnly = true }
+                new Secret(nameof(NodeSshKeyRow.PrivateKey), MasterEncrypted: true,
+                    Vault: _ => CleSecret.DeLaCleSsh())) { SecretsOnly = true, Destination = SecretDestinations.Of }
         ]
     };
 
@@ -202,7 +232,7 @@ internal sealed class ConfigurationTransferService(
             parts.Add(new ConfigurationPartInfo(key, ConfigurationParts.FileOf(key), count));
         }
 
-        var targets = (await datacenters.GetAllAsync(ct)).Select(d => new ConfigurationArmTarget(d.ToRef(), d.Kind)).ToList();
+        var targets = (await ServersAsync(ct)).Select(d => new ConfigurationArmTarget(d.ToRef(), d.Kind)).ToList();
         return new ConfigurationSummaryDto { Parts = parts, DatabaseBytes = await database.SizeAsync(ct), Targets = targets };
     }
 
@@ -246,7 +276,7 @@ internal sealed class ConfigurationTransferService(
         // Secrets or database: "Permissions and accounts" and arming of each datacenter, refusal audited.
         if (ConfigurationImportRules.ExportGuarded(request.Secrets, request.Database))
         {
-            RequireRights();
+            RequireRights(Messages.Configuration_RightsExportCeiling);
             await RequireArmedAsync(user, request.Database ? Messages.Configuration_DatabaseLocked : Messages.Configuration_SecretsLocked, ct);
         }
 
@@ -373,15 +403,26 @@ internal sealed class ConfigurationTransferService(
         return refusals;
     }
 
+    /// <summary>
+    ///     Passkey settings of the file, under the rules of the Settings page. The arming by passkey is never switched off by an import, which
+    ///     carries no signature: a row that switches it off, Replace without its row, or the whole database (its content is not read here).
+    /// </summary>
     private async Task RefusePasskeyArmingAsync(ConfigurationImportRequest request, ConfigurationPackageContent package, CancellationToken ct)
     {
+        var armingOn = settings.GetBoolean(ZoneSettings.ProductionPasskey);
+        if (armingOn && request.Database)
+            throw ApiException.Validation(Messages.Error_Setting_ProductionPasskeyOffImport);
         if (!request.Modes.TryGetValue(ConfigurationParts.Settings, out var mode) || !package.Parts.TryGetValue(ConfigurationParts.Settings, out var part))
             return;
-        string? FileValue(SettingDefinition definition) => ConfigurationPackage.Rows(part, SettingsTable)
+        List<string?> FileValues(SettingDefinition definition) => [.. ConfigurationPackage.Rows(part, SettingsTable)
             .Where(row => row[nameof(SettingRow.Key)] is JsonValue key && key.TryGetValue<string>(out var text) && text == definition.Key)
-            .Select(row => row[nameof(SettingRow.Value)] is JsonValue value && value.TryGetValue<string>(out var content) ? content : null)
-            .FirstOrDefault();
-        var wanted = FileValue(ZoneSettings.ProductionPasskey);
+            .Select(row => row[nameof(SettingRow.Value)] is JsonValue value && value.TryGetValue<string>(out var content) ? content : null)];
+        string? FileValue(SettingDefinition definition) => FileValues(definition).FirstOrDefault();
+        // Every row counts: a key written twice does not hide the one that switches it off.
+        var armingRows = FileValues(ZoneSettings.ProductionPasskey);
+        if (armingOn && (armingRows.Any(v => v is null || !SettingRules.AsBoolean(v)) || (armingRows.Count == 0 && mode == ConfigurationImportMode.Replace)))
+            throw ApiException.Validation(Messages.Error_Setting_ProductionPasskeyOffImport);
+        var wanted = armingRows.FirstOrDefault();
         var fileOrigin = FileValue(ZoneSettings.PasskeyOrigin);
         if (wanted is null && fileOrigin is null)
             return;
@@ -395,6 +436,30 @@ internal sealed class ConfigurationTransferService(
         if (fileOrigin is not null && passkeyGuard.OriginRefusal(ZoneSettings.PasskeyOrigin, fileOrigin, passkeyOn) is { } originRefusal)
             throw ApiException.Validation(originRefusal);
     }
+
+    /// <summary>Armed by passkey, a production is taken out of production with a signature, which an import does not carry: the file is refused.</summary>
+    private async Task RefuseLeavingProductionAsync(ConfigurationImportRequest request, ConfigurationPackageContent package, CancellationToken ct)
+    {
+        if (!settings.GetBoolean(ZoneSettings.ProductionPasskey) || !request.Modes.ContainsKey(ConfigurationParts.Datacenters)
+            || !package.Parts.TryGetValue(ConfigurationParts.Datacenters, out var part))
+            return;
+        // Protection absent from the file: unchanged. Written, only "Production" keeps it, as a number or as text.
+        var lowered = ConfigurationPackage.Rows(part, EndpointsTable)
+            .Where(row => row.TryGetPropertyValue(nameof(EndpointRow.Protection), out var value) && !IsProduction(value))
+            .Select(row => Text(row, nameof(EndpointRow.Id))).OfType<string>().ToList();
+        if (lowered.Count == 0)
+            return;
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var names = await db.Endpoints.Where(e => lowered.Contains(e.Id) && e.Protection == DatacenterProtection.Production)
+            .OrderBy(e => e.Name).Select(e => e.Name).ToListAsync(ct);
+        if (names.Count > 0)
+            throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_LeaveProductionImport, ObjectList.Block(names)));
+    }
+
+    private static bool IsProduction(JsonNode? value) =>
+        value is JsonValue written && (written.TryGetValue<int>(out var number)
+            ? number == (int)DatacenterProtection.Production
+            : written.TryGetValue<string>(out var text) && text == nameof(DatacenterProtection.Production));
 
     private async Task<ConfigurationImportReportDto> ImportCoreAsync(ConfigurationImportRequest request, bool apply, AppUser user, bool demo, ImportTrace trace,
         CancellationToken ct)
@@ -442,6 +507,7 @@ internal sealed class ConfigurationTransferService(
         try
         {
             await RefusePasskeyArmingAsync(request, package, ct);
+            await RefuseLeavingProductionAsync(request, package, ct);
         }
         catch (ApiException refused) when (refused.StatusCode == StatusCodes.Status400BadRequest)
         {
@@ -476,13 +542,15 @@ internal sealed class ConfigurationTransferService(
         if (apply && !demo)
         {
             if (ConfigurationImportRules.ImportNeedsRights(request.Modes.Keys))
-                RequireRights(true);
+                RequireRights(Messages.Configuration_RightsImportCeiling);
             if (ConfigurationImportRules.ImportNeedsArming(request.Modes.Keys))
                 await RequireArmedAsync(user, Messages.Configuration_SecretsLocked, ct);
         }
 
         await using var db = await contexts.CreateDbContextAsync(ct);
-        await using var transaction = apply ? await db.Database.BeginTransactionAsync(ct) : null;
+        // The check writes too, then everything is undone: what the database would refuse is said before the import.
+        // A single image of the database: a change made by someone else meanwhile is never taken for one of the file.
+        await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
         // Check token: the file, the state of the tables it touches and what changes the effect of the import (modes per part, whole
         // database); at import, a file, a configuration or a mode changed since (other administrator, other tab) refuse
         // the import instead of writing something other than the displayed summary. It is mandatory (except for the demo package).
@@ -491,18 +559,29 @@ internal sealed class ConfigurationTransferService(
             RequireVerified(request.VerificationToken, stamp, demo);
         var now = time.GetUtcNow();
         var reports = new List<ConfigurationPartReportDto>();
-        // Secrets to remove from the vault: removed only after the database commit (a failed import erases nothing).
-        var vaultErased = new List<Wilco.Connecteur.Coffre.CleSecret>();
+        // Check without what the import asks for: the secrets of the file are not compared with those kept here (the answer would tell them).
+        var blind = !apply && cipher is not null && (!caller.Allows(Capabilities.RightsManage) || (await UnarmedAsync(user, ct)).Count > 0);
+        var before = await SecretDestinations.ReadAsync(db, ct);
+        var dockers = await db.DockerHosts.AsNoTracking().ToListAsync(ct);
+        var points = await db.Endpoints.Select(e => e.Id).ToListAsync(ct);
+        // What people hold until now: the admins whose access the file does not touch, then whatever the file takes away, revoked once it is written.
+        var held = rights is not null && package.Parts.ContainsKey(ConfigurationParts.Rights) ? await rights.HeldAsync(ct) : null;
+        var author = new ImportAuthor(user, now, http?.HttpContext is { } context ? WilcoClaimsTransformation.InputsOf(context) : null)
+        {
+            Admins = held is null ? new HashSet<string>() : held.Accounts.Where(id => AdminLossRules.IsAdmin(held.State.WithUserEnabled(id, true), id)).ToHashSet(StringComparer.Ordinal)
+        };
+        var settingsWarnings = new List<string>();
         var legacySkipped = new List<string>();
         foreach (var (key, part) in package.Parts)
         {
             var mode = request.Modes.TryGetValue(key, out var chosen) ? chosen : ConfigurationImportMode.Merge;
-            var write = apply && request.Modes.ContainsKey(key);
+            var write = request.Modes.ContainsKey(key) && (apply || !request.Database);
             var diff = ConfigurationDiff.Empty;
-            var warnings = new List<string>();
+            var warnings = key == ConfigurationParts.Settings ? settingsWarnings : [];
+            var changes = key == ConfigurationParts.Rights ? new RightsChanges() : null;
             var count = 0;
             var publicAddressWithheld = false;
-            var secrets = new SecretReader(cipher, encryption, coffreSecrets, vaultErased);
+            var secrets = new SecretReader(cipher, encryption, coffreSecrets) { Blind = blind };
             if (key == ConfigurationParts.Rights)
             {
                 legacySkipped.AddRange(SkipLegacyObjectGroups(part, warnings));
@@ -511,6 +590,10 @@ internal sealed class ConfigurationTransferService(
                 await MatchRolesByNameAsync(db, part, ct);
                 await MatchRightsByIdentityAsync(db, part, warnings, ct);
             }
+            if (key == ConfigurationParts.Datacenters)
+                await GiveFreeNumbersAsync(db, part, mode, warnings, ct);
+            if (key == ConfigurationParts.Schedules)
+                await MatchSchedulesAsync(db, part, ct);
             foreach (var table in _Parts[key])
             {
                 // Table absent from the file (older file): neither read nor emptied (Replace); private SSH key never read from a file without secrets.
@@ -520,8 +603,15 @@ internal sealed class ConfigurationTransferService(
                 if (table.Withheld is { } withheld && rows.Any(withheld))
                     publicAddressWithheld = true;
                 count += rows.Count;
-                diff += await table.ImportAsync(db, rows, mode, secrets, write, user, now, warnings, errors, ct);
+                diff += await table.ImportAsync(db, rows, mode, secrets, write, author, changes, warnings, errors, ct);
             }
+
+            if (changes is not null)
+                warnings.AddRange(await changes.DescribeAsync(db, ct));
+            if (blind && _Parts[key].Any(t => t.HasSecrets))
+                warnings.Add(Messages.Configuration_Warning_SecretsNotCompared);
+            if (key == ConfigurationParts.Schedules && diff.Added + diff.Replaced > 0)
+                warnings.Add(Messages.Configuration_Warning_SchedulesOff);
 
             if (manifest.Secrets == ConfigurationSecrets.Excluded && key == ConfigurationParts.Datacenters && diff.Added > 0)
                 warnings.Add(Messages.Configuration_Warning_Reconnect);
@@ -530,45 +620,125 @@ internal sealed class ConfigurationTransferService(
             reports.Add(new ConfigurationPartReportDto(key, count, diff, warnings, publicAddressWithheld));
         }
 
+        // Schedules of a datacenter that is neither here nor in the parts ticked: said with what to tick, not with the name of a database rule.
+        if (SchedulesWithoutDatacenter(db, points) is { Count: > 0 } lost)
+            errors.Add(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_ScheduleDatacenter, ObjectList.Values(lost)));
+
         // Row unreadable once completed by the database (mandatory column absent from a new row): the whole file is refused, the
         // transaction is not committed (nothing written).
         if (errors.Count > 0)
             throw ApiException.Validation(ErrorList(errors, (int)settings.GetInteger(ConfigurationTransferSettings.ImportErrorsShown)));
 
-        if (transaction is not null)
+        // A passkey signed the schedule as it was: written or removed by the file, it is signed again, as after an edit.
+        var schedules = db.ChangeTracker.Entries<ActionScheduleRow>().Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(e => PasskeyScheduling.Owner("plan", e.Entity.Id)).ToList();
+        await SaveAsync(db, ct);
+        if (schedules.Count > 0)
+            await db.PasskeyJobScopes.Where(s => schedules.Contains(s.Reference)).ExecuteDeleteAsync(ct);
+        await db.AskForChangedDockersAsync(dockers, time, ct);
+        await WaitForAutomaticTasksAsync(db, points, demo, now, ct);
+        // Admin given to, or taken from, someone else: the file does not replace the second admin who confirms it on the Permissions page.
+        if (held is not null && !demo && request.Modes.ContainsKey(ConfigurationParts.Rights) 
+            && await rights!.ImportRefusalAsync(held, db, user, ct) is { } alone)
+            throw ApiException.Validation(alone);
+        // Secret kept here whose row now goes elsewhere, or that is gone: taken out of the vault with it, whatever the file says.
+        var after = await SecretDestinations.ReadAsync(db, ct);
+        var moved = SecretDestinations.Moved(before, after, coffreSecrets).Concat(SecretDestinations.Removed(before, after, coffreSecrets)).ToList();
+        foreach (var row in SecretDestinations.BoundSettings.Keys.Where(r => moved.Contains(SecretsIntegrations.Cle(SecretsIntegrations.Settings, r))))
+            if (await db.AppSettings.Where(s => s.Key == row).ExecuteDeleteAsync(ct) > 0)
+                settingsWarnings.Add(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_Warning_SettingSecretCleared,
+                    Entities.Localization.Text.T(SecretDestinations.BoundSettings[row].Label)));
+        if (apply)
         {
-            await db.SaveChangesAsync(ct);
             foreach (var table in _Parts.Where(p => request.Modes.ContainsKey(p.Key)).SelectMany(p => p.Value))
                 await table.ResetSequenceAsync(db, ct);
-            await transaction.CommitAsync(ct);
-            foreach (var cle in vaultErased)
-                coffreSecrets.Effacer(cle);
-            // Tokens of an old configuration: moved at once from the database to the connector's vault.
-            if (!options.Value.VaultBackToDatabase)
-                await coffre.TransfererAsync(ct);
+            if (request.Modes.ContainsKey(ConfigurationParts.Datacenters))
+                await OperationCounterStore.CatchUpEndpointsAsync(db, ct);
+            ct.ThrowIfCancellationRequested();
+            var erasure = new VaultErasure(coffreSecrets);
+            try
+            {
+                erasure.Erase(moved);
+                await transaction.CommitAsync(CancellationToken.None);
+            }
+            catch
+            {
+                erasure.PutBack();
+                throw;
+            }
+
+            // Committed: what follows goes to its end even if the request is gone. Permissions first (a removed one does not stay active): caches of
+            // effective permissions and roles forgotten, open front ends notified.
+            if (request.Modes.ContainsKey(ConfigurationParts.Rights))
+                access.Invalidate();
             if (request.Modes.ContainsKey(ConfigurationParts.Settings))
-                await settings.ReloadAsync(ct);
+                await settings.ReloadAsync(CancellationToken.None);
             // Logo imported with the Themes: the logo kept in memory is forgotten.
             if (request.Modes.ContainsKey(ConfigurationParts.Themes))
                 brand.Forget();
-            // Permissions imported: caches of effective permissions and roles forgotten, open front ends notified (a removed permission does not stay active).
-            if (request.Modes.ContainsKey(ConfigurationParts.Rights))
-                access.Invalidate();
-            await audit.LogAsync(user, AuditActions.ConfigurationImport, AuditEntityTypes.Setting, "configuration", new AuditContext
-            {
-                EntityName = "Configuration",
-                Detail = legacySkipped.Count == 0
-                    ? AuditDetail.Of(nameof(Messages.AuditText_Configuration_Import), ModesText(request), manifest.AppVersion, SecretsWord(manifest.Secrets))
-                    : AuditDetail.Of(nameof(Messages.AuditText_Configuration_ImportLegacySkipped), ModesText(request), manifest.AppVersion,
-                        SecretsWord(manifest.Secrets), ObjectList.Block(legacySkipped))
-            });
         }
+        else
+            await transaction.RollbackAsync(ct);
+
+        // The check too: its answer compares the file with what is kept here.
+        var written = AuditDetail.Of(nameof(Messages.AuditText_Configuration_Import), request.Database ? "base complète" : ModesText(request), manifest.AppVersion,
+            SecretsWord(manifest.Secrets));
+        await audit.LogAsync(user, AuditActions.ConfigurationImport, AuditEntityTypes.Setting, "configuration", new AuditContext
+        {
+            EntityName = "Configuration",
+            Detail = !apply ? AuditDetail.Of(nameof(Messages.AuditText_Configuration_Check)) + written
+                : legacySkipped.Count == 0 ? written
+                : AuditDetail.Of(nameof(Messages.AuditText_Configuration_ImportLegacySkipped), ModesText(request), manifest.AppVersion,
+                    SecretsWord(manifest.Secrets), ObjectList.Block(legacySkipped))
+        });
+        if (apply && held is not null && request.Modes.ContainsKey(ConfigurationParts.Rights))
+            await rights!.RevokeLostAsync(held, user, CancellationToken.None);
+        // Tokens of an old configuration: moved at once from the database to the connector's vault.
+        if (apply && !options.Value.VaultBackToDatabase)
+            await coffre.TransfererAsync(CancellationToken.None);
 
         return new ConfigurationImportReportDto
         {
             AppVersion = manifest.AppVersion, ExportedAt = manifest.ExportedAt, ExportedBy = manifest.ExportedBy, Secrets = manifest.Secrets, Version = version,
-            Applied = transaction is not null, Parts = reports, DatabaseBytes = manifest.DatabaseBytes, ConfirmationCode = code, VerificationToken = stamp
+            Applied = apply, Parts = reports, DatabaseBytes = manifest.DatabaseBytes, ConfirmationCode = code, VerificationToken = stamp
         };
+    }
+
+    /// <summary>A datacenter or a PBS that the file adds is like one added by hand: nothing automatic there before a person allows it.</summary>
+    private static async Task WaitForAutomaticTasksAsync(WilcoDbContext db, List<string> before, bool demo, DateTimeOffset now, CancellationToken ct)
+    {
+        var after = await db.Endpoints.Select(e => e.Id).ToListAsync(ct);
+        foreach (var gone in before.Except(after))
+            await db.EndAutomaticWaitAsync(gone, ct);
+        if (demo)
+            return;
+        foreach (var added in after.Except(before))
+            db.AddAutomaticWait(added, now);
+        await SaveAsync(db, ct);
+    }
+
+    /// <summary>Writes the rows; what the database refuses (value already taken, missing link or column) is said with its table and its rule.</summary>
+    private static async Task SaveAsync(WilcoDbContext db, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException refused && refused.SqlState.StartsWith('2'))
+        {
+            throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_DatabaseRefused, refused.TableName ?? "?",
+                refused.ConstraintName ?? refused.ColumnName ?? refused.SqlState));
+        }
+        catch (InvalidOperationException) when (db.ChangeTracker.Entries().Any(e => e.State == EntityState.Modified))
+        {
+            // Two existing rows given the same unique value (or the one of each other): refused before it reaches the database.
+            throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_DatabaseRefused,
+                db.ChangeTracker.Entries().First(e => e.State == EntityState.Modified).Metadata.GetTableName(), "unique"));
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure })
+        {
+            throw new ApiException(ApiErrorCodes.ConfigurationStale, Messages.Configuration_Stale, StatusCodes.Status409Conflict);
+        }
     }
 
     /// <summary>The import only applies what has been checked: token absent (outside the demo) or different from the current hash = refusal.</summary>
@@ -675,6 +845,46 @@ internal sealed class ConfigurationTransferService(
     }
 
     /// <summary>
+    ///     Numbers of the datacenters (and of the PBS servers) of the file: one known here keeps its number of here, and one whose number is held by another
+    ///     here takes the next free one, never one already given. Said at the check: the backups of its nodes are filed under its number.
+    /// </summary>
+    private static async Task GiveFreeNumbersAsync(WilcoDbContext db, JsonObject part, ConfigurationImportMode mode, List<string> warnings, CancellationToken ct)
+    {
+        var rows = ConfigurationPackage.Rows(part, EndpointsTable);
+        var here = await db.Endpoints.AsNoTracking().Select(e => new { e.Id, e.Kind, e.Name, e.Number }).ToListAsync(ct);
+        var known = here.ToDictionary(e => e.Id, StringComparer.Ordinal);
+        var arriving = rows.Where(r => Text(r, nameof(EndpointRow.Id)) is { } id && !known.ContainsKey(id)).ToList();
+        foreach (var row in rows.Except(arriving))
+            if (Text(row, nameof(EndpointRow.Id)) is { } id)
+                row[nameof(EndpointRow.Number)] = known[id].Number;
+
+        var inFile = rows.Select(r => Text(r, nameof(EndpointRow.Id))).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var kind in arriving.GroupBy(r => IsEnum(r[nameof(EndpointRow.Kind)], EndpointKind.Pbs) ? EndpointKind.Pbs : EndpointKind.Pve))
+        {
+            var taken = new HashSet<int>();
+            foreach (var one in here.Where(e => e.Kind == kind.Key))
+                // Replace: the one absent from the file leaves with its number, unless it cannot be removed.
+                if (mode == ConfigurationImportMode.Merge || inFile.Contains(one.Id) || await DatacenterService.LaboRefusalAsync(db, one.Id, one.Name, ct) is not null)
+                    taken.Add(one.Number);
+            var counter = OperationCounterStore.EndpointKey(kind.Key);
+            var given = await db.OperationCounters.Where(c => c.Key == counter).Select(c => c.Value).FirstOrDefaultAsync(ct);
+            var last = here.Where(e => e.Kind == kind.Key).Select(e => e.Number).Concat(kind.Select(NumberOf)).Append(given).Max();
+            foreach (var row in kind)
+            {
+                var number = NumberOf(row);
+                if (number > 0 && taken.Add(number))
+                    continue;
+                row[nameof(EndpointRow.Number)] = ++last;
+                if (number > 0)
+                    warnings.Add(string.Format(CultureInfo.CurrentCulture, kind.Key == EndpointKind.Pve ? Messages.Configuration_Warning_NumberTaken : Messages.Configuration_Warning_PbsNumberTaken,
+                        Text(row, nameof(EndpointRow.Name)) ?? "?", number, last));
+            }
+        }
+
+        static int NumberOf(JsonObject row) => row[nameof(EndpointRow.Number)] is JsonValue value && value.TryGetValue<int>(out var number) ? number : 0;
+    }
+
+    /// <summary>
     ///     "Carried over" object groups of an older file (<c>Imported</c> property, absent from the model): the rule that bounded them
     ///     (a datacenter without its Lab, a pool without creation) no longer exists, imported as is they would open more than in
     ///     the original installation. They are left aside with their objects, their place in other groups and the permissions granted on
@@ -750,28 +960,44 @@ internal sealed class ConfigurationTransferService(
     /// <summary>
     ///     Permission of the file already present here (same holder, role and scope) under another number, or duplicated in the file (export
     ///     from before the unique index): matched with the local permission (or the first one), not added; otherwise the unique index cancelled the
-    ///     whole import.
+    ///     whole import. The number says nothing about another installation: the one of a permission given to someone else here is never reused,
+    ///     that permission would be taken away.
     /// </summary>
     private static async Task MatchRightsByIdentityAsync(WilcoDbContext db, JsonObject part, List<string> warnings, CancellationToken ct)
     {
         var rights = ConfigurationPackage.Rows(part, "RoleAssignments");
         if (rights.Count == 0)
             return;
-        var known = (await db.RoleAssignments.AsNoTracking().ToListAsync(ct))
-            .ToDictionary(a => Identity(a.PrincipalType, a.PrincipalId, a.Profile, a.ScopeType, a.ScopeId), a => a.Id, StringComparer.Ordinal);
-        var matched = 0;
+        var here = await db.RoleAssignments.AsNoTracking().ToDictionaryAsync(a => a.Id, ct);
+        var known = here.Values.ToDictionary(a => Identity(a.PrincipalType, a.PrincipalId, a.Profile, a.ScopeType, a.ScopeId), a => a.Id, StringComparer.Ordinal);
+        var read = new List<(JsonObject Row, long Id, string Identity, string Holder)>();
         foreach (var row in rights)
         {
             if (EnumOf<PrincipalType>(row[nameof(RoleAssignmentRow.PrincipalType)]) is not { } principal || Text(row, nameof(RoleAssignmentRow.PrincipalId)) is not { } holder
                 || Text(row, nameof(RoleAssignmentRow.Profile)) is not { } profile || EnumOf<ScopeType>(row[nameof(RoleAssignmentRow.ScopeType)]) is not { } scope
                 || row[nameof(RoleAssignmentRow.Id)] is not JsonValue idValue || !idValue.TryGetValue<long>(out var id))
                 continue;
-            var identity = Identity(principal, holder, profile, scope, row[nameof(RoleAssignmentRow.ScopeId)] is JsonValue s && s.TryGetValue<string>(out var text) ? text : null);
-            if (!known.TryAdd(identity, id) && known[identity] != id)
+            var scopeId = Text(row, nameof(RoleAssignmentRow.ScopeId));
+            read.Add((row, id, Identity(principal, holder, profile, scope, scopeId), Identity(principal, holder, "", scope, scopeId)));
+        }
+
+        var kept = read.Where(r => known.ContainsKey(r.Identity)).Select(r => known[r.Identity]).ToHashSet();
+        var (matched, added) = (0, 0L);
+        foreach (var (row, id, identity, holder) in read)
+        {
+            if (known.TryGetValue(identity, out var number))
             {
-                row[nameof(RoleAssignmentRow.Id)] = known[identity];
+                if (number == id)
+                    continue;
+                row[nameof(RoleAssignmentRow.Id)] = number;
                 matched++;
+                continue;
             }
+
+            // Same number, holder and scope: the role changed since the export, it is updated. Anything else is added, PostgreSQL numbers it.
+            var updates = here.TryGetValue(id, out var old) && !kept.Contains(id) && Identity(old.PrincipalType, old.PrincipalId, "", old.ScopeType, old.ScopeId) == holder;
+            known[identity] = old is null || updates ? id : --added;
+            row[nameof(RoleAssignmentRow.Id)] = known[identity];
         }
 
         if (matched > 0)
@@ -779,6 +1005,43 @@ internal sealed class ConfigurationTransferService(
 
         static string Identity(PrincipalType principal, string holder, string profile, ScopeType scope, string? scopeId) =>
             string.Join('\u001f', principal, holder, profile, scope, scopeId ?? "\0");
+    }
+
+    /// <summary>
+    ///     Schedules of the file: the same one is known by its creation time, not by its number, which another schedule may have here. That other one stays as
+    ///     it is, and the one of the file takes the next free number.
+    /// </summary>
+    private static async Task MatchSchedulesAsync(WilcoDbContext db, JsonObject part, CancellationToken ct)
+    {
+        var rows = ConfigurationPackage.Rows(part, "ActionSchedules");
+        var here = await db.ActionSchedules.AsNoTracking().Select(s => new { s.Id, s.Name, s.DatacenterId, s.CreatedAt }).ToListAsync(ct);
+        var last = here.Select(s => s.Id).Concat(rows.Select(NumberOf)).DefaultIfEmpty(0).Max();
+        var taken = new HashSet<int>();
+        foreach (var row in rows.Where(r => NumberOf(r) > 0))
+        {
+            var (number, created) = (NumberOf(row), row[nameof(ActionScheduleRow.CreatedAt)] is JsonValue value && value.TryGetValue<DateTimeOffset>(out var at) ? at : default);
+            var same = here.FirstOrDefault(s => s.Id == number && s.CreatedAt == created)
+                       ?? here.FirstOrDefault(s => s.CreatedAt == created && s.Name == Text(row, nameof(ActionScheduleRow.Name))
+                                                   && s.DatacenterId == Text(row, nameof(ActionScheduleRow.DatacenterId)));
+            var target = same?.Id ?? (here.Any(s => s.Id == number) ? ++last : number);
+            if (!taken.Add(target))
+                taken.Add(target = ++last);
+            row[nameof(ActionScheduleRow.Id)] = target;
+        }
+
+        static int NumberOf(JsonObject row) => row[nameof(ActionScheduleRow.Id)] is JsonValue value && value.TryGetValue<int>(out var number) ? number : 0;
+    }
+
+    /// <summary>Names of the schedules about to be written whose datacenter would not exist.</summary>
+    private static List<string> SchedulesWithoutDatacenter(WilcoDbContext db, List<string> here)
+    {
+        var written = db.ChangeTracker.Entries<ActionScheduleRow>().Where(e => e.State is EntityState.Added or EntityState.Modified).Select(e => e.Entity).ToList();
+        if (written.Count == 0)
+            return [];
+        var servers = db.ChangeTracker.Entries<EndpointRow>().ToList();
+        var known = here.Except(servers.Where(e => e.State == EntityState.Deleted).Select(e => e.Entity.Id)).Concat(servers.Where(e => e.State == EntityState.Added).Select(e => e.Entity.Id))
+            .ToHashSet(StringComparer.Ordinal);
+        return [.. written.Where(s => !known.Contains(s.DatacenterId)).Select(s => s.Name)];
     }
 
     private static TEnum? EnumOf<TEnum>(JsonNode? node) where TEnum : struct, Enum =>
@@ -825,15 +1088,43 @@ internal sealed class ConfigurationTransferService(
             throw ApiException.Validation(Messages.Configuration_NoDatabase);
         if (!string.Equals(request.ConfirmationCode?.Trim(), code, StringComparison.Ordinal))
             throw ApiException.ConfirmationRequired(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_DatabaseRetype, code));
-        RequireRights(true);
+        RequireRights(Messages.Configuration_RightsImportCeiling);
         await RequireArmedAsync(user, Messages.Configuration_DatabaseLocked, ct);
         if (!cipher.TryDecryptBytes(package.Database, out var dump))
             throw new ApiException(ApiErrorCodes.ConfigurationPasswordWrong, Messages.Configuration_PasswordWrong, StatusCodes.Status400BadRequest);
-        var backup = await database.ReplaceAsync(dump, ct);
-        await settings.ReloadAsync(ct);
+        using var replacement = jobs?.EnterDatabaseReplacement();
+        var held = rights is null ? null : await rights.HeldAsync(ct);
+        Dictionary<CleSecret, SecretDestination> before;
+        await using (var db = await contexts.CreateDbContextAsync(ct))
+            before = await SecretDestinations.ReadAsync(db, ct);
+        var erasure = new VaultErasure(coffreSecrets);
+        string backup;
+        try
+        {
+            backup = await database.ReplaceAsync(dump, async (db, token) =>
+            {
+                await DatabaseReplacement.HoldPlannedAsync(db, time.GetUtcNow(), token);
+                await SignOutStore.WriteAsync(db, SignOutStore.Everyone, time.GetUtcNow().ToUnixTimeMilliseconds(), token);
+                await DatabaseReplacement.EraseMovedSecretsAsync(db, before, coffreSecrets, erasure, token);
+            }, ct);
+        }
+        catch
+        {
+            erasure.PutBack();
+            throw;
+        }
+
+        // Replaced: what follows goes to its end even if the request is gone, permissions first.
         access.Invalidate();
+        await settings.ReloadAsync(CancellationToken.None);
         aiKeys.Forget();
         brand.Forget();
+        // The audit chain goes on from the last line of this database, in the open: the entry below says so.
+        if (journal is not null)
+            await journal.AcceptDatabaseAsync(CancellationToken.None);
+        state?.RelireChaine();
+        if (jobs is not null)
+            await jobs.DatabaseReplacedAsync(CancellationToken.None);
         var manifest = package.Manifest;
         await audit.LogAsync(user, AuditActions.ConfigurationImport, AuditEntityTypes.Setting, "configuration", new AuditContext
         {
@@ -841,6 +1132,8 @@ internal sealed class ConfigurationTransferService(
             Detail = AuditDetail.Of(nameof(Messages.AuditText_Configuration_Import), $"base complète (sauvegarde {backup})", manifest.AppVersion,
                 SecretsWord(manifest.Secrets))
         });
+        if (held is not null)
+            await rights!.RevokeLostAsync(held, user, CancellationToken.None);
         return new ConfigurationImportReportDto
         {
             AppVersion = manifest.AppVersion, ExportedAt = manifest.ExportedAt, ExportedBy = manifest.ExportedBy, Secrets = manifest.Secrets, Version = version,
@@ -854,20 +1147,27 @@ internal sealed class ConfigurationTransferService(
     /// </summary>
     private async Task RequireArmedAsync(AppUser user, string message, CancellationToken ct)
     {
-        var unarmed = (await datacenters.GetAllAsync(ct)).Where(d => !arming.IsArmed(user.ArmingId, d)).Select(d => d.Name).ToList();
+        var unarmed = await UnarmedAsync(user, ct);
         if (unarmed.Count > 0)
             throw ApiException.Locked(string.Format(CultureInfo.CurrentCulture, message, string.Join(", ", unarmed)), unarmed[0]);
     }
 
+    private async Task<List<string>> UnarmedAsync(AppUser user, CancellationToken ct) =>
+        [.. (await ServersAsync(ct)).Where(d => !arming.IsArmed(user.ArmingId, d)).Select(d => d.Name)];
+
+    /// <summary>Datacenters, then PBS servers: the secrets of both are in the file.</summary>
+    private async Task<IReadOnlyList<DatacenterRecord>> ServersAsync(CancellationToken ct) =>
+        [.. await datacenters.GetAllAsync(ct), .. backupServers is null ? [] : await backupServers.GetAllAsync(ct)];
+
     /// <summary>Secrets exported or permissions imported: the "Permissions and accounts" function on everything, in addition to "Export / import"
     /// (no. 2 and 3).</summary>
-    private void RequireRights(bool importsRights = false)
+    private void RequireRights(string ceiling)
     {
         if (!caller.Allows(Capabilities.RightsManage))
             throw ApiException.Forbidden(Messages.Configuration_RightsNeeded);
-        // Permissions imported (or database replaced): no ceiling can be checked row by row, only whoever has all permissions can do it.
-        if (importsRights && caller.Current is { } current && !GrantCeilingRules.IsFullAdmin(current.Grants))
-            throw ApiException.Forbidden(Messages.Configuration_RightsImportCeiling);
+        // Secrets taken out, permissions imported or database replaced: no ceiling can be checked row by row, only whoever has all permissions can do it.
+        if (caller.Current is { } current && !GrantCeilingRules.IsFullAdmin(current.Grants))
+            throw ApiException.Forbidden(ceiling);
     }
 
     private static string ModesText(ConfigurationImportRequest request) =>
@@ -890,13 +1190,24 @@ internal sealed class ConfigurationTransferService(
     private static string SecretsWord(ConfigurationSecrets secrets) => secrets == ConfigurationSecrets.Encrypted ? "secrets chiffrés" : "secrets exclus";
 
     /// <summary>
-    ///     A secret column; <paramref name="MasterEncrypted" />: encrypted in the database with the API key (to decrypt before export);
-    ///     <paramref name="BoundTo" />: columns the secret is bound to (address, identifier): if the file changes them without providing the
-    ///     secret, the old one is erased rather than sent elsewhere.
+    ///     A secret column; <paramref name="MasterEncrypted" />: encrypted in the database with the API key (to decrypt before export).
     /// </summary>
     /// <remarks><paramref name="Vault" />: empty column in the database, secret in the connector's vault, under the key derived from the row.</remarks>
-    private sealed record Secret(string Property, bool MasterEncrypted, IReadOnlyList<string>? BoundTo = null,
-        Func<JsonObject, Wilco.Connecteur.Coffre.CleSecret?>? Vault = null);
+    private sealed record Secret(string Property, bool MasterEncrypted, Func<JsonObject, CleSecret?>? Vault = null);
+
+    /// <summary>Who imports, when, and with which inputs of rights (limits of an API/MCP key).</summary>
+    private sealed record ImportAuthor(AppUser User, DateTimeOffset Now, AccessInputs? Inputs)
+    {
+        /// <summary>Local accounts that are admin here before the import (or would be if they were active).</summary>
+        public IReadOnlySet<string> Admins { get; init; } = new HashSet<string>();
+    }
+
+    /// <summary>What lets someone sign in as an admin: an import leaves it as it is here.</summary>
+    private static IReadOnlyList<string> AdminColumns =>
+    [
+        nameof(UserRow.PasswordHash), nameof(UserRow.MustChangePassword), nameof(UserRow.PasswordChangedAt), nameof(UserRow.Email), nameof(UserRow.EmailVerifiedAt),
+        nameof(UserRow.BreakGlass)
+    ];
 
     /// <summary>Type of an integration (name of the enumeration, as in the vault), read as a number or as text.</summary>
     private static string? IntegrationKey(JsonObject row) =>
@@ -927,23 +1238,15 @@ internal sealed class ConfigurationTransferService(
         row[property] is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
 
     /// <summary>Reading of the secrets of a file: decrypted with the export password; absent if excluded.</summary>
-    private sealed class SecretReader(ConfigurationCipher? cipher, IEncryptionService encryption, Wilco.Connecteur.Coffre.ICoffreSecrets coffre,
-        List<Wilco.Connecteur.Coffre.CleSecret>? erased = null)
+    private sealed class SecretReader(ConfigurationCipher? cipher, IEncryptionService encryption, ICoffreSecrets coffre)
     {
+        /// <summary>The secrets of the file are not compared with those kept here.</summary>
+        public bool Blind { get; init; }
+
         /// <summary>Secret of a row kept in the vault (empty column), in clear in memory only; <c>null</c> if not there.</summary>
         public string? FromVault(Secret secret, JsonObject row) => VaultKey(secret, row) is { } cle ? coffre.Lire(cle) : null;
 
-        /// <summary>
-        ///     Notes the secret of a row to remove from the vault (secret erased or row removed by the import): removed only after the database
-        ///     commit, the vault cannot be rolled back with it.
-        /// </summary>
-        public void EraseVault(Secret secret, JsonObject row)
-        {
-            if (VaultKey(secret, row) is { } cle)
-                erased?.Add(cle);
-        }
-
-        private static Wilco.Connecteur.Coffre.CleSecret? VaultKey(Secret secret, JsonObject row) => secret.Vault?.Invoke(row);
+        private static CleSecret? VaultKey(Secret secret, JsonObject row) => secret.Vault?.Invoke(row);
 
         public bool Excluded => cipher is null;
 
@@ -992,6 +1295,8 @@ internal sealed class ConfigurationTransferService(
         /// <summary>Table whose row is meaningless without its secret (private SSH key): exported and imported only encrypted.</summary>
         bool SecretsOnly { get; }
 
+        bool HasSecrets { get; }
+
         /// <summary>Refusal of a row of the file (value that a normal input would not have let through), otherwise null.</summary>
         Func<JsonObject, string?>? Invalid { get; }
 
@@ -1006,7 +1311,7 @@ internal sealed class ConfigurationTransferService(
         Task<IReadOnlyList<JsonObject>> ExportAsync(WilcoDbContext db, Func<string, string?> protect, SecretReader sources, CancellationToken ct);
 
         Task<ConfigurationDiff> ImportAsync(WilcoDbContext db, IReadOnlyList<JsonObject> rows, ConfigurationImportMode mode, SecretReader secrets, bool write,
-            AppUser user, DateTimeOffset now, List<string> warnings, List<string> errors, CancellationToken ct);
+            ImportAuthor author, RightsChanges? changes, List<string> warnings, List<string> errors, CancellationToken ct);
 
         Task ResetSequenceAsync(WilcoDbContext db, CancellationToken ct);
     }
@@ -1021,6 +1326,11 @@ internal sealed class ConfigurationTransferService(
 
         public bool SecretsOnly { get; init; }
 
+        public bool HasSecrets => secrets.Length > 0;
+
+        /// <summary>Where the secret of a row goes: the file changes it without providing the secret, the old one is erased rather than sent elsewhere.</summary>
+        public Func<T, SecretDestination>? Destination { get; init; }
+
         /// <summary>Rows of the file outside this table (neither read nor written).</summary>
         public Func<JsonObject, bool>? Skip { get; init; }
 
@@ -1029,7 +1339,10 @@ internal sealed class ConfigurationTransferService(
         public Func<JsonObject, string?>? Invalid { get; init; }
 
         /// <summary>Columns set by the import (author, date): those of the file do not count.</summary>
-        public Action<T, AppUser, DateTimeOffset>? Author { get; init; }
+        public Action<T, ImportAuthor>? Author { get; init; }
+
+        /// <summary>Columns of a row already here that the file never changes (same values as here in the comparison and in the write).</summary>
+        public Func<T, ImportAuthor, IReadOnlyList<string>>? Kept { get; init; }
 
         /// <summary>Replace: reason to keep a row absent from the file (same refusals as the Delete button); null: it goes.</summary>
         public Func<WilcoDbContext, T, CancellationToken, Task<string?>>? KeepRefusal { get; init; }
@@ -1103,7 +1416,7 @@ internal sealed class ConfigurationTransferService(
         }
 
         public async Task<ConfigurationDiff> ImportAsync(WilcoDbContext db, IReadOnlyList<JsonObject> rows, ConfigurationImportMode mode, SecretReader reader,
-            bool write, AppUser user, DateTimeOffset now, List<string> warnings, List<string> errors, CancellationToken ct)
+            bool write, ImportAuthor author, RightsChanges? changes, List<string> warnings, List<string> errors, CancellationToken ct)
         {
             var keys = db.Model.FindEntityType(typeof(T))!.FindPrimaryKey()!.Properties;
             var existing = await set(db).AsNoTracking().ToListAsync(ct);
@@ -1116,6 +1429,7 @@ internal sealed class ConfigurationTransferService(
             }
 
             var incoming = new List<(string? Key, JsonObject Row)>();
+            var keptAccounts = new List<string>();
             foreach (var row in rows.Where(r => Skip?.Invoke(r) != true && Withheld?.Invoke(r) != true))
             {
                 var key = KeyOf(row, keys);
@@ -1127,19 +1441,33 @@ internal sealed class ConfigurationTransferService(
                 if (!reader.Excluded)
                     foreach (var secret in secrets)
                         copy[secret.Property] = reader.Plain(row[secret.Property]);
+                if (key is not null && Kept is not null && current.TryGetValue(key, out var here))
+                {
+                    bool Secret(string property) => secrets.Any(s => s.Property == property);
+                    var changed = Kept(here.Entity, author).Where(p => !JsonNode.DeepEquals(copy[p], here.Json[p])).ToList();
+                    foreach (var property in changed)
+                        copy[property] = here.Json[property]?.DeepClone();
+                    // Secret absent from the file: nothing was asked. Check that must not compare the secrets: the answer would tell them.
+                    if (changed.Any(p => !Secret(p) || (!reader.Excluded && !reader.Blind && row[p] is not null)))
+                        keptAccounts.Add(Label?.Invoke(here.Entity) ?? key);
+                }
+
                 incoming.Add((key, copy));
             }
 
-            IReadOnlySet<string> ignored = reader.Excluded ? _SecretAndVolatile : ConfigurationImportRules.VolatileColumns;
+            if (keptAccounts.Count > 0)
+                warnings.Add(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_Warning_AdminAccessKept, ObjectList.Block(keptAccounts)));
+
+            IReadOnlySet<string> ignored = reader.Excluded || reader.Blind ? _SecretAndVolatile : ConfigurationImportRules.VolatileColumns;
             if (Author is not null)
                 ignored = new HashSet<string>([.. ignored, .. AuthorColumns], StringComparer.Ordinal);
             var diff = ConfigurationImportRules.Compare(current.ToDictionary(c => c.Key, c => c.Value.Json), incoming, mode, ignored);
             // Secret absent from the file for a row whose address or identifier changes: the old one is not kept (it would be sent elsewhere).
             var cleared = new HashSet<(string Key, string Property)>();
             foreach (var (key, row) in incoming)
-                if (key is not null && current.TryGetValue(key, out var old))
-                    foreach (var secret in secrets.Where(s => (reader.Excluded || row[s.Property] is null) && s.BoundTo is not null))
-                        if (secret.BoundTo!.Any(p => !JsonNode.DeepEquals(old.Json[p], row[p])))
+                if (key is not null && Destination is not null && current.TryGetValue(key, out var old))
+                    foreach (var secret in secrets.Where(s => reader.Excluded || row[s.Property] is null))
+                        if (!Reaches(old.Entity, row))
                             cleared.Add((key, secret.Property));
             if (cleared.Count > 0)
                 warnings.Add(Messages.Configuration_Warning_SecretCleared);
@@ -1154,7 +1482,13 @@ internal sealed class ConfigurationTransferService(
                 var incomingKeys = incoming.Select(i => i.Key).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 foreach (var (key, old) in current.Where(c => !incomingKeys.Contains(c.Key)))
                 {
-                    if (KeepRefusal is not null && await KeepRefusal(db, old.Entity, ct) is { } refusal)
+                    // The account of whoever imports is never removed: they would otherwise keep a session without an account.
+                    if (old.Entity is UserRow account && (account.Id == (AccountRules.LocalId(author.User.Id) ?? author.User.Id) || (account.Email is { Length: > 0 } && string.Equals(account.Email, author.User.Email, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        kept.Add(key);
+                        warnings.Add(Messages.Configuration_Warning_OwnAccountKept);
+                    }
+                    else if (KeepRefusal is not null && await KeepRefusal(db, old.Entity, ct) is { } refusal)
                     {
                         kept.Add(key);
                         warnings.Add(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_Warning_RowKept, refusal));
@@ -1168,10 +1502,23 @@ internal sealed class ConfigurationTransferService(
                     diff = diff with { Removed = diff.Removed - kept.Count, Unchanged = diff.Unchanged + kept.Count };
             }
 
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (changes is not null && errors.Count == 0)
+            {
+                foreach (var (key, row) in incoming.Where(i => i.Key is not null && seen.Add(i.Key)))
+                    if (!current.TryGetValue(key!, out var old))
+                        changes.Added(row.Deserialize<T>(_Json)!);
+                    else if (!ConfigurationImportRules.SameRow(old.Json, row, ignored))
+                        changes.Replaced(row.Deserialize<T>(_Json)!);
+                if (mode == ConfigurationImportMode.Replace)
+                    foreach (var (_, old) in current.Where(c => !seen.Contains(c.Key) && !kept.Contains(c.Key)))
+                        changes.Removed(old.Entity);
+                seen.Clear();
+            }
+
             if (!write || errors.Count > 0)
                 return diff;
 
-            var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (key, row) in incoming)
             {
                 if (key is null || !seen.Add(key))
@@ -1179,16 +1526,13 @@ internal sealed class ConfigurationTransferService(
                 var exists = current.TryGetValue(key, out var old);
                 if (exists && ConfigurationImportRules.SameRow(old.Json, row, ignored))
                     continue;
-                // Erased secret (address or identifier changed): removed from the vault too, otherwise the empty column would read it again.
-                foreach (var secret in secrets.Where(s => cleared.Contains((key, s.Property))))
-                    reader.EraseVault(secret, old.Json);
                 foreach (var secret in secrets)
                     row[secret.Property] = reader.Excluded || row[secret.Property] is null
                         ? exists && !cleared.Contains((key, secret.Property)) ? ToJson(old.Entity)[secret.Property]?.DeepClone() : EmptySecret(db, secret)
                         : JsonValue.Create(secret.MasterEncrypted ? reader.Encryption.Encrypt(row[secret.Property]!.GetValue<string>()) : row[secret.Property]!.GetValue<string>());
                 // Rows read above: an unreadable row here refuses the whole import (transaction not committed), it is never skipped.
                 var entity = row.Deserialize<T>(_Json) ?? throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Configuration_BadRow, name, "null"));
-                Author?.Invoke(entity, user, now);
+                Author?.Invoke(entity, author);
                 if (exists)
                     db.Update(entity);
                 else
@@ -1201,23 +1545,23 @@ internal sealed class ConfigurationTransferService(
             }
 
             if (mode == ConfigurationImportMode.Replace)
-                foreach (var (key, old) in current.Where(c => !seen.Contains(c.Key)))
-                {
-                    // The account of whoever imports is never removed: they would otherwise keep a session without an account.
-                    if (old.Entity is UserRow account && (account.Id == user.Id || string.Equals(account.Email, user.Email, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        warnings.Add(Messages.Configuration_Warning_OwnAccountKept);
-                        continue;
-                    }
-
-                    if (kept.Contains(key))
-                        continue;
+                foreach (var (_, old) in current.Where(c => !seen.Contains(c.Key) && !kept.Contains(c.Key)))
                     db.Remove(old.Entity);
-                    foreach (var secret in secrets)
-                        reader.EraseVault(secret, old.Json);
-                }
 
             return diff;
+        }
+
+        /// <summary>The secret kept for a row may still go where the file sends it; a row that cannot be read: no.</summary>
+        private bool Reaches(T old, JsonObject row)
+        {
+            try
+            {
+                return row.Deserialize<T>(_Lenient) is { } now && Destination!(old).Covers(Destination(now));
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
         }
 
         public async Task ResetSequenceAsync(WilcoDbContext db, CancellationToken ct)

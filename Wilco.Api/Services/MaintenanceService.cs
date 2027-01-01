@@ -24,6 +24,12 @@ public interface IMaintenanceService
     /// <summary>What the maintenance of the node would do with these operations: checks, VMs, updates, plan (nothing is modified).</summary>
     Task<MaintenancePreviewDto> PreviewAsync(string datacenterId, string node, MaintenanceRequest request, CancellationToken ct);
 
+    /// <summary>
+    ///     Why this node must not be stopped now outside a maintenance (order to its management card); null: it can be, or it is offline for the
+    ///     cluster and no longer counts. The readings of the guard of a maintenance: quorum, Ceph, then the network waiting on the node.
+    /// </summary>
+    Task<string?> NodeStopRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct);
+
     /// <summary>Excerpt of the changelog of a pending package of the node (Proxmox apt/changelog API, read-only).</summary>
     Task<PackageChangelogDto> ChangelogAsync(string datacenterId, string node, string package, string? version, CancellationToken ct);
 
@@ -154,7 +160,8 @@ internal sealed partial class MaintenanceService(
     IMaintenanceShutdownStore shutdowns,
     IAccessContext access,
     ICephStopReader? cephStop = null,
-    ICephPauseMarks? pauseMarks = null) : IMaintenanceService
+    ICephPauseMarks? pauseMarks = null,
+    IHostSoftwareReader? hostSoftware = null) : IMaintenanceService
 {
     public async Task<int> DismissReturnAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
     {
@@ -221,6 +228,10 @@ internal sealed partial class MaintenanceService(
             var active = maintenances.Active(datacenter.Id, node.Name);
             // Date and author of the oldest evacuation, not of the last one.
             var (evacuatedAt, evacuatedBy) = NodeReceiveRules.Evacuation([.. pending.Select(p => (p.CreatedAt, p.CreatedBy))]);
+            // Still stopped: a VM started again outside wilco (or deleted) has nothing left to restart; a VM with another name under
+            // the same number (number taken over) is not the one the maintenance shut down: never offered for "Restart the VMs shut down".
+            var shutDown = (await shutdowns.PendingAsync(datacenter.Id, node.Name, ct))
+                .Where(s => all.TryGetValue(s.VmId, out var g) && !g.IsRunning && string.Equals(g.Name, s.Name, StringComparison.Ordinal) && Visible(g)).ToList();
             result.Add(new NodeMaintenanceStatusDto
             {
                 Node = node.Name,
@@ -237,10 +248,8 @@ internal sealed partial class MaintenanceService(
                 MemUsed = node.MemUsed,
                 MemTotal = node.MemTotal,
                 HaMaintenance = ha.Contains(node.Name),
-                // Still stopped: a VM started again outside wilco (or deleted) has nothing left to restart; a VM with another name under
-                // the same number (number taken over) is not the one the maintenance shut down: never offered for "Restart the VMs shut down".
-                ShutDownStopped = [.. (await shutdowns.PendingAsync(datacenter.Id, node.Name, ct))
-                    .Where(s => all.TryGetValue(s.VmId, out var g) && !g.IsRunning && string.Equals(g.Name, s.Name, StringComparison.Ordinal) && Visible(g)).Select(s => s.VmId)]
+                ShutDownStopped = [.. shutDown.Select(s => s.VmId)],
+                ShutDownGuests = [.. shutDown.Select(s => new ShutDownGuestDto(s.VmId, s.Name, s.JobId))]
             });
         }
 
@@ -319,7 +328,7 @@ internal sealed partial class MaintenanceService(
             var others = nodes.Where(n => n.Name != node && n.Online).Select(n => n.Ip).ToList();
             // Entry node: the connector automatically goes through another cluster member (or a backup URL), then comes back.
             if (EntryDoorRules.RerouteDoor(datacenter.ApiUrl, datacenter.FallbackUrls, ids, others, !string.IsNullOrWhiteSpace(datacenter.TlsCaCertificate),
-                    !string.IsNullOrEmpty(datacenter.TlsFingerprint), datacenter.VerifyTls, MemberDoors(datacenter)) is { } via)
+                    !string.IsNullOrEmpty(datacenter.TlsFingerprint), MemberDoors(datacenter)) is { } via)
             {
                 return new EntryDoorWarningDto(F(Messages.Maintenance_EntryDoor_Reroute, node, datacenter.Name,
                     masked ? Messages.Maintenance_Hidden_Node : EntryDoorRules.HostOf(via) ?? via), null, Rerouted: true);
@@ -356,7 +365,7 @@ internal sealed partial class MaintenanceService(
             await audit.LogAsync(user, AuditActions.RunTool, AuditEntityTypes.Node, node, new AuditContext
             {
                 EntityName = node, Datacenter = datacenter, Success = false,
-                Detail = AuditDetail.Of(nameof(Messages.AuditText_Tool_Refused), ToolIds.Maintenance, MaintenancePlanner.Title(node, request.Operations), ex.Message)
+                Detail = AuditDetail.Of(nameof(Messages.AuditText_Tool_Refused), ToolIds.Maintenance, MaintenancePlanner.Title(node, request.Operations, request.Packages), ex.Message)
             });
             throw;
         }
@@ -430,6 +439,9 @@ internal sealed partial class MaintenanceService(
     {
         // The preview is recomputed: a refusal cannot be bypassed by a direct call (the checks are redone in the job).
         var survey = await SurveyAsync(datacenter, node, request, ct, firmware: firmware is not null, limit: limit);
+        // Snapshots to delete not named by the caller: those read now, never one taken while the job runs (kept for the resume).
+        if (request.SnapshotsSeen is null && MaintenanceSnapshotRules.AnyAsked(request.DeleteSnapshots, request.DeleteSnapshotVmIds))
+            request = request with { SnapshotsSeen = MaintenanceSnapshotRules.Seen((survey.Evacuation?.Items ?? []).Select(i => (i.VmId, i.Snapshots))) };
         var preview = Preview(datacenter, survey);
         // Member node: the refusal names no VM they do not see.
         if (preview.Blocked is { } blocked)
@@ -438,11 +450,13 @@ internal sealed partial class MaintenanceService(
             throw preview.RecheckSeconds is null ? ApiException.InvalidState(blocked) : new TransientRefusalException(blocked);
         }
 
+        await EnsureScriptAsync(datacenter, node, preview.Operations, preview.UpdateMode, major is not null, request.Packages.Count > 0, ct);
+        var launched = await LaunchedGuestsAsync(datacenter, node, ct);
         var run = new MaintenanceRun(datacenter, node, user, request, preview.Operations, preview.UpdateMode, preview.Parallelism)
         {
-            Limit = limit, SurveyCephStop = survey.CephStop, SurveyCeph = survey.Ceph,
+            Limit = limit, Kept = Keep(launched), SurveyCephStop = survey.CephStop, SurveyCeph = survey.Ceph,
             Firmware = firmware?.Request, Major = major, ExpectedMoves = MaintenancePlanner.ExpectedEvacuations(preview),
-            ExpectedReturns = MaintenancePlanner.ExpectedReturns(preview)
+            ExpectedReturns = MaintenancePlanner.ExpectedReturns(preview), RestartPhase = MaintenancePlanner.MayShutGuestsDown(preview.Operations)
         };
         // Firmwares: the update and the restart are those of the management card, described as such.
         var phases = Phases(run, operation => firmware is not null && operation == MaintenanceOperations.Update
@@ -459,15 +473,15 @@ internal sealed partial class MaintenanceService(
             Node = node, Request = request, Operations = run.Operations, UpdateMode = run.UpdateMode, Parallelism = run.Parallelism, Firmware = run.Firmware,
             MajorFrom = major?.Rule.From, MajorKeep = major?.Keep ?? [],
             // Member node: its rights at launch, for what its progress and its emails show it (VMs they do not see masked).
-            Viewer = viewer
+            Viewer = viewer, Guests = launched
         });
         var title = major is not null
             ? F(Messages.Dist_Node_Title, node, major.Rule.ToLabel)
             : firmware is not null
             ? F(Messages.Hardware_Drain_Title, node)
-            : MaintenancePlanner.Title(node, run.Operations);
+            : MaintenancePlanner.Title(node, run.Operations, request.Packages);
         var job = await jobs.StartPhasesAsync(ToolIds.Maintenance, title, datacenter, user, phases, origin, resume,
-            major is not null ? OperationCodes.NodeMajorUpgrade : firmware is not null ? OperationCodes.FirmwareUpdate : scheduled ? OperationCodes.MaintenanceScheduled : OperationCodes.MaintenanceNow);
+            major is not null ? OperationCodes.NodeMajorUpgrade : scheduled ? OperationCodes.MaintenanceScheduled : OperationCodes.MaintenanceNow);
         // Job already launched: its registration (one node at a time, entry point avoided) no longer depends on the HTTP request.
         maintenances.Register(datacenter.Id, node, job.Id, await NodeIdsAsync(datacenter, node, CancellationToken.None));
         logger.LogInformation("Maintenance de {Node} sur {Datacenter} lancée par {User} : {Operations}", node, datacenter.Name, user.Email, run.Operations);
@@ -527,9 +541,13 @@ internal sealed partial class MaintenanceService(
 
             var run = new MaintenanceRun(datacenter, data.Node, user, data.Request, data.Operations, data.UpdateMode, data.Parallelism) 
             {
-                Firmware = data.Firmware,
-                Major = data.MajorFrom is { } from && DistUpgradeRules.Next(DistUpgradeSystem.ProxmoxVe, from) is { } rule ? new MajorLaunch(rule, data.MajorKeep) : null
+                Firmware = data.Firmware, Kept = Keep(data.Guests),
+                Major = data.MajorFrom is { } from && DistUpgradeRules.Next(DistUpgradeSystem.ProxmoxVe, from) is { } rule ? new MajorLaunch(rule, data.MajorKeep) : null,
+                RestartPhase = MaintenancePlanner.MayShutGuestsDown(data.Operations)
             };
+            // Job stored by an earlier version, without this last subtask: resumed as it was.
+            if (run.RestartPhase && !JobResume.SamePhases(stored, () => Phases(run, _ => null).Select(p => p.Label)))
+                run.RestartPhase = false;
             await RestoreAsync(run, stored, ct);
             // Never the old checks: redone before any action (unless the restart has already been sent, node off).
             var job = await jobs.ResumePhasesAsync(stored, datacenter, user, Phases(run, _ => null), MaintenanceResume.ChecksToRedo(stored, run.PowerSentAt is not null),
@@ -588,7 +606,9 @@ internal sealed partial class MaintenanceService(
     {
         var ceph = await CephReader.ReadAsync(clients.CreateReader(run.Datacenter), await inventory.GetNodesAsync(run.Datacenter, ct), CephParts.Status, ct);
         run.Resumed = true;
-        run.NooutSetByUs = MaintenanceResume.NooutSetByUs(stored);
+        run.NooutSetByUs = MaintenanceResume.NooutSetByUs(stored)
+                           // Stopped before knowing whether noout was set: the mark written before the order says it is its own.
+                           || (pauseMarks is not null && MaintenanceResume.NooutOrdered(stored, await pauseMarks.NooutSetByWilcoAtAsync(run.Datacenter.Id, ct)));
         // noout set by this maintenance: Ceph was seen there, a failed read or "absent" leaves it unreadable.
         run.CephSeen = run.NooutSetByUs;
         run.SeeCeph(ceph);
@@ -599,8 +619,18 @@ internal sealed partial class MaintenanceService(
         run.HaMaintenance = run.Operations.HasFlag(MaintenanceOperations.HaMaintenance) && !run.HaMaintenanceKept;
         foreach (var (vmId, name) in MaintenanceResume.ShutDown(stored))
             run.ShutDown[vmId] = name;
+        // Noted before each shutdown: a VM shut down on an answer, or whose step was cut, is not in the steps.
+        foreach (var noted in (await shutdowns.PendingAsync(run.Datacenter.Id, run.Node, ct)).Where(s => s.JobId == stored.Id))
+            run.ShutDown.TryAdd(noted.VmId, noted.Name);
+        if (!run.ShutDown.IsEmpty)
+            run.RestartDue();
         // Restart or shutdown already sent: never sent again, the resume only waits for the node to come back.
-        run.PowerSentAt = MaintenanceResume.PowerSentAt(stored, run.Node, run.Operations.HasFlag(MaintenanceOperations.Shutdown));
+        var stops = run.Operations.HasFlag(MaintenanceOperations.Shutdown);
+        run.PowerSentAt = MaintenanceResume.PowerSentAt(stored, run.Node, stops);
+        // Answer lost: the node itself says whether it stopped or restarted since the attempt.
+        if (run.PowerSentAt is null && MaintenanceResume.PowerTriedAt(stored, run.Node, stops) is { } tried && await NodeAsync(run, ct) is { } node
+            && MaintenanceResume.PowerWentThrough(tried, node.Online, node.UptimeSeconds, time.GetUtcNow()))
+            run.PowerSentAt = tried;
         await RecordFinishedMovesAsync(run, stored, ct);
     }
 
@@ -614,12 +644,38 @@ internal sealed partial class MaintenanceService(
         if (launched.Count == 0)
             return;
         inventory.Invalidate(run.Datacenter.Id);
-        var guests = await inventory.GetGuestsAsync(run.Datacenter, ct);
+        var all = await inventory.GetGuestsAsync(run.Datacenter, ct);
         var pending = (await evacuations.PendingAsync(run.Datacenter.Id, run.Node, ct)).Select(p => p.VmId).ToHashSet();
         foreach (var vmId in launched.Where(id => !pending.Contains(id)))
         {
-            if (guests.FirstOrDefault(g => g.VmId == vmId) is { } guest && !string.Equals(guest.Node, run.Node, StringComparison.Ordinal))
-                await evacuations.AddAsync(run.Datacenter.Id, run.Node, vmId, guest.Node, stored.RequestedBy, ct);
+            if (all.FirstOrDefault(g => g.VmId == vmId) is { } guest && !string.Equals(guest.Node, run.Node, StringComparison.Ordinal))
+                await evacuations.AddAsync(run.Datacenter.Id, run.Node, vmId, guest.Node, stored.RequestedBy, ct, await FinishedMoveDisksAsync(run, stored, guest, ct),
+                    new EvacuatedIdentity(guest.Name, await guests.GetCreatedAtAsync(run.Datacenter.Id, vmId, ct)));
+        }
+    }
+
+    /// <summary>
+    ///     Local disks copied elsewhere by a migration finished without the job, as a followed one would have noted them: read in the log of its
+    ///     Proxmox task. Unreadable: none, the VM comes back with its disks where they are, and it is logged.
+    /// </summary>
+    private async Task<IReadOnlyList<EvacuatedDisk>> FinishedMoveDisksAsync(MaintenanceRun run, JobDto stored, GuestSummary guest, CancellationToken ct)
+    {
+        var task = stored.Steps.Select(s => JobRules.StepTask(stored, s)).LastOrDefault(t => t is { Type: "qmigrate" } && t.Node == run.Node
+            && t.TargetId == guest.VmId.ToString(CultureInfo.InvariantCulture));
+        if (task is null)
+            return [];
+        try
+        {
+            var log = await clients.CreateReader(run.Datacenter).GetAsync<List<PveTaskLogLine>>(
+                $"nodes/{Uri.EscapeDataString(run.Node)}/tasks/{Uri.EscapeDataString(task.Upid)}/log",
+                new Dictionary<string, string?> { ["limit"] = settings.GetInteger(MaintenanceSettings.TaskLogLines).ToString(CultureInfo.InvariantCulture) }, ct);
+            return EvacuationDiskRules.Copied(log.Select(l => l.T ?? ""), await moves.DisksAsync(run.Datacenter, guest.VmId, ct));
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException)
+        {
+            logger.LogWarning("Maintenance de {Node} : disques déplacés de {Guest} ({VmId}) illisibles, ils resteront où ils sont ({Message})", run.Node, guest.Name,
+                guest.VmId, ex.Message);
+            return [];
         }
     }
 
@@ -711,6 +767,7 @@ internal sealed partial class MaintenanceService(
                     }
 
                     await MarkShutDownAsync(run, guest.VmId, guest.Name);
+                    run.RestartDue();
                     run.LeftRunning.TryRemove(guest.VmId, out _);
                 }
             }
@@ -794,7 +851,8 @@ internal sealed partial class MaintenanceService(
             moveAnyway: anyway || (evacuate ? run.Request.MoveAnywayVmIds.Contains(vmId) : run.Request.ReturnAnywayVmIds.Contains(vmId)),
             whenStuck: evacuate ? (context, guest, tried, refusal, failed, token) => AskStuckAsync(run, context, guest, tried, refusal, failed, token) : null,
             localDiskParallelism: evacuate ? LocalDiskParallelism(run.Request) : 0, arrivals: run.Request.ArrivalStorages, refusal: refusal,
-            retarget: evacuate ? (guest, planned, token) => RetargetAsync(run, guest, planned, token) : null);
+            retarget: evacuate ? (guest, planned, token) => RetargetAsync(run, guest, planned, token) : null,
+            sameGuest: (context, token) => StillOursAsync(run, vmId, evacuate, context, token));
         // Evacuation skipped: the VM stays on the node by choice, the HA maintenance guard does not move it again.
         return evacuate && step.Pass is { } pass ? step with { Pass = pass.Noting(() => run.Stays[vmId] = label) } : step;
     }
@@ -823,12 +881,42 @@ internal sealed partial class MaintenanceService(
         var preview = await tools.PreviewEvacuationAsync(run.Datacenter.Id, run.Node, MaintenanceStuckRules.ForceExcluded(run.Request.ExcludedNodes, tried, failed), false,
             ct, [guest.VmId]);
         var force = preview.Items.FirstOrDefault(i => i.VmId == guest.VmId) is { Applicable: true } item ? item.Argument : null;
-        var answer = await context.AskAsync(new JobManualAction(MaintenanceStuckRules.Instruction($"{guest.Name} ({guest.VmId})", run.Node, refusal))
+        // Snapshot taken since the checks, on a disk that cannot send it: read again, named, and deleted if the person says so.
+        var held = failed ? await SnapshotsHoldingAsync(run, guest, ct) : [];
+        if (held.Count > 0)
         {
-            Choices = MaintenanceStuckRules.Choices(force, run.Operations.HasFlag(MaintenanceOperations.Update))
-        });
+            try
+            {
+                await LeavesWithoutAsync(run, guest.VmId, held, tried.Last(), ct);
+            }
+            catch (ApiException refused)
+            {
+                // Deleting them would not let it leave: not offered, the real reason is said.
+                held = [];
+                refusal = Sentence(refused.Message);
+            }
+        }
+
+        var name = $"{guest.Name} ({guest.VmId})";
+        var answer = await context.AskAsync(StuckQuestion(name, run.Node,
+            held.Count > 0 ? Sentence(F(Messages.Tool_Evacuate_Snapshots, ObjectList.Block(held))) : refusal, force, run.Operations.HasFlag(MaintenanceOperations.Update), held.Count > 0));
+        if (answer == MaintenanceBlockerRules.DeleteSnapshots && held.Count > 0)
+        {
+            var target = tried.Last();
+            var upid = await DeleteBlockingSnapshotsAsync(run, guest.VmId, guest.Name, held, target, ct);
+            if (await tracker.WaitAsync(upid!, ct) is { State: not TaskState.Ok } last)
+                throw ApiException.InvalidState(last.ExitStatus ?? held[^1]);
+            await context.ReportAsync(F(Messages.Maintenance_Stuck_AnsweredSnapshots, name, target));
+            return new MoveStuckAnswer(MoveStuckChoice.SnapshotsDeleted);
+        }
+
         return await AnsweredAsync(run, context, guest, answer, force, ct);
     }
+
+    /// <summary>The snapshots that alone keep a VM on its node, read again; none if it stays for another reason.</summary>
+    private async Task<IReadOnlyList<string>> SnapshotsHoldingAsync(MaintenanceRun run, GuestSummary guest, CancellationToken ct) =>
+        (await tools.PreviewEvacuationAsync(run.Datacenter.Id, run.Node, run.Request.ExcludedNodes, false, ct, [guest.VmId])).Items
+            .FirstOrDefault(i => i.VmId == guest.VmId && HeldBySnapshots(i))?.Snapshots ?? [];
 
     /// <summary>
     ///     Question for a VM refused because its HA service is in error, reason in French: "Take the VM out of HA and migrate it" (resource
@@ -863,6 +951,7 @@ internal sealed partial class MaintenanceService(
             {
                 // Shut down cleanly, like the VMs chosen before launching; "Bring back" restarts it.
                 await RecordShutDownAsync(run, guest.VmId, guest.Name, context);
+                run.RestartDue();
                 var shutdown = await guests.PowerAsync(run.Datacenter.Id, guest.VmId, PowerAction.Shutdown, run.User, ct);
                 if (shutdown.Upid is { } upid)
                 {
@@ -941,10 +1030,11 @@ internal sealed partial class MaintenanceService(
         run.Arriving.Where(a => a.Key != vmId).GroupBy(a => a.Value.Node, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Sum(a => a.Value.Need), StringComparer.Ordinal);
 
+    /// <summary>VMs of the node that may be running, paused and "unknown" included: its stop would cut them.</summary>
     private async Task<List<GuestSummary>> RunningOnNodeAsync(MaintenanceRun run, CancellationToken ct)
     {
         inventory.Invalidate(run.Datacenter.Id);
-        return (await inventory.GetGuestsAsync(run.Datacenter, ct)).Where(g => g.Node == run.Node && g is { IsRunning: true, IsTemplate: false })
+        return (await inventory.GetGuestsAsync(run.Datacenter, ct)).Where(g => g.Node == run.Node && g is { IsStopped: false, IsTemplate: false })
             .OrderBy(g => g.VmId).ToList();
     }
 
@@ -961,7 +1051,9 @@ internal sealed partial class MaintenanceService(
         }
     }
 
-    private static string Names(IEnumerable<GuestSummary> guests) => string.Join(", ", guests.Select(g => $"{g.Name} ({g.VmId})"));
+    /// <summary>A VM that may run without being seen running has its state said.</summary>
+    private static string Names(IEnumerable<GuestSummary> guests) =>
+        string.Join(", ", guests.Select(g => !g.IsStopped && !g.IsRunning ? $"{g.Name} ({g.VmId}, {GuestFacts.StatusLabel(g.Status)})" : $"{g.Name} ({g.VmId})"));
 
     /// <summary>
     ///     Node read again at the source, without emptying the datacenter inventory on each try; emptied once when the node state changes
@@ -997,7 +1089,8 @@ internal sealed partial class MaintenanceService(
     private string ProxmoxWaiting(string? node) => waiter.Waiting(node);
 
     private async Task<IReadOnlyList<PackageUpdateDto>> PackagesAsync(MaintenanceRun run, CancellationToken ct) =>
-        (await tools.UpdatesAsync(run.Datacenter.Id, ct)).FirstOrDefault(u => u.Node == run.Node)?.Packages ?? [];
+        [.. ((await tools.UpdatesAsync(run.Datacenter.Id, ct)).FirstOrDefault(u => u.Node == run.Node)?.Packages ?? [])
+            .Where(p => run.Request.Packages.Count == 0 || run.Request.Packages.Contains(p.Package))];
 
     /// <summary>apt update (package list read again after the update); optional privilege: its absence is reported, without failure.</summary>
     private async Task<string?> RefreshPackagesAsync(MaintenanceRun run, CancellationToken ct)
@@ -1012,6 +1105,24 @@ internal sealed partial class MaintenanceService(
         catch (ApiException ex)
         {
             return F(Messages.Maintenance_PackagesNotRefreshed, ex.Message);
+        }
+    }
+
+    /// <summary>
+    ///     Installed packages of the node read again after its update: the fixed vulnerability leaves the reports right away, as on a VM. A reading
+    ///     that fails changes nothing in the job: the next scheduled one takes care of it.
+    /// </summary>
+    private async Task RereadSoftwareAsync(MaintenanceRun run, CancellationToken ct)
+    {
+        if (hostSoftware is null)
+            return;
+        try
+        {
+            await hostSoftware.ReadAsync(run.Datacenter, [run.Node], ct);
+        }
+        catch (Exception ex) when (ex is ApiException or InvalidOperationException or HttpRequestException or TimeoutException)
+        {
+            logger.LogInformation("Mise à jour de {Node} : paquets installés non relus à la fin ({Message})", run.Node, ex.Message);
         }
     }
 
@@ -1052,6 +1163,9 @@ internal sealed partial class MaintenanceService(
     {
         /// <summary>The application SSH key exists: HA maintenance (and update, if chosen) through it.</summary>
         public bool SshReady { get; init; }
+
+        /// <summary>Why some packages alone cannot be updated on this node (<see cref="MaintenancePreviewDto.PackagesBlocked" />).</summary>
+        public string? PackagesBlocked { get; init; }
 
         /// <summary>Online nodes where no VM can start (KVM unavailable): never targets, reported in the checks.</summary>
         public IReadOnlySet<string> NoKvm { get; init; } = new HashSet<string>(StringComparer.Ordinal);
@@ -1094,6 +1208,9 @@ internal sealed partial class MaintenanceService(
 
         /// <summary>Reason of the failed rights reading.</summary>
         public string? RightsError { get; init; }
+
+        /// <summary>Network change waiting on a node about to stop (<see cref="PendingNetworkRules" />): the reason to refuse; null: nothing waits, or the node does not stop.</summary>
+        public string? PendingNetwork { get; init; }
 
         /// <summary>Hardware console (iDRAC, iLO, IPMI) entered on the node page.</summary>
         public bool ConsoleSet { get; init; }
@@ -1140,6 +1257,26 @@ internal sealed partial class MaintenanceService(
 
         /// <summary>Maintenance actions; "Bring back" is added when a VM is shut down by choice (it has to be started again).</summary>
         public MaintenanceOperations Operations { get; set; } = operations;
+
+        /// <summary>Actions planned at launch: the subtasks of the job, which never change afterwards.</summary>
+        public MaintenanceOperations Planned { get; } = operations;
+
+        /// <summary>
+        ///     "Bring back" was asked (or announced by the preview). Otherwise it only starts the VMs that the maintenance shut down: those it moved
+        ///     stay where they are.
+        /// </summary>
+        public bool ReturnAsked { get; init; } = operations.HasFlag(MaintenanceOperations.Return);
+
+        /// <summary>Last subtask kept for the VMs that would be shut down on an answer although "Bring back" is not planned; skipped if there are none.</summary>
+        public bool RestartPhase { get; set; }
+
+        /// <summary>A VM has just been shut down by the maintenance: started again at the end, unless the node itself is shut down (power-on has its own sequence).</summary>
+        public void RestartDue()
+        {
+            if (!Planned.HasFlag(MaintenanceOperations.Shutdown))
+                Operations |= MaintenanceOperations.Return;
+        }
+
         public MaintenanceUpdateMode UpdateMode { get; } = updateMode;
         public int Parallelism { get; } = parallelism;
 
@@ -1210,8 +1347,11 @@ internal sealed partial class MaintenanceService(
         /// <summary>VMs that would not stop, left running at a person's request: the "empty node" check finds them again.</summary>
         public ConcurrentDictionary<int, string> LeftRunning { get; } = new();
 
+        /// <summary>Machines of the launch, kept with the job: compared before each stop, move and start; null: job launched before.</summary>
+        public KeptGuests? Kept { get; init; }
+
         /// <summary>
-        ///     Identity gates of the VMs the maintenance will shut down, taken at the plan (name seen, stable markers) and passed again before each
+        ///     Machines that the launch did not know: identity gates of the VMs the maintenance will shut down or move, taken at the plan (name seen, stable markers) and passed again before each
         ///     shutdown try (TryStopAsync).
         /// </summary>
         public ConcurrentDictionary<int, IGuestGate> StopGates { get; } = new();
@@ -1254,6 +1394,9 @@ internal sealed partial class MaintenanceService(
 
         /// <summary>Resume: time at which the restart or shutdown of the node had been sent (never sent again), null otherwise.</summary>
         public DateTimeOffset? PowerSentAt { get; set; }
+
+        /// <summary>Pending package that needs a restart of the node (<see cref="PackageListRules.NeedsRestart" />), read before the update.</summary>
+        public string? RestartPackage { get; set; }
 
         /// <summary>Update stopped on unreachable repositories, nothing installed: "Skip" continues without a restart.</summary>
         public bool NothingInstalled { get; set; }

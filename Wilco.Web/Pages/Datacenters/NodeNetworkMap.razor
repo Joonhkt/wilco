@@ -92,7 +92,8 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_LoadedKey == ReloadKey)
+        // Offline node: nothing is read, and the reading is made when it comes back.
+        if (_LoadedKey == ReloadKey || !Detail.Node.Summary.Online)
             return;
         _LoadedKey = ReloadKey;
         await ReadAsync(Prefetch?.Take<IReadOnlyList<NodeInterfaceDto>>(NodePrefetch.Network, Detail.Datacenter.Id, Detail.Node.Summary.Name, ReloadKey));

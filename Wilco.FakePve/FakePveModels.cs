@@ -33,7 +33,20 @@ internal sealed class FakeGuest
     public required int VmId { get; init; }
     public required string Type { get; init; }
     public required string Node { get; set; }
-    public string Status { get; set; } = "stopped";
+    public string Status
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value == "stopped" && LockOnceStopped is { } next)
+                (Lock, LockOnceStopped) = (next, null);
+        }
+    } = "stopped";
+
+    /// <summary>Tests: lock set in the very instant the VM stops, before any reader sees it stopped (a backup that follows at once).</summary>
+    public string? LockOnceStopped { get; set; }
+
     public DateTimeOffset StartedAt { get; set; }
     public string? Lock { get; set; }
 
@@ -59,6 +72,9 @@ internal sealed class FakeGuest
 
     /// <summary>Configuration as returned by GET .../config (text values).</summary>
     public Dictionary<string, string> Config { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Raw "lxc.*" lines of a container: GET …/config gives them as a list of pairs, under "lxc".</summary>
+    public List<string[]> RawLxc { get; } = [];
 
     /// <summary>Pending config changes (GET …/pending): value at the next reboot, null for a pending deletion.</summary>
     public Dictionary<string, string?> Pending { get; } = new(StringComparer.Ordinal);

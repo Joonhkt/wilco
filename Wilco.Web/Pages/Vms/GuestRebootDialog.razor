@@ -57,6 +57,9 @@
     private bool _Ready;
     private bool _Busy;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
 
@@ -75,6 +78,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _ActionError = null;
         _Busy = false;
         StateHasChanged();
@@ -93,15 +97,17 @@
         var g = Guest.Summary;
         var label = PendingConfigRules.Label(change.Key);
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(() => _Api.RevertPendingConfigAsync(Datacenter.Id, g.VmId, change.Key),
-            T("Garder l'actuel — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_PendingRevert_Done, g.Name, label), error => _ActionError = error);
-        _Busy = false;
+            T("Garder l'actuel — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_PendingRevert_Done, g.Name, label), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
         // Last change kept: nothing left to apply, the window closes instead of staying empty with Reboot enabled.
         var left = Changes.Count(c => !string.Equals(c.Key, change.Key, StringComparison.Ordinal));
-        if (left == 0 && _Dialog is not null)
+        if (left == 0 && _Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }
@@ -113,12 +119,14 @@
 
         var g = Guest.Summary;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
-        var result = await _Runner.RunInFormAsync(() => _Api.PowerAsync(Datacenter.Id, g.VmId, PowerAction.Reboot), $"{T("Redémarrer")} — {g.Name}", onError: error => _ActionError = error);
-        _Busy = false;
+        var result = await _Runner.RunInFormAsync(() => _Api.PowerAsync(Datacenter.Id, g.VmId, PowerAction.Reboot), $"{T("Redémarrer")} — {g.Name}", onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

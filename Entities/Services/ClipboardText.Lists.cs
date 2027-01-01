@@ -29,13 +29,11 @@ public static partial class ClipboardText
             OneLine(e.Upid))));
     }
 
-    /// <summary>Status of an audit entry, like its badge: In progress (task still running), OK, Error.</summary>
+    /// <summary>Status of an audit entry, the word of its icon on the page.</summary>
     public static string AuditStatus(AuditEntryDto entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return !entry.Success ? Messages.Clipboard_TaskState_Error
-            : entry.TaskStatus == "Running" ? Messages.Clipboard_TaskState_Running
-            : Messages.Clipboard_TaskState_Ok;
+        return AuditDisplay.StatusLabel(AuditDisplay.Status(entry));
     }
 
     /// <summary>

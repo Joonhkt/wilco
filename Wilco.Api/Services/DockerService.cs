@@ -16,6 +16,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Configuration;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
@@ -66,6 +67,15 @@ public interface IDockerService
     /// forgotten connection.</summary>
     Task<DockerHostDto> ForgetHostAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct);
 
+    /// <summary>Who keeps this host, or who may.</summary>
+    Task<PlaceOfferDto> PlaceOfferAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct);
+
+    /// <summary>The host key that the machine shows to the module, to compare it: an address of this VM only, as for "Try".</summary>
+    Task<PlacePrintDto> ProbePlaceAsync(string datacenterId, int vmId, PlaceProbeRequest request, AppUser user, CancellationToken ct);
+
+    /// <summary>The key with which its module opens this host.</summary>
+    Task<PlaceKeyDto> PlaceKeyAsync(string datacenterId, int vmId, PlaceKeyStep step, AppUser user, CancellationToken ct);
+
     Task<DockerHostDto> GetHostAsync(string datacenterId, int vmId, CancellationToken ct);
 
     /// <summary>"Check rights" of the host: read-only probe through the saved connection; traced like "Test".</summary>
@@ -75,7 +85,7 @@ public interface IDockerService
     ///     Containers and stacks of the host: the last read (background, <see cref="DockerScheduler" />) if <paramref name="refresh" /> is false
     ///     and there is one, otherwise read right away over SSH (a failure is returned in <see cref="DockerHostReadDto.Error" />).
     /// </summary>
-    Task<DockerHostReadDto> ReadAsync(string datacenterId, int vmId, bool refresh, CancellationToken ct);
+    Task<DockerHostReadDto> ReadAsync(string datacenterId, int vmId, bool refresh, CancellationToken ct, AppUser? asker = null);
 
     /// <summary>Checks for updates of the host's images (read-only: local and registry digests, nothing is pulled or restarted).</summary>
     Task<DockerHostReadDto> CheckUpdatesAsync(string datacenterId, int vmId, CancellationToken ct);
@@ -96,13 +106,17 @@ public interface IDockerService
     /// </summary>
     Task<JobDto> RunAsync(string datacenterId, int vmId, DockerActionRequest request, bool power, bool bulk, AppUser user, CancellationToken ct);
 
-    Task<DockerStackFilesDto> GetFilesAsync(string datacenterId, int vmId, string stack, CancellationToken ct);
+    /// <summary>
+    ///     compose.yaml and .env in place. On a host given to its module, the values that may be secrets are hidden from an API key and from a host connected
+    ///     for reading; <paramref name="whole" />: refused rather than hidden, for files that are written again.
+    /// </summary>
+    Task<DockerStackFilesDto> GetFilesAsync(string datacenterId, int vmId, string stack, AppUser user, CancellationToken ct, bool whole = false);
 
     /// <summary>"Save and apply": checked and saved, then a job (images pulled, services restarted); applied compose kept.</summary>
     Task<JobDto> ApplyAsync(string datacenterId, int vmId, string stack, DockerStackFilesRequest request, AppUser user, CancellationToken ct);
 
     /// <summary>Applied compose.yaml of a stack, kept by the API: the difference with the file in place.</summary>
-    Task<DockerAppliedDto> GetAppliedAsync(string datacenterId, int vmId, string stack, CancellationToken ct);
+    Task<DockerAppliedDto> GetAppliedAsync(string datacenterId, int vmId, string stack, AppUser user, CancellationToken ct);
 
     /// <summary>"Copy to another host": the stack recreated on that host (job), the source is not touched.</summary>
     Task<DockerDiskDto> DiskAsync(string datacenterId, int vmId, CancellationToken ct);
@@ -124,7 +138,7 @@ public interface IDockerService
     ///     Writes a file on an already connected Docker host (Gatus wilco.yaml); without arming: the target is visible and the caller audits.
     ///     The host must be connected, the folder must exist.
     /// </summary>
-    Task WriteHostFileAsync(string datacenterId, int vmId, string path, string content, CancellationToken ct);
+    Task WriteHostFileAsync(string datacenterId, int vmId, string path, string content, AppUser user, CancellationToken ct);
 
     /// <summary>
     ///     New stack: folder created in the stacks folder, compose.yaml and .env validated, then started ("up -d") in a job
@@ -159,6 +173,7 @@ internal sealed partial class DockerService(
     IProxmoxClientFactory clients,
     IJobRunner jobs,
     IDockerShell shell,
+    DockerModules modules,
     IAuditService audit,
     IAccessContext access,
     ISettingsService settings,
@@ -170,6 +185,9 @@ internal sealed partial class DockerService(
     IComposeNetwork composeNetwork,
     IGuestCommandService guestCommands,
     IGuestCommandShell commandShell,
+    OwnContainer own,
+    ModuleServers servers,
+    IHttpContextAccessor requests,
     TimeProvider time,
     ILogger<DockerService> logger) : IDockerService
 {
@@ -226,8 +244,12 @@ internal sealed partial class DockerService(
             key = await keys.DockerKeys.AsNoTracking().OrderBy(k => k.Id).FirstOrDefaultAsync(ct);
         var scope = access.Scope(Capabilities.Infrastructure);
         List<DockerHostRow> rows;
+        Dictionary<string, string> waiting;
         await using (var db = await contexts.CreateDbContextAsync(ct))
+        {
             rows = await db.DockerHosts.AsNoTracking().ToListAsync(ct);
+            waiting = await db.AllWaitingAsync(HostKeys.Dockers, ct);
+        }
 
         var hosts = new List<DockerHostDto>();
         var all = await datacenters.GetAllAsync(ct);
@@ -244,6 +266,7 @@ internal sealed partial class DockerService(
                 if (guest is null ? scope.CoversDatacenter(datacenter.Id) : scope.CoversGuest(datacenter.Id, row.VmId, guest.Pool))
                     hosts.Add(ToDto(row, datacenter, guest?.Name) with
                     {
+                        HostKeyUnconfirmed = row.HostKey is { } kept && waiting.GetValueOrDefault(HostKeys.Docker(row.DatacenterId, row.VmId)) == kept,
                         GuestType = guest?.Type ?? GuestType.Qemu, Pool = guest?.Pool, Node = guest?.Node ?? "", CpuUsage = guest is { IsRunning: true } ? guest.CpuUsage : null, CpuPeak = guest?.CpuPeak, MemPeak = guest?.MemPeak, MemUsed = guest?.MemUsed ?? 0, MemTotal = guest?.MemTotal ?? 0, CpuCores = guest?.CpuCores
                     });
             }
@@ -288,10 +311,14 @@ internal sealed partial class DockerService(
         var address = request.Address.Trim();
         var tried = F(Messages.Docker_Audit_Tried, request.User.Trim(), address, request.Port);
         await EnsureVmAddressAsync(context, address, tried, user, ct);
+        var saved = await SavedHostAsync(context.Datacenter.Id, vmId, ct);
+        if (await TryByModuleAsync(context, saved, request, user, ct) is { } shown)
+        {
+            await LogTryAsync(shown.HostKey, shown.Error);
+            return shown;
+        }
+
         await KeyAsync(user, ct);
-        DockerHostRow? saved;
-        await using (var db = await contexts.CreateDbContextAsync(ct))
-            saved = await db.DockerHosts.AsNoTracking().FirstOrDefaultAsync(h => h.DatacenterId == context.Datacenter.Id && h.VmId == vmId, ct);
         // Same machine as the saved connection: its fingerprint is required; otherwise, first connection.
         var sameHost = saved is not null && string.Equals(saved.Address, address, StringComparison.OrdinalIgnoreCase) && saved.Port == request.Port;
         var row = new DockerHostRow
@@ -308,17 +335,18 @@ internal sealed partial class DockerService(
         finally
         {
             // "Try" opens an SSH session: audited, success as well as failure (cut included).
-            var failure = run is null ? F(Messages.Docker_Interrupted, tried) : run.Error;
-            await audit.LogAsync(user, AuditActions.DockerHost, AuditEntityTypes.VirtualMachine, vmId.ToString(CultureInfo.InvariantCulture),
-                new AuditContext
-                {
-                    EntityName = context.Guest.Name, Datacenter = context.Datacenter, Success = failure is null,
-                    Detail = AuditDetail.Verbatim(tried + (run?.HostKey is { } seen ? $" ({seen})" : "")) + (failure is null ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + failure)
-                });
+            await LogTryAsync(run?.HostKey, run is null ? F(Messages.Docker_Interrupted, tried) : run.Error);
         }
 
         var (version, stacks) = DockerOutput.Check(run.Output);
         return new DockerTryDto { Version = run.Error is null ? version : null, Stacks = stacks, HostKey = run.HostKey, Error = run.Error };
+
+        Task LogTryAsync(string? seen, string? failure) => audit.LogAsync(user, AuditActions.DockerHost, AuditEntityTypes.VirtualMachine,
+            vmId.ToString(CultureInfo.InvariantCulture), new AuditContext
+            {
+                EntityName = context.Guest.Name, Datacenter = context.Datacenter, Success = failure is null,
+                Detail = AuditDetail.Verbatim(tried + (seen is null ? "" : $" ({seen})")) + (failure is null ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + failure)
+            });
     }
 
     /// <summary>
@@ -402,7 +430,7 @@ internal sealed partial class DockerService(
                     await gate.WaitAsync(bound.Token);
                     waited = true;
                     var (_, row, name) = await HostAsync(host.DatacenterId, host.VmId, bound.Token);
-                    containers = (await ReadHostAsync(row, name, false, bound.Token)).Containers;
+                    containers = (await ReadHostAsync(row, name, false, null, bound.Token)).Containers;
                 }
                 catch (ApiException ex)
                 {
@@ -430,23 +458,46 @@ internal sealed partial class DockerService(
         return [.. lists.SelectMany(l => l)];
     }
 
+    private static string StacksFolder(string typed) => typed.Trim().TrimEnd('/');
+
+    /// <summary>
+    ///     The files of this folder say what runs in the VM: another one than the saved one, or than the one of the settings for a new host, asks for the right
+    ///     of a free command (<see cref="GuestCommandRight" />).
+    /// </summary>
+    private void EnsureMayChooseFolder(GuestContext context, DockerHostRow? saved, string asked)
+    {
+        if (StacksFolder(asked) != StacksFolder(saved?.StacksDir ?? settings.GetText(DockerSettings.StacksDir))
+            && access.GuestCommandRefusal(requests.HttpContext, context) is { } refusal)
+            throw refusal;
+    }
+
     public async Task<DockerHostDto> SaveHostAsync(string datacenterId, int vmId, DockerHostRequest request, AppUser user, CancellationToken ct)
     {
         if (DockerValidator.Host(request) is { } error)
             throw ApiException.Validation(error);
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
-        var (address, login, dir) = (request.Address.Trim(), request.User.Trim(), request.StacksDir.Trim().TrimEnd('/'));
+        var (address, login, dir) = (request.Address.Trim(), request.User.Trim(), StacksFolder(request.StacksDir));
+        var saved = await SavedHostAsync(context.Datacenter.Id, vmId, ct);
+        EnsureMayChooseFolder(context, saved, dir);
         await EnsureVmAddressAsync(context, address, F(Messages.Docker_Audit_Connected, login, address, request.Port, dir), user, ct);
         await KeyAsync(user, ct);
-        OperationCode code;
-        DockerAccessLevel level;
-        bool prove;
-        await using (var db = await contexts.CreateDbContextAsync(ct))
+        var byModule = await ByModuleAsync(context, saved, request, user, ct);
+        // Its module has just taken what was typed: the row follows, whoever left.
+        if (byModule is not null)
+            ct = CancellationToken.None;
+        var (code, prove, confirmed) = byModule is { Keeper: { } keeper }
+            ? await servers.AddAsync(user, ModuleServers.Docker, keeper, byModule.Settings,
+                async () => (PlaceRecord(context.Datacenter.Id, vmId), await WriteAsync()), _ => EraseHostAsync(context.Datacenter.Id, vmId))
+            : await WriteAsync();
+
+        async Task<(OperationCode Code, bool Prove, bool Confirmed)> WriteAsync()
         {
+            await using var db = await contexts.CreateDbContextAsync(ct);
             var row = await db.DockerHosts.FirstOrDefaultAsync(h => h.DatacenterId == context.Datacenter.Id && h.VmId == vmId, ct);
-            code = OperationCodes.DockerHostGestures.Save(row is not null);
-            // Level: never raised by saving without proof (MCP, screen), only by a successful installation or the write trial.
-            (level, prove) = DockerAgentRules.SavedLevel(request.Access, row?.Access);
+            var gesture = OperationCodes.DockerHostGestures.Save(row is not null);
+            // Level: never raised by saving without proof (MCP, screen), only by a successful installation or the write trial. The key of a module has the
+            // level that this module was asked for.
+            var (level, raised) = byModule is null ? DockerAgentRules.SavedLevel(request.Access, row?.Access) : (request.Access ?? DockerAccessLevel.ReadWrite, false);
             if (row is null)
             {
                 row = new DockerHostRow
@@ -465,13 +516,22 @@ internal sealed partial class DockerService(
             }
 
             // Fingerprint seen by "Try": retained (first connection, or different machine), then required.
-            row.HostKey ??= request.HostKey;
+            var known = row.HostKey;
+            row.HostKey = byModule?.HostKey ?? row.HostKey ?? request.HostKey;
+            // Compared by a person, never by an API key nor by the application: the actions wait for it.
+            var compared = request.HostKeyConfirmed && user.IsPerson && row.HostKey is not null && request.HostKey == row.HostKey;
             row.Port = request.Port;
             // Level set (agent or by hand): "Read" then refuses any write action, here as on the host (read script).
             row.Access = level;
             row.State = DockerHostState.Pending;
             row.Error = null;
-            await db.SaveChangesAsync(ct);
+            var machine = HostKeys.Docker(context.Datacenter.Id, vmId);
+            if (row.HostKey is { } key && known is null && !compared)
+                await db.UpsertAsync(machine, key, time, "", ct);
+            else
+                await db.SaveChangesAsync(ct);
+            // Traced once: when it waited, or when it is new.
+            return (gesture, raised, compared && (await db.ConfirmAsync(machine, row.HostKey!, ct) || known != row.HostKey));
         }
 
         // Different machine, account or folder: the containers read on the old one are no longer served (search, page).
@@ -489,6 +549,7 @@ internal sealed partial class DockerService(
             new AuditContext
             {
                 EntityName = context.Guest.Name, Datacenter = context.Datacenter, Code = code, Detail = AuditDetail.Of(nameof(Messages.Docker_Audit_Connected), login, address, request.Port, dir)
+                         + (confirmed ? AuditDetail.Verbatim(" · ") + AuditDetail.Of(nameof(Messages.Docker_Audit_HostKeyConfirmed), request.HostKey) : null)
             });
         return await TestHostAsync(datacenterId, vmId, null, ct);
     }
@@ -496,11 +557,8 @@ internal sealed partial class DockerService(
     public async Task<DockerHostDto> TestHostAsync(string datacenterId, int vmId, AppUser? user, CancellationToken ct)
     {
         var (datacenter, row, name) = await HostAsync(datacenterId, vmId, ct);
-        var run = await ExecuteAsync(row, name, DockerCommands.Check(), null, null, ct);
-        // Read-only: the host script reads a different stacks folder from the saved one until the installation is run again.
-        if (run.Error is null && row.Access == DockerAccessLevel.Read && DockerReadRules.StaleDir(row.StacksDir, run.Output))
-            run = run with { Error = F(Messages.Docker_ReadDirChanged, name) };
-        await RememberAsync(row, run.Error, ct);
+        var error = await CheckAsync(row, name, ct);
+        await RememberAsync(row, error, ct);
         // "Test" (SSH session, fingerprint retained): traced, failure included; the test that follows a connection is already traced with it.
         if (user is not null)
         {
@@ -508,40 +566,68 @@ internal sealed partial class DockerService(
             await audit.LogAsync(user, AuditActions.DockerHost, AuditEntityTypes.VirtualMachine, vmId.ToString(CultureInfo.InvariantCulture),
                 new AuditContext
                 {
-                    EntityName = name, Datacenter = datacenter, Code = OperationCodes.DockerHostGestures.Test, Success = run.Error is null,
-                    Detail = run.Error is null ? tested : AuditDetail.Failure(tested, run.Error)
+                    EntityName = name, Datacenter = datacenter, Code = OperationCodes.DockerHostGestures.Test, Success = error is null,
+                    Detail = error is null ? tested : AuditDetail.Failure(tested, error)
                 });
         }
 
-        return ToDto(row, datacenter, name);
+        return ToDto(row, datacenter, name) with { HostKeyUnconfirmed = await UnconfirmedAsync(row, ct) };
+    }
+
+    /// <summary>Why Docker does not answer there; null: it does.</summary>
+    private async Task<string?> CheckAsync(DockerHostRow row, string name, CancellationToken ct)
+    {
+        if (await FromModuleAsync(row, null, async module =>
+            {
+                await module.CheckAsync(ct);
+                return true;
+            }, ct) is { } told)
+            return told.Error;
+        var run = await ExecuteAsync(row, name, DockerCommands.Check(), null, null, ct);
+        // Read-only: the host script reads a different stacks folder from the saved one until the installation is run again.
+        return run.Error is null && row.Access == DockerAccessLevel.Read && DockerReadRules.StaleDir(row.StacksDir, run.Output)
+            ? F(Messages.Docker_ReadDirChanged, name)
+            : run.Error;
     }
 
     public async Task<DockerHostDto> ForgetHostAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct)
     {
         var (datacenter, row, name) = await HostAsync(datacenterId, vmId, ct);
-        await using (var db = await contexts.CreateDbContextAsync(ct))
-        {
-            await db.DockerHosts.Where(h => h.DatacenterId == row.DatacenterId && h.VmId == vmId).ExecuteDeleteAsync(ct);
-        }
-
+        var record = PlaceRecord(row.DatacenterId, vmId);
+        // Refused by its module: nothing is forgotten.
+        var removal = await servers.RemoveAsync(user, ModuleServers.Docker, record, ct);
+        await EraseHostAsync(row.DatacenterId, vmId);
+        // In the settings of its module, it keeps it: connected again, this VM would otherwise go back to the client of the core from a page.
+        if (removal.IsDone)
+            await servers.ForgetAsync(ModuleServers.Docker, record);
         Invalidate((row.DatacenterId, vmId));
 
         await audit.LogAsync(user, AuditActions.DockerHost, AuditEntityTypes.VirtualMachine, vmId.ToString(CultureInfo.InvariantCulture),
             new AuditContext
             {
                 EntityName = name, Datacenter = datacenter, Code = OperationCodes.DockerHostGestures.Forget,
-                Detail = AuditDetail.Of(nameof(Messages.Docker_Audit_Forgotten), row.User, row.Address, row.HostKey ?? "-")
+                Detail = removal.Told(AuditDetail.Of(nameof(Messages.Docker_Audit_Forgotten), row.User, row.Address, row.HostKey ?? "-"))
             });
         return ToDto(row, datacenter, name);
+    }
+
+    private async Task EraseHostAsync(string datacenterId, int vmId)
+    {
+        await using var db = await contexts.CreateDbContextAsync();
+        await db.DockerHosts.Where(h => h.DatacenterId == datacenterId && h.VmId == vmId).ExecuteDeleteAsync();
+        await db.ForgetAsync(HostKeys.Docker(datacenterId, vmId), CancellationToken.None);
     }
 
     public async Task<DockerHostDto> GetHostAsync(string datacenterId, int vmId, CancellationToken ct)
     {
         var (datacenter, row, name) = await HostAsync(datacenterId, vmId, ct);
-        return ToDto(row, datacenter, name) with { Pool = (await GuestsAsync(datacenter, ct))?.FirstOrDefault(g => g.VmId == vmId)?.Pool };
+        return ToDto(row, datacenter, name) with
+        {
+            Pool = (await GuestsAsync(datacenter, ct))?.FirstOrDefault(g => g.VmId == vmId)?.Pool, HostKeyUnconfirmed = await UnconfirmedAsync(row, ct)
+        };
     }
 
-    public async Task<DockerHostReadDto> ReadAsync(string datacenterId, int vmId, bool refresh, CancellationToken ct)
+    public async Task<DockerHostReadDto> ReadAsync(string datacenterId, int vmId, bool refresh, CancellationToken ct, AppUser? asker = null)
     {
         // Generation noted before reading the connection: "Forget" or "Save" during the read makes it obsolete.
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
@@ -562,7 +648,7 @@ internal sealed partial class DockerService(
             return stopped;
         }
 
-        var (containers, stacks, error) = await ReadHostAsync(row, name, true, ct, generation);
+        var (containers, stacks, error) = await ReadHostAsync(row, name, true, asker, ct, generation);
         // Host that became unreadable: its containers from the last successful read stay shown, greyed out.
         var read = DockerDatacenterRules.WithLast(new DockerHostReadDto
         {
@@ -597,13 +683,18 @@ internal sealed partial class DockerService(
         var read = await ReadAsync(datacenter.Id, vmId, false, ct);
         if (read.Error is not null)
             return read;
-        var command = DockerCommands.CheckUpdates(DockerUpdateRules.Images(read.Containers), (int)settings.GetInteger(DockerSettings.UpdateCheckSeconds));
-        var run = await ExecuteAsync(row, name, command, null, null, ct);
-        if (run.Error is not null)
-            return read with { Error = run.Error };
+        var (images, seconds) = (DockerUpdateRules.Images(read.Containers), settings.GetInteger(DockerSettings.UpdateCheckSeconds));
+        if (await FromModuleAsync(row, null, module => module.UpdatesAsync(images, seconds, ct), ct) is not var (checks, error))
+        {
+            var run = await ExecuteAsync(row, name, DockerCommands.CheckUpdates(images, (int)seconds), null, null, ct);
+            (checks, error) = (DockerUpdateRules.Parse(run.Output), run.Error);
+        }
+
+        if (error is not null)
+            return read with { Error = error };
         if (Generation((row.DatacenterId, vmId)) != generation)
             return read;
-        _Updates[(row.DatacenterId, vmId)] = (DockerUpdateRules.Parse(run.Output), time.GetUtcNow());
+        _Updates[(row.DatacenterId, vmId)] = (checks!, time.GetUtcNow());
         // The most recent read (re-read by RefreshAllAsync during the script) receives the updates, not the one from before the script.
         var latest = _Reads.GetValueOrDefault((row.DatacenterId, vmId)) ?? read;
         read = WithUpdates(latest);
@@ -649,15 +740,27 @@ internal sealed partial class DockerService(
 
     /// <summary>
     ///     Read of a host: containers and stacks, or the reason of a failure; without <paramref name="stats" /> (before an action, a session),
-    ///     without the 2 s of docker stats. Retained for the global search.
+    ///     without the 2 s of docker stats. Retained for the global search. <paramref name="asker" />: see <see cref="DockerModules.OfAsync" />, never null in a job.
     /// </summary>
     private async Task<(IReadOnlyList<DockerContainerDto> Containers, IReadOnlyList<DockerStackDto> Stacks, string? Error)> ReadHostAsync(DockerHostRow row,
-        string name, bool stats, CancellationToken ct, long? generation = null, DockerRepair? repair = null)
+        string name, bool stats, AppUser? asker, CancellationToken ct, long? generation = null, DockerRepair? repair = null)
     {
         var started = generation ?? Generation((row.DatacenterId, row.VmId));
+        if (await FromModuleAsync(row, asker, module => module.ReadAsync(stats, ct), ct) is var (read, unread))
+        {
+            if (unread is not null)
+                return ([], [], unread);
+            var shown = await webs.MarkAsync(row.Address, read.Containers, stats, ct);
+            Keep(_Known, (row.DatacenterId, row.VmId), started, shown);
+            return (shown, read.Stacks, null);
+        }
+
         var run = await ExecuteAsync(row, name, DockerCommands.Read(row.StacksDir, stats), null, null, ct, repair: repair);
         if (run.Error is not null)
             return ([], [], run.Error);
+        foreach (var end in _ToEnd.Where(e => e.Value == (row.DatacenterId, row.VmId)).Select(e => e.Key).ToList())
+            if (_ToEnd.TryRemove(end, out _))
+                _ = EndTerminalAsync(row, name, end);
         var raw = DockerOutput.Split(run.Output);
         var containers = DockerOutput.WithDisplayImages(DockerOutput.WithImages(DockerOutput.WithStats(DockerOutput.Containers(raw.Containers), DockerOutput.Stats(raw.Stats)), DockerOutput.Images(raw.Images)), DockerOutput.ImageTags(raw.Images));
         // Web interface of the published ports: tried on a full read (page, background), taken over as is before an action.
@@ -668,13 +771,44 @@ internal sealed partial class DockerService(
         return (containers, stats ? await MarkChangedAsync(row, stacks, raw.Sums, ct) : stacks, null);
     }
 
+    /// <summary>What the module of this host answers, or why it does not: told as it is, never asked directly. Null: this host has no module.</summary>
+    private async Task<(T? Read, string? Error)?> FromModuleAsync<T>(DockerHostRow row, AppUser? asker, Func<DockerModule, Task<T>> read, CancellationToken ct)
+    {
+        try
+        {
+            return await modules.OfAsync(row, asker, ct) is { } module ? (await read(module), null) : null;
+        }
+        catch (ApiException error)
+        {
+            return (default, ModuleErrors.Told(error));
+        }
+    }
+
+    /// <summary>
+    ///     A host given to its module, saved here or not: its module acts on it, or nobody. Never a way back to the client of the core, but for a change that
+    ///     <paramref name="asker" />, a key or a job, cannot sign (<see cref="DockerModules.ToChangeAsync" />). What is worth root there has no
+    ///     <paramref name="asker" />. Null: this client goes on.
+    /// </summary>
+    private async Task<string?> GivenRefusalAsync(string datacenterId, int vmId, string name, CancellationToken ct, AppUser? asker = null)
+    {
+        try
+        {
+            return await modules.IsGivenAsync(datacenterId, vmId, asker, ct) ? F(Messages.Docker_NotByModule, name) : null;
+        }
+        catch (ApiException gone)
+        {
+            return ModuleErrors.Told(gone);
+        }
+    }
+
     /// <summary>
     ///     One command on the host: key decrypted, fingerprint retained at the first connection (unless <paramref name="pin" /> is false: "Try"),
     ///     exit code checked. A connection error, a host key error or a non-zero code is returned in <see cref="DockerRun.Error" />.
-    ///     <paramref name="keep" /> false (live logs): the output is not kept, only handed to <paramref name="onLines" />.
+    ///     <paramref name="keep" /> false (live logs): the output is not kept, only handed to <paramref name="onLines" />. <paramref name="asker" />: who
+    ///     asks for a change, see <see cref="GivenRefusalAsync" />.
     /// </summary>
     private async Task<DockerRun> ExecuteAsync(DockerHostRow row, string name, DockerCommand command, string? input,
-        Func<IReadOnlyList<string>, Task>? onLines, CancellationToken ct, bool keep = true, bool pin = true, DockerRepair? repair = null)
+        Func<IReadOnlyList<string>, Task>? onLines, CancellationToken ct, bool keep = true, bool pin = true, DockerRepair? repair = null, AppUser? asker = null)
     {
         var output = new List<string>();
         var megabytes = settings.GetInteger(DockerSettings.OutputMegabytes);
@@ -699,6 +833,12 @@ internal sealed partial class DockerService(
                 await onLines(lines);
         }
 
+        if (await GivenRefusalAsync(row.DatacenterId, row.VmId, name, ct, asker) is { } given)
+        {
+            logger.LogWarning("Docker, {Vm} : {Verb} refusé, hôte confié à son module", name, command.Verb);
+            return new DockerRun(-1, given, "");
+        }
+
         // Read-only: the read script's request instead of the script; a write action is never sent.
         if (row.Access == DockerAccessLevel.Read)
         {
@@ -709,6 +849,13 @@ internal sealed partial class DockerService(
             }
 
             command = command with { Script = request };
+        }
+
+        // Nobody has compared the fingerprint of this host yet: it is only read.
+        if (command.Modifies && await HostKeyRefusalAsync(row, name, ct) is { } unconfirmed)
+        {
+            logger.LogWarning("Docker, {Vm} : {Verb} refusé, empreinte SSH à confirmer", name, command.Verb);
+            return new DockerRun(-1, unconfirmed, "");
         }
 
         string? error;
@@ -722,7 +869,10 @@ internal sealed partial class DockerService(
             if (pin)
                 await PinAsync(row, result.HostKey, ct);
             error = exit == 0 ? null
+                : command.Verb != DockerVerb.Terminal && DockerOutput.IsStopped(output) ? F(Messages.Docker_Stopped, name)
                 : command.Verb == DockerVerb.Check ? F(Messages.Docker_NoDocker, name, exit, Tail(output, 3))
+                : command.Verb is DockerVerb.CreateStack or DockerVerb.CopyStack && exit == DockerCommands.NoFolderExit ? F(Messages.Docker_NoStacksFolder, name, row.User, row.StacksDir)
+                : command.Verb is DockerVerb.SaveFiles or DockerVerb.WriteFile && exit == DockerCommands.OwnerExit ? F(Messages.Docker_OwnerKept, name, row.User)
                 : F(Messages.Docker_Failed, name, exit);
         }
         catch (NodeShellHostKeyException ex)
@@ -746,7 +896,7 @@ internal sealed partial class DockerService(
         if (keyRefused && repair is { Tried: false })
         {
             if (await RepairByAgentAsync(repair, row, name, ct) is not { } cannot)
-                return await ExecuteAsync(row, name, command, input, onLines, ct, keep, pin, repair);
+                return await ExecuteAsync(row, name, command, input, onLines, ct, keep, pin, repair, asker);
             error = F(Messages.DockerAgent_RepairFailed, error!, cannot);
         }
 
@@ -754,6 +904,25 @@ internal sealed partial class DockerService(
             logger.LogWarning("Docker, {Vm} ({Target}) : {Verb} en échec : {Error}", name, $"{row.User}@{row.Address}:{row.Port}", command.Verb, error);
         lock (output)
             return new DockerRun(exit, error, string.Join('\n', output), seen.Length > 0 ? seen : null);
+    }
+
+    /// <summary>The fingerprint kept for this host waits for a person.</summary>
+    private async Task<bool> UnconfirmedAsync(DockerHostRow row, CancellationToken ct)
+    {
+        if (row.HostKey is not { } key)
+            return false;
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.IsWaitingAsync(HostKeys.Docker(row.DatacenterId, row.VmId), key, ct);
+    }
+
+    /// <summary>Why nothing may be written on this host yet, never seen or never compared; null: its fingerprint was confirmed.</summary>
+    private async Task<string?> HostKeyRefusalAsync(DockerHostRow row, string name, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        // Kept by another connection since this one was read: same machine only.
+        var key = row.HostKey ?? await db.DockerHosts.Where(h => h.DatacenterId == row.DatacenterId && h.VmId == row.VmId && h.Address == row.Address && h.Port == row.Port)
+            .Select(h => h.HostKey).FirstOrDefaultAsync(ct);
+        return key is not null && !await db.IsWaitingAsync(HostKeys.Docker(row.DatacenterId, row.VmId), key, ct) ? null : F(Messages.Docker_HostKeyToConfirm, name, key ?? "?");
     }
 
     /// <summary>Result of a command: code, readable error (null: successful), full output, host fingerprint seen.</summary>
@@ -770,21 +939,26 @@ internal sealed partial class DockerService(
         return new DockerShellTarget(row.Address, row.Port, row.User, pem, row.HostKey, $"{row.DatacenterId}/{row.VmId.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    /// <summary>Host fingerprint retained at the first successful connection.</summary>
+    /// <summary>Host fingerprint retained at the first successful connection, to be compared by a person.</summary>
     private async Task PinAsync(DockerHostRow row, string hostKey, CancellationToken ct)
     {
         if (row.HostKey is not null || hostKey.Length == 0)
             return;
         row.HostKey = hostKey;
         await using var db = await contexts.CreateDbContextAsync(ct);
-        await db.DockerHosts.Where(h => h.DatacenterId == row.DatacenterId && h.VmId == row.VmId && h.HostKey == null && h.Address == row.Address
-                                        && h.Port == row.Port)
-            .ExecuteUpdateAsync(s => s.SetProperty(h => h.HostKey, hostKey), ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (await db.DockerHosts.Where(h => h.DatacenterId == row.DatacenterId && h.VmId == row.VmId && h.HostKey == null && h.Address == row.Address
+                                            && h.Port == row.Port)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.HostKey, hostKey), ct) > 0)
+            await db.UpsertAsync(HostKeys.Docker(row.DatacenterId, row.VmId), hostKey, time, "", ct);
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>State of the connection after a trial or a read.</summary>
     private async Task RememberAsync(DockerHostRow row, string? error, CancellationToken ct)
     {
+        // The answer of a host has no limit; the column has one.
+        error = TextRules.CutOrNull(error, 1000);
         (row.State, row.Error, row.CheckedAt) = (error is null ? DockerHostState.Connected : DockerHostState.Failed, error, time.GetUtcNow());
         await using var db = await contexts.CreateDbContextAsync(ct);
         await db.DockerHosts.Where(h => h.DatacenterId == row.DatacenterId && h.VmId == row.VmId)

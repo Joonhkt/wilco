@@ -92,6 +92,28 @@ public sealed class MaintenanceStuckIntegrationTests
         });
     }
 
+    /// <summary>Opening the logs reads the errors of each VM: one without an agent is said, nothing is sent and no failure is audited.</summary>
+    [Test]
+    public async Task ReadErrors_WhenNoAgentAnswers_ShouldSayItWithoutAFailureInTheAudit()
+    {
+        var vm = (await PreviewAsync()).Guests.First(g => g.Type == GuestType.Qemu && g.Name == Stuck);
+        var fake = _Factory.FakePveState.Guest(Node, "qemu", vm.VmId);
+        var agent = fake.Config.GetValueOrDefault("agent");
+        fake.Config["agent"] = "0";
+
+        using var response = await _Client.GetAsync($"/api/datacenters/{_Datacenter.Id}/guests/{vm.VmId}/errors");
+        var body = await response.Content.ReadAsStringAsync();
+        fake.Config["agent"] = agent ?? "1";
+        var audit = (await GetAsync<AuditPage>($"/api/audit?datacenterId={_Datacenter.Id}&action={AuditActions.GuestCommand}&pageSize=50")).Items;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((int)response.StatusCode, Is.EqualTo(400), body);
+            Assert.That(body, Does.Contain("agent QEMU absent"));
+            Assert.That(audit, Is.Empty);
+        });
+    }
+
     [Test]
     public async Task Simulate_WhenEvacuatingAndAVmIsTriedAtItsTurn_ShouldNameItOnceOnItsOwnLine()
     {
@@ -123,9 +145,9 @@ public sealed class MaintenanceStuckIntegrationTests
             Assert.That(stuck.Tried, Is.False, "le nœud redémarre : le passage ne la tente pas");
             Assert.That(stuck.ChoiceAsked, Is.True, "le choix est posé");
             Assert.That(MaintenanceBlockerRules.Outcome(stuck, false), Is.EqualTo(MaintenanceBlockerOutcome.Asked));
-            Assert.That(MaintenanceBlockerRules.Choices(stuck.Blocker, stuck.ForceTarget is not null, stuck.Tried, stuck.ChoiceAsked, nodeGoesDown: true), Is.EqualTo(new[]
+            Assert.That(MaintenanceBlockerRules.Choices(stuck.Blocker, stuck.ForceTarget is not null, nodeGoesDown: true), Is.EqualTo(new[]
             {
-                MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown, MaintenanceBlockerRules.Block
+                MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown
             }));
             Assert.That(preview.Checks.Any(c => c.Code == MaintenancePlanner.NonMigratableCode && c.Status == MaintenanceCheckStatus.Blocking
                                                && c.Message.Contains(Stuck, StringComparison.Ordinal) && c.Message.Contains('?', StringComparison.Ordinal)), Is.True,

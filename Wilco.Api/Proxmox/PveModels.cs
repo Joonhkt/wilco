@@ -104,7 +104,7 @@ internal sealed record PveHaInfo
 internal sealed record PveTaskStatus
 {
     public string? Status { get; init; }
-    public string? ExitStatus { get; init; }
+    public string? ExitStatus { get; init => field = ErrorText.Short(value); }
     public string? Type { get; init; }
     public string? Id { get; init; }
     public string? User { get; init; }
@@ -121,11 +121,14 @@ internal sealed record PveTaskListItem
     public string? User { get; init; }
     public long? StartTime { get; init; }
     public long? EndTime { get; init; }
-    public string? Status { get; init; }
+    public string? Status { get; init => field = ErrorText.Short(value); }
 }
 
-/// <summary>Line of GET /nodes/{node}/tasks/{upid}/log.</summary>
-internal sealed record PveTaskLogLine(int N, string? T);
+/// <summary>Line of GET /nodes/{node}/tasks/{upid}/log: whole, except what <see cref="AiExplainRules.RedactSecrets" /> hides.</summary>
+internal sealed record PveTaskLogLine(int N, string? T)
+{
+    public string? T { get; init; } = T is null ? null : AiExplainRules.RedactSecrets(T);
+}
 
 /// <summary>Element de GET /nodes/{node}/{type}/{vmid}/snapshot.</summary>
 internal sealed record PveSnapshot
@@ -229,6 +232,9 @@ internal sealed record PveLocalDisk
     /// <summary>RAM state of a snapshot: Proxmox does not count it as a disk to copy.</summary>
     [JsonPropertyName("is_vmstate")]
     public int? IsVmState { get; init; }
+
+    /// <summary>0: disk left out of the replication ("replicate=0"); absent on old versions.</summary>
+    public int? Replicate { get; init; }
 
     /// <summary>Snapshots that cover this volume ("{ "avant-maj": 1 }").</summary>
     [JsonPropertyName("referenced_in_snapshot")]

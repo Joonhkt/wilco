@@ -271,8 +271,9 @@ public sealed class FakeSemaphoreState
     }
 
     /// <summary>
-    ///     POST …/tasks/{id}/confirm or …/reject: only an OpenTofu task waiting for its confirmation (plan done) can be decided (400
-    ///     otherwise); confirmed, it applies the plan then succeeds; rejected, it ends "rejected".
+    ///     POST …/tasks/{id}/confirm or …/reject: only an OpenTofu task waiting for its confirmation (plan done) can be decided;
+    ///     confirmed, it applies the plan then succeeds; rejected, it ends "rejected". Otherwise a confirmation answers 400, and a rejection
+    ///     answers done without doing anything, like Semaphore.
     /// </summary>
     internal bool Decide(int projectId, int id, bool confirm)
     {
@@ -282,7 +283,7 @@ public sealed class FakeSemaphoreState
             if (FindTask(projectId, id) is not { } task)
                 return false;
             if (Status(task, now) != "waiting_confirmation")
-                throw new FakeSemaphoreException(400, "Task is not waiting for confirmation");
+                return confirm ? throw new FakeSemaphoreException(400, "Task is not waiting for confirmation") : true;
             if (confirm)
                 task.ConfirmedAt = now;
             else

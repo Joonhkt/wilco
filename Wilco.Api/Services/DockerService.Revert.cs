@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -36,18 +37,24 @@ internal sealed partial class DockerService
             };
     }
 
+    private async Task<IReadOnlyList<DockerPreviousImage>> ImagesInUseAsync(DockerHostRow row, string vm, DockerStackDto stack, AppUser user, CancellationToken ct)
+    {
+        if (await modules.OfAsync(row, user, ct) is { } module)
+            return await module.ImagesInUseAsync(stack.Name, ct);
+        var run = await ExecuteAsync(row, vm, DockerCommands.Snapshot(stack), null, null, ct);
+        return run.Error is null ? DockerRevertRules.Parse(run.Output) : throw ApiException.InvalidState(run.Error);
+    }
+
     /// <summary>
     ///     First step of "Update" of a stack: reads the images in use (kept in memory in <paramref name="before" />, nothing
     ///     is written yet). Unreadable: the step fails and nothing is pulled.
     /// </summary>
-    private JobStep SnapshotStep(DockerHostRow row, string vm, DockerStackDto stack, List<DockerPreviousImage> before) =>
+    private JobStep SnapshotStep(DockerHostRow row, string vm, DockerStackDto stack, List<DockerPreviousImage> before, AppUser user) =>
         new(F(Messages.Docker_Step_Snapshot, stack.Name), async (context, token) =>
         {
-            var run = await ExecuteAsync(row, vm, DockerCommands.Snapshot(stack), null, null, token);
-            if (run.Error is not null)
-                throw ApiException.InvalidState(run.Error);
+            var used = await ImagesInUseAsync(row, vm, stack, user, token);
             before.Clear();
-            before.AddRange(DockerRevertRules.Parse(run.Output));
+            before.AddRange(used);
             await context.ReportAsync(F(Messages.Docker_Step_SnapshotDone, before.Count));
             return null;
         });
@@ -60,10 +67,8 @@ internal sealed partial class DockerService
     private JobStep KeepPreviousStep(DockerHostRow row, string vm, DockerStackDto stack, List<DockerPreviousImage> before, AppUser user) =>
         new(F(Messages.Docker_Step_Keep, stack.Name), async (context, token) =>
         {
-            var run = await ExecuteAsync(row, vm, DockerCommands.Snapshot(stack), null, null, token);
-            if (run.Error is not null)
-                throw ApiException.InvalidState(run.Error);
-            if (before.Count > 0 && !DockerRevertRules.Changed(before, DockerRevertRules.Parse(run.Output)))
+            var used = await ImagesInUseAsync(row, vm, stack, user, token);
+            if (before.Count > 0 && !DockerRevertRules.Changed(before, used))
             {
                 await context.ReportAsync(F(Messages.Docker_Step_KeepUnchanged));
                 return null;
@@ -97,21 +102,22 @@ internal sealed partial class DockerService
             .Select(p => new DockerPreviousImage(p.Service, p.Image, p.ImageId, p.Digest)).ToList();
         if (previous.Count == 0)
             throw ApiException.InvalidState(F(Messages.Docker_NoPrevious, stack));
-        var (_, stacks, error) = await ReadHostAsync(row, vm, false, ct, repair: await RepairForAsync(datacenter, row, user, ct));
+        var (containers, stacks, error) = await ReadHostAsync(row, vm, false, user, ct, repair: await RepairForAsync(datacenter, row, user, ct));
         if (error is not null)
             throw ApiException.InvalidState(error);
         var target = stacks.FirstOrDefault(s => s.Name == stack) ?? throw ApiException.NotFound(F(Messages.Docker_StackUnknown, stack));
+        Spare(containers, stack, null);
         if (!target.Runnable)
             throw ApiException.InvalidState(F(Messages.Docker_StackNoDirectory, Messages.Docker_Action_Update, stack));
         var title = F(Messages.Docker_Job_Revert, stack, vm);
-        await EnsureArmedAsync(datacenter, row, vm, title, AuditActions.DockerRevert, user, ct);
+        var ready = await ReadyAsync(datacenter, row, vm, title, AuditActions.DockerRevert, RecordUse.Root, user, module => [module.Revert(stack, previous)], ct);
         var command = DockerCommands.Revert(target, previous);
         var step = new JobStep(title, async (context, token) =>
         {
             string? failure = F(Messages.Docker_Interrupted, title);
             try
             {
-                failure = (await BoundedAsync(row, vm, command, title, context.AppendOutputAsync, token)).Failure;
+                failure = (await BoundedAsync(datacenter, row, vm, command, ready?.Orders[0], title, user, context, token, isRoot: true)).Failure;
             }
             finally
             {
@@ -128,6 +134,6 @@ internal sealed partial class DockerService
             await context.ReportAsync(F(Messages.Docker_Step_Revert, stack));
             return null;
         });
-        return await jobs.StartAsync(ToolIds.DockerRevert, title, datacenter, user, [step], 1, DockerRules.HostUrl(datacenter.Id, vmId));
+        return await StartJobAsync(ToolIds.DockerRevert, title, datacenter, vmId, user, [step], ready?.IsSigned == true);
     }
 }

@@ -38,6 +38,22 @@ public sealed class AuditDisplayTests
         });
     }
 
+    /// <summary>Import only checked: never "imported", whatever the language it was written in.</summary>
+    [TestCase("vérification seule ; parties : programmations ; fichier de la version 1.0", "Configuration vérifiée")]
+    [TestCase("check only; parts: schedules; file from version 1.0", "Configuration vérifiée")]
+    [TestCase("parties : programmations ; fichier de la version 1.0", "Configuration importée")]
+    [TestCase(null, "Configuration importée")]
+    public void EntryLabel_WhenAConfigurationWasOnlyChecked_ShouldNotSayImported(string? details, string expected)
+    {
+        var entry = Entry() with { Action = AuditActions.ConfigurationImport, EntityType = AuditEntityTypes.Setting, Details = details };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((AuditDisplay.EntryLabel(entry), AuditDisplay.ActionLabel(entry)), Is.EqualTo((expected, expected)));
+            Assert.That(AuditDisplay.LaunchLine(entry.Action, "Configuration", details), Does.StartWith(expected));
+        });
+    }
+
     /// <summary>A task stopped by a signal is "Interrupted" in the list: its task log does not show "Ok".</summary>
     [Test]
     public void TaskOf_WhenInterrupted_ShouldBeWarning()
@@ -46,6 +62,11 @@ public sealed class AuditDisplayTests
 
         Assert.That(task!.State, Is.EqualTo(TaskState.Warning));
     }
+
+    /// <summary>Its outcome is written as not successful: still "Interrupted" in the list, not "Error".</summary>
+    [Test]
+    public void Status_WhenInterruptedAndNotSuccessful_ShouldBeInterrupted() =>
+        Assert.That(AuditDisplay.Status(Entry() with { Success = false, Upid = PveUpid, TaskStatus = "interrupted by signal" }), Is.EqualTo(AuditEntryStatus.Interrupted));
 
     private const string PveUpid = "UPID:pve-paris-01:0003A2F1:01B2C3D4:6710F1A5:qmreboot:108:wilco@pve!wilco:";
     private const string PbsUpid = "UPID:pbs-01:00001234:00ABCDEF:00000002:6710F1A5:garbage_collection:store1:root@pam!wilco:";
@@ -330,10 +351,12 @@ public sealed class AuditDisplayTests
         {
             var launch = Entry() with { Action = AuditActions.RunTool, EntityType = AuditEntityTypes.Job, Details = "evacuate : 3 étape(s), 2 à la fois" };
             var end = launch with { Details = "evacuate : fin du job, OK (3/3 étape(s), 0 en échec)" };
+            var skip = launch with { DetailParts = """[{"k":"AuditText_Job_Pass"}]""" };
 
             Assert.Multiple(() =>
             {
                 Assert.That(AuditDisplay.EntryLabel(launch), Is.EqualTo("Outil lancé"));
+                Assert.That(AuditDisplay.EntryLabel(skip), Is.EqualTo("Intervention sur une opération"), "« Passer » n'a rien lancé");
                 Assert.That(AuditDisplay.EntryLabel(end), Is.EqualTo("Outil terminé"), "pas un second « Outil lancé »");
                 Assert.That(AuditDisplay.EntryLabel(Entry()), Is.EqualTo(AuditDisplay.ActionLabel(AuditActions.Reboot)));
             });
@@ -498,6 +521,7 @@ public sealed class AuditDisplayTests
     [TestCase(AuditEntryStatus.Ok, "bi-check-circle-fill", "OK")]
     [TestCase(AuditEntryStatus.Warning, "bi-exclamation-triangle-fill", "Avertissements")]
     [TestCase(AuditEntryStatus.Error, "bi-x-circle-fill", "Erreur")]
+    [TestCase(AuditEntryStatus.Passed, "bi-skip-forward-fill", "Passée")]
     public void StatusIconAndLabel_WhenTheStatusIsGiven_ShouldNameIt(AuditEntryStatus status, string icon, string label) => Assert.Multiple(() =>
     {
         Assert.That(AuditDisplay.StatusIcon(status), Is.EqualTo(icon));
@@ -510,6 +534,20 @@ public sealed class AuditDisplayTests
     [TestCase("VM is locked (backup)", AuditEntryStatus.Error, "Erreur : VM is locked (backup)")]
     public void StatusTitle_WhenTheTaskHasAnOutcome_ShouldAddIt(string? taskStatus, AuditEntryStatus status, string expected) =>
         Assert.That(AuditDisplay.StatusTitle(Entry() with { TaskStatus = taskStatus }, status), Is.EqualTo(expected));
+
+    /// <summary>Clean shutdown cut before the VM was off: said in words; the same Proxmox text on another action stays as it is.</summary>
+    [TestCase(AuditActions.Shutdown, "arrêt propre interrompu, la VM ne s'était pas encore éteinte")]
+    [TestCase(AuditActions.Backup, "received interrupt")]
+    public void TaskError_WhenTheTaskReceivedAnInterrupt_ShouldSayItInWordsForAShutdown(string action, string said)
+    {
+        var entry = Entry() with { Action = action, Success = false, Upid = PveUpid, TaskStatus = "received interrupt" };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AuditDisplay.TaskError(entry), Is.EqualTo(said));
+            Assert.That(AuditDisplay.StatusTitle(entry, AuditDisplay.Status(entry)), Is.EqualTo($"Erreur : {said}"));
+        });
+    }
 
     private static AuditEntryDto Entry() => new()
     {

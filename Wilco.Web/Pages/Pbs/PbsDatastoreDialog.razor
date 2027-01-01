@@ -144,7 +144,8 @@
 
     private PbsDatastoreRequest Request => new()
     {
-        Name = _Name.Trim(), Source = _Source, Disk = _Source == PbsDatastoreSource.Disk ? _Disk : null, Filesystem = _Filesystem,
+        Name = _Name.Trim(), Source = _Source, Disk = _Source == PbsDatastoreSource.Disk ? _Disk : null,
+        DiskSerial = _Source == PbsDatastoreSource.Disk ? Disk?.Serial : null, Filesystem = _Filesystem,
         Path = _Source == PbsDatastoreSource.Directory ? _Path.Trim() : null, GcSchedule = TextRules.NullIfBlank(_Gc),
         Comment = _Source == PbsDatastoreSource.Directory && !string.IsNullOrWhiteSpace(_Comment) ? _Comment.Trim() : null, Confirm = _TargetCard?.Typed
     };

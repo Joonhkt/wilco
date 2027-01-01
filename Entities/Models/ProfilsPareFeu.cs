@@ -86,6 +86,9 @@ public sealed record FirewallProfileRequest
     public bool EnableFirewall { get; init; }
     public IReadOnlyList<FirewallProfileRuleDto> Rules { get; init; } = [];
     public IReadOnlyList<FirewallProfileVariableDto> Variables { get; init; } = [];
+
+    /// <summary>Edit: version shown in the window (<see cref="FirewallProfileDto.Version" />), refused if somebody saved since; null: nothing shown.</summary>
+    public int? Version { get; init; }
 }
 
 /// <summary>Where a profile applies: everywhere Proxmox has a firewall.</summary>
@@ -124,6 +127,9 @@ public sealed record FirewallProfileChoice
 {
     public string Key { get; init; } = "";
     public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Version shown (<see cref="FirewallProfileDto.Version" />), refused if the profile changed since; null: nothing shown.</summary>
+    public int? Version { get; init; }
 }
 
 /// <summary>Apply one or more combined profiles to one or more targets.</summary>

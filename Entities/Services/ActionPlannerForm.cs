@@ -145,7 +145,7 @@ public sealed class ActionPlannerForm
     }
 
     /// <summary>Input from an existing schedule (edit).</summary>
-    public static ActionPlannerForm From(ActionScheduleDto dto, TimeZoneInfo zone)
+    public static ActionPlannerForm From(ActionScheduleDto dto, TimeZoneInfo zone, DateTimeOffset now)
     {
         var form = new ActionPlannerForm
         {
@@ -154,7 +154,8 @@ public sealed class ActionPlannerForm
             Repeat = dto.When.Repeat,
             Time = dto.When.Time,
             DayOfMonth = dto.When.DayOfMonth,
-            Active = dto.Active
+            // Stopped by wilco: whoever saves it with their approval wants it to go on. Its only time is over: it is saved for another one, or to repeat.
+            Active = dto.Active || dto.StoppedByWilco || (dto.When is { Repeat: ActionRepeat.Once, RunAt: { } over } && over <= now)
         };
         form.VmIds.UnionWith(dto.VmIds);
         form.TargetKind = dto.TargetKind;

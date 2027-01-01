@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -19,9 +20,9 @@ internal sealed partial class HealthService
 
     /// <summary>
     ///     "SDN changes not applied": zones, VNets or subnets saved but not applied for longer than the
-    ///     "sdn.sante.non-applique" delay. Unreadable reading: nothing is asserted.
+    ///     "sdn.sante.non-applique" delay. Unreadable reading: said in "Checks not done", except where the SDN is not installed (404, 501).
     /// </summary>
-    private async Task CheckSdnPendingAsync(ProxmoxClient reader, DatacenterRecord dc, AddFinding add, CancellationToken ct)
+    private async Task CheckSdnPendingAsync(ProxmoxClient reader, DatacenterRecord dc, AddFinding add, List<LocalText> skipped, CancellationToken ct)
     {
         int pending;
         try
@@ -31,6 +32,8 @@ internal sealed partial class HealthService
         catch (ApiException ex)
         {
             logger.LogInformation("Changements SDN de {Datacenter} illisibles pour la Santé : {Message}", dc.Name, ex.Message);
+            if (ex is not ProxmoxApiException { ProxmoxStatus: 404 or 501 })
+                skipped.Add(LocalText.Format(() => Messages.Sante_CheckFailed, dc.Name, new LocalText(() => Messages.Sante_Check_SdnPending), ex.Text));
             return;
         }
 

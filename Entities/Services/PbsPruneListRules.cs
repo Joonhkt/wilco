@@ -17,14 +17,14 @@ public static class PbsPruneListRules
                                      || g.Name?.Contains(q, StringComparison.OrdinalIgnoreCase) == true)];
     }
 
-    /// <summary>CSV of the list: namespace, group, name, time of the removed backup.</summary>
+    /// <summary>CSV of the list: namespace, group, name, time of the removed backup (empty when PBS gives one out of range).</summary>
     public static string Csv(IEnumerable<PbsPruneGroupDto> groups)
     {
         ArgumentNullException.ThrowIfNull(groups);
-        var rows = groups.SelectMany(g => g.Removed.Select(t => (Group: g, Time: DateTimeOffset.FromUnixTimeSeconds(t))));
+        var rows = groups.SelectMany(g => g.Removed.Select(t => (Group: g, Time: PbsUnixTime.FromSecondsOrNull(t))));
         return CsvExport.Build(rows,
         [
-            new CsvColumn<(PbsPruneGroupDto Group, DateTimeOffset Time)>(T("Namespace"), r => r.Group.Namespace),
+            new CsvColumn<(PbsPruneGroupDto Group, DateTimeOffset? Time)>(T("Namespace"), r => r.Group.Namespace),
             new(T("Groupe"), r => r.Group.Group),
             new(T("Nom"), r => r.Group.Name),
             new(T("Sauvegarde retirée"), r => r.Time)

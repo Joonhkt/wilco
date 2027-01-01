@@ -44,7 +44,7 @@ internal sealed class ScriptsAutoService(
         var skipped = new List<(ScriptsAutoNode Node, ScriptsAutoSkip Reason)>();
         if (await ssh.IsReadyAsync(ct))
         {
-            var endpoints = (await datacenters.GetAllAsync(ct)).Concat(await pbsServers.GetAllAsync(ct)).ToList();
+            var endpoints = (await datacenters.GetAutomaticAsync(ct)).Concat(await pbsServers.GetAutomaticAsync(ct)).ToList();
             foreach (var endpoint in endpoints)
             {
                 foreach (var node in await NodesAsync(endpoint, ct))

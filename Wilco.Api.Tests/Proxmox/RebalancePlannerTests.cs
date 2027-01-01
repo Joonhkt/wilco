@@ -15,6 +15,22 @@ public sealed class RebalancePlannerTests
         new("n3", true, 40 * Gib, 100 * Gib)
     ];
 
+    /// <summary>There is room for it: what is missing is the gain (0.8 point), not the room. No room: still said so.</summary>
+    [TestCase(10, "NoGain")]
+    [TestCase(80, "NoRoom")]
+    public void Plan_WhenTheOnlyMoveGainsLessThanOnePoint_ShouldNotBlameTheRoom(int reserve, string expected)
+    {
+        PlacementNode[] nodes = [new("n1", true, 800 * Gib, 1000 * Gib), new("n2", true, 300 * Gib, 1000 * Gib), new("n3", true, 400 * Gib, 1000 * Gib)];
+
+        var plan = RebalancePlanner.Plan(nodes, [Vm(1, "n1", 4)], reserve);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Moves, Is.Empty);
+            Assert.That(plan.Blockers.Select(b => (b.VmId, b.Kind.ToString())), Is.EqualTo(new[] { (1, expected) }));
+        });
+    }
+
     [Test]
     public void AllRules()
     {
@@ -106,7 +122,7 @@ public sealed class RebalancePlannerTests
             Assert.Multiple(() =>
             {
                 Assert.That(plan.Moves, Is.Not.Empty);
-                Assert.That(plan.Moves[0], Is.EqualTo(new RebalanceMove(1, "n1", "n2", 20 * Gib)), "la migration qui reduit le plus l'ecart, vers le moins charge");
+                Assert.That(plan.Moves[0], Is.EqualTo(new RebalanceMove(1, "n1", "n2", 20 * Gib, 20 * Gib)), "la migration qui reduit le plus l'ecart, vers le moins charge");
                 Assert.That(RebalancePlan.Spread(plan.After), Is.LessThan(RebalancePlan.Spread(plan.Before)));
                 Assert.That(plan.After.Values.All(r => Math.Abs(r - 0.5) <= RebalancePlanner.Tolerance + 0.05), Is.True);
             });

@@ -154,6 +154,7 @@ public sealed class PrometheusCollectController(IApiTokenService tokens, IAccess
     /// <summary>Revokes the scrape token: Prometheus can no longer read /metrics.</summary>
     /// <response code="200">State.</response>
     [HttpDelete]
+    [AllowedWithoutAudit]
     [Authorize(Roles = UserRoles.ManageSettings)]
     [ProducesResponseType(typeof(ApiResponse<PrometheusCollectDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<PrometheusCollectDto>>> DeleteAsync(CancellationToken ct)

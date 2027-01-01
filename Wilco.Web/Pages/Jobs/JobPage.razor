@@ -28,6 +28,11 @@
 else
 {
 <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
+@* Which VMs are still off could not be read: said, otherwise "Restart the VMs shut down" would silently be missing. *@
+@if (_Job is { } stopped && _Access.CanInterrupt(stopped))
+{
+    <ApiErrorAlert Error="_StillStoppedError" OnRetry="LoadStillStoppedAsync"/>
+}
 
 @if (_Job is null)
 {
@@ -50,7 +55,7 @@ else
     // Bulk action on several VMs (inventory): counters and VMs to look at, like a maintenance in progress, the rest collapsed.
     if (BulkJobRules.IsBulk(job))
     {
-        <BulkJobProgress Job="job" CanCancel="@(!job.IsFinished && _Access.CanInterrupt(job))" OnCancel="CancelAsync">
+        <BulkJobProgress @key="job.Id" Job="job" CanCancel="@(!job.IsFinished && _Access.CanInterrupt(job))" OnCancel="CancelAsync">
             <AfterCounters>
                 @if (job.Tool == ToolIds.BulkGuestPackages)
                 {
@@ -66,7 +71,7 @@ else
         <div class="op-head-text">
             <div class="op-head-title">
                 <h1>@job.Title<span class="title-dot" aria-hidden="true">.</span></h1>
-                <span class="op-state"><JobStateBadge State="job.State" Failed="job.Failed" Outcome="true"/></span>
+                <span class="op-state"><JobStateBadge State="job.State" Failed="job.Failed" Outcome="true" Passed="JobRules.OnlyPassed(job)"/></span>
                 <OperationNo Number="@job.OperationNumber"/>
             </div>
             @* What the operation touched: datacenter, node, VM, each linking to its page; "and N more" expands the list. *@
@@ -210,7 +215,7 @@ else
     {
         <p class="op-previous">
             <span>@T("Dernière fois :")</span>
-            <JobStateBadge State="previous.State" Failed="previous.FailedCount" Outcome="true"/>
+            <JobStateBadge State="previous.State" Failed="previous.FailedCount" Outcome="true" Passed="previous.OnlyPassed"/>
             <span>@JobRules.Elapsed(previous.StartedAt, previous.EndedAt, now) · @DisplayFormat.DateTime(previous.StartedAt)</span>
             <a href="@JobRules.PagePath(previous.Id)" title="@T("Ouvrir l'opération précédente")">@T("Ouvrir") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
         </p>
@@ -305,28 +310,7 @@ else
             }
         </div>
     }
-    @if (MaintenanceCleanup.Pending(job) is { Count: > 0 } leftovers)
-    {
-        @* Maintenance stopped before "Check": what it set up stays in place, to be undone by hand. *@
-        <div class="job-page-alert job-cleanup op-alert">
-            <i class="bi bi-eraser"></i>
-            <div>
-                <strong>@T("Nettoyage à faire à la main")</strong> @T(": la maintenance s'est arrêtée (ou a arrêté le nœud) avant de retirer ce qu'elle avait posé.")
-                <ul class="job-cleanup-list">
-                    @foreach (var leftover in leftovers)
-                    {
-                        <li>
-                            @leftover.Instruction
-                            @if (leftover.Command is { } command)
-                            {
-                                <div class="copy-block"><pre>@command</pre><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
-                            }
-                        </li>
-                    }
-                </ul>
-            </div>
-        </div>
-    }
+    <MaintenanceLeftovers Job="job" NooutGone="_NooutGone"/>
     @if (job.State == JobState.Interrupted)
     {
         <div class="job-detail-note op-alert">
@@ -439,19 +423,39 @@ else
     private bool _Restarting;
 
     /// <summary>VMs recorded as shut down by a maintenance (open rows) and still stopped, across all nodes of the job's datacenter.</summary>
-    private IReadOnlySet<int> _StillStopped = new HashSet<int>();
+    private IReadOnlyList<ShutDownGuestDto> _StillStopped = [];
+
+    private ErrorDetail? _StillStoppedError;
+
+    /// <summary>The noout left by this maintenance is no longer set on the cluster; unreadable: false, the reminder stays.</summary>
+    private bool _NooutGone;
+
+    private async Task LoadNooutAsync()
+    {
+        _NooutGone = false;
+        if (_Job is not { } job)
+            return;
+        var gone = await MaintenanceLeftovers.NooutGoneAsync(_Api, job);
+        if (_Job?.Id == job.Id)
+            _NooutGone = gone;
+    }
 
     /// <summary>Maintenance finished before the end, VMs shut down by it: which VMs still are (actual state, not the job alone).</summary>
     private async Task LoadStillStoppedAsync()
     {
-        if (_Job is not { Tool: ToolIds.Maintenance, IsFinished: true } job || MaintenanceResume.ShutDown(job).Count == 0)
+        // Read even without a succeeded "Shut down" step: the one that was running when the maintenance stopped is only in the notes.
+        if (_Job is not { Tool: ToolIds.Maintenance, IsFinished: true, State: JobState.Interrupted or JobState.Cancelled or JobState.Error } job)
         {
-            _StillStopped = new HashSet<int>();
+            (_StillStopped, _StillStoppedError) = ([], null);
             return;
         }
 
         var status = await _Api.GetMaintenanceStatusAsync(job.DatacenterId);
-        _StillStopped = status.Data is { } nodes ? nodes.SelectMany(n => n.ShutDownStopped).ToHashSet() : new HashSet<int>();
+        if (_Job?.Id != job.Id)
+            return;
+        _StillStoppedError = status.Error is { } unread ? unread with { Message = T("VM encore éteintes par cette maintenance illisibles : {0}", unread.Message) } : null;
+        if (status.Data is { } nodes)
+            _StillStopped = [.. nodes.SelectMany(n => n.ShutDownGuests)];
     }
 
     /// <summary>"Restart the VMs shut down": bulk start (confirmation with the targeted datacenter and arming), followed in its job.</summary>
@@ -477,7 +481,7 @@ else
         var targets = left.Select(v => new GuestTarget { DatacenterId = job.DatacenterId, VmId = v.Key, Name = v.Value }).ToList();
         // Start launched: the button goes away (read again at the next reading of the job).
         if (await _Runner.RunJobAsync(confirm, () => _Api.BulkPowerJobAsync(new BulkPowerRequest { Targets = targets, Action = PowerAction.Start }), label) is not null)
-            _StillStopped = _StillStopped.Except(left.Keys).ToHashSet();
+            _StillStopped = [.. _StillStopped.Where(v => !left.ContainsKey(v.VmId))];
         _Restarting = false;
     }
     private bool _ExpandAll;
@@ -494,6 +498,9 @@ else
         _Hub.JobUpdated += OnJobUpdated;
         // Real time back after an interruption: the states pushed in the meantime are lost, the page is read again.
         _Hub.Reconnected += OnReconnected;
+        // Page opened before real time is there: what changes between its reading and that first connection was pushed to no one.
+        if (_Hub.OpenConnection is null)
+            _Hub.Connected += OnFirstConnectedAsync;
         // Durations of the running steps.
         _Timer = new Timer(_ => { if (_Job is { IsFinished: false }) _ = InvokeAsync(StateHasChanged); }, null, 1000, 1000);
     }
@@ -504,7 +511,9 @@ else
         // Prerender (F5, typed address): the page and its spinner right away, the read once the page is interactive.
         if (!RendererInfo.IsInteractive || _Job?.Id == Id)
             return;
-        // Another operation (page reused): the VMs that arrived in the previous one are not offered to this one's backups.
+        // Another operation (page reused): nothing of the previous one stays on screen, its buttons would act on it, nor are the VMs that
+        // arrived in it offered to this one's backups.
+        (_Job, _Previous, _PreviousFor, _StillStopped, _StillStoppedError) = (null, null, null, [], null);
         _Arrived = [];
         await LoadAsync();
     }
@@ -512,12 +521,17 @@ else
     private async Task LoadAsync()
     {
         _Error = null;
-        var response = await _Api.GetJobAsync(Id);
+        var id = Id;
+        var response = await _Api.GetJobAsync(id);
+        // Another operation opened during the reading: the old one is not shown under its address.
+        if (id != Id)
+            return;
         _Job = response.Success ? response.Data : null;
         _Error = response.Success ? null : response.Error;
         await LoadArrivedAsync();
         await LoadPreviousAsync();
         await LoadStillStoppedAsync();
+        await LoadNooutAsync();
     }
 
     // A single reading per job: the history of the same tool and the same target, from which the previous run is kept.
@@ -527,7 +541,8 @@ else
             return;
         _PreviousFor = job.Id;
         var page = await _Api.GetJobHistoryAsync(new JobQuery { Tool = job.Tool, DatacenterId = job.DatacenterId, Search = JobRules.PreviousSearch(job), PageSize = JobQuery.MaxPageSize });
-        _Previous = page.Data is { } read ? JobRules.PreviousRun(job, read.Items) : null;
+        if (_Job?.Id == job.Id)
+            _Previous = page.Data is { } read ? JobRules.PreviousRun(job, read.Items) : null;
     }
 
     private async Task LoadArrivedAsync()
@@ -535,11 +550,13 @@ else
         if (_Job is not { Tool: ToolIds.Relocation, IsFinished: true } job || _Arrived.Count > 0)
             return;
         var rows = await _Api.GetRelocationsOfJobAsync(job.Id);
+        if (_Job?.Id != job.Id)
+            return;
         _Arrived = rows.Data is { } read ? [.. read.Where(r => r.State == RelocationState.Done)] : [];
     }
 
     // Computed on click: the job advances through SignalR.
-    private string CopyText() => _Job is null ? "" : ClipboardText.Job(_Job, JobDetailDialog.ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+    private string CopyText() => _Job is null ? "" : JobStateBadge.CopyText(_Job);
 
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
@@ -607,7 +624,7 @@ else
                 Icon: "bi-play-fill"),
             () => nodeAdd ? _Api.ResumeNodeJoinAsync(job.DatacenterId, job.Id) : _Api.ResumeMaintenanceAsync(job.DatacenterId, job.Id), T("Reprendre"));
         _Resuming = false;
-        if (resumed is not null)
+        if (resumed is not null && Id == job.Id)
             _Job = resumed;
     }
 
@@ -674,6 +691,7 @@ else
                 if (job is { Tool: ToolIds.Maintenance, Resumable: true } && (await _Api.GetJobAsync(Id)) is { Success: true, Data: { } again })
                     _Job = again;
                 await LoadStillStoppedAsync();
+                await LoadNooutAsync();
                 StateHasChanged();
             });
     });
@@ -683,6 +701,18 @@ else
         await LoadAsync();
         StateHasChanged();
     });
+
+    private async Task OnFirstConnectedAsync()
+    {
+        _Hub.Connected -= OnFirstConnectedAsync;
+        await InvokeAsync(async () =>
+        {
+            if (_Job is not { IsFinished: false })
+                return;
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
 
     private async Task ReadFractionsAsync()
     {
@@ -695,6 +725,7 @@ else
         _FractionTimer?.Dispose();
         _Hub.JobUpdated -= OnJobUpdated;
         _Hub.Reconnected -= OnReconnected;
+        _Hub.Connected -= OnFirstConnectedAsync;
         _Timer?.Dispose();
     }
 }

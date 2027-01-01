@@ -74,9 +74,6 @@ internal sealed partial class GuestPackagesService(
     TimeProvider time,
     ILogger<GuestPackagesService> logger) : IGuestPackagesService
 {
-    /// <summary>Consecutive failed rereads of the output before giving up (QEMU agent restarting during its own update).</summary>
-    private const int StatusFailuresMax = 10;
-
     public async Task<GuestPackagesPlanDto> PlanAsync(GuestPackagesPlanRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -408,8 +405,17 @@ internal sealed partial class GuestPackagesService(
     private async Task EndUpdateAsync(PackageRun run, string id, TaskState state, string? exitStatus)
     {
         await tracker.EndLocalAsync(id, state, exitStatus);
-        if (run.LaunchAudited)
+        if (!run.LaunchAudited)
+            return;
+        try
+        {
             await audit.CompleteTaskAsync(id, state, exitStatus);
+        }
+        catch (Exception ex)
+        {
+            // The update is done: an audit that does not follow does not make it fail.
+            logger.LogError(ex, "Issue de la mise à jour {Id} non écrite à l'audit", id);
+        }
     }
 
     /// <summary>One VM: snapshot (if requested), update followed to the end, then reboot required (restarted if the box is ticked).</summary>
@@ -797,6 +803,8 @@ internal sealed partial class GuestPackagesService(
         // says so.
         if (result.Upid is { } upid && await tracker.WaitAsync(upid, ct) is var task && !PackageUpdateRules.RebootSucceeded(task.State))
             throw new InvalidOperationException(F(Messages.Packages_Reboot_Failed, task.ExitStatus ?? task.State.ToString()));
+        // That task ends at the stop: the VM must also be seen running again.
+        await guests.EnsureRestartedAsync(run.Guest.DatacenterId, run.Guest.VmId, null, ct);
         store.ClearReboot(run.Guest.DatacenterId, run.Guest.VmId);
         if (run.Outcome is { } outcome)
             store.RecordOutcome(context.JobId, run.Outcome = outcome with { Rebooted = true });
@@ -916,31 +924,32 @@ internal sealed partial class GuestPackagesService(
 
         var output = new List<string>();
         var position = 0;
-        var failures = 0;
+        // First of the reads failed in a row: node or tunnel cut, QEMU agent restarting during its own update.
+        DateTimeOffset? cutSince = null;
         var pause = TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(TasksSettings.LogRefreshSeconds)));
         PackageRunEnd? end = null;
         while (end is null)
         {
             await Task.Delay(pause, time, ct);
-            var status = await ssh.RunAsync(run.Datacenter, node, NodeSshCommand.PkgStatus, run.User, static _ => Task.CompletedTask, ct,
-                PackageUpdateRules.StatusArgument(guest.VmId, runId, position));
+            var status = await ReadStatusAsync(run, node, PackageUpdateRules.StatusArgument(guest.VmId, runId, position), ct);
             if (!status.Success)
             {
                 // QEMU agent restarting (its own update), VM migrated: read again on the next round, on its current node. Windows VM agent
                 // busy ("agent busy"): pending, not a failure.
-                if (!PackageUpdateRules.AgentBusy(status.Stderr) && ++failures >= StatusFailuresMax)
+                var allowed = TimeSpan.FromMinutes(Math.Max(1, settings.GetInteger(PaquetsSettings.FollowCutMinutes)));
+                if (!PackageUpdateRules.AgentBusy(status.Stderr) && time.GetUtcNow() - (cutSince ??= time.GetUtcNow()) >= allowed)
                 {
                     var (message, help) = PackageUpdateRules.CommandFailure(status.ExitCode, status.Stderr, status.Error);
                     if (help)
                         await context.LinkAsync(HelpLink);
-                    throw new InvalidOperationException(F(Messages.Packages_StatusLost, message));
+                    throw new InvalidOperationException(F(Messages.Packages_StatusLost, (int)allowed.TotalMinutes, message));
                 }
 
-                node = (await inventory.FindGuestAsync(guest.DatacenterId, guest.VmId, ct)).Guest.Node;
+                node = await CurrentNodeAsync(guest, node, ct);
                 continue;
             }
 
-            failures = 0;
+            cutSince = null;
             var chunk = PackageUpdateRules.ParseStatus(status.Output, position);
             position = chunk.Position;
             if (chunk.Output.Count > 0)
@@ -959,6 +968,33 @@ internal sealed partial class GuestPackagesService(
         }
 
         return (end, output, tool);
+    }
+
+    /// <summary>Reads the output of the update; a datacenter that does not answer (node, tunnel) is a failed read, like an error of the script.</summary>
+    private async Task<NodeSshRun> ReadStatusAsync(PackageRun run, string node, string? argument, CancellationToken ct)
+    {
+        try
+        {
+            return await ssh.RunAsync(run.Datacenter, node, NodeSshCommand.PkgStatus, run.User, static _ => Task.CompletedTask, ct, argument);
+        }
+        catch (ApiException ex) when (ex.Code == ApiErrorCodes.ProxmoxUnreachable)
+        {
+            return new NodeSshRun(false, ex.Message, null, "", false, ex.Text);
+        }
+    }
+
+    /// <summary>Node where the VM is now; the last known one while the inventory cannot be read.</summary>
+    private async Task<string> CurrentNodeAsync(GuestPackagesGuestDto guest, string known, CancellationToken ct)
+    {
+        try
+        {
+            return (await inventory.FindGuestAsync(guest.DatacenterId, guest.VmId, ct)).Guest.Node;
+        }
+        catch (ApiException ex)
+        {
+            logger.LogInformation("Nœud de {Guest} ({VmId}) non relu pendant sa mise à jour : {Reason}", guest.Name, guest.VmId, ex.Message);
+            return known;
+        }
     }
 
     /// <summary>A VM of a launch: its request, then what the update said about it (end, packages, snapshot taken, restarted).</summary>

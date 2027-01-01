@@ -37,16 +37,13 @@ public sealed class DatacenterNodeDefectsTests
             var file = Path.Combine(dir, "authorized_keys");
             File.WriteAllText(file, "ssh-ed25519 AAAAexisting user@host");
             // The fragment of the "qnetd-install" case that writes the keys, directed to a temporary folder.
-            var script = NodeSshRules.QDeviceHostCommands.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("@MARK@", NodeSshRules.QDeviceKeyMark, StringComparison.Ordinal);
-            var start = script.IndexOf("mkdir -p /root/.ssh", StringComparison.Ordinal);
-            var end = script.IndexOf("echo keys=added", StringComparison.Ordinal);
-            var fragment = script[start..end].Replace("/root/.ssh", dir, StringComparison.Ordinal);
+            var fragment = NodeScriptParts.Between("mkdir -p /root/.ssh", "echo keys=added").Replace("/root/.ssh", dir, StringComparison.Ordinal);
             var arg = "ssh-ed25519:AAAAnewkey";
             using var process = Process.Start(new ProcessStartInfo("bash", ["-c", $"set -f; arg='{arg}'; qn_ifs=$IFS\n{fragment}"]) { RedirectStandardError = true })!;
             process.WaitForExit();
 
             var lines = File.ReadAllLines(file);
-            Assert.That(lines, Is.EqualTo(new[] { "ssh-ed25519 AAAAexisting user@host", $"ssh-ed25519 AAAAnewkey {NodeSshRules.QDeviceKeyMark}" }));
+            Assert.That(lines, Is.EqualTo(new[] { "ssh-ed25519 AAAAexisting user@host", "ssh-ed25519 AAAAnewkey wilco-qdevice" }));
         }
         finally
         {

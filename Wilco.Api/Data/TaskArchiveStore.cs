@@ -150,24 +150,29 @@ internal sealed class TaskArchiveStore(IDbContextFactory<WilcoDbContext> context
     {
         var types = GuestTaskHistory.DestroyTypes.ToList();
         return db.ArchivedTasks.AsNoTracking()
-            .Where(x => x.EndpointId == endpointId && types.Contains(x.Type) && (x.State == TaskState.Ok || x.State == TaskState.Warning));
+            .Where(x => x.EndpointId == endpointId && types.Contains(x.Type) && (x.State == TaskState.Ok
+                || (x.State == TaskState.Warning && (x.ExitStatus == null || !x.ExitStatus.Contains(TaskExitRules.InterruptedBySignal)))));
     }
 
     private static ArchivedTaskRow ToRow(string endpointId, TaskDto task) => new()
     {
         EndpointId = endpointId,
-        Upid = task.Upid,
-        Node = TextRules.Cut(task.Node, 128),
-        Type = TextRules.Cut(task.Type, 64),
-        TargetId = task.TargetId is null ? null : TextRules.Cut(task.TargetId, 256),
+        Upid = TextRules.Storable(task.Upid),
+        Node = Text(task.Node, 128),
+        Type = Text(task.Type, 64),
+        TargetId = Text(task.TargetId, 256),
         VmId = task.EndpointKind == EndpointKind.Pve && int.TryParse(task.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var vmId) ? vmId : null,
-        TargetName = task.TargetName is null ? null : TextRules.Cut(task.TargetName, 256),
-        ProxmoxUser = TextRules.Cut(task.ProxmoxUser, 256),
+        TargetName = Text(task.TargetName, 256),
+        ProxmoxUser = Text(task.ProxmoxUser, 256),
         StartedAt = task.StartedAt,
         EndedAt = task.EndedAt,
         State = task.State,
-        ExitStatus = task.ExitStatus is null ? null : TextRules.Cut(task.ExitStatus, 1024)
+        ExitStatus = Text(task.ExitStatus, 1024)
     };
+
+    /// <summary>Text the database accepts, at the size of its column: a single refused task would lose the whole batch.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(value))]
+    private static string? Text(string? value, int max) => TextRules.CutOrNull(TextRules.Storable(value), max);
 
     private static TaskDto ToDto(DatacenterRecord endpoint, ArchivedTaskRow row) => new()
     {

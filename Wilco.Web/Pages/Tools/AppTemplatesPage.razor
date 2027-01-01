@@ -149,9 +149,27 @@ else
     private sealed class ParameterRow
     {
         public string Name { get; set; } = "";
-        public AppParameterType Type { get; set; } = AppParameterType.Version;
+        private AppParameterType _Type = AppParameterType.Version;
+
+        /// <summary>To or from "secret", the value is emptied: a typed secret never becomes a default value, shown and saved in clear.</summary>
+        public AppParameterType Type
+        {
+            get => _Type;
+            set
+            {
+                if (value != _Type && (value == AppParameterType.Secret || _Type == AppParameterType.Secret))
+                    Value = "";
+                _Type = value;
+            }
+        }
+
         public string Value { get; set; } = "";
         public string Extra { get; set; } = "";
+
+        /// <summary>Limits of the template read: not on screen, sent back as they are.</summary>
+        public long? Min { get; init; }
+
+        public long? Max { get; init; }
         public bool SecretSet { get; set; }
     }
 
@@ -230,7 +248,7 @@ else
             {
                 Name = p.Name.Trim(), Type = p.Type, Default = p.Type == AppParameterType.Secret || p.Value.Length == 0 ? null : p.Value,
                 Choices = p.Type == AppParameterType.Choice ? [.. p.Extra.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)] : [],
-                Pattern = p.Type == AppParameterType.Text ? p.Extra : null
+                Pattern = p.Type == AppParameterType.Text ? p.Extra : null, Min = p.Min, Max = p.Max
             })],
             Secrets = AppTemplateRules.SecretValues(_Parameters.Where(p => p.Type == AppParameterType.Secret && p.Value.Length > 0).Select(p => (p.Name, p.Value))),
             Everyone = _Everyone, Users = _Everyone ? [] : who, Groups = _Everyone ? [] : who, Where = _Where, ExpectedRevision = _EditRevision
@@ -291,7 +309,7 @@ else
         _FileLabel = template?.FileName is { } file ? $"{file} · {DisplayFormat.Bytes(template.FileSize ?? 0)} · sha256 {template.Sha256?[..12]}" : null;
         _Parameters = [.. (template?.Parameters ?? []).Select(p => new ParameterRow
         {
-            Name = p.Name, Type = p.Type, Value = p.Default ?? "", Extra = p.Type == AppParameterType.Choice ? string.Join(',', p.Choices) : p.Pattern ?? "",
+            Name = p.Name, Type = p.Type, Min = p.Min, Max = p.Max, Value = p.Default ?? "", Extra = p.Type == AppParameterType.Choice ? string.Join(',', p.Choices) : p.Pattern ?? "",
             SecretSet = template!.SecretsSet.Contains(p.Name)
         })];
         if (_Editor is not null)
@@ -351,6 +369,9 @@ else
         _FileLabel = $"{saved.FileName} · {DisplayFormat.Bytes(saved.FileSize ?? 0)} · sha256 {saved.Sha256?[..12]}";
         // The send counts as a save (revision + 1): the editor starts again from the re-read revision, otherwise the next one would be refused as stale.
         _EditRevision = saved.Revision;
+        // Another file: the secrets kept for the previous one are to be typed again.
+        foreach (var row in _Parameters)
+            row.SecretSet = saved.SecretsSet.Contains(row.Name);
         await LoadAsync();
     }
 

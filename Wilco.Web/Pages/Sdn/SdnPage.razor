@@ -345,18 +345,26 @@
         await RefreshAsync();
     }
 
+    /// <summary>Number of the last reading asked: an older answer, of this datacenter or of another one, is ignored.</summary>
+    private int _Reads;
+
     private async Task RefreshAsync()
     {
-        var id = Id;
+        var (id, read) = (Id, ++_Reads);
         _Loading = true;
         var response = await _Api.GetSdnAsync(id);
-        if (id != Id)
+        if (read != _Reads || id != Id)
             return;
         (_Page, _Error, _Loading) = (response.Data ?? _Page, response.Error, false);
         // VMs and containers plugged into each VNet: reading of the Network report, without a Proxmox call.
         if (response.Data is not null)
+        {
             // Network report never read (or unreadable): number unknown, not "0".
-            _VmCounts = (await _Api.GetGuestVnetsAsync(id)) is { Success: true, Data: { } guests } ? GuestVnetRules.CountPerVnet(guests) : null;
+            var counts = (await _Api.GetGuestVnetsAsync(id)) is { Success: true, Data: { } guests } ? GuestVnetRules.CountPerVnet(guests) : null;
+            if (read != _Reads || id != Id)
+                return;
+            _VmCounts = counts;
+        }
         if (_Page is not null)
             _Ui.SetDatacenterName(_Page.Datacenter.Id, _Page.Datacenter.Name);
         StateHasChanged();

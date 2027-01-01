@@ -6,22 +6,22 @@
     search base, what is typed to sign in. "Test" reaches the directory; a refused certificate says who issued it, and this
     authority can be trusted with one click. Saving waits for a successful test. The password goes to the API, never shown again.
 *@
-<DetailDialog @ref="_Dialog" Title="@T("Régler Active Directory")" CssClass="unsaved-guard dd-dialog">
+<DetailDialog @ref="_Dialog" Title="@T("Régler Active Directory")" CssClass="unsaved-guard dd-dialog" OnClose="ForgetPassword">
     <TitleExtra><span class="channel-pill channel-pill-beta">@T("Bêta")</span></TitleExtra>
     <ChildContent>
         <div class="dd-form">
             <label class="form-label">@T("Serveur")
-                <input class="form-control font-mono" @bind="_Server" @bind:after="Changed" placeholder="ldaps://dc1.example.local:636" autocomplete="off"/>
+                <input class="form-control font-mono" @bind="_Server" @bind:after="ServerChanged" placeholder="ldaps://dc1.example.local:636" autocomplete="off"/>
             </label>
             <label class="form-label">@T("Serveur de secours") <span class="text-muted">@T("facultatif")</span>
-                <input class="form-control font-mono" @bind="_BackupServer" @bind:after="Changed" placeholder="ldaps://dc2.example.local:636" autocomplete="off"/>
+                <input class="form-control font-mono" @bind="_BackupServer" @bind:after="ServerChanged" placeholder="ldaps://dc2.example.local:636" autocomplete="off"/>
             </label>
             <label class="form-label">@T("Compte de lecture")
                 <input class="form-control" @bind="_BindUser" @bind:after="Changed" placeholder="svc-wilco@example.local" autocomplete="off"/>
             </label>
             <label class="form-label">@T("Mot de passe")
                 <input class="form-control" type="password" @bind="_Password" @bind:after="Changed" autocomplete="new-password"
-                       placeholder="@(_HasPassword ? T("Mot de passe enregistré (vide : le garder)") : "")"/>
+                       placeholder="@(KeepsPassword ? T("Mot de passe enregistré (vide : le garder)") : "")"/>
                 <span class="dd-hint">@T("Chiffré, jamais réaffiché.")</span>
             </label>
             <label class="form-label dd-wide">@T("Base de recherche")
@@ -105,8 +105,14 @@
     [Parameter]
     public EventCallback OnSaved { get; set; }
 
+    /// <summary>Directory as saved: its password is kept only for the same destination, as the API checks.</summary>
+    private DirectorySettingsDto? _Saved;
+
+    private bool KeepsPassword => _HasPassword && (_Saved is not { } saved || SignInRules.SameDirectoryDestination(saved.Server, saved.BackupServer, saved.BindUser, Request()));
+
     public async Task OpenAsync(DirectorySettingsDto? directory)
     {
+        (_Saved, _Busy) = (directory is { Configured: true } ? directory : null, false);
         (_Configured, _HasPassword, _Error, _Test, _Password, _TrustPem, _ConfirmDelete) =
             (directory is { Configured: true }, directory?.HasPassword == true, null, null, "", null, false);
         (_Server, _BackupServer, _BindUser, _BaseDn, _LoginWith, _Filter) = directory is { Configured: true } d
@@ -118,6 +124,9 @@
             await _Dialog.ShowAsync();
     }
 
+    // Any closing, Escape included, forgets the typed password.
+    private void ForgetPassword() => _Password = "";
+
     private void Choose(DirectoryLoginField field)
     {
         _LoginWith = field;
@@ -126,10 +135,17 @@
 
     private void Changed() => (_Test, _Error) = (null, null);
 
+    /// <summary>Server changed: the authority trusted for the former one leaves with it.</summary>
+    private void ServerChanged()
+    {
+        _TrustPem = null;
+        Changed();
+    }
+
     private async Task TestAsync()
     {
         var request = Request();
-        if (SignInValidator.Directory(request, _HasPassword) is { } error)
+        if (SignInValidator.Directory(request, KeepsPassword) is { } error)
         {
             _Error = error;
             return;
@@ -172,14 +188,17 @@
 
     private async Task DeleteAsync()
     {
+        if (_Busy)
+            return;
         if (!_ConfirmDelete)
         {
             (_ConfirmDelete, _Error) = (true, T("Les comptes de l'annuaire ne pourront plus se connecter. Leurs droits sont gardés."));
             return;
         }
 
-        _ConfirmDelete = false;
+        (_ConfirmDelete, _Busy) = (false, true);
         var response = await _Api.DeleteDirectoryAsync();
+        _Busy = false;
         if (!response.Success)
         {
             _Toasts.ShowError(response.Error, T("Annuaire non retiré."));
@@ -193,6 +212,8 @@
 
     private DirectorySettingsRequest Request() => new()
     {
+        // A directory turned off stays off when it is changed.
+        Enabled = _Saved?.Enabled ?? true,
         Server = _Server.Trim(),
         BackupServer = TextRules.NullIfBlank(_BackupServer),
         BindUser = _BindUser.Trim(),

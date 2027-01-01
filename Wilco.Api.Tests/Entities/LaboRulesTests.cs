@@ -21,8 +21,64 @@ public sealed class LaboRulesTests
     private static DateTimeOffset At(int day, int hour, int minute = 0) => new(2026, 10, day, hour, minute, 0, _Paris);
 
     private static LaboScheduleState Env(LaboState state = LaboState.Ready, bool autoShutdown = true, bool nightlyReset = false, DateTimeOffset? expires = null,
-        DateTimeOffset? lastShutdown = null, DateTimeOffset? lastReset = null, bool running = true) =>
-        new(state, autoShutdown, nightlyReset, expires ?? At(30, 12), lastShutdown, lastReset, running);
+        DateTimeOffset? lastShutdown = null, DateTimeOffset? lastReset = null, bool running = true, DateTimeOffset? notice = null) =>
+        new(state, autoShutdown, nightlyReset, expires ?? At(30, 12), lastShutdown, lastReset, running, notice);
+
+    /// <summary>The datacenter was silent for days: the days of grace start when the owner is told, not at a date long past.</summary>
+    [Test]
+    public void Decide_WhenTheOwnerWasToldLate_ShouldStillGiveTheWholeGrace()
+    {
+        var expires = At(1, 12);
+        var notice = At(14, 12);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LaboRules.Decide(notice, _Settings, Env(expires: expires)), Is.EqualTo(LaboScheduledAction.Expire));
+            Assert.That(LaboRules.Decide(notice.AddMinutes(1), _Settings, Env(LaboState.Expired, expires: expires, notice: notice)), Is.EqualTo(LaboScheduledAction.None));
+            Assert.That(LaboRules.Decide(At(20, 12), _Settings, Env(LaboState.Expired, expires: expires)), Is.EqualTo(LaboScheduledAction.None), "personne n'a été prévenu");
+            Assert.That(LaboRules.Decide(At(21, 12, 1), _Settings, Env(LaboState.Expired, expires: expires, notice: notice)), Is.EqualTo(LaboScheduledAction.Delete));
+        });
+    }
+
+    /// <summary>The return of the night never erases the work of the day: too late, it is noted as passed.</summary>
+    [TestCase(2, 10, 30, 3, 2, TestName = "Decide_WhenWilcoWasStoppedAtTheHourOfTheReturn_ShouldNotResetDuringTheDay")]
+    [TestCase(5, 10, 0, 4, 2, TestName = "Decide_WhenTheHourOfTheReturnIsChanged_ShouldNotResetDuringTheDay")]
+    [TestCase(2, 9, 0, 1, 2, TestName = "Decide_WhenAnExpiredEnvironmentIsExtended_ShouldNotResetDuringTheDay")]
+    public void Decide_WhenTheReturnOfTheNightIsLate(int resetHour, int hour, int minute, int lastDay, int lastHour)
+    {
+        var decision = LaboRules.Decide(At(4, hour, minute), _Settings with { NightlyResetHour = resetHour },
+            Env(autoShutdown: false, nightlyReset: true, lastReset: At(lastDay, lastHour, 1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(decision.HasFlag(LaboScheduledAction.NightlyReset), Is.False);
+            Assert.That(decision, Is.EqualTo(LaboScheduledAction.MissNightlyReset), "noté passé");
+        });
+    }
+
+    [Test]
+    public void Decide_WhenTheReturnOfTheNightIsAFewMinutesLate_ShouldStillReset() =>
+        Assert.That(LaboRules.Decide(At(4, 2, 45), _Settings, Env(autoShutdown: false, nightlyReset: true, lastReset: At(3, 2, 1))),
+            Is.EqualTo(LaboScheduledAction.NightlyReset));
+
+    private static readonly TimeZoneInfo _ParisZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris");
+
+    /// <summary>2 a.m. exists twice on the night of the change to winter time, and not at all on the night of the change to summer time.</summary>
+    [Test]
+    public void Decide_WhenTheClockChangesDuringTheNight_ShouldResetOnce()
+    {
+        var env = Env(autoShutdown: false, nightlyReset: true, expires: new DateTimeOffset(2027, 6, 1, 0, 0, 0, TimeSpan.Zero));
+        var winter = new DateTimeOffset(2026, 10, 25, 2, 0, 30, TimeSpan.FromHours(1));
+        var summer = new DateTimeOffset(2027, 3, 28, 3, 0, 30, TimeSpan.FromHours(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LaboRules.Decide(winter, _Settings, env with { LastNightlyResetAt = new DateTimeOffset(2026, 10, 25, 0, 0, 30, TimeSpan.Zero) }, _ParisZone),
+                Is.EqualTo(LaboScheduledAction.None), "déjà fait à la première 2 h");
+            Assert.That(LaboRules.Decide(summer, _Settings, env with { LastNightlyResetAt = new DateTimeOffset(2027, 3, 27, 1, 0, 30, TimeSpan.Zero) }, _ParisZone),
+                Is.EqualTo(LaboScheduledAction.NightlyReset), "2 h n'existe pas : à 3 h");
+        });
+    }
 
     [Test]
     public void AllRules()
@@ -228,7 +284,7 @@ public sealed class LaboRulesTests
             {
                 Assert.That(LaboRules.Decide(At(10, 12, 1), _Settings, Env(expires: expires)), Is.EqualTo(LaboScheduledAction.Expire));
                 Assert.That(LaboRules.Decide(At(16, 12), _Settings, Env(LaboState.Expired, expires: expires)), Is.EqualTo(LaboScheduledAction.None));
-                Assert.That(LaboRules.Decide(At(17, 12, 1), _Settings, Env(LaboState.Expired, expires: expires)), Is.EqualTo(LaboScheduledAction.Delete));
+                Assert.That(LaboRules.Decide(At(17, 12, 1), _Settings, Env(LaboState.Expired, expires: expires, notice: At(10, 12))), Is.EqualTo(LaboScheduledAction.Delete));
                 Assert.That(LaboRules.Decide(At(20, 12), _Settings, Env(LaboState.Creating, expires: expires)), Is.EqualTo(LaboScheduledAction.None));
             });
         }
@@ -291,8 +347,10 @@ public sealed class LaboRulesTests
             Assert.Multiple(() =>
             {
                 Assert.That(LaboRules.Decide(At(11, 22), _Settings, Env(LaboState.Failed, expires: expires)), Is.EqualTo(LaboScheduledAction.None), "avant l'expiration : ni arrêt ni reset");
-                Assert.That(LaboRules.Decide(At(16, 12), _Settings, Env(LaboState.Failed, expires: expires)), Is.EqualTo(LaboScheduledAction.None), "pendant le délai de grâce");
-                Assert.That(LaboRules.Decide(At(17, 12, 1), _Settings, Env(LaboState.Failed, expires: expires)), Is.EqualTo(LaboScheduledAction.Delete));
+                Assert.That(LaboRules.Decide(At(16, 12), _Settings, Env(LaboState.Failed, expires: expires, notice: expires)), Is.EqualTo(LaboScheduledAction.None), "pendant le délai de grâce");
+                Assert.That(LaboRules.Decide(At(17, 12, 1), _Settings, Env(LaboState.Failed, expires: expires, notice: expires)), Is.EqualTo(LaboScheduledAction.Delete));
+                Assert.That(LaboRules.Decide(At(28, 12), _Settings, Env(LaboState.Failed, expires: expires)), Is.EqualTo(LaboScheduledAction.None), "its owner was never told");
+                Assert.That(LaboRules.Decide(At(28, 12), _Settings, Env(LaboState.Failed, expires: expires, notice: At(25, 12))), Is.EqualTo(LaboScheduledAction.None), "told late: the whole grace from there");
             });
         }
 

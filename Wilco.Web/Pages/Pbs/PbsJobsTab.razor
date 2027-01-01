@@ -177,8 +177,8 @@ else if (_Config is { } config)
     private PbsJobConfigDto? ConfigOf(PbsJobDto job) =>
         PbsConfigRules.Kind(job.Type) is { } kind ? _Config?.Jobs.FirstOrDefault(j => j.Kind == kind && j.Id == job.Id) : null;
 
-    private OperationTarget Target(string label) =>
-        new(new DatacenterRef(Overview.Server.Id, Overview.Server.Name, Overview.Server.Protection), label, EndpointKind.Pbs);
+    private OperationTarget Target(string label, PasskeyPlan plan) =>
+        new(new DatacenterRef(Overview.Server.Id, Overview.Server.Name, Overview.Server.Protection), label, EndpointKind.Pbs, Passkey: plan);
 
     private async Task RunAsync(PbsJobDto job)
     {
@@ -186,7 +186,7 @@ else if (_Config is { } config)
             ? () => _Api.RunPbsJobAsync(Overview.Server.Id, kind, job.Id)
             : (Func<Task<ApiResponse<OperationResult>>>)(() => _Api.PbsGarbageCollectAsync(Overview.Server.Id, job.Store ?? job.Id));
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Lancer « {0} » maintenant ?", job.Id), T("{0} : {1}", JobType(job.Type), Describe(job)),
-            T("Lancer"), Target: Target(T("job {0}", job.Id)), Icon: "bi-play-fill", Tone: ActionTone.Blue), call, T("job {0}", job.Id));
+            T("Lancer"), Target: Target(T("job {0}", job.Id), PasskeyPlan.ForPbsJob(job.Type)), Icon: "bi-play-fill", Tone: ActionTone.Blue), call, T("job {0}", job.Id));
         if (result is not null)
             await OnChanged.InvokeAsync();
     }
@@ -194,7 +194,8 @@ else if (_Config is { } config)
     private async Task DeleteAsync(PbsJobConfigDto job)
     {
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Supprimer le job « {0} » ?", job.Id),
-                T("Il ne tournera plus ; les sauvegardes déjà faites restent."), T("Supprimer"), Danger: true, Target: Target(T("job {0}", job.Id)), Icon: "bi-trash",
+                T("Il ne tournera plus ; les sauvegardes déjà faites restent."), T("Supprimer"), Danger: true,
+                Target: Target(T("job {0}", job.Id), PasskeyPlan.ForAudit(AuditActions.PbsJob, kind: EndpointKind.Pbs)), Icon: "bi-trash",
                 Tone: ActionTone.Red),
             () => _Api.DeletePbsJobAsync(Overview.Server.Id, job.Kind, job.Id), T("job {0}", job.Id));
         if (result is not null)
@@ -204,7 +205,8 @@ else if (_Config is { } config)
     private async Task DeleteRemoteAsync(PbsRemoteDto remote)
     {
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Retirer le remote « {0} » ?", remote.Name),
-                T("Refusé tant qu'un job de synchro s'en sert."), T("Retirer"), Danger: true, Target: Target(T("remote {0}", remote.Name)), Icon: "bi-trash",
+                T("Refusé tant qu'un job de synchro s'en sert."), T("Retirer"), Danger: true,
+                Target: Target(T("remote {0}", remote.Name), PasskeyPlan.ForAudit(AuditActions.PbsRemote, kind: EndpointKind.Pbs)), Icon: "bi-trash",
                 Tone: ActionTone.Red),
             () => _Api.DeletePbsRemoteAsync(Overview.Server.Id, remote.Name), T("remote {0}", remote.Name));
         if (result is not null)

@@ -38,7 +38,7 @@ public sealed class LokiLogStoreTests
             NullLogger<DirectLogStore>.Instance);
         _Loki = Substitute.For<ILokiClient>();
         _Loki.IsConfigured.Returns(true);
-        _Store = new LokiLogStore(direct, _Loki, settings, TimeProvider.System, NullLogger<LokiLogStore>.Instance);
+        _Store = new LokiLogStore(direct, _Loki, _Inventory, settings, TimeProvider.System, NullLogger<LokiLogStore>.Instance);
     }
 
     [Test]
@@ -55,6 +55,19 @@ public sealed class LokiLogStoreTests
             _ = _Inventory.DidNotReceiveWithAnyArgs().GetDatacenterAsync(default!, default);
         });
         await _Loki.Received(1).QueryRangeAsync(Arg.Is<string>(q => q.Contains("%7Bhost%3D%22pve1%22%7D") && q.Contains("direction=backward")), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>The label of Loki only holds the name of the machine: two nodes of the same name would answer one for the other.</summary>
+    [Test]
+    public async Task ReadAsync_WhenAnotherDatacenterHasANodeOfTheSameName_ShouldReadTheSourceDirectly()
+    {
+        _Loki.QueryRangeAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Answer);
+        _Inventory.NodeNameElsewhere("dc1", "pve1").Returns(true);
+
+        var read = await _Store.ReadAsync(_Node, DateTimeOffset.UtcNow.AddHours(-1), _User, CancellationToken.None);
+
+        Assert.That(read.Error, Is.EqualTo("lecture directe"));
+        await _Loki.DidNotReceiveWithAnyArgs().QueryRangeAsync(default!, default);
     }
 
     [TestCaseSource(nameof(Failures))]

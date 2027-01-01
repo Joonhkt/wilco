@@ -231,7 +231,7 @@ public sealed partial class VmInventory
             Danger: ActionWords.Danger(action, group: true), Icon: ActionWords.Icon(action), Tone: ActionTones.Of(action),
             ShutdownChoice: action == PowerAction.Shutdown && guests.Count > 0);
         ConfirmDialogRequest? confirm = guests.Count > 0
-            ? Targeted(request, guests, passkey: group => PasskeyPlan.ForGuestsTool(ToolIds.BulkPower, group.Select(g => (g.Type, g.VmId))))
+            ? Targeted(request, guests, passkey: group => PasskeyPlan.ForBulkPower([.. group.Select(g => (g.Type, g.VmId))], asJob: false))
             : request;
         if (confirm is null)
         {
@@ -487,7 +487,7 @@ public sealed partial class VmInventory
 
         await RunAsync(Targeted(new ConfirmDialogRequest(title, message, Messages.Ui_Backup_Confirm, Danger: _BackupMode == BackupMode.Stop,
                 Icon: CommandIcons.Backup), guests, armingRequired: _BackupMode == BackupMode.Stop,
-                passkey: _ => PasskeyPlan.ForTool(ToolIds.BulkPower)),
+                passkey: group => PasskeyPlan.ForTool(ToolIds.BulkPower) with { Count = group.Count }),
             () => _Api.BulkBackupAsync(request), title);
     }
 

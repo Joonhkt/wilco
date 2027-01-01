@@ -83,7 +83,12 @@ internal sealed class PbsHealthReader(IPbsService pbs, ISettingsService settings
 {
     public IPbsService Pbs => pbs;
 
-    public Task<PbsOverviewDto> OverviewAsync(HealthFixContext context, CancellationToken ct) => pbs.GetOverviewAsync(context.TargetId, context.User, true, ct);
+    /// <summary>PBS read again now; unreachable: its error, never "nothing left to fix".</summary>
+    public async Task<PbsOverviewDto> OverviewAsync(HealthFixContext context, CancellationToken ct)
+    {
+        var overview = await pbs.GetOverviewAsync(context.TargetId, context.User, true, ct);
+        return overview.Reachable ? overview : throw ApiException.InvalidState(overview.Error?.Message ?? F(Messages.Health_Unreachable, overview.Server.Name));
+    }
 
     public double Critical => settings.GetInteger(Entities.Settings.HealthSettings.StorageCriticalPercent) / 100.0;
 
@@ -94,7 +99,7 @@ internal sealed class PbsHealthReader(IPbsService pbs, ISettingsService settings
 /// <summary>
 ///     "Failed job": "Run the job again" (verify, prune, sync by <c>admin/{type}/{id}/run</c>, GC by the datastore). Diagnosis: the
 ///     job read again and the error of its last run; full datastore: prune first. Safe and reversible, done on its own (PO), except a prune
-///     (it deletes backups: never alone).
+///     and a sync that removes what its source no longer has (they delete backups: never alone).
 /// </summary>
 internal sealed class PbsJobFix(IPbsService pbs, ISettingsService settings) : IHealthFix
 {
@@ -119,6 +124,8 @@ internal sealed class PbsJobFix(IPbsService pbs, ISettingsService settings) : IH
         string? blocker = null;
         if (context.Auto && type == PbsHealthFixRules.Prune)
             blocker = Messages.PbsFix_Blocker_PruneNotAuto;
+        else if (context.Auto && type == PbsHealthFixRules.Sync && await SyncBlockerAsync(context.TargetId, id, ct) is { } deletes)
+            blocker = deletes;
         else if (type != PbsHealthFixRules.Prune && PbsHealthFixRules.IsFull(store, job.LastRunState, _Reader.Critical))
             blocker = F(Messages.PbsFix_Blocker_Full, storeName);
         // Lasting cause (token, rights, chunk): the job is not rerun, neither on its own nor by hand, until it is fixed.
@@ -134,6 +141,23 @@ internal sealed class PbsJobFix(IPbsService pbs, ISettingsService settings) : IH
         if (failure == PbsJobCause.Network)
             cause = $"{cause} {Messages.PbsFix_Cause_Network}";
         return new Plan(type, id, cause, $"{overview.Server.Name} : {type} {id}", blocker);
+    }
+
+    /// <summary>Why this sync does not run on its own: it deletes backups ("remove-vanished"), or the option could not be read; null: it may.</summary>
+    private async Task<string?> SyncBlockerAsync(string serverId, string id, CancellationToken ct)
+    {
+        try
+        {
+            var config = await _Reader.Pbs.GetConfigAsync(serverId, ct);
+            if (config.JobsError is null && config.Jobs.FirstOrDefault(j => j.Kind == PbsJobKind.Sync && j.Id == id) is { } job)
+                return job.RemoveVanished ? Messages.PbsFix_Blocker_SyncNotAuto : null;
+        }
+        catch (ApiException)
+        {
+            // Not read: same answer as an unknown job.
+        }
+
+        return Messages.PbsFix_Blocker_SyncUnread;
     }
 
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct) =>
@@ -211,16 +235,29 @@ internal sealed class PbsOwnerFix(IPbsService pbs, ISettingsService settings) : 
         var groups = await GroupsAsync(context, ct);
         if (groups.Count == 0)
             return new HealthFixDiagnosis(Messages.PbsFix_Cause_Fixed);
+        // Group that may be another datacenter's: never taken back, said when there is nothing else to do.
+        var contested = groups.FirstOrDefault(g => g.OwnerAlert!.Contested is not null)?.OwnerAlert!.Contested;
+        groups = Certain(groups);
+        if (groups.Count == 0)
+            return new HealthFixDiagnosis(contested!, Messages.PbsFix_Gesture_Owner, "bi-person-check", context.Subject, contested);
         var owners = ObjectList.Block(groups.Select(g => g.OwnerAlert!.ExpectedOwner).Distinct(StringComparer.Ordinal));
         return new HealthFixDiagnosis(F(Messages.PbsFix_Cause_Owner, groups.Count, context.Subject, owners), Messages.PbsFix_Gesture_Owner,
-            "bi-person-check", F(Messages.PbsFix_Target_Groups, context.Subject, groups.Count));
+            "bi-person-check", F(Messages.PbsFix_Target_Groups, context.Subject, groups.Count), Shown: Shown(groups));
     }
+
+    private static IReadOnlyList<PbsGroupDto> Certain(IReadOnlyList<PbsGroupDto> groups) => [.. groups.Where(g => g.OwnerAlert!.Contested is null)];
+
+    /// <summary>Print of the groups and of their new owners (a datastore holds hundreds of them): sent back with the action.</summary>
+    private static string Shown(IReadOnlyList<PbsGroupDto> groups) => TextRules.Sha256Hex(string.Join('\n',
+        groups.Select(g => $"{g.Namespace}|{g.BackupType}/{g.BackupId}>{g.OwnerAlert!.ExpectedOwner}").Order(StringComparer.Ordinal)));
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
     {
-        var groups = await GroupsAsync(context, ct);
+        var found = await GroupsAsync(context, ct);
+        var groups = Certain(found);
         if (groups.Count == 0)
-            throw ApiException.InvalidState(Messages.PbsFix_Cause_Fixed);
+            throw ApiException.InvalidState(found.Count == 0 ? Messages.PbsFix_Cause_Fixed : found[0].OwnerAlert!.Contested!);
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(Messages.PbsFix_Gesture_Owner, Shown: Shown(groups)));
         var request = new PbsGroupsRequest
         {
             Action = PbsGroupAction.ChangeOwner,

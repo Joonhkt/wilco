@@ -176,7 +176,7 @@ internal static class ClusterConfigParsers
             Selection = job.Selection, VmIds = job.VmIds, Excluded = job.Excluded, Pool = job.Pool, Node = job.Node, KeepLast = job.KeepLast,
             KeepDaily = job.KeepDaily, KeepWeekly = job.KeepWeekly, KeepMonthly = job.KeepMonthly, NotesTemplate = job.NotesTemplate, Comment = job.Comment,
             FleecingStorage = job.FleecingStorage, NotificationMode = job.NotificationMode ?? "", BwLimitKib = job.BwLimitKib ?? 0,
-            RepeatMissed = job.RepeatMissed, KeepHourly = job.KeepHourly ?? 0
+            RepeatMissed = job.RepeatMissed, KeepHourly = job.KeepHourly ?? 0, Digest = BackupJobRules.Digest(job)
         };
     }
 

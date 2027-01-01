@@ -29,6 +29,7 @@ public sealed class FakePveBackupOwnershipTests
             ("Config_WhenAQemuGuest_ShouldCarryTheRealMetaOlderThanItsSeededBackups", Config_WhenAQemuGuest_ShouldCarryTheRealMetaOlderThanItsSeededBackups),
             ("Seed_WhenSeveralFakeDatacenters_ShouldNotShareAnyPbsSnapshot", Seed_WhenSeveralFakeDatacenters_ShouldNotShareAnyPbsSnapshot),
             ("Backups_WhenTwoFakeDatacentersSeedTheSameVmNumber_ShouldStayProposableByThePortalRule", Backups_WhenTwoFakeDatacentersSeedTheSameVmNumber_ShouldStayProposableByThePortalRule),
+            ("Backup_WhenTwoAreMadeInTheSameSecond_ShouldGiveTwoVolumes", Backup_WhenTwoAreMadeInTheSameSecond_ShouldGiveTwoVolumes),
             ("Plan_WhenNamespacesDiffer_ShouldGiveDifferentBackupInstants", Plan_WhenNamespacesDiffer_ShouldGiveDifferentBackupInstants));
 
         void Config_WhenAQemuGuest_ShouldCarryTheRealMetaOlderThanItsSeededBackups()
@@ -85,6 +86,24 @@ public sealed class FakePveBackupOwnershipTests
                 Assert.That(proposable, Is.Not.Empty, "au moins une sauvegarde restaurable");
                 Assert.That(SauvegardesServeur.Masquees(copies, vm, creation, TimeSpan.FromSeconds(60), SauvegardesServeur.Partagees(copies)), Is.Zero);
             });
+        }
+
+        // A volume "that was not there before" is how a relocation finds the backup it just made.
+        void Backup_WhenTwoAreMadeInTheSameSecond_ShouldGiveTwoVolumes()
+        {
+            var state = new FakePveState(new FakePveOptions { ClusterName = "pve-test", Seed = 1, NodeCount = 3, TaskDuration = TimeSpan.Zero });
+            var guest = state.Resources().First(r => r["type"] is "qemu");
+            var (node, vmId) = ((string)guest["node"]!, (int)guest["vmid"]!);
+            var before = PbsBackups(state).Count(b => (int)b["vmid"]! == vmId);
+
+            for (var i = 0; i < 3; i++)
+            {
+                state.Backup(node, vmId, "pbs", null, false);
+                state.Resources();
+            }
+
+            var volumes = PbsBackups(state).Where(b => (int)b["vmid"]! == vmId).Select(b => (string)b["volid"]!).ToList();
+            Assert.That(volumes, Has.Count.EqualTo(before + 3).And.Unique);
         }
 
         void Plan_WhenNamespacesDiffer_ShouldGiveDifferentBackupInstants()

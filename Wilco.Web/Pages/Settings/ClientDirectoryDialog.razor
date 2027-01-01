@@ -322,7 +322,8 @@
     {
         var all = (await _Api.GetDatacentersAsync()).Data ?? [];
         var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
-        return dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), _Renew ? T("secret du portail") : T("annuaire Microsoft, une fois"));
+        return dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), _Renew ? T("secret du portail") : T("annuaire Microsoft, une fois"),
+            Passkey: PasskeyPlan.ForAudit(_Renew ? AuditActions.Update : AuditActions.Create, AuditEntityTypes.Integration));
     }
 
     /// <summary>"Sign in to Microsoft": form settings saved, then sign-in (or straight to the next part if the token is there).</summary>

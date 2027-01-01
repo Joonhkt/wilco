@@ -69,6 +69,7 @@ public sealed class PagesStaleReadsTests
     [TestCase("Reports/ServicesReport.razor.cs", "LoadAsync", "await software", "if (!_Loads.IsCurrent(request) || _Disposed)")]
     [TestCase("Reports/InstalledReport.razor", "LoadAsync", "SearchInstalledAsync", "if (!_Searches.IsCurrent(request))")]
     [TestCase("Reports/ReportClientFilter.razor", "OnParametersSetAsync", "GetClientAsync", "if (_LoadedCode != wanted)")]
+    [TestCase("Isos/IsoPage.razor", "LoadAsync", "GetIsosAsync", "if (dc != Dc)")]
     [TestCase("Pbs/PbsSyncPairDialog.razor", "LoadOtherAsync", "GetPbsOverviewAsync", "if (other != _OtherId)")]
     public void Read_WhenItWasReplacedByANewerOne_ShouldPaintNothing(string file, string method, string read, string guard)
     {
@@ -187,10 +188,10 @@ public sealed class PagesStaleReadsTests
         });
     }
 
-    [TestCase("Vms/CloudInitDialog.razor", "OnClose=\"ForgetSecrets\"", "private void ForgetSecrets() => (_Dump, _Password, _UserData, _Pasted) = (null, null, null, \"\");")]
+    [TestCase("Vms/CloudInitDialog.razor", "OnClose=\"ForgetSecrets\"", "        (_Dump, _Password, _UserData, _Pasted) = (null, null, null, \"\");\n    }")]
     [TestCase("Isos/ReadyTemplateDialog.razor", "OnClose=\"ForgetSecrets\"", "")]
     [TestCase("Isos/ReadyTemplateDialog.razor.cs", "private void ForgetSecrets() => (_Password, _Key) = (\"\", \"\");", "")]
-    [TestCase("Infrastructure/DatacenterFormDialog.razor.cs", "_TokenSecret = \"\";\n        await _Js.InvokeVoidAsync(\"dialogHelper.close\", _DialogRef);", "")]
+    [TestCase("Infrastructure/DatacenterFormDialog.razor.cs", "ForgetSecrets();\n        await _Js.InvokeVoidAsync(\"dialogHelper.close\", _DialogRef);", "")]
     [TestCase("Pbs/PbsRemoteDialog.razor", "OnClose=\"() => (_Open, _Password) = (false, string.Empty)\"", "")]
     public void Close_WhenASecretWasTyped_ShouldForgetIt(string file, string close, string forget)
     {

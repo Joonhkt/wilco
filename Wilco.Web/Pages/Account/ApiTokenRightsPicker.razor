@@ -114,9 +114,9 @@
     private bool Can(string grant) => Available.Contains(grant);
 
     /// <summary>"Metrics" (/metrics, admins only): not offered at all to whoever cannot give it; the other domains stay greyed out.</summary>
-    private bool Shown(string domain) => domain != "metrics" || Can("metrics:r") || Can("metrics:w");
+    private bool Shown(string domain) => domain != "metrics" || Can("metrics:r") || Can("metrics:w") || Has(domain, false);
 
-    private bool Has(string domain, bool write) => _Grants.Contains($"{domain}:w") || (!write && _Grants.Contains($"{domain}:r"));
+    private bool Has(string domain, bool write) => ApiTokenRightsEdit.Has(_Grants, domain, write);
 
     private Task SetAsync(string scope) => EmitAsync(scope);
 
@@ -130,10 +130,7 @@
     /// <summary>0: none, 1: read, 2: write (write includes read).</summary>
     private Task SetLevelAsync(string domain, int level)
     {
-        _Grants.Remove($"{domain}:r");
-        _Grants.Remove($"{domain}:w");
-        if (level > 0)
-            _Grants.Add(level == 2 ? $"{domain}:w" : $"{domain}:r");
+        _Grants = ApiTokenRightsEdit.With(_Grants, domain, level, Available);
         return EmitAsync(string.Join(',', _Grants));
     }
 

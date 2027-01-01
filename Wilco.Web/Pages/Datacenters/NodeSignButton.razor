@@ -1,0 +1,58 @@
+@*
+    Button of "Add a node" that starts a job of its own. Production armed by passkey: the click asks for the signature of that job, then starts it ("Arm"
+    of the window only signs the addition). Otherwise it acts at once, as soon as the window is armed.
+*@
+@if (_Signing && !Disabled)
+{
+    <ArmingCodePrompt Inline="true" ShowCancel="false" Id="@Wizard.Datacenter.Id" Name="@Wizard.Datacenter.Name" Plan="Plan" OnArmed="LaunchAsync"/>
+}
+else
+{
+    <button type="button" class="btn @CssClass btn-sm" @onclick="ClickAsync" disabled="@(Disabled || (!Ready && !Wizard.Passkey))"><i class="bi @Icon" aria-hidden="true"></i> @ChildContent</button>
+}
+
+@code {
+    private bool _Signing;
+
+    /// <summary>Targets of the window: a code asked there is not signed on top of this one.</summary>
+    [CascadingParameter]
+    private ArmingScope? Scope { get; set; }
+
+    [Parameter, EditorRequired]
+    public NodeWizard Wizard { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public PasskeyPlan Plan { get; set; } = null!;
+
+    /// <summary>Window armed; not needed under a passkey.</summary>
+    [Parameter]
+    public bool Ready { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string CssClass { get; set; } = "btn-primary";
+
+    [Parameter]
+    public string Icon { get; set; } = "";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public EventCallback OnLaunch { get; set; }
+
+    private Task ClickAsync()
+    {
+        _Signing = Wizard.Passkey;
+        return _Signing ? Task.CompletedTask : OnLaunch.InvokeAsync();
+    }
+
+    private async Task LaunchAsync()
+    {
+        _Signing = false;
+        Scope?.Reset();
+        await OnLaunch.InvokeAsync();
+    }
+}

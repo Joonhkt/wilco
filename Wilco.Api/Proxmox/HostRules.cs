@@ -20,7 +20,36 @@ internal enum RepositoryProblem
 }
 
 /// <summary>Network interface of a host (GET /nodes/{node}/network): name, type, MTU (1500 without a value) and ports (bridge, bond, VLAN).</summary>
-internal sealed record HostInterface(string Name, string Type, int Mtu, IReadOnlyList<string> Ports);
+internal sealed record HostInterface(string Name, string Type, int Mtu, IReadOnlyList<string> Ports)
+{
+    public KeptAddresses Kept { get; init; }
+}
+
+/// <summary>Addresses that Proxmox rebuilds from each update it receives: without "cidr6" the IPv6 goes, with "cidr6" alone the IPv4.</summary>
+internal readonly record struct KeptAddresses(string? Cidr, string? Cidr6, bool AutomaticIpv6)
+{
+    /// <param name="item">Interface of GET /nodes/{node}/network.</param>
+    public static KeptAddresses Of(JsonElement item) =>
+        new(NodeParsers.Text(item, "cidr"), NodeParsers.Text(item, "cidr6"), NodeParsers.Text(item, "method6") is "auto" or "dhcp");
+
+    /// <summary>
+    ///     Values of an update completed with the addresses to keep; false: the IPv6 would be lost, because it is automatic (the API cannot
+    ///     say it) or because the script does not take "cidr6" (<paramref name="keys" />).
+    /// </summary>
+    public bool Complete(List<KeyValuePair<string, string>> values, IReadOnlySet<string> keys)
+    {
+        if (AutomaticIpv6)
+            return false;
+        if (Cidr6 is null)
+            return true;
+        if (!keys.Contains("cidr6"))
+            return false;
+        if (Cidr is not null && values.TrueForAll(v => v.Key != "cidr"))
+            values.Add(new("cidr", Cidr));
+        values.Add(new("cidr6", Cidr6));
+        return true;
+    }
+}
 
 /// <summary>Bridge present on several hosts with different MTUs: hosts by MTU.</summary>
 internal sealed record BridgeMtuMismatch(string Bridge, IReadOnlyDictionary<int, IReadOnlyList<string>> NodesByMtu);
@@ -200,7 +229,10 @@ internal static class HostRules
         return PveJson.Objects(network)
             .Select(i => (Name: NodeParsers.Text(i, "iface"), Type: NodeParsers.Text(i, "type"), Item: i))
             .Where(i => i is { Name: not null, Type: not null } && _InterfaceTypes.Contains(i.Type))
-            .Select(i => new HostInterface(i.Name!, i.Type!, NodeParsers.Number(i.Item, "mtu") is { } mtu and > 0 ? (int)mtu : DefaultMtu, Ports(i.Name!, i.Type!, i.Item)))
+            .Select(i => new HostInterface(i.Name!, i.Type!, NodeParsers.Number(i.Item, "mtu") is { } mtu and > 0 ? (int)mtu : DefaultMtu, Ports(i.Name!, i.Type!, i.Item))
+            {
+                Kept = KeptAddresses.Of(i.Item)
+            })
             .ToList();
     }
 

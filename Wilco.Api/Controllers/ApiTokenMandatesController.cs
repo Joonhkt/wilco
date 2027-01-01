@@ -11,7 +11,7 @@ namespace Wilco.Api.Controllers;
 
 /// <summary>
 ///     "My account › API/MCP keys › Mandates": what one of my keys can do on its own, on an object group,
-///     for N days, without asking for the code again. Given with the code (by email and in the bell) by a signed-in person whose arming
+///     for N days, without asking for approval again. Given with the code (by email and in the bell) by a signed-in person whose arming
 ///     covers the group: the person of the key, or whoever can decide on an arming request of the key (request page); never by a key.
 /// </summary>
 [ApiController]
@@ -31,9 +31,10 @@ public sealed class ApiTokenMandatesController(IApiTokenMandates mandates, IAcce
     public async Task<ActionResult<ApiResponse<ApiTokenMandateListDto>>> ListAsync(long tokenId, CancellationToken ct) =>
         Ok(ApiResponse<ApiTokenMandateListDto>.Ok(await mandates.ListAsync(tokenId, Owner, ct)));
 
-    /// <summary>Step 1 of "Give a mandate" checked: the code to copy and the sentence of what will be given.</summary>
-    /// <response code="200">Code to copy (none if no datacenter of the group asks for one).</response>
-    /// <response code="400">Unknown action, unknown group, beyond the key or my rights, arming that does not cover the group.</response>
+    /// <summary>Step 1 of "Give a mandate" checked: the code goes out by email and into my bell, never in the response.</summary>
+    /// <response code="200">Code sent (none if no datacenter of the group asks for one).</response>
+    /// <response code="400">Unknown action or one that opens root, unknown group, beyond the key or my rights, arming that does not cover the group.</response>
+    /// <response code="403">Production armed by passkey: no mandate there.</response>
     [HttpPost("challenge")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ArmDatacenter)]
@@ -45,6 +46,7 @@ public sealed class ApiTokenMandatesController(IApiTokenMandates mandates, IAcce
     /// <summary>Gives the mandate with the copied code; a wrong code gives nothing (refusal audited).</summary>
     /// <response code="200">Mandate given.</response>
     /// <response code="400">Same refusals as step 1, or wrong, expired or missing code.</response>
+    /// <response code="403">Code of another mandate.</response>
     [HttpPost]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ArmDatacenter)]
@@ -56,6 +58,7 @@ public sealed class ApiTokenMandatesController(IApiTokenMandates mandates, IAcce
     /// <response code="200">Mandate removed.</response>
     /// <response code="404">Mandate unknown or already removed, or another person's key.</response>
     [HttpDelete("{id:long}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> WithdrawAsync(long tokenId, long id, CancellationToken ct)
@@ -89,6 +92,7 @@ public sealed class ApiTokenMandatesController(IApiTokenMandates mandates, IAcce
     /// <summary>Gives the mandate from the request, with the copied code.</summary>
     /// <response code="200">Mandate given.</response>
     /// <response code="400">Same refusals as step 1, or wrong, expired or missing code.</response>
+    /// <response code="403">Code of another mandate.</response>
     [HttpPost("~/api/datacenters/{datacenterId}/arming-requests/{requestId:long}/mandate")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ArmDatacenter)]

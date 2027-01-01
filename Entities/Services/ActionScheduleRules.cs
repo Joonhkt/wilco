@@ -106,7 +106,7 @@ public static class ActionScheduleRules
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > MaxNameLength || HiddenCharacters.In(request.Name))
             return Messages.ActionPlanner_Validation_Name;
         if (string.IsNullOrWhiteSpace(request.DatacenterId))
-            return Messages.Error_Validation_Data;
+            return Messages.ActionPlanner_Validation_Datacenter;
         if (PlanTargetRules.Validate(request.TargetKind, request.VmIds, request.NodeNames, request.TargetId, request.DatacenterId) is { } target)
             return target;
         if (request.VmIds.Distinct().Count() > maxVms || request.NodeNames.Distinct(StringComparer.Ordinal).Count() > maxVms)
@@ -200,17 +200,49 @@ public static class ActionScheduleRules
         return item switch
         {
             { LastOutcome: ActionRunOutcome.Refused, Active: false, When.Repeat: ActionRepeat.Once } => ActionScheduleState.Refused,
-            { LastOutcome: ActionRunOutcome.Started, Active: false, NextRunAt: null, When.Repeat: ActionRepeat.Once } => ActionScheduleState.Done,
+            // Paused after it was given a later time: that one is still to come.
+            { LastOutcome: ActionRunOutcome.Started, Active: false, NextRunAt: null, When.Repeat: ActionRepeat.Once } when !(item.When.RunAt > item.LastRunAt) => ActionScheduleState.Done,
             { Active: false } => ActionScheduleState.Paused,
             _ when item.When.Repeat == ActionRepeat.Once => ActionScheduleState.Scheduled,
             _ => ActionScheduleState.Active
         };
     }
 
+    /// <summary>
+    ///     Job of each started maintenance that did not keep it (started by an older version): the first scheduled one of the same node launched in the
+    ///     <paramref name="window" /> of its time, each job for one schedule only. Never by its whole title: the job is named in the language of the
+    ///     installation, the schedule in that of its author. A schedule without a job found is left out.
+    /// </summary>
+    public static IReadOnlyDictionary<int, string> MaintenanceJobs(IEnumerable<ScheduledMaintenanceDto> started,
+        IEnumerable<(string Id, string DatacenterId, string Title, DateTimeOffset StartedAt)> jobs, TimeSpan window)
+    {
+        var left = jobs.OrderBy(j => j.StartedAt).ToList();
+        var found = new Dictionary<int, string>();
+        foreach (var schedule in started.OrderBy(m => m.RunAt))
+        {
+            var at = left.FindIndex(j => j.DatacenterId == schedule.DatacenterId && JobRules.NamesNode(j.Title, schedule.Node)
+                                                                                && j.StartedAt >= schedule.RunAt && j.StartedAt <= schedule.RunAt + window);
+            if (at < 0)
+                continue;
+            found[schedule.Id] = left[at].Id;
+            left.RemoveAt(at);
+        }
+
+        return found;
+    }
+
+    /// <summary>How long after its time a maintenance may start: it may be late, then refused and tried again. All in minutes, but the planned hours.</summary>
+    public static TimeSpan MaintenanceWindow(long plannedHours, long maxLate, long retry, long retryEvery) =>
+        TimeSpan.FromMinutes((double)Math.Max(60 * plannedHours, maxLate + retry + retryEvery));
+
     /// <summary>"Pause" / "Resume" only makes sense for a schedule that can still run: not for a "Done" one (date past).</summary>
     public static bool CanToggleActive(ActionScheduleDto item) => State(item) != ActionScheduleState.Done;
 
-    /// <summary>Function (right) needed on the datacenter to schedule and run an action.</summary>
+    /// <summary>Functions (rights) needed to schedule and run an action, all of them: a rebalancing also asks for the tools, like its own page.</summary>
+    public static IReadOnlyList<string> Functions(ActionStepKind kind) =>
+        kind == ActionStepKind.ClusterRebalance ? [Capability(kind), Capabilities.Tools] : [Capability(kind)];
+
+    /// <summary>Main function (right) needed on the datacenter to schedule and run an action (all of them: <see cref="Functions" />).</summary>
     public static string Capability(ActionStepKind kind) => kind switch
     {
         ActionStepKind.Snapshot => Capabilities.VmSnapshots,
@@ -350,6 +382,10 @@ public static class ActionScheduleRules
             { JobState: JobState.Error } => ActionPassageState.Failed,
             { JobState: JobState.Warning } => ActionPassageState.Warning,
             { JobState: JobState.Ok } => ActionPassageState.Succeeded,
+            { JobState: JobState.Cancelled or JobState.Interrupted or JobState.Skipped } => ActionPassageState.Interrupted,
+            { JobState: JobState.Waiting } => ActionPassageState.Waiting,
+            // Its job is no longer kept: started, its outcome is not known anymore, but it is not running.
+            { JobState: null } => ActionPassageState.Started,
             _ => ActionPassageState.Running
         };
     }
@@ -363,5 +399,14 @@ public enum ActionPassageState
     Failed,
     Warning,
     Succeeded,
-    Running
+    Running,
+
+    /// <summary>Stopped on request, or by a restart of wilco: what followed was not started.</summary>
+    Interrupted,
+
+    /// <summary>Waits for a person.</summary>
+    Waiting,
+
+    /// <summary>Old run whose job is no longer kept: started, outcome unknown.</summary>
+    Started
 }

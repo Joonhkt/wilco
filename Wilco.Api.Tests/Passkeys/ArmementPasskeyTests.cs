@@ -316,23 +316,21 @@ public sealed class ArmementPasskeyTests
     }
 
     [Test]
-    public async Task VerifierAsync_WhenConsoleDailyPasskeyOnlyAndScopeSigned_ShouldAcceptUntilMidnight()
+    public async Task VerifierAsync_WhenOnlyTheScreenIsSigned_ShouldRefuseTheWrites()
     {
-        _Settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(false);
-        _Settings.GetBoolean(ZoneSettings.ConsoleDailyPasskey).Returns(true);
         var console = new ProxmoxWrite(HttpMethod.Post, "/nodes/pve1/qemu/104/vncproxy", null);
         _Arming.Arm(_User.Id, _Prod);
-        var parCode = await VerifierAsync(_Armement, "11911.26A-1", null, console);
-        _Arming.Disarm(_User.Id, _Prod);
-        _Portees.Enregistrer(new PorteePasskey("local", "dc-prod", _User.Id, ["1191"], [], PorteePasskey.NombreLimite, DateTimeOffset.UtcNow.AddHours(8), null));
-        var parPortee = await VerifierAsync(_Armement, "11911.26A-2", null, console);
+        var unsigned = await VerifierAsync(_Armement, "11911.26A-1", null, console);
+        _Portees.Enregistrer(new PorteePasskey("local", "dc-prod", _User.Id, ["1191"], ["qemu/104", "open/screen"], PorteePasskey.NombreLimite,
+            DateTimeOffset.UtcNow.AddHours(1), null));
+        var signed = await VerifierAsync(_Armement, "11911.26A-2", null, console);
         var reboot = await VerifierAsync(_Armement, "11131.26A-3", null);
 
         Assert.Multiple(() =>
         {
-            Assert.That(parCode?.Code, Is.EqualTo(CodesVeto.NonArme), "le code à 4 chiffres n'ouvre plus la console de prod");
-            Assert.That(parPortee, Is.Null, "la portée du jour couvre la console, armement par passkey éteint");
-            Assert.That(reboot?.Code, Is.EqualTo(CodesVeto.NonArme), "hors console : armement par code, comme avant");
+            Assert.That(unsigned?.Code, Is.EqualTo(CodesVeto.NonArme), "armé sans signature d'écran");
+            Assert.That(signed, Is.Null);
+            Assert.That(reboot?.Code, Is.EqualTo(CodesVeto.NonArme), "l'écran signé n'arme rien");
         });
     }
 

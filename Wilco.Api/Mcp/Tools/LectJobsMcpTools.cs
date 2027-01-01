@@ -127,9 +127,9 @@ internal sealed class LectJobsMcpTools(
         ReadAsync(async () =>
         {
             var id = jobId.Trim();
-            var (_, mask) = await EnsureSeenAsync(id, ct);
+            var (job, mask) = await EnsureSeenAsync(id, ct);
             var journal = await jobs.GetJournalAsync(id, step, phase, ct);
-            return InfraMcpRules.JobJournal(mask is null ? new JobJournalDto { Running = journal.Running } : MaintenanceProjection.Journal(journal, mask),
+            return InfraMcpRules.JobJournal(mask is null ? new JobJournalDto { Running = journal.Running } : MaintenanceProjection.Journal(journal, job?.Steps ?? [], mask),
                 InfraMcpRules.Limit(limit));
         }, ct);
 
@@ -217,7 +217,8 @@ internal sealed class LectJobsMcpTools(
                     : InfraMcpRules.JobWait(job, InfraMcpRules.Limit(limit), false, waited);
             }
 
-            job = job! with { ResumeRefused = await maintenance.ResumeRefusalAsync(job!, ct) };
+            // Read again with the reason of the refused resume, masked like the rest.
+            job = await SeenJobAsync(id, true, ct);
             return InfraMcpRules.JobWait(job, InfraMcpRules.Limit(limit), finished, waited);
         }, ct);
 

@@ -7,6 +7,7 @@ using Entities.Settings;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
@@ -29,8 +30,13 @@ internal sealed partial class PbsService
         var (source, target) = PbsSyncPairRules.Ends(here, other, request.Direction);
         var entity = request.JobId;
 
+        var sourcePlace = await modules.PlaceToChangeAsync(user, source, ct);
+        // Writing directly on one of them would go round its module.
+        if (sourcePlace is null != await modules.PlaceToChangeAsync(user, target, ct) is null)
+            throw await RefuseConfigAsync(user, AuditActions.PbsSyncPair, target, entity, ApiException.InvalidState(Messages.PbsSync_OneModule), ct);
+
         // Both PBS armed before any write: otherwise an account would be created on the source with no remote on the target.
-        if (new[] { source, target }.FirstOrDefault(s => !arming.IsArmed(user.ArmingId, s)) is { } unarmed)
+        if (sourcePlace is null && new[] { source, target }.FirstOrDefault(s => !arming.IsArmed(user.ArmingId, s)) is { } unarmed)
             throw await RefuseConfigAsync(user, AuditActions.PbsSyncPair, target, entity,
                 ApiException.InvalidState(F(Messages.PbsSync_NotArmed, unarmed.Name)), ct);
 
@@ -42,20 +48,27 @@ internal sealed partial class PbsService
             ? targetConfig.Datastores.Select(d => d.Name).ToList()
             : [.. await VisibleStoresAsync(clients.CreateReader(target), ct)];
         IReadOnlyCollection<string> sourceStores;
-        bool userExists, tokenExists;
-        IReadOnlyDictionary<string, IReadOnlySet<string>> sourceRights, targetRights;
+        // The module judges the rights of its own tokens, and finds the account again.
+        bool userExists = true, tokenExists = true;
+        IReadOnlyList<string> missing = [];
         try
         {
             sourceStores = await VisibleStoresAsync(sourceReader, ct);
-            sourceRights = await TokenPrivileges.ReadManyAsync(sourceReader, PbsSyncPairRules.SourcePaths, ct);
-            targetRights = await TokenPrivileges.ReadManyAsync(clients.CreateReader(target), PbsSyncPairRules.TargetPaths, ct);
-            // Accounts then tokens of the read account (reads allowed by the veto: "access/users" without parameter, then its tokens).
-            var users = await sourceReader.GetAsync<List<PbsAccessUserItem>>("access/users", ct: ct);
-            userExists = users.Any(u => u.Userid == PbsSyncPairRules.SyncUser);
-            var wanted = PbsSyncPairRules.TokenName(Endpoint(target));
-            tokenExists = userExists && (await sourceReader.GetAsync<List<PbsAccessTokenItem>>(
-                    $"access/users/{Uri.EscapeDataString(PbsSyncPairRules.SyncUser)}/token", ct: ct))
-                .Any(t => t.Tokenid == wanted || t.Tokenid == PbsSyncPairRules.TokenId(wanted));
+            if (sourcePlace is null)
+            {
+                // The rights of the client that writes below.
+                var accounts = clients.CreateOwnTokenReader(source);
+                var sourceRights = await TokenPrivileges.ReadManyAsync(accounts, PbsSyncPairRules.SourcePaths, ct);
+                var targetRights = await TokenPrivileges.ReadManyAsync(clients.CreateOwnTokenReader(target), PbsSyncPairRules.TargetPaths, ct);
+                missing = PbsSyncPairRules.MissingRights(source.Name, p => sourceRights[p], target.Name, p => targetRights[p]);
+                // Accounts then tokens of the read account (reads allowed by the veto: "access/users" without parameter, then its tokens).
+                var users = await accounts.GetAsync<List<PbsAccessUserItem>>("access/users", ct: ct);
+                userExists = users.Any(u => u.Userid == PbsSyncPairRules.SyncUser);
+                var wanted = PbsSyncPairRules.TokenName(Endpoint(target));
+                tokenExists = userExists && (await accounts.GetAsync<List<PbsAccessTokenItem>>(
+                        $"access/users/{Uri.EscapeDataString(PbsSyncPairRules.SyncUser)}/token", ct: ct))
+                    .Any(t => t.Tokenid == wanted || t.Tokenid == PbsSyncPairRules.TokenId(wanted));
+            }
         }
         catch (ApiException ex)
         {
@@ -64,7 +77,6 @@ internal sealed partial class PbsService
 
         var sourceEnd = Endpoint(source);
         var targetEnd = Endpoint(target);
-        var missing = PbsSyncPairRules.MissingRights(source.Name, p => sourceRights[p], target.Name, p => targetRights[p]);
         if (missing.Count > 0)
             throw await RefuseConfigAsync(user, AuditActions.PbsSyncPair, target, entity,
                 ApiException.InvalidState(F(Messages.PbsSync_Rights, string.Join(", ", missing))), ct);
@@ -89,17 +101,32 @@ internal sealed partial class PbsService
         var userPath = $"access/users/{Uri.EscapeDataString(PbsSyncPairRules.SyncUser)}";
         var tokenPath = $"{userPath}/token/{Uri.EscapeDataString(plan.TokenName)}";
 
+        var job = plan.Job;
+        var form = PbsConfigRules.JobForm(job, null);
+        var jobDetails = $"sync/{job.Id} ; créé ; {source.Name}/{request.SourceStore} → {target.Name}/{request.TargetStore} ; " +
+                         string.Join(", ", form.Where(f => f.Key != "id").Select(f => $"{f.Key}={f.Value}"));
+        // One order for the module: the account, its token and its right on the source, then the remote and the job.
+        var pair = sourcePlace is null ? null : new PbsOrder.Asked("sync.pair", new Dictionary<string, object?>
+        {
+            ["source"] = sourcePlace, ["id"] = job.Id, ["store"] = job.Store, ["namespace"] = job.Ns, ["schedule"] = job.Schedule.Trim(), ["comment"] = comment,
+            ["remote-store"] = job.RemoteStore, ["remote-namespace"] = job.RemoteNs, ["remove-vanished"] = job.RemoveVanished, ["confirm"] = job.Confirm
+        });
+        Task<OperationResult> SaveJobAsync() => ConfigWriteAsync(target, user, AuditActions.PbsSyncPair, $"sync/{job.Id}", jobDetails, pair,
+            client => client.PostAsync("config/sync", form, ct), ct);
+        if (pair is not null)
+            return await SaveJobAsync();
+
         // 1. Source: read account, token specific to the target, read role on the datastore read (account and token: PBS takes the intersection).
         if (plan.CreateUser)
-            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, PbsSyncPairRules.SyncUser, $"{PbsSyncPairRules.SyncUser} ; compte de lecture créé",
+            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, PbsSyncPairRules.SyncUser, $"{PbsSyncPairRules.SyncUser} ; compte de lecture créé", null,
                 client => client.PostAsync("access/users", [new("userid", PbsSyncPairRules.SyncUser), new("comment", comment)], ct), ct);
         string? secret = null;
         if (plan.CreateRemote)
         {
             if (plan.ReplaceToken)
-                await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.TokenId, $"{plan.TokenId} ; ancien jeton retiré (son remote a disparu)",
+                await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.TokenId, $"{plan.TokenId} ; ancien jeton retiré (son remote a disparu)", null,
                     client => client.DeleteAsync(tokenPath, ct: ct), ct);
-            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.TokenId, $"{plan.TokenId} ; jeton créé pour {target.Name}", async client =>
+            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.TokenId, $"{plan.TokenId} ; jeton créé pour {target.Name}", null, async client =>
             {
                 secret = (await client.PostDataAsync<PbsTokenCreated>(tokenPath, [new("comment", comment)], ct)).Value;
                 return null;
@@ -108,7 +135,7 @@ internal sealed partial class PbsService
 
         foreach (var authId in new[] { PbsSyncPairRules.SyncUser, plan.TokenId })
         {
-            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.AclPath, $"{plan.AclPath} ; {PbsSyncPairRules.ReaderRole} à {authId}",
+            await ConfigWriteAsync(source, user, AuditActions.PbsSyncPair, plan.AclPath, $"{plan.AclPath} ; {PbsSyncPairRules.ReaderRole} à {authId}", null,
                 client => client.PutAsync("access/acl",
                     [new("path", plan.AclPath), new("role", PbsSyncPairRules.ReaderRole), new("auth-id", authId), new("propagate", "1")], ct), ct);
         }
@@ -123,15 +150,11 @@ internal sealed partial class PbsService
             };
             var details = $"{plan.RemoteName} ; ajouté ; {sourceEnd.Host}:{sourceEnd.Port.ToString(CultureInfo.InvariantCulture)} ; {plan.TokenId} ; " +
                           $"empreinte {sourceEnd.Fingerprint ?? "—"}";
-            await ConfigWriteAsync(target, user, AuditActions.PbsSyncPair, plan.RemoteName, details,
+            await ConfigWriteAsync(target, user, AuditActions.PbsSyncPair, plan.RemoteName, details, null,
                 client => client.PostAsync("config/remote", PbsConfigRules.RemoteForm(remote), ct), ct);
         }
 
-        var form = PbsConfigRules.JobForm(plan.Job, null);
-        var jobDetails = $"sync/{plan.Job.Id} ; créé ; {source.Name}/{request.SourceStore} → {target.Name}/{request.TargetStore} ; " +
-                         string.Join(", ", form.Where(f => f.Key != "id").Select(f => $"{f.Key}={f.Value}"));
-        return await ConfigWriteAsync(target, user, AuditActions.PbsSyncPair, $"sync/{plan.Job.Id}", jobDetails,
-            client => client.PostAsync("config/sync", form, ct), ct);
+        return await SaveJobAsync();
     }
 
     public async Task<IReadOnlyList<PbsSyncRunDto>> GetSyncRunsAsync(string serverId, string jobId, CancellationToken ct)
@@ -155,8 +178,8 @@ internal sealed partial class PbsService
             var transferred = t.EndTime is > 0 ? await TransferredAsync(reader, t.Upid!, ct) : null;
             return new PbsSyncRunDto
             {
-                Upid = t.Upid!, StartedAt = DateTimeOffset.FromUnixTimeSeconds(t.StartTime ?? 0),
-                EndedAt = t.EndTime is > 0 ? DateTimeOffset.FromUnixTimeSeconds(t.EndTime.Value) : null, State = t.EndTime is > 0 ? t.Status : null,
+                Upid = t.Upid!, StartedAt = PbsUnixTime.FromSeconds(t.StartTime ?? 0),
+                EndedAt = t.EndTime is > 0 ? PbsUnixTime.FromSeconds(t.EndTime.Value) : null, State = t.EndTime is > 0 ? t.Status : null,
                 TransferredBytes = transferred?.Bytes, Chunks = transferred?.Chunks
             };
         }));

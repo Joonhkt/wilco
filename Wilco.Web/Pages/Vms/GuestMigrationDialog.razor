@@ -32,7 +32,7 @@
                         <strong class="mig-fact-text">@(Guest.Summary.IsRunning ? Guest.Summary.Type == GuestType.Lxc ? T("Redémarrage") : SelectedCandidate is { CpuDiffers: true } ? T("À froid conseillé") : T("À chaud") : T("À froid"))</strong>
                         <span>@MigrationKind</span>
                     </div>
-                    @if (_Plan.LocalStorages.Count > 0)
+                    @if (_Plan.LocalStorages.Count > 0 && !CopyThere)
                     {
                         <div class="mig-fact"><strong>@DisplayFormat.Bytes(LocalBytes)</strong><span>@T("à copier · {0} locaux", ObjectList.Values(LocalDiskKeys))</span></div>
                     }
@@ -118,8 +118,28 @@
                 }
                 else
                 {
+                @if (_LostTarget is not null)
+                {
+                    <div class="alert alert-warning" role="status">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div>@(_Target is null ? T("{0} n'est plus possible.", _LostTarget) : T("{0} n'est plus possible : {1} est choisi à sa place.", _LostTarget, _Target))</div>
+                    </div>
+                }
                 <MigrationPlanView Candidates="Candidates" Container="@(Guest.Summary.Type == GuestType.Lxc)" SourceName="@_Plan.SourceNode" SourceGuest="@Guest.Summary.Name" SourceRam="_SourceRam"
                                    Target="@_Target" TargetChanged="SelectTarget"/>
+                }
+                @if (SelectedCandidate is { Allowed: true, Move.Reasons: { Count: > 0 } reasons })
+                {
+                    @* What Proxmox will do of the disks on this target, said before leaving: copy already there, late or failing, room. *@
+                    <div class="alert @(reasons.All(r => r.Code == MoveCodes.CopyThere) ? "alert-info" : "alert-warning") mig-snap mig-move" role="status">
+                        <i class="bi bi-hdd-stack" aria-hidden="true"></i>
+                        <ul class="mig-snap-list">
+                            @foreach (var reason in reasons)
+                            {
+                                <li>@MoveTexts.Sentence(reason)</li>
+                            }
+                        </ul>
+                    </div>
                 }
                 @if (SelectedCandidate is { } over && MigrationReserveRules.CanOverride(over))
                 {
@@ -138,7 +158,7 @@
                 {
                     <section class="mig-disks" aria-label="@T("Disques")">
                         <div class="mig-disks-head">
-                            <label class="mig-disks-check @(CanMoveDisks ? "" : "disabled")" title="@(CanMoveDisks ? null : T("Disques partagés : aucun à déplacer"))">
+                            <label class="mig-disks-check @(CanMoveDisks ? "" : "disabled")" title="@(CanMoveDisks ? null : _Plan.HaManaged ? T("VM sous HA : ses disques gardent le même stockage") : T("Disques partagés : aucun à déplacer"))">
                                 <input type="checkbox" class="form-check-input" checked="@MovingDisks" disabled="@(!CanMoveDisks || MustChooseStorage)"
                                        @onchange="e => _MoveDisks = e.Value is true"/>
                                 @T("Migrer les disques également")
@@ -227,7 +247,7 @@
             }
         }
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Migrate, AuditActions.MoveDisk))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Migrate, AuditActions.MoveDisk).WithHa([Guest.Summary]))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
         <span class="vm-dialog-hint">
@@ -237,7 +257,7 @@
             }
             @T("{0}Cibles et verdicts lus sur Proxmox.", (SnapshotsBlock && _DeleteSnapshots
                 ? (_Plan?.LocalStorages.Count > 0 ? T("Snapshots supprimés, puis migration et copie de {0}. ", Words.N(LocalDiskKeys.Count, T("disque local"), T("disques locaux"))) : T("Snapshots supprimés, puis migration. "))
-                : _Plan?.LocalStorages.Count > 0 ? T("1 tâche : migration, puis copie de {0}. ", Words.N(LocalDiskKeys.Count, T("disque local"), T("disques locaux"))) : ""))
+                : _Plan?.LocalStorages.Count > 0 && !CopyThere ? T("1 tâche : migration, puis copie de {0}. ", Words.N(LocalDiskKeys.Count, T("disque local"), T("disques locaux"))) : ""))
         </span>
         @if (_CanReadPlan)
         {
@@ -247,7 +267,7 @@
         {
             <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : StorageMissing ? (_Plan?.LocalStorages.Count > 0 ? T("Choisissez le stockage d'arrivée des disques locaux") : T("Choisissez le stockage d'arrivée des disques à déplacer")) : SelectedCandidate is { Fits: false } && !_OverrideReserve ? T("Réserve de RAM dépassée : cochez « Migrer quand même »") : null)" Above="true" CssClass="vm-dialog-primary">
             <button type="button" class="btn btn-cmd @(MovesAfter.Count > 0 ? "btn-danger" : "btn-primary") vm-dialog-primary"
-                    disabled="@(_Sending || _Plan is null || _Target is null || _Plan.LocalResources.Count > 0 || (SnapshotsBlock && !_DeleteSnapshots) || _Access.IsViewingAs || Locked || StorageMissing || (!_Plan.AutoTarget && !MigrationReserveRules.CanSubmit(SelectedCandidate, _OverrideReserve)) || !_Ready)" @onclick="MigrateAsync"
+                    disabled="@(!CanMigrate)" @onclick="MigrateAsync"
                     title="@(Locked ? GuestLockRules.Tooltip : null)">
                 <i class="bi bi-arrow-left-right" aria-hidden="true"></i>
                 @if (_Target is not null && _Plan?.AutoTarget != true && !(SnapshotsBlock && _DeleteSnapshots))
@@ -324,12 +344,15 @@
     // Shared disks moved after the migration (Proxmox only copies the local ones): one choice per disk.
     private readonly Dictionary<string, string> _PerShared = new(StringComparer.Ordinal);
 
-    /// <summary>Disks on shared storage, movable after the migration (right "Disk moves", VM outside HA).</summary>
+    /// <summary>Disks on shared storage, movable after the migration (right "Disk moves", VM outside HA); not the TPM state of a VM that runs.</summary>
     private List<GuestDisk> SharedDisks => _Plan is null || Guest.Summary.HaState is not null || !Guest.Allows(Capabilities.VmDisks)
         ? []
-        : [.. Guest.Disks.Where(d => d.Movable && d.Storage is not null && !_Plan.LocalStorages.Contains(d.Storage))];
+        : [.. Guest.Disks.Where(d => d.Movable && !GuestFacts.TpmInUse(d, _Plan.Running) && d.Storage is not null && !_Plan.LocalStorages.Contains(d.Storage))];
 
-    private bool CanMoveDisks => _Plan is not null && (_Plan.LocalStorages.Count > 0 || SharedDisks.Count > 0);
+    /// <summary>The chosen target already holds a copy of the disks (replication): only the changes are copied, no full copy is announced.</summary>
+    private bool CopyThere => SelectedCandidate?.Move.Reasons.Any(r => r.Code == MoveCodes.CopyThere) == true;
+
+    private bool CanMoveDisks => _Plan is { HaManaged: false } && (_Plan.LocalStorages.Count > 0 || SharedDisks.Count > 0);
 
     /// <summary>Shared disks to move after the migration: the "one for all" choice, or that of each disk.</summary>
     private List<DiskMoveItem> MovesAfter => !MovingDisks
@@ -352,7 +375,9 @@
     /// <summary>Disks of the VM placed on local storage (those the migration copies).</summary>
     // Same rule as the API (MigrationStorageRules.SnapshotsBlock): live, a snapshot on a local disk blocks the migration; with the VM stopped,
     // only when the disk's storage does not let Proxmox move its snapshots (SnapshotsStuck).
-    private bool SnapshotsBlock => _Plan is { Snapshots.Count: > 0 } plan && (plan.Running || plan.SnapshotsStuck) && Guest.Summary.Type == GuestType.Qemu;
+    // Snapshots already replicated to the chosen target go with the VM.
+    private bool SnapshotsBlock => _Plan is { Snapshots.Count: > 0 } plan && (plan.Running || plan.SnapshotsStuck)
+                                   && SelectedCandidate?.KeepsSnapshots != true;
 
     // Blocking snapshots: their dates (read with the plan) and the agreement to delete them before migrating.
     private bool _DeleteSnapshots;
@@ -417,9 +442,13 @@
         ? (StorageMap?.Count ?? 0) < plan.LocalStorages.Count
         : _PerDisk ? MovesAfter.Count == 0 : _AllTarget is null);
 
+    /// <summary>Target chosen before "Recalculate" and no longer possible: said above the plan until another choice.</summary>
+    private string? _LostTarget;
+
     private void SelectTarget(string? target)
     {
         _Target = target;
+        _LostTarget = null;
         _OverrideReserve = false;
         // Other node, other local storages: a choice it does not have is forgotten.
         var choices = SelectedCandidate?.TargetStorages ?? [];
@@ -445,6 +474,9 @@
     /// <summary>Opens the window and (re)reads the plan.</summary>
     public async Task ShowAsync()
     {
+        _Openings.Next();
+        // A reading of the previous opening never fills this one.
+        _Plans.Next();
         _ActionError = null;
         _Sending = false;
         await _Access.EnsureLoadedAsync();
@@ -471,31 +503,49 @@
         await LoadAsync();
     }
 
+    // Each opening, and each reading of the plan, takes a number: an older answer is dropped.
+    private readonly RequestSequence _Openings = new();
+    private readonly RequestSequence _Plans = new();
+
     private async Task LoadAsync()
     {
+        var reading = _Plans.Next();
         var response = await _Api.GetMigrationPlanAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (!_Plans.IsCurrent(reading))
+            return;
         if (response.Success && response.Data is not null)
         {
+            // "Recalculate" keeps the target chosen in this window.
+            var chosen = _Plan is { AutoTarget: false } ? _Target : null;
             _Plan = response.Data;
             _Error = null;
             // As with the manual choice: a storage choice this node does not have is forgotten (no square chosen, nothing sent).
-            SelectTarget(_Plan.AutoTarget ? ResourceScopeRules.AutoNodeAlias : _Plan.Candidates.FirstOrDefault(c => c.Recommended)?.Node);
-            if (SnapshotsBlock)
-                _Snapshots = (await _Api.GetSnapshotsAsync(Datacenter.Id, Guest.Summary.VmId)).Data ?? [];
-            await LoadSourceRamAsync();
+            var (target, lost) = MigrationReserveRules.TargetOf(_Plan.Candidates, chosen);
+            SelectTarget(_Plan.AutoTarget ? ResourceScopeRules.AutoNodeAlias : target);
+            _LostTarget = lost && !_Plan.AutoTarget ? chosen : null;
+            // Read even if the advised target keeps them: another one may not.
+            if (_Plan.Snapshots.Count > 0)
+            {
+                var snapshots = (await _Api.GetSnapshotsAsync(Datacenter.Id, Guest.Summary.VmId)).Data ?? [];
+                if (!_Plans.IsCurrent(reading))
+                    return;
+                _Snapshots = snapshots;
+            }
+
+            await LoadSourceRamAsync(reading);
         }
         else
             _Error = response.Error;
     }
 
     // RAM of the current node: that of the nodes proposed for bulk migrations (same reading), when the person can see them.
-    private async Task LoadSourceRamAsync()
+    private async Task LoadSourceRamAsync(long reading)
     {
         _SourceRam = null;
         if (!Guest.Allows(Capabilities.VmMigrate))
             return;
         var nodes = await _Api.GetBulkMigrationTargetsAsync(Datacenter.Id, [Guest.Summary.VmId]);
-        if (nodes is { Success: true, Data: { } list } && list.FirstOrDefault(n => n.Name == _Plan?.SourceNode) is { MemTotal: > 0 } source)
+        if (_Plans.IsCurrent(reading) && nodes is { Success: true, Data: { } list } && list.FirstOrDefault(n => n.Name == _Plan?.SourceNode) is { MemTotal: > 0 } source)
             _SourceRam = (double)source.MemUsed / source.MemTotal;
     }
 
@@ -504,12 +554,18 @@
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
 
+    /// <summary>The same rule for the button and for the click, which may come from an earlier display.</summary>
+    private bool CanMigrate => !_Sending && _Ready && !Locked && !_Access.IsViewingAs && _Target is not null && _Plan is { LocalResources.Count: 0 } plan
+                               && (!SnapshotsBlock || _DeleteSnapshots) && !StorageMissing
+                               && (plan.AutoTarget || MigrationReserveRules.CanSubmit(SelectedCandidate, _OverrideReserve));
+
     private async Task MigrateAsync()
     {
-        if (_Sending)
+        if (_Sending || !CanMigrate)
             return;
 
         _Sending = true;
+        var opening = _Openings.Current;
         try
         {
             if (_Plan is null || _Target is null)
@@ -528,26 +584,27 @@
             if (moves.Count > 0)
             {
                 var job = await _Runner.RunClientInFormAsync(() => _Api.MigrateAndMoveDisksAsync(Datacenter.Id, g.VmId, request), T("Migration — {0} → {1}", g.Name, target), null,
-                    error => _ActionError = error);
+                    error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
                 if (job is null)
                     return;
-                if (_Dialog is not null)
+                if (_Openings.IsCurrent(opening) && _Dialog is not null)
                     await _Dialog.CloseAsync();
                 await OnChanged.InvokeAsync();
                 return;
             }
 
             var result = await _Runner.RunInFormAsync(() => _Api.MigrateAsync(Datacenter.Id, g.VmId, request),
-                T("Migration — {0} → {1}", g.Name, target), onError: error => _ActionError = error);
+                T("Migration — {0} → {1}", g.Name, target), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
             if (result is null)
                 return;
-            if (_Dialog is not null)
+            if (_Openings.IsCurrent(opening) && _Dialog is not null)
                 await _Dialog.CloseAsync();
             await OnChanged.InvokeAsync();
         }
         finally
         {
-            _Sending = false;
+            if (_Openings.IsCurrent(opening))
+                _Sending = false;
         }
     }
 }

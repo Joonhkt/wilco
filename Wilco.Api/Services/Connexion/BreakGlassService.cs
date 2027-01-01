@@ -42,9 +42,14 @@ internal sealed class BreakGlassService(
     INotificationEvents events,
     IOptions<AuthenticationModeOptions> authOptions,
     TimeProvider time,
-    ILogger<BreakGlassService> logger) : IBreakGlassService
+    ILogger<BreakGlassService> logger) : IBreakGlassService, IDisposable
 {
     private readonly IReadOnlySet<string> _ReservedLogins = AccountRules.ParseReservedLogins(authOptions.Value.ReservedLogins);
+
+    // Count and deletion one at a time: two deletions sent together never remove the last two accounts.
+    private readonly SemaphoreSlim _DeleteGate = new(1, 1);
+
+    public void Dispose() => _DeleteGate.Dispose();
 
     public async Task<BreakGlassPasswordDto> CreateAsync(BreakGlassRequest request, AppUser user, CancellationToken ct)
     {
@@ -89,15 +94,34 @@ internal sealed class BreakGlassService(
         var now = time.GetUtcNow();
         row.PasswordHash = LocalPasswordHasher.Hash(password);
         row.PasswordChangedAt = now;
-        await db.SaveChangesAsync(ct);
-        // Sessions opened with the old one are closed when re-read (PasswordStamp), API tokens revoked.
-        var revoked = await db.ApiTokens.Where(t => t.OwnerId == AccountRules.LocalPrefix + row.Id && t.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
+        // Sessions opened with the old one are closed when re-read (PasswordStamp), API tokens revoked in the same transaction.
+        int revoked;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.SaveChangesAsync(ct);
+            revoked = await db.ApiTokens.Where(t => t.OwnerId == AccountRules.LocalPrefix + row.Id && t.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
+            await transaction.CommitAsync(ct);
+        }
+
         await AuditAsync(user, AuditActions.PasswordReset, row, AuditDetail.Of(nameof(Messages.AuditText_BreakGlass_NewPassword), revoked));
         return new BreakGlassPasswordDto { Account = ToDto(row), Password = password };
     }
 
     public async Task DeleteAsync(string id, AppUser user, CancellationToken ct)
+    {
+        await _DeleteGate.WaitAsync(ct);
+        try
+        {
+            await DeleteCoreAsync(id, user, ct);
+        }
+        finally
+        {
+            _DeleteGate.Release();
+        }
+    }
+
+    private async Task DeleteCoreAsync(string id, AppUser user, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await FindAsync(db, id, ct);

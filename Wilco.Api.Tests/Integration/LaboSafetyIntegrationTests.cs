@@ -8,7 +8,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
 using Wilco.Api.Data;
+using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 using LaboCatalog = Entities.Settings.LaboSettings;
 
@@ -202,7 +204,7 @@ public sealed class LaboSafetyIntegrationTests
             await using (var db = await Contexts().CreateDbContextAsync())
             {
                 await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.State, LaboState.Expired)
-                    .SetProperty(e => e.ExpiresAt, DateTimeOffset.UtcNow.AddDays(-30)));
+                    .SetProperty(e => e.ExpiresAt, DateTimeOffset.UtcNow.AddDays(-30)).SetProperty(e => e.ExpiredNoticeAt, DateTimeOffset.UtcNow.AddDays(-30)));
             }
 
             await _Factory.Services.GetRequiredService<ILaboService>().RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
@@ -223,6 +225,62 @@ public sealed class LaboSafetyIntegrationTests
             _Factory.Network.Revive("autre-pve.test");
             await SetLaboDatacenterAsync(_Datacenter.Id);
             await _Admin.DeleteAsync($"/api/datacenters/{other.Id}");
+        }
+    }
+
+    /// <summary>A pass of the scheduler opens its environment alone: neither its technical account nor another VM of the datacenter.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Schedule_WhenTheLaboIsOnAProduction_ShouldExpireThenDeleteWithoutArmingItsAccount(bool passkeys)
+    {
+        var env = await CreateAsync(_Lea, passkeys ? "prod-passkey" : "prod-code");
+        var vmId = (await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}")).Vms.Single().VmId;
+        var labo = _Factory.Services.GetRequiredService<ILaboService>();
+        var arming = _Factory.Services.GetRequiredService<IArmingService>();
+        var armed = new List<bool>();
+        await SetProtectionAsync(DatacenterProtection.Production);
+        if (passkeys)
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, true);
+        try
+        {
+            var record = await _Factory.Services.GetRequiredService<IInventoryService>().GetDatacenterAsync(_Datacenter.Id, CancellationToken.None);
+            await ExpireAsync(LaboState.Ready, DateTimeOffset.UtcNow.AddMinutes(-1));
+            await labo.RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
+            armed.Add(arming.IsArmed(LaboService.SchedulerUser.Id, record));
+            var expired = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}");
+            Assert.That((expired.State, expired.Notice), Is.EqualTo((LaboState.Expired, (string?)null)), "extinction acceptée");
+
+            await ExpireAsync(LaboState.Expired, DateTimeOffset.UtcNow.AddDays(-30));
+            await labo.RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
+            armed.Add(arming.IsArmed(LaboService.SchedulerUser.Id, record));
+            var job = _Factory.Services.GetRequiredService<IJobRunner>().GetRecent().First(j => j.Title == global::Entities.Services.FrenchText.Elide($"Supprimer {env.Name}"));
+            await WaitJobAsync(job.Id);
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+            await SetProtectionAsync(DatacenterProtection.Test);
+        }
+
+        var guest = await _Admin.GetAsync($"/api/datacenters/{_Datacenter.Id}/guests/{vmId}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(guest.IsSuccessStatusCode, Is.False, "VM détruite dans Proxmox");
+            Assert.That(armed, Is.All.False);
+        });
+        return;
+
+        async Task ExpireAsync(LaboState state, DateTimeOffset at)
+        {
+            await using var db = await Contexts().CreateDbContextAsync();
+            await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.State, state).SetProperty(e => e.CreatedAt, at.AddDays(-20))
+                .SetProperty(e => e.ExpiresAt, at).SetProperty(e => e.ExpiredNoticeAt, (DateTimeOffset?)at));
+        }
+
+        async Task SetProtectionAsync(DatacenterProtection protection)
+        {
+            await using var db = await Contexts().CreateDbContextAsync();
+            await db.Endpoints.Where(e => e.Id == _Datacenter.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.Protection, protection));
         }
     }
 
@@ -480,6 +538,19 @@ public sealed class LaboSafetyIntegrationTests
     }
 
     [Test]
+    public async Task Delete_WhenTheNumberBearsAnotherNameSinceTheInventory_ShouldNeverStopNorDestroyIt()
+    {
+        var env = await CreateAsync(_Lea, "numero-repris");
+        // Inventory just read (kept one second), then the number bears another machine.
+        var vmId = (await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}")).Vms.Single().VmId;
+        _Factory.FakePveState.RenameGuestForTest(vmId, "machine-d-un-autre");
+
+        await DeleteAsync(_Lea, env.Id);
+
+        Assert.That(_Factory.FakePveState.GuestExists(vmId), Is.True);
+    }
+
+    [Test]
     public async Task Power_WhenAJobIsRunning_ShouldRefuse()
     {
         var env = await CreateAsync(_Lea, "occupe");
@@ -665,6 +736,295 @@ public sealed class LaboSafetyIntegrationTests
         {
             Assert.That(responses.Count(r => r.IsSuccessStatusCode), Is.EqualTo(1));
             Assert.That(responses.Where(r => !r.IsSuccessStatusCode).Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.Conflict), "jamais d'erreur 500");
+        });
+    }
+
+    // ------------------------------------------------------------------------------------------- Proxmox illisible ou muet
+
+    private const string Unreadable = """{"data":"proxy page"}""";
+
+    /// <summary>The inventory of the datacenter is no longer readable: the address answers, with something else.</summary>
+    private void BreakInventory(string datacenterId)
+    {
+        _Factory.Network.Tamper("/cluster/resources", Unreadable);
+        _Factory.Services.GetRequiredService<IInventoryService>().Invalidate(datacenterId);
+    }
+
+    private void RepairInventory(string datacenterId)
+    {
+        _Factory.Network.Untamper("/cluster/resources");
+        _Factory.Services.GetRequiredService<IInventoryService>().Invalidate(datacenterId);
+    }
+
+    [Test]
+    public async Task Power_WhenTheInventoryIsUnreadable_ShouldReturnTheErrorInsteadOfASuccess()
+    {
+        var env = await CreateAsync(_Lea, "arret-illisible");
+        BreakInventory(_Datacenter.Id);
+        HttpResponseMessage response;
+        try
+        {
+            response = await _Lea.PostAsJsonAsync($"/api/labo/environments/{env.Id}/power", new LaboPowerRequest { Action = LaboPowerAction.Stop }, ApiFactory.Json);
+        }
+        finally
+        {
+            RepairInventory(_Datacenter.Id);
+        }
+
+        var after = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}");
+        await DeleteAsync(_Lea, env.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.Vms.Single().Status, Is.EqualTo("running"), "rien n'a été arrêté");
+            Assert.That(response.IsSuccessStatusCode, Is.False, "et la réponse le dit");
+        });
+    }
+
+    [Test]
+    public async Task Schedule_WhenTheInventoryIsUnreadable_ShouldLeaveTheEnvironmentForTheNextPass()
+    {
+        var env = await CreateAsync(_Lea, "echeance-illisible");
+        await using (var db = await Contexts().CreateDbContextAsync())
+        {
+            await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.CreatedAt, DateTimeOffset.UtcNow.AddDays(-20))
+                .SetProperty(e => e.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+        }
+
+        var labo = _Factory.Services.GetRequiredService<ILaboService>();
+        BreakInventory(_Datacenter.Id);
+        try
+        {
+            await labo.RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
+        }
+        finally
+        {
+            RepairInventory(_Datacenter.Id);
+        }
+
+        var unread = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}");
+        await labo.RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
+        var read = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}");
+        await DeleteAsync(_Lea, env.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unread.State, Is.EqualTo(LaboState.Ready), "pas « expiré » avec des VM restées allumées");
+            Assert.That(read.State, Is.EqualTo(LaboState.Expired), "au passage suivant, inventaire lu");
+        });
+    }
+
+    [Test]
+    public async Task CreateSnapshot_WhenTheExistingOnesCannotBeRead_ShouldReturnTheError()
+    {
+        var env = await CreateAsync(_Lea, "snapshots-illisibles");
+        var vmId = (await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}")).Vms.Single().VmId;
+        HttpResponseMessage response;
+        _Factory.Network.Tamper($"/qemu/{vmId}/snapshot", Unreadable);
+        try
+        {
+            response = await _Lea.PostAsJsonAsync($"/api/labo/environments/{env.Id}/snapshots", new LaboSnapshotRequest { Name = "avant" });
+            if (response.IsSuccessStatusCode)
+                await WaitFinishedAsync((await response.Content.ReadFromJsonAsync<ApiResponse<LaboEnvironmentDto>>(ApiFactory.Json))!.Data!.JobId!);
+        }
+        finally
+        {
+            _Factory.Network.Untamper($"/qemu/{vmId}/snapshot");
+        }
+
+        await DeleteAsync(_Lea, env.Id);
+        Assert.That(response.IsSuccessStatusCode, Is.False, "ni le plafond ni les noms pris n'ont pu être vérifiés");
+    }
+
+    [Test]
+    public async Task Home_WhenTwoDatacentersUseTheSameVmNumber_ShouldNotShowTheAddressOfTheOther()
+    {
+        var env = await CreateAsync(_Lea, "adresse-ici");
+        var vm = (await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}")).Vms.Single();
+        var other = await ApiFactory.CreateDatacenterAsync(_Admin, DatacenterProtection.Test);
+        const string otherId = "adresse-ailleurs-id";
+        await using (var db = await Contexts().CreateDbContextAsync())
+        {
+            var row = await db.LaboEnvironments.AsNoTracking().SingleAsync(e => e.Id == env.Id);
+            row.Id = otherId;
+            row.Name = "adresse-ailleurs";
+            row.DatacenterId = other.Id;
+            row.JobId = null;
+            db.LaboEnvironments.Add(row);
+            // Same number on the other datacenter, whose VM is not the one of the lab any more: nothing is read for it.
+            db.LaboVms.Add(new LaboVmRow { EnvironmentId = otherId, VmId = vm.VmId, Name = "autre-machine", Role = "Poste", TemplateVmId = 9003 });
+            await db.SaveChangesAsync();
+        }
+
+        var home = await GetAsync<AccueilLaboDto>(_Lea, "/api/labo/accueil");
+        await using (var db = await Contexts().CreateDbContextAsync())
+            await db.LaboEnvironments.Where(e => e.Id == otherId).ExecuteDeleteAsync();
+        await DeleteAsync(_Lea, env.Id);
+        await _Admin.DeleteAsync($"/api/datacenters/{other.Id}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(home.Environments.Single(e => e.Id == env.Id).Vms.Single().Ip, Is.Not.Null.And.Not.Empty);
+            Assert.That(home.Environments.Single(e => e.Id == otherId).Vms.Single().Ip, Is.Null, "adresse d'une VM d'un autre datacenter");
+        });
+    }
+
+    [Test]
+    public async Task Create_WhenTheAnswerOfTheCloneIsLost_ShouldKeepTheVmSoThatTheDeletionRemovesIt()
+    {
+        var inventory = _Factory.Services.GetRequiredService<IInventoryService>();
+        var datacenter = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(_Datacenter.Id, CancellationToken.None))!;
+        var known = (await inventory.GetGuestsAsync(datacenter, CancellationToken.None)).Select(g => g.VmId).ToHashSet();
+        _Factory.Network.LoseAnswer("/clone");
+        var created = await SendAsync<LaboEnvironmentDto>(_Lea, HttpMethod.Post, "/api/labo/environments",
+            new LaboCreateRequest { TemplateVmId = 9003, Name = "clone-muet", Days = 10, AutoShutdown = false });
+        await WaitFinishedAsync(created.JobId!);
+
+        var failed = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{created.Id}");
+        // The clone goes on in Proxmox without wilco: its end is awaited before the deletion.
+        await Task.Delay(1500);
+        inventory.Invalidate(_Datacenter.Id);
+        var before = await inventory.GetGuestsAsync(datacenter, CancellationToken.None);
+        await DeleteAsync(_Lea, created.Id);
+        inventory.Invalidate(_Datacenter.Id);
+        var after = await inventory.GetGuestsAsync(datacenter, CancellationToken.None);
+
+        var cloned = before.Where(g => !known.Contains(g.VmId)).Select(g => g.VmId).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed.State, Is.EqualTo(LaboState.Failed));
+            Assert.That(cloned, Has.Count.EqualTo(1), "Proxmox a bien cloné");
+            Assert.That(after.Select(g => g.VmId).Intersect(cloned), Is.Empty, "la VM ne reste pas dans Proxmox sans personne pour la supprimer");
+        });
+    }
+
+    [Test]
+    public async Task Create_WhenStartingAgainAFailedEnvironmentUnderItsName_ShouldBeAccepted()
+    {
+        var failed = await CreateAsync(_Lea, "on-recommence");
+        await using (var db = await Contexts().CreateDbContextAsync())
+            await db.LaboEnvironments.Where(e => e.Id == failed.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.State, LaboState.Failed));
+
+        var response = await _Lea.PostAsJsonAsync("/api/labo/environments",
+            new LaboCreateRequest { TemplateVmId = 9003, Name = "on-recommence", Days = 10, AutoShutdown = false, ReplacesEnvironmentId = failed.Id });
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<LaboEnvironmentDto>>(ApiFactory.Json);
+        if (response.IsSuccessStatusCode)
+        {
+            await WaitJobAsync(body!.Data!.JobId!);
+            await DeleteAsync(_Lea, body.Data.Id);
+        }
+        else
+            await DeleteAsync(_Lea, failed.Id);
+
+        Assert.That(response.IsSuccessStatusCode, Is.True, body?.Error?.Message);
+    }
+
+    [Test]
+    public async Task Create_WhenStartingAgainIsRefused_ShouldGiveItsNameBackToTheFailedEnvironment()
+    {
+        var failed = await CreateAsync(_Lea, "garde-son-nom");
+        await using (var db = await Contexts().CreateDbContextAsync())
+        {
+            await db.LaboEnvironments.Where(e => e.Id == failed.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(e => e.State, LaboState.Failed).SetProperty(e => e.VlanTag, 3990));
+        }
+
+        // Only VLAN of the range, still held by the failed environment: the new creation is refused after the choice of the name.
+        var settings = await GetAsync<LaboSettingsDto>(_Admin, "/api/labo/admin/settings");
+        await SaveSettingsAsync(settings with { VlanPerEnvironment = true, VlanRangeStart = 3990, VlanRangeEnd = 3990 });
+        HttpResponseMessage refused;
+        try
+        {
+            refused = await _Lea.PostAsJsonAsync("/api/labo/environments",
+                new LaboCreateRequest { TemplateVmId = 9003, Name = "garde-son-nom", Days = 10, AutoShutdown = false, ReplacesEnvironmentId = failed.Id });
+        }
+        finally
+        {
+            await SaveSettingsAsync(settings);
+        }
+
+        var after = await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{failed.Id}");
+        await DeleteAsync(_Lea, failed.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.IsSuccessStatusCode, Is.False);
+            Assert.That(after.Name, Is.EqualTo("garde-son-nom"));
+        });
+    }
+
+    [Test]
+    public async Task Extend_WhenTheVmNumberWasTakenByAnotherVm_ShouldNotWriteItsNote()
+    {
+        var env = await CreateAsync(_Lea, "note-autre-vm");
+        var vm = (await GetAsync<LaboEnvironmentDto>(_Lea, $"/api/labo/environments/{env.Id}")).Vms.Single();
+        await RenameRowAsync("ancienne-vm-du-labo");
+        var before = await NoteAsync();
+
+        await SendAsync<LaboEnvironmentDto>(_Lea, HttpMethod.Post, $"/api/labo/environments/{env.Id}/extend", new LaboExtendRequest { Days = 3 });
+        var after = await NoteAsync();
+        await RenameRowAsync(vm.Name);
+        await DeleteAsync(_Lea, env.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Does.Contain("note-autre-vm"));
+            Assert.That(after, Is.EqualTo(before), "la VM qui porte ce numéro n'est pas celle du labo");
+        });
+        return;
+
+        async Task RenameRowAsync(string name)
+        {
+            await using var db = await Contexts().CreateDbContextAsync();
+            await db.LaboVms.Where(v => v.EnvironmentId == env.Id).ExecuteUpdateAsync(set => set.SetProperty(v => v.Name, name));
+        }
+
+        async Task<string> NoteAsync()
+        {
+            var datacenter = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(_Datacenter.Id, CancellationToken.None))!;
+            var guest = await _Factory.Services.GetRequiredService<IInventoryService>().FindGuestAsync(_Datacenter.Id, vm.VmId, CancellationToken.None);
+            var config = await _Factory.Services.GetRequiredService<IProxmoxClientFactory>().CreateReader(datacenter)
+                .GetAsync<System.Text.Json.JsonElement>($"{guest.Path}/config", ct: CancellationToken.None);
+            return config.GetProperty("description").GetString()!;
+        }
+    }
+
+    [Test]
+    public async Task Schedule_WhenAnExtensionIsGrantedWhileTheReminderLeaves_ShouldKeepTheNextReminders()
+    {
+        var env = await CreateAsync(_Lea, "rappel-croise");
+        await using var db = await Contexts().CreateDbContextAsync();
+        await db.LaboEnvironments.Where(e => e.Id == env.Id).ExecuteUpdateAsync(set => set.SetProperty(e => e.CreatedAt, DateTimeOffset.UtcNow.AddDays(-20))
+            .SetProperty(e => e.ExpiresAt, DateTimeOffset.UtcNow.AddDays(2)));
+        // The extension arrives at the moment when the reminder is recorded as sent.
+        await using var owner = new NpgsqlConnection(_Factory.ConnectionString);
+        await owner.OpenAsync();
+        await using var create = new NpgsqlCommand("""
+            CREATE FUNCTION test_extend() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              UPDATE labo_environments SET expires_at = expires_at + interval '10 days', reminder_sent_at = NULL WHERE name = 'rappel-croise';
+              RETURN NEW;
+            END $$;
+            CREATE TRIGGER test_extend AFTER INSERT ON notifications FOR EACH ROW WHEN (NEW.subject LIKE '%rappel-croise%') EXECUTE FUNCTION test_extend();
+            """, owner);
+        await create.ExecuteNonQueryAsync();
+        try
+        {
+            await _Factory.Services.GetRequiredService<ILaboService>().RunScheduleAsync(DateTimeOffset.Now, CancellationToken.None);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand("DROP TRIGGER test_extend ON notifications; DROP FUNCTION test_extend();", owner);
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        var row = await db.LaboEnvironments.AsNoTracking().SingleAsync(e => e.Id == env.Id);
+        await DeleteAsync(_Lea, env.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(row.ExpiresAt, Is.GreaterThan(DateTimeOffset.UtcNow.AddDays(5)), "prolongé pendant l'envoi");
+            Assert.That(row.ReminderSentAt, Is.Null, "le rappel de la nouvelle échéance partira");
         });
     }
 

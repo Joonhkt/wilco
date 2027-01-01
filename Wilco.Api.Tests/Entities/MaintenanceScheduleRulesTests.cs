@@ -79,4 +79,21 @@ public sealed class MaintenanceScheduleRulesTests
     }
 
     private static ScheduledMaintenanceDto Scheduled(int id, DateTimeOffset runAt) => new() { Id = id, DatacenterId = "dc1", Node = "pve3", RunAt = runAt };
+
+    [Test]
+    public void ChosenVmIds_WhenTheRequestNamesVmsInSeveralChoices_ShouldGiveEachOnce()
+    {
+        var request = new MaintenanceRequest
+        {
+            ShutdownVmIds = [101], EjectCdVmIds = [101, 102], StoppedStayVmIds = [103], RunningStayVmIds = [104], MoveAnywayVmIds = [105], ReturnStayVmIds = [106],
+            ReturnAnywayVmIds = [107], LocalDiskShutdownVmIds = [108], LocalDiskMoves = new Dictionary<int, string> { [109] = "ceph" },
+            SnapshotsSeen = new Dictionary<int, IReadOnlyList<string>> { [110] = ["a"] }
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(MaintenanceScheduleRules.ChosenVmIds(request), Is.EquivalentTo(Enumerable.Range(101, 10)));
+            Assert.That(MaintenanceScheduleRules.ChosenVmIds(new MaintenanceRequest()), Is.Empty);
+        });
+    }
 }

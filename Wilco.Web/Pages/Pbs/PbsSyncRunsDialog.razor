@@ -64,6 +64,9 @@
     private IReadOnlyList<PbsSyncRunDto>? _Runs;
     private ErrorDetail? _Error;
 
+    /// <summary>Number of the last reading asked: the runs of the job opened before never show under this one.</summary>
+    private int _Reads;
+
     [Parameter, EditorRequired]
     public DatacenterDto Server { get; set; } = null!;
 
@@ -78,7 +81,10 @@
     private async Task LoadAsync()
     {
         _Error = null;
+        var read = ++_Reads;
         var response = await _Api.GetPbsSyncRunsAsync(Server.Id, _JobId);
+        if (read != _Reads)
+            return;
         (_Runs, _Error) = (response.Data, response.Error);
     }
 }

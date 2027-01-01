@@ -186,25 +186,28 @@
             return;
 
         _Busy = true;
-        var datacenter = new DatacenterRef(Job.DatacenterId, Job.DatacenterName, await ProtectionAsync());
+        // The page can move to another job while the window is open: this one keeps its number to the end.
+        var shown = Job;
+        var datacenter = new DatacenterRef(shown.DatacenterId, shown.DatacenterName, await ProtectionAsync(shown));
         var label = snapshots.Count == 1 ? T("Supprimer le snapshot") : T("Supprimer les {0} snapshots", snapshots.Count);
         var message = T("Pris avant la mise à jour ; un snapshot supprimé ne permet plus de revenir en arrière.") + "\n\n" + PackagesJobActions.SnapshotList(snapshots);
         var confirm = new ConfirmDialogRequest(label, message, label, Danger: true,
             Target: new OperationTarget(datacenter, snapshots.Count == 1 ? snapshots[0].Name : T("{0} VM", snapshots.Count), Passkey: PasskeyPlan.ForTool(ToolIds.PackagesSnapshotDelete)), Icon: CommandIcons.Delete, Tone: ActionTone.Red);
-        if (await _Runner.RunJobAsync(confirm, () => _Api.DeleteGuestPackagesSnapshotsAsync(Job.Id), label) is { } deleting)
+        if (await _Runner.RunJobAsync(confirm, () => _Api.DeleteGuestPackagesSnapshotsAsync(shown.Id), label) is { } deleting && shown.Id == Job.Id)
         {
             _SnapshotsDeleting = true;
-            _ = WatchDeletionAsync(deleting.Id);
+            _ = WatchDeletionAsync(shown.Id, deleting.Id);
         }
 
-        _Busy = false;
+        if (shown.Id == Job.Id)
+            _Busy = false;
     }
 
     /// <summary>
     ///     Waits for the end of the deletion job (its page is elsewhere), then reads the summary again: the "Snapshot kept" banner disappears, or the
     ///     button comes back if the deletion failed.
     /// </summary>
-    private async Task WatchDeletionAsync(string deletionId)
+    private async Task WatchDeletionAsync(string jobId, string deletionId)
     {
         var token = _Stop.Token;
         try
@@ -220,9 +223,11 @@
                     break;
             }
 
-            var summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+            var summary = (await _Api.GetGuestPackagesJobAsync(jobId, token)).Data;
             await InvokeAsync(() =>
             {
+                if (jobId != Job.Id)
+                    return;
                 _Summary = summary ?? _Summary;
                 _SnapshotsDeleting = false;
                 StateHasChanged();
@@ -268,17 +273,23 @@
     /// <summary>Cancels the planned deletion (simple confirmation: nothing is written to Proxmox); the summary is read again, the snapshot stays.</summary>
     private async Task CancelAutoAsync(SnapshotAutoDto auto)
     {
+        if (_Busy)
+            return;
+
         _Busy = true;
+        var shown = Job.Id;
         var label = T("Annuler la suppression automatique");
         var confirm = new ConfirmDialogRequest(label, T("Le snapshot « {0} » de {1} ne sera pas supprimé tout seul : il reste à supprimer à la main.", auto.Snapshot, auto.Name), label,
             Icon: "bi-x-circle");
         if (await _Runner.RunClientAsync(confirm, () => _Api.CancelSnapshotAutoDeleteAsync(auto.Id), label, T("Suppression automatique annulée")) is not null)
         {
-            _ReadFor = null;
-            _Summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+            var summary = (await _Api.GetGuestPackagesJobAsync(shown)).Data;
+            if (shown == Job.Id)
+                (_ReadFor, _Summary) = (null, summary);
         }
 
-        _Busy = false;
+        if (shown == Job.Id)
+            _Busy = false;
     }
 
     /// <summary>Wait exceeded, nothing cancelled, what is already installed (the kept snapshot has its card, just below).</summary>
@@ -293,6 +304,7 @@
             await _Dialog.OpenToResumeAsync([new GuestTarget { DatacenterId = lost.DatacenterId, VmId = lost.VmId }]);
     }
     private string? _ReadFor;
+    private string? _ShownJob;
     private bool _Busy;
 
     /// <summary>Displayed job (updated by the page on each progress).</summary>
@@ -305,12 +317,21 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        // Another job on the same page: nothing of the previous one stays, neither its snapshots nor its buttons.
+        if (_ShownJob != Job.Id)
+        {
+            _Stop.Cancel();
+            (_ShownJob, _ReadFor, _Summary, _SnapshotsDeleting, _Busy) = (Job.Id, null, null, false, false);
+        }
+
         // Read once the job is finished (and read again if it changes state): the summary only exists at the end of each VM.
         var key = $"{Job.Id}:{Job.State}:{Job.Done}";
         if (!Job.IsFinished || key == _ReadFor)
             return;
         _ReadFor = key;
-        _Summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+        var summary = (await _Api.GetGuestPackagesJobAsync(Job.Id)).Data;
+        if (key == _ReadFor)
+            _Summary = summary;
     }
 
     private async Task RebootAsync(IReadOnlyList<GuestPackagesOutcomeDto> guests)
@@ -319,17 +340,20 @@
             return;
 
         _Busy = true;
-        var datacenter = new DatacenterRef(Job.DatacenterId, Job.DatacenterName, await ProtectionAsync());
+        var shown = Job;
+        var datacenter = new DatacenterRef(shown.DatacenterId, shown.DatacenterName, await ProtectionAsync(shown));
         var label = guests.Count == 1 ? T("Redémarrer {0}", guests[0].Name) : T("Redémarrer les {0} VM", guests.Count);
         var confirm = new ConfirmDialogRequest(label, T("Arrêt propre puis démarrage, pour charger le nouveau noyau et les bibliothèques mises à jour."), label,
             Target: new OperationTarget(datacenter, guests.Count == 1 ? guests[0].Name : T("{0} VM", guests.Count), Passkey: PasskeyPlan.ForTool(ToolIds.BulkPower)), Icon: CommandIcons.Reboot, Tone: ActionTone.Yellow);
         var targets = guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name }).ToList();
         var job = await _Runner.RunJobAsync(confirm, () => _Api.BulkPowerJobAsync(new BulkPowerRequest { Targets = targets, Action = PowerAction.Reboot }), label);
+        if (shown.Id != Job.Id)
+            return;
         if (job is not null && _Summary is { } summary)
             _Summary = summary with { Guests = [.. summary.Guests.Select(g => targets.Any(t => t.DatacenterId == g.DatacenterId && t.VmId == g.VmId) ? g with { Rebooted = true } : g)] };
         _Busy = false;
     }
 
-    private async Task<DatacenterProtection> ProtectionAsync() =>
-        (await _Api.GetDatacenterAsync(Job.DatacenterId)).Data?.Protection ?? DatacenterProtection.Production;
+    private async Task<DatacenterProtection> ProtectionAsync(JobDto job) =>
+        (await _Api.GetDatacenterAsync(job.DatacenterId)).Data?.Protection ?? DatacenterProtection.Production;
 }

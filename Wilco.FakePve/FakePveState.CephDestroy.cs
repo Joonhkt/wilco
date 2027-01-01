@@ -30,6 +30,7 @@ public sealed partial class FakePveState
             EnsureNode(node);
             CephPoolDeleteAllowed = command.EndsWith('1');
             CephPoolDeleteToggles++;
+            SetCephConfig("mon", "mon_allow_pool_delete", CephPoolDeleteAllowed ? "true" : null);
             return new FakeShellAnswer(0, [$"pool-delete={(CephPoolDeleteAllowed ? 1 : 0)}"]);
         }
     }

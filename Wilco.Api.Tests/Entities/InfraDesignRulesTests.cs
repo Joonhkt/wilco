@@ -31,12 +31,46 @@ public sealed class InfraDesignRulesTests
         });
     }
 
+    /// <summary>The mark written just before the noout order belongs to the maintenance cut during that order, never to anyone else's flag.</summary>
+    [TestCase(JobState.Interrupted, 5, true)]
+    [TestCase(JobState.Cancelled, 5, true)]
+    [TestCase(JobState.Error, 5, true)]
+    [TestCase(JobState.Ok, 5, false)]
+    [TestCase(JobState.Interrupted, -60, false)]
+    [TestCase(JobState.Interrupted, 3600, false)]
+    [TestCase(JobState.Interrupted, null, false)]
+    public void NooutOrdered_WhenTheOrderWasCut_ShouldOnlyTrustAMarkWrittenDuringItsStep(JobState state, int? markedAfter, bool expected)
+    {
+        var start = new DateTimeOffset(2026, 12, 25, 6, 0, 0, TimeSpan.Zero);
+        var job = Interrupted() with
+        {
+            Steps = [new JobStepDto { Index = 0, Label = Messages.Maintenance_Step_NooutSet, State = state, StartedAt = start, EndedAt = start.AddSeconds(30) }]
+        };
+
+        Assert.That(MaintenanceResume.NooutOrdered(job, markedAfter is { } s ? start.AddSeconds(s) : null), Is.EqualTo(expected));
+    }
+
+    /// <summary>A big node carries the identity of all its machines: its resume data exceed the former limit of the column.</summary>
+    [Test]
+    public void ResumeData_WhenManyMachinesAreKept_ShouldComeBackWhole()
+    {
+        var machines = Enumerable.Range(100, 200).Select(id => new GuestIdentity("dc", id, $"vm-{id}", DateTimeOffset.UnixEpoch, new string('a', 64))).ToList();
+        var json = MaintenanceResume.Serialize(new MaintenanceResumeData { Node = "n1", Request = new MaintenanceRequest(), Guests = machines });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(json, Has.Length.GreaterThan(8000));
+            Assert.That(MaintenanceResume.Deserialize(json)?.Guests.Select(g => (g.VmId, g.Name, g.Fingerprint)), Is.EqualTo(machines.Select(g => (g.VmId, g.Name, g.Fingerprint))));
+        });
+    }
+
     [Test]
     public void AllRules()
     {
         Scenarios.Run(
             ("ResumeData_WhenSerialized_ShouldRoundTripAndReadWhatTheDonePhasesSet", ResumeData_WhenSerialized_ShouldRoundTripAndReadWhatTheDonePhasesSet),
             ("ShutDownLeft_WhenVmsWereRestartedElsewhere_ShouldOfferOnlyThoseStillStopped", ShutDownLeft_WhenVmsWereRestartedElsewhere_ShouldOfferOnlyThoseStillStopped),
+            ("ShutDownLeft_WhenTheShutdownWasCutHalfway_ShouldOfferTheVmNotedByThisJob", ShutDownLeft_WhenTheShutdownWasCutHalfway_ShouldOfferTheVmNotedByThisJob),
             ("SuggestShutdown_WhenThePlaceIsShort_ShouldProposeTheBiggestVmsFirstUntilTheRestFits", SuggestShutdown_WhenThePlaceIsShort_ShouldProposeTheBiggestVmsFirstUntilTheRestFits),
             ("Prepare_WhenResuming_ShouldKeepTheDonePhasesAndReplanTheRest", Prepare_WhenResuming_ShouldKeepTheDonePhasesAndReplanTheRest),
             ("Validate_WhenOutOfRangeOrCriticalBelowWarning_ShouldRefuse", Validate_WhenOutOfRangeOrCriticalBelowWarning_ShouldRefuse),
@@ -52,6 +86,7 @@ public sealed class InfraDesignRulesTests
             ("Validate_WhenTheCriticalIsBelowTheWarningInService_ShouldSaySoWithBothValues", Validate_WhenTheCriticalIsBelowTheWarningInService_ShouldSaySoWithBothValues),
             ("Validator_WhenAListIsNullInTheJson_ShouldRefuseInsteadOfFailing", Validator_WhenAListIsNullInTheJson_ShouldRefuseInsteadOfFailing),
             ("Plan_WhenShuttingDown_ShouldWaitForThePowerOnThenControl", Plan_WhenShuttingDown_ShouldWaitForThePowerOnThenControl),
+            ("NeedsRestart_ShouldNameKernelsAndMicrocodeOnly", NeedsRestart_ShouldNameKernelsAndMicrocodeOnly),
             ("""IsKernel_WhenTheKernelHelperScriptsAreUpdated_ShouldNotCallItAKernel ("proxmox-kernel-helper")""", () => IsKernel_WhenTheKernelHelperScriptsAreUpdated_ShouldNotCallItAKernel("proxmox-kernel-helper")),
             ("""IsKernel_WhenTheKernelHelperScriptsAreUpdated_ShouldNotCallItAKernel ("pve-kernel-helper")""", () => IsKernel_WhenTheKernelHelperScriptsAreUpdated_ShouldNotCallItAKernel("pve-kernel-helper")),
             ("ScheduleLabel_WhenScheduling_ShouldGiveTheDayAndTheHour", ScheduleLabel_WhenScheduling_ShouldGiveTheDayAndTheHour),
@@ -87,10 +122,25 @@ public sealed class InfraDesignRulesTests
             };
             Assert.Multiple(() =>
             {
-                Assert.That(MaintenanceResume.ShutDownLeft(job, new HashSet<int> { 101, 103 }), Is.EqualTo(new Dictionary<int, string> { [103] = "c" }));
-                Assert.That(MaintenanceResume.ShutDownLeft(job, new HashSet<int>()), Is.Empty, "toutes rallumées : plus de bouton");
-                Assert.That(MaintenanceResume.ShutDownLeft(job with { State = JobState.Ok }, new HashSet<int> { 103 }), Is.Empty, "maintenance allée au bout");
+                Assert.That(MaintenanceResume.ShutDownLeft(job, [Noted(101, "a"), Noted(103, "c")]), Is.EqualTo(new Dictionary<int, string> { [103] = "c" }));
+                Assert.That(MaintenanceResume.ShutDownLeft(job, []), Is.Empty, "toutes rallumées : plus de bouton");
+                Assert.That(MaintenanceResume.ShutDownLeft(job with { State = JobState.Ok }, [Noted(103, "c")]), Is.Empty, "maintenance allée au bout");
             });
+            ShutDownGuestDto Noted(int vmId, string name) => new(vmId, name, "another-job");
+        }
+
+        void ShutDownLeft_WhenTheShutdownWasCutHalfway_ShouldOfferTheVmNotedByThisJob()
+        {
+            var job = Interrupted() with
+            {
+                Steps =
+                [
+                    new JobStepDto { Index = 1, Label = F(Messages.Maintenance_Step_Shutdown, "a", 101), State = JobState.Interrupted },
+                    new JobStepDto { Index = 2, Label = "b (102) n1 → n2", State = JobState.Interrupted }
+                ]
+            };
+            ShutDownGuestDto[] noted = [new(101, "a", job.Id), new(102, "b", job.Id), new(103, "c", "another-job")];
+            Assert.That(MaintenanceResume.ShutDownLeft(job, noted), Is.EqualTo(new Dictionary<int, string> { [101] = "a", [102] = "b" }));
         }
 
         void ResumeData_WhenSerialized_ShouldRoundTripAndReadWhatTheDonePhasesSet()
@@ -383,6 +433,10 @@ public sealed class InfraDesignRulesTests
                 Assert.That(plan.Single(p => p.Operation == MaintenanceOperations.Control).Actions[0], Is.EqualTo(F(Messages.Maintenance_Plan_PowerOnWait, "n1")));
             });
         }
+
+        void NeedsRestart_ShouldNameKernelsAndMicrocodeOnly() =>
+            Assert.That(new[] { "proxmox-kernel-6.14.11-2-pve-signed", "pve-kernel-6.2", "linux-image-amd64", "proxmox-default-kernel", "intel-microcode", "amd64-microcode",
+                "openssl", "pve-manager", "proxmox-kernel-helper", "linux-libc-dev" }.TakeWhile(PackageListRules.NeedsRestart).Count(), Is.EqualTo(6));
 
         void IsKernel_WhenTheKernelHelperScriptsAreUpdated_ShouldNotCallItAKernel(string package)
         {

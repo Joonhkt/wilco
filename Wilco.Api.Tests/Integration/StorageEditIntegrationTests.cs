@@ -67,6 +67,23 @@ public sealed class StorageEditIntegrationTests
         });
     }
 
+    /// <summary>The password travels in the address of the scan: an error that quotes this address does not show it in its encoded form either.</summary>
+    [Test]
+    public async Task CifsShares_WhenTheErrorQuotesTheRequest_ShouldHideTheEncodedPassword()
+    {
+        const string Typed = "écho p@ss/1";
+
+        var response = await _Client.PostAsJsonAsync($"{Base}/cifs-shares", new CifsSharesRequest { Server = "nas.lan", Username = "svc", Password = Typed }, ApiFactory.Json);
+        var raw = await response.Content.ReadAsStringAsync();
+        var message = System.Text.Json.JsonSerializer.Deserialize<ApiResponse<object>>(raw, ApiFactory.Json)?.Error?.Message;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(message, Does.Contain("scan/cifs"), raw);
+            Assert.That(message, Does.Not.Contain(Uri.EscapeDataString(Typed)).And.Not.Contain(Typed));
+        });
+    }
+
     [Test]
     public async Task AddDirectory_WhenTheFolderIsMissing_ShouldCreateItOnEachChosenNodeThenDeclareIt()
     {
@@ -260,6 +277,35 @@ public sealed class StorageEditIntegrationTests
             Assert.That(done.State, Is.EqualTo(JobState.Ok), Steps(done));
             Assert.That(_Factory.FakePveState.BackupCountForPurge("nfs-backup", 9101), Is.EqualTo(3));
         });
+    }
+
+    [Test]
+    public async Task Purge_WhenTheRuleKeepsAShownBackupAgainDuringTheJob_ShouldLeaveIt()
+    {
+        // 5 backups, "keep-last=3": two go. A recent one disappears as the first goes: the rule now keeps the second.
+        const int VmId = 9103;
+        _Factory.FakePveState.SeedBackupsForPurge("nfs-backup", VmId, 5);
+        var preview = await SendAsync<StoragePurgePreviewDto>(HttpMethod.Get, $"{Base}/nfs-backup/purge", null);
+        var shown = preview.RemoveVolumes.Select(v => v.VolId).ToHashSet(StringComparer.Ordinal);
+        var recent = _Factory.FakePveState.BackupVolIdsForPurge("nfs-backup", VmId).First(v => !shown.Contains(v));
+        var removed = 0;
+        _Factory.FakePveState.OnWrite = (method, path) =>
+        {
+            if (method == "DELETE" && Uri.UnescapeDataString(path).Contains($"-{VmId}-", StringComparison.Ordinal) && Interlocked.Increment(ref removed) == 1)
+                _Factory.FakePveState.RemoveBackupForPurge(recent);
+            return Wilco.FakePve.WriteFault.None;
+        };
+        try
+        {
+            var job = await SendAsync<JobDto>(HttpMethod.Post, $"{Base}/nfs-backup/purge", new StoragePurgeRequest { Confirm = "nfs-backup", PreviewId = preview.PreviewId });
+            var done = await WaitAsync(job.Id);
+
+            Assert.That(_Factory.FakePveState.BackupCountForPurge("nfs-backup", VmId), Is.EqualTo(3), Steps(done));
+        }
+        finally
+        {
+            _Factory.FakePveState.OnWrite = null;
+        }
     }
 
     [Test]

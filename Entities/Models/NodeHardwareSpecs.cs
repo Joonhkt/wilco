@@ -40,7 +40,7 @@ public sealed record NodeCpuSpecs
     public string? Model { get; init; }
     public int Sockets { get; init; }
 
-    /// <summary>Physical cores per socket.</summary>
+    /// <summary>Physical cores of the node, all sockets together.</summary>
     public int Cores { get; init; }
 
     public int Threads { get; init; }

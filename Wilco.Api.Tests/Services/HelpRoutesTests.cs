@@ -46,6 +46,7 @@ public sealed partial class HelpRoutesTests
                 ("/clients/ACME", "clients"),
                 ("/clients/catalog", "clients-admin"),
                 ("/administration", "parametres"),
+                ("/modules/abc/accept", "parametres"),
                 ("/certificates", "securite"),
                 ("/reports", "rapports"),
                 ("/reports/backups/x", "rapports"),

@@ -150,6 +150,13 @@ public sealed class ReadyTemplateRulesTests
         Assert.That(ReadyTemplateRules.CleanCommand, Does.Contain("cloud-init clean").And.Contain("/etc/ssh/ssh_host_*").And.Contain("exit 4"));
     }
 
+    /// <summary>A copy is left to delete; a VM prepared in place stays a VM.</summary>
+    [TestCase(104, "Défaire")]
+    [TestCase(9000, "reste une VM")]
+    public void CleanedOnce_WhenACopyOrTheVmItself_ShouldSayWhatIsLeft(int source, string left) =>
+        Assert.That(ReadyTemplateRules.CleanedOnce("Raison.", 9000, "web", source),
+            Does.StartWith("Raison. ").And.Contain("lancez une nouvelle préparation").And.Contain("web").And.Contain(left));
+
     [Test]
     public void Unattend_WhenGenerated_ShouldEncodePasswordAndNeverShowIt()
     {
@@ -327,6 +334,11 @@ public sealed class ReadyTemplateRulesTests
             Assert.That(ReadyTemplateRules.NicsToReplug(copy, null, fromVm: false, copy: false), Is.EqualTo(new[] { "net0", "net1" }));
         });
     }
+
+    // The connector, whatever its language, runs this exact text without a signature of its own.
+    [Test]
+    public void CleanCommand_WhenChanged_ShouldChangeInBothConnectors() =>
+        Assert.That(GuestCommandRules.Fingerprint(ReadyTemplateRules.CleanCommand), Is.EqualTo("5c6801a0f71309aaffabeb1d655c38912015e6cf4bbcf375ac42c4f0485d3193"));
 
     [Test]
     public void CleanCommand_WhenNetworkManager_ShouldRemoveCloudInitProfile()

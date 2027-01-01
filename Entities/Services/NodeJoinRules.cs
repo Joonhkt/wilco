@@ -83,6 +83,13 @@ public static partial class NodeJoinRules
     /// <summary>SHA-256 fingerprint of a Proxmox certificate: 32 bytes in uppercase hexadecimal, separated by ":".</summary>
     public static bool IsFingerprint(string? fingerprint) => fingerprint is not null && FingerprintRegex().IsMatch(fingerprint);
 
+    /// <summary>Prints on a node the fingerprint of the host key that wilco keeps: the first one that its SSH client asks for.</summary>
+    public const string HostKeyCommand = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
+
+    /// <summary>Why the password does not leave for this new node; null: its host key is the one that the person compared.</summary>
+    public static string? HostKeyRefusal(string name, string? kept, string? accepted) =>
+        kept is not null && accepted?.Trim() == kept ? null : F(Messages.NodeJoin_HostKeyToAccept, name, kept ?? "?", HostKeyCommand);
+
     /// <summary>
     ///     "join" argument: "member,fingerprint,link0[,link1]"; null if an address is not an IPv4 or if the fingerprint does not have the
     ///     Proxmox format (nothing is then sent, the script redoes the checks).

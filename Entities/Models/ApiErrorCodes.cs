@@ -45,6 +45,12 @@ public static class ApiErrorCodes
     /// </summary>
     public const string AdminConfirmationPending = "ADMIN_CONFIRMATION_PENDING";
 
+    /// <summary>
+    ///     A new vault rescue code would erase the previous copy, which the vault can no longer open; sent again with <c>giveUp</c> equal to
+    ///     <see cref="ErrorDetail.Context" />, it accepts this very loss.
+    /// </summary>
+    public const string RescueCopyWouldBeLost = "RESCUE_COPY_WOULD_BE_LOST";
+
     // ── Arming of production datacenters ───────────────────────────────────────────────────────────────────────────
 
     /// <summary>Production datacenter not armed: no write goes to it.</summary>
@@ -58,6 +64,11 @@ public static class ApiErrorCodes
 
     /// <summary>Arming code copied incorrectly; it remains valid for the remaining attempts.</summary>
     public const string ArmingCodeWrong = "ARMING_CODE_WRONG";
+
+    /// <summary>
+    ///     The passkey must sign this exact change, given in <see cref="ErrorDetail.Context" />: once signed, the same call is sent again.
+    /// </summary>
+    public const string PasskeySignatureRequired = "PASSKEY_SIGNATURE_REQUIRED";
 
     /// <summary>Arming code expired or too many failed attempts: the API erased it, the web interface requests another one.</summary>
     public const string ArmingCodeExpired = "ARMING_CODE_EXPIRED";
@@ -90,6 +101,9 @@ public static class ApiErrorCodes
 
     /// <summary>Identity provider (OpenID) or directory unreachable.</summary>
     public const string SignInUnavailable = "SIGNIN_UNAVAILABLE";
+
+    /// <summary>The audit can no longer be written: sensitive actions are refused (503), nothing was done.</summary>
+    public const string AuditUnavailable = "AUDIT_UNAVAILABLE";
 
     // ── Settings and configuration ─────────────────────────────────────────────────────────────────────────────────
 

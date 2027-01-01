@@ -55,6 +55,91 @@ public sealed class HealthSecondGesturesIntegrationTests
         });
     }
 
+    /// <summary>A VM that a cut operation left off: said by Health, started by its action, and no longer said once it runs.</summary>
+    [Test]
+    public async Task GuestLeftOff_WhenArmed_ShouldStartTheVmStoppedByACutOperation()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Production);
+        var guest = (await GetAsync<DashboardDto>(client, $"/api/dashboard?datacenterId={dc.Id}&refresh=true")).Guests
+            .First(g => g is { Type: GuestType.Qemu, IsTemplate: false, HaState: null, Status: "stopped" });
+        var stops = factory.Services.GetRequiredService<Wilco.Api.Data.IGuestStopStore>();
+        await stops.AddAsync(new Wilco.Api.Data.GuestStopRecord(dc.Id, guest.VmId, guest.Name, guest.Node, null, DateTimeOffset.UtcNow.AddHours(-1)), CancellationToken.None);
+        Assert.That((await client.PostAsync("/api/health/refresh", null)).IsSuccessStatusCode, Is.True);
+        var url = $"/api/health/fix/{HealthCheckIds.GuestLeftOff}/{guest.VmId}?target={dc.Id}";
+        var fix = await GetAsync<HealthFixDto>(client, url);
+
+        var locked = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var untouched = factory.FakePveState.Guest(guest.Node, "qemu", guest.VmId).Status;
+        await client.ArmAsync(dc.Id);
+        var done = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline && (await GetAsync<DashboardDto>(client, $"/api/dashboard?datacenterId={dc.Id}&refresh=true")).Guests.First(g => g.VmId == guest.VmId).Status != "running")
+            await Task.Delay(200);
+        await client.PostAsync("/api/health/refresh", null);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(fix.LeftOff?.Name, Is.EqualTo(guest.Name), fix.Blocker ?? fix.Cause);
+            Assert.That(fix.Gesture, Is.EqualTo("Démarrer"));
+            Assert.That(locked.IsSuccessStatusCode, Is.False, "non armé : veto");
+            Assert.That(untouched, Is.EqualTo("stopped"));
+            Assert.That(done.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(factory.FakePveState.Guest(guest.Node, "qemu", guest.VmId).Status, Is.EqualTo("running"));
+            Assert.That((await stops.PendingAsync(CancellationToken.None)).Where(s => s.DatacenterId == dc.Id), Is.Empty, "note oubliée une fois la VM en marche");
+        });
+    }
+
+    /// <summary>Temporary storage of a cut restore, on a production: said by Health without its secret, removed by its action alone.</summary>
+    [Test]
+    public async Task TempStorageLeft_WhenArmed_ShouldRemoveItAndNothingElse()
+    {
+        const string left = "wilco-tmp-987", other = "wilco-tmp-988", secret = "s3cret-of-the-pbs";
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Production);
+        using var pve = factory.CreateFakePveClient();
+        foreach (var form in new Dictionary<string, string>[]
+                 {
+                     new() { ["storage"] = left, ["type"] = "pbs", ["server"] = "fake-pbs.test", ["datastore"] = "backups", ["username"] = "wilco@pbs!wilco", ["password"] = secret },
+                     new() { ["storage"] = other, ["type"] = "nfs", ["server"] = "nas.test", ["export"] = "/x" }
+                 })
+        {
+            using var content = new FormUrlEncodedContent(form);
+            using var added = await pve.PostAsync("api2/json/storage", content);
+            Assert.That(added.IsSuccessStatusCode, Is.True, await added.Content.ReadAsStringAsync());
+        }
+
+        await client.PostAsync("/api/health/refresh", null);
+        var section = (await GetAsync<HealthReportDto>(client, "/api/health")).Sections.First(s => s.Id == dc.Id);
+        var url = $"/api/health/fix/temp-storage-left/{left}?target={dc.Id}";
+        var fix = await GetAsync<HealthFixDto>(client, url);
+
+        var locked = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var untouched = Storages();
+        await client.ArmAsync(dc.Id);
+        var done = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var again = await client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(section.Findings.Where(f => f.Check == "temp-storage-left").Select(f => f.Subject), Is.EqualTo(new[] { left }), "only a PBS one");
+            Assert.That(JsonSerializer.Serialize((section, fix)), Does.Not.Contain(secret));
+            Assert.That((fix.Gesture, fix.Deletion, fix.Blocker), Is.EqualTo(("Retirer", true, (string?)null)));
+            Assert.That(locked.IsSuccessStatusCode, Is.False, "non armé : veto");
+            Assert.That(untouched, Is.EquivalentTo(new[] { left, other }));
+            Assert.That(done.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(again.IsSuccessStatusCode, Is.False, "read again before it is removed");
+            Assert.That(Storages(), Is.EqualTo(new[] { other }));
+        });
+
+        string[] Storages() =>
+            [.. new[] { "pbs", "nfs" }.SelectMany(t => factory.FakePveState.StorageConfigs(t)).Select(s => (string)s["storage"]!).Where(id => id.StartsWith("wilco-tmp-", StringComparison.Ordinal))];
+    }
+
     [Test]
     public async Task FleecingAddNode_WhenArmed_ShouldAddTheMissingNodeAndKeepTheStorage()
     {

@@ -222,7 +222,7 @@ public static partial class NodeHardwareRules
     /// <summary>True if the path targets an action of <see cref="CatalogueActions" /> ("…/Actions/&lt;action&gt;", trailing slash tolerated).</summary>
     public static bool IsCatalogueAction(string? path)
     {
-        var segments = (path ?? "").Split('?', 2)[0].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var segments = (path ?? "").Split(['?', '#'], 2)[0].Split('/', StringSplitOptions.RemoveEmptyEntries);
         return segments.Length >= 2 && segments[^2] == "Actions" && CatalogueActions.Contains(segments[^1]);
     }
 
@@ -245,9 +245,25 @@ public static partial class NodeHardwareRules
         // Link already resolved (address prefix included): kept as is.
         if (prefix.Length > 0 && path.StartsWith(prefix + ServiceRoot, StringComparison.Ordinal))
             path = path[prefix.Length..];
-        if (!path.StartsWith(ServiceRoot, StringComparison.Ordinal) || path.Contains("..", StringComparison.Ordinal))
+        if (!path.StartsWith(ServiceRoot, StringComparison.Ordinal) || ClimbsUp(path))
             return null;
         return new Uri($"{root.Scheme}://{root.Authority}{prefix}{path}");
+
+        // "%2e%2e" is ".." for the address, and "%252e" for a card that decodes twice.
+        static bool ClimbsUp(string link)
+        {
+            for (var depth = 0; depth < 5; depth++)
+            {
+                if (link.Contains("..", StringComparison.Ordinal))
+                    return true;
+                var decoded = Uri.UnescapeDataString(link);
+                if (decoded == link)
+                    return false;
+                link = decoded;
+            }
+
+            return true;
+        }
     }
 
     /// <summary>
@@ -305,7 +321,7 @@ public static partial class NodeHardwareRules
 
     /// <summary>Redfish PowerState ("On", "Off", "PoweringOn", "PoweringOff"); other or absent: unknown.</summary>
     public static HostPowerState PowerOf(string? state) =>
-        Enum.TryParse<HostPowerState>(state, true, out var power) && power != HostPowerState.Unknown ? power : HostPowerState.Unknown;
+        Enum.GetValues<HostPowerState>().FirstOrDefault(p => string.Equals(p.ToString(), state, StringComparison.OrdinalIgnoreCase), HostPowerState.Unknown);
 
     /// <summary>Power-on possible: host off and "On" among the offered ResetType values (list absent: assumed offered).</summary>
     public static bool CanPowerOn(HostPowerState power, IReadOnlyCollection<string> allowed) =>

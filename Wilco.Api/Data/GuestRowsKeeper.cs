@@ -61,6 +61,18 @@ internal sealed class GuestRowsKeeper(IDbContextFactory<WilcoDbContext> contexts
         Log(datacenterId, "absentes de l'inventaire", "VM absente de l'inventaire", removed);
     }
 
+    public async Task<IReadOnlyCollection<int>> KeptGuestsAsync(string datacenterId, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.ServerClasses.Where(r => r.DatacenterId == datacenterId && r.VmId > 0).Select(r => r.VmId)
+            .Union(db.VulnerabilityFindings.Where(r => r.DatacenterId == datacenterId && r.VmId > 0 && r.FixedAt == null).Select(r => r.VmId))
+            .Union(db.GuestServicePorts.Where(r => r.DatacenterId == datacenterId && r.VmId > 0).Select(r => r.VmId))
+            .Union(db.DockerHosts.Where(r => r.DatacenterId == datacenterId && r.VmId > 0).Select(r => r.VmId))
+            .Union(db.DockerComposes.Where(r => r.DatacenterId == datacenterId && r.VmId > 0).Select(r => r.VmId))
+            .Union(db.DockerPreviousImages.Where(r => r.DatacenterId == datacenterId && r.VmId > 0).Select(r => r.VmId))
+            .ToListAsync(ct);
+    }
+
     private void Log(string datacenterId, string vmIds, string reason, Dictionary<string, int> removed)
     {
         var done = removed.Where(r => r.Value > 0).Select(r => $"{r.Key} ({r.Value})").ToList();

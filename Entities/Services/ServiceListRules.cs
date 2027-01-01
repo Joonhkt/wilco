@@ -31,6 +31,12 @@ public static class ServiceListRules
     /// <summary>Value kept for "List" ("Cards": nothing).</summary>
     public const string ListValue = "list";
 
+    /// <summary>Key of the "Vulnerability severity" choice kept for the person.</summary>
+    public const string SeverityPreference = "services-severity";
+
+    /// <summary>Value kept when the severity is hidden (shown: nothing).</summary>
+    public const string HiddenValue = "hidden";
+
     public static IReadOnlyList<ServiceListRow> Sort(IEnumerable<ServiceListRow> rows, ServiceListColumn column, bool descending)
     {
         ArgumentNullException.ThrowIfNull(rows);

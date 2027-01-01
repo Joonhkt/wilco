@@ -99,6 +99,20 @@ public sealed class ConfigurationTransferGuardTests
     }
 
     [Test]
+    public async Task ExportAsync_WhenSecretsAreAskedWithoutEveryFunction_ShouldBeRefusedBeforeTheDatabase()
+    {
+        _Caller.Allows(Capabilities.RightsManage).Returns(true);
+        _Caller.Current.Returns(new EffectiveAccessDto { PrincipalId = "alice", Grants = [new AccessGrant(Capabilities.RightsManage, ScopeType.All, null, null)] });
+        _Arming.IsArmed(Arg.Any<string>(), Arg.Any<DatacenterRecord>()).Returns(true);
+
+        var refusal = await Assert.ThrowsAsync<ApiException>(() => _Service.ExportAsync(Export(ConfigurationSecrets.Encrypted), _Alice, CancellationToken.None));
+
+        Assert.That(refusal?.StatusCode, Is.EqualTo(StatusCodes.Status403Forbidden));
+        Assert.That(refusal?.Message, Does.StartWith("Exporter").And.Contain("Admin infra"));
+        await _Contexts.DidNotReceiveWithAnyArgs().CreateDbContextAsync(default);
+    }
+
+    [Test]
     public async Task ImportAsync_WhenRightsAreImportedWithoutRightsManage_ShouldBeRefusedBeforeTheDatabase()
     {
         _Arming.IsArmed(Arg.Any<string>(), Arg.Any<DatacenterRecord>()).Returns(true);

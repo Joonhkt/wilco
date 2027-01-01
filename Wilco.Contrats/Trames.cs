@@ -81,6 +81,15 @@ public static class CodesTunnel
 
     /// <summary>Order bigger than the frame agreed with the connector: not sent, hence not executed (never a link closed in a loop).</summary>
     public const string OrdreTropGros = "ordre-trop-gros";
+
+    /// <summary>The node shows another host key than the one the connector keeps (seen: <see cref="Resultat.Details" />): nothing was started.</summary>
+    public const string AutreCleHote = "other-host-key";
+
+    /// <summary>The connector keeps no host key for this node yet: only a reading may go first.</summary>
+    public const string PremierContact = "first-contact";
+
+    /// <summary>The node did not answer, or the maintenance key is refused or not usable: the command never started. Never for a host key.</summary>
+    public const string NoeudInjoignable = "node-unreachable";
 }
 
 /// <summary>Tunnel frame: <c>[canal u32 gros-boutiste][type u8][charge]</c>; channel 0 = orders and results, one channel per stream.</summary>

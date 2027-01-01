@@ -201,7 +201,7 @@ public static class HostRightsRules
         var fixes = access.FixCommands;
         return new HostRightsDto
         {
-            Kind = HostRightsKind.Pbs, Subject = access.TokenId, CheckedAt = checkedAt, CheckCommand = access.CheckCommand,
+            Kind = HostRightsKind.Pbs, Subject = access.TokenId, CheckedAt = checkedAt, CheckCommand = access.CheckCommand is { Length: > 0 } check ? check : null,
             Checks = access.Checks.Select(c => new HostRightCheckDto
             {
                 Function = HostRightFunction.Pbs, Family = HostRightFamily.Datastores, Label = c.Function,

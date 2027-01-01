@@ -21,8 +21,8 @@ public sealed class CephParcoursTests : ParcoursTest
     [Test]
     public async Task CephMaintenance_WhenPausedThenEnded_ShouldFollowOnTheCardAndInHealthAndAskOnlyForNooutSetByAnother()
     {
-        _Dc = await DatacenterIdAsync("qprod1");
-        _ProxmoxUrl = (await Http.GetFromJsonAsync<JsonElement>($"datacenters/{_Dc}")).GetProperty("data").GetProperty("apiUrl").GetString()!;
+        var main = await Support.StackApi.MainAsync();
+        (_Dc, _ProxmoxUrl) = (main.Id, main.ApiUrl);
         await ArmAsync(_Dc);
         await ResetFlagsAsync();
         try

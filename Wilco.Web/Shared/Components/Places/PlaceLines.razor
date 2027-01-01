@@ -1,0 +1,15 @@
+@* Each line of a key, under the file of its account. *@
+@foreach (var line in Lines)
+{
+    <p @key="line.User"><PlaceText Text="@Said($"~{line.User}/.ssh/authorized_keys")"/></p>
+    <PlaceCopy Text="@line.Line"/>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<PlaceLineDto> Lines { get; set; } = [];
+
+    /// <summary>What to do with a line, from the path of its file.</summary>
+    [Parameter, EditorRequired]
+    public Func<string, string> Said { get; set; } = _ => "";
+}

@@ -24,6 +24,7 @@ public sealed class ThemeCssTests
             ("IsValidValue_WhenStyleToken_ShouldAcceptOnlyItsSmallGrammar", IsValidValue_WhenStyleToken_ShouldAcceptOnlyItsSmallGrammar),
             ("MailPalette_WhenThemeHasOnlyAnSvgLogo_ShouldShowTheNameAsText", MailPalette_WhenThemeHasOnlyAnSvgLogo_ShouldShowTheNameAsText),
             ("MailPalette_WhenThemeHasLogoAndFont_ShouldCarryThemBothIntoTheMailLayout", MailPalette_WhenThemeHasLogoAndFont_ShouldCarryThemBothIntoTheMailLayout),
+            ("Build_WhenTheSignInHasAnImage_ShouldReplaceTheDrawing", Build_WhenTheSignInHasAnImage_ShouldReplaceTheDrawing),
             ("Build_WhenSpinnerGiven_ShouldDrawItOnTheSharedIndicatorOnly", Build_WhenSpinnerGiven_ShouldDrawItOnTheSharedIndicatorOnly),
             ("Build_WhenSkinGivesSpinnerColors_ShouldUseThemAsTheyAre", Build_WhenSkinGivesSpinnerColors_ShouldUseThemAsTheyAre),
             ("Build_WhenSkinHasNoSpinnerColors_ShouldDeriveThemFromItsOwnPrimaryAndAccent", Build_WhenSkinHasNoSpinnerColors_ShouldDeriveThemFromItsOwnPrimaryAndAccent),
@@ -80,6 +81,7 @@ public sealed class ThemeCssTests
                 Assert.That(css, Does.Contain(":root:root{--radius:0px;--radius-pill:0px}"));
                 Assert.That(css, Does.Contain("--switch-knob-on:url(\"data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3crect x='-3' y='-3' width='6' height='6' rx='0'"), "pastille d'interrupteur carrée à l'arrondi 0");
                 Assert.That(css, Does.Contain(".login-shape{display:none}"));
+                Assert.That(css, Does.Not.Contain(".login-art"), "le dessin de la connexion reste sans image de fond");
                 Assert.That(css, Does.Contain(".dcs-shape, .dcs-panel-shape, .dcs-roof-shape{display:none}"), "la bulle de la carte datacenter suit le fond de la page");
                 Assert.That(css, Does.Contain("--font-mono:'Cascadia Code'"), "polices du site, noms de familles seulement");
                 Assert.That(css, Does.Not.Contain(".sidebar-logo{content:"), "le logo de l'avion n'est pas remplacé");
@@ -106,6 +108,13 @@ public sealed class ThemeCssTests
                 Assert.That(css, Does.Contain(".health-shape, .health-hero-shape{display:none}"));
                 Assert.That(css, Does.Contain(".sidebar-logo, .login-logo, .login-hero-logo, .error-logo, .brand-logo{content:url(\"/theme-fichier/acme/logo.svg\")}"));
             });
+        }
+
+        void Build_WhenTheSignInHasAnImage_ShouldReplaceTheDrawing()
+        {
+            var css = ThemeCss.Build(new ThemeManifest { Name = "Acme", Backgrounds = new Dictionary<string, string> { ["login"] = "fonds/entree.png" } }, Url);
+
+            Assert.That(css, Does.Contain(".login-hero{background-image:url(\"/theme-fichier/acme/fonds/entree.png\")").And.Contain(".login-art{display:none}"));
         }
 
         void Build_WhenSpinnerGiven_ShouldDrawItOnTheSharedIndicatorOnly()

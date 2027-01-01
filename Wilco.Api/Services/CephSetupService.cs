@@ -201,7 +201,8 @@ internal sealed partial class CephSetupService(
     MaintenanceRegistry? maintenances = null,
     IDiskEncryptionService? diskEncryption = null,
     ICephStopReader? cephStop = null,
-    ILogger<CephSetupService>? log = null) : ICephSetupService
+    ILogger<CephSetupService>? log = null,
+    ICephPauseMarks? pauseMarks = null) : ICephSetupService
 {
     private readonly ILogger _Logger = log ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
@@ -239,10 +240,13 @@ internal sealed partial class CephSetupService(
             throw ApiException.Validation(Messages.CephSetup_Nothing);
         var poolSize = CephSetupRules.PoolSize(request, plan);
 
+        // Disks chosen now, checked again right before each creation (installations and monitors go first, "/dev" names can move).
+        var chosen = await ChosenDisksAsync(datacenter, actions.Where(a => a is { Kind: CephSetupActionKind.Osd, Device: not null }).Select(a => (a.Node, a.Device!)), ct);
+
         var phases = new List<JobPhase>();
         void Phase(CephSetupActionKind kind, string label, bool parallel, bool blocking)
         {
-            var steps = actions.Where(a => a.Kind == kind).Select(a => Step(datacenter, user, a, network, poolSize)).ToList();
+            var steps = actions.Where(a => a.Kind == kind).Select(a => Step(datacenter, user, a, network, poolSize, chosen)).ToList();
             if (steps.Count > 0)
                 phases.Add(JobPhase.Of(label, steps, parallel ? steps.Count : 1, blocking));
         }
@@ -280,6 +284,8 @@ internal sealed partial class CephSetupService(
         var bySsh = await OsdBySshAsync(datacenter, ct);
         if (plan.Moves.FirstOrDefault(m => !bySsh(m.Node)) is { } missing)
             throw ApiException.InvalidState(F(Messages.CephOsd_Ssh_NotReady, ObjectList.Block(missing.Node)));
+        if (CephHealthFixRules.MinAboveCopies(plan.Pools, overview.Pools) is { } single)
+            throw ApiException.InvalidState(single);
         var rules = plan.Pools.Select(p => p.Rule).Distinct(StringComparer.Ordinal).Where(r => CephSiteRules.RuleArgument(r) is not null).ToList();
         var ruleNode = nodes.FirstOrDefault(bySsh);
         if (rules.Count > 0 && ruleNode is null)
@@ -351,6 +357,9 @@ internal sealed partial class CephSetupService(
         if (request.Hardware && await HardwareBlockersAsync(datacenter, request.Disks, ct) is { Count: > 0 } blockers)
             throw await RefuseAsync(datacenter, user, disks, ApiException.Validation(F(Messages.CephOsdBatch_HardwareNotReady, ObjectList.Block(blockers))));
         var deviceClass = TextRules.NullIfBlank(request.DeviceClass);
+        // Disks chosen now (data, DB and WAL), checked again right before each creation: minutes to hours later, "/dev" names can have moved.
+        string[] shared = [.. new[] { TextRules.NullIfBlank(request.DbDevice), TextRules.NullIfBlank(request.WalDevice) }.OfType<string>().Distinct(StringComparer.Ordinal)];
+        var chosen = await ChosenDisksAsync(datacenter, request.Disks.SelectMany(d => shared.Prepend(d.DevPath).Select(p => (d.Node, p))), ct);
 
         // norebalance during the batch (a single rebalancing at the end, not one per disk), removed even after a failure if it was set here.
         // Guard: a failed step (creation, or OSD not up and in in time) stops the following ones.
@@ -358,13 +367,33 @@ internal sealed partial class CephSetupService(
         var count = request.Disks.Count;
         var steps = new List<JobStep> { HoldStep(datacenter, user, held) with { Guard = true } };
         steps.AddRange(CephOsdBatchRules.Order(request.Disks).Select(d => new JobStep(F(Messages.CephOsdBatch_Step, d.Node, NodePlanRules.ShortDevice(d.DevPath)),
-            (context, token) => OsdShellAsync(datacenter, user, d.Node, NodeSshCommand.OsdCreate, d.DevPath, canSkip: true, context, token,
-                deviceClass: deviceClass, encrypted: request.Encrypted, dbDev: request.DbDevice, walDev: request.WalDevice),
+            async (context, token) =>
+            {
+                await EnsureSameDisksAsync(datacenter, d.Node, shared.Prepend(d.DevPath).ToDictionary(p => p, p => chosen.GetValueOrDefault((d.Node, p)), StringComparer.Ordinal), token);
+                return await OsdShellAsync(datacenter, user, d.Node, NodeSshCommand.OsdCreate, d.DevPath, canSkip: true, context, token,
+                    deviceClass: deviceClass, encrypted: request.Encrypted, dbDev: request.DbDevice, walDev: request.WalDevice);
+            },
             token => WaitCreatedAsync(datacenter, d.Node, d.DevPath, token)) { Guard = true }));
         steps.Add(ReleaseStep(datacenter, user, held) with { Closing = true, Always = true });
         var phase = JobPhase.Of(Messages.CephOsdBatch_Phase, steps, 1, blocking: false, Messages.CephOsdBatch_PhaseDescription);
         return await LaunchAsync(datacenter.Id, () => jobs.StartPhasesAsync(ToolIds.CephOsd, F(Messages.CephOsdBatch_Title, count), datacenter, user,
             [phase], OriginPath(datacenter)), ct);
+    }
+
+    /// <summary>Identity now of disks about to be given to Ceph, by node and "/dev" name; a disk not read is absent (its creation is refused).</summary>
+    private async Task<IReadOnlyDictionary<(string Node, string Device), DiskIdentity>> ChosenDisksAsync(DatacenterRecord datacenter,
+        IEnumerable<(string Node, string Device)> disks, CancellationToken ct)
+    {
+        var chosen = new Dictionary<(string, string), DiskIdentity>();
+        foreach (var node in disks.Distinct().GroupBy(d => d.Node, StringComparer.Ordinal))
+        {
+            var now = await DiskIdentitiesAsync(datacenter, node.Key, ct);
+            foreach (var (_, device) in node)
+                if (now.TryGetValue(device, out var disk))
+                    chosen[(node.Key, device)] = disk;
+        }
+
+        return chosen;
     }
 
     /// <summary>
@@ -606,7 +635,8 @@ internal sealed partial class CephSetupService(
 
     // ------------------------------------------------------------------ steps of "Configure Ceph"
 
-    private JobStep Step(DatacenterRecord datacenter, AppUser user, CephSetupAction action, string? network, (int Size, int MinSize) poolSize)
+    private JobStep Step(DatacenterRecord datacenter, AppUser user, CephSetupAction action, string? network, (int Size, int MinSize) poolSize,
+        IReadOnlyDictionary<(string Node, string Device), DiskIdentity> chosen)
     {
         var node = action.Node;
         switch (action.Kind)
@@ -693,6 +723,7 @@ internal sealed partial class CephSetupService(
                 var wipe = action.Wipe;
                 return new JobStep(F(wipe ? Messages.CephSetup_Step_OsdWipe : Messages.CephSetup_Step_Osd, node, device), async (context, token) =>
                 {
+                    await EnsureSameDisksAsync(datacenter, node, new Dictionary<string, DiskIdentity?> { [device] = chosen.GetValueOrDefault((node, device)) }, token);
                     if (wipe)
                         await WipeOrphanNowAsync(datacenter, user, AuditActions.CephSetup, node, device, true, context, token);
                     return await OsdShellAsync(datacenter, user, node, NodeSshCommand.OsdCreate, device, canSkip: true, context, token);

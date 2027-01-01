@@ -47,6 +47,10 @@ public sealed record GuestMemoryTarget
 {
     public string DatacenterId { get; init; } = "";
     public int VmId { get; init; }
+
+    /// <summary>Name shown on the screen: checked again right before the change, required with "Restart now".</summary>
+    public string? Name { get; init; }
+
     public long MemoryMb { get; init; }
 }
 

@@ -117,14 +117,15 @@
         _Error = null;
         var action = _Action;
         var iface = _Iface;
+        var shown = Changes;
         var state = await _Runner.RunClientInFormAsync(
             () => action switch
             {
                 "delete" => _Api.DeleteNodeInterfaceAsync(Datacenter.Id, Node, iface),
-                "cancel" => _Api.CancelNodeNetworkAsync(Datacenter.Id, Node),
+                "cancel" => _Api.CancelNodeNetworkAsync(Datacenter.Id, Node, shown),
                 "keep" => _Api.KeepNodeNetworkAsync(Datacenter.Id, Node),
                 "revert" => _Api.RevertNodeNetworkAsync(Datacenter.Id, Node),
-                _ => _Api.ApplyNodeNetworkAsync(Datacenter.Id, Node)
+                _ => _Api.ApplyNodeNetworkAsync(Datacenter.Id, Node, shown)
             },
             T("Réseau de {0}", Node), Title, error => _Error = error);
         _Busy = false;

@@ -1,7 +1,9 @@
+@using Microsoft.AspNetCore.Components.Authorization
 @implements IDisposable
 @inject IProxmoxApiClient _Api
 @inject IJSRuntime _Js
 @inject NavigationManager _Navigation
+@inject OpenRelays _Relays
 @*
     "Add a production": ① name, served datacenters, then the command to copy on the VM (single-use
     token, valid 1 h); ② the link code to compare with that of the VM, then the admin passkey (or, without a passkey, their
@@ -31,6 +33,10 @@
                 <p class="ap-time">@T("Créer remplace la liaison en attente : son jeton ne sert plus.")</p>
             }
         }
+        else if (_Lie)
+        {
+            <p class="ap-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Prod liée. Le connecteur ouvre son tunnel.")</p>
+        }
         else if (_Etat?.Code is not { } code)
         {
             <div class="dashboard-tabs ap-tabs" role="tablist" aria-label="@T("Installation du connecteur")">
@@ -39,12 +45,12 @@
             </div>
             @if (_Lxc)
             {
-                <p class="ap-step"><i class="ap-num">1</i>@(_Cree.CommandeLxc.StartsWith("pct ", StringComparison.Ordinal) ? T("Sur le nœud, lance cette commande pour le conteneur créé depuis le modèle LXC (remplace <CTID>).") : T("Sur un nœud Proxmox, en root, lance cette commande : elle crée le conteneur puis le lie."))</p>
+                <p class="ap-step"><i class="ap-num">1</i>@(_Cree.CommandeLxc.StartsWith("pct ", StringComparison.Ordinal) ? T("Sur le nœud, lancez cette commande pour le conteneur créé depuis le modèle LXC (remplacez <CTID>).") : T("Sur un nœud Proxmox, en root, lancez cette commande : elle crée le conteneur puis le lie."))</p>
                 <div class="ap-cmd"><code>@_Cree.CommandeLxc</code></div>
             }
             else
             {
-                <p class="ap-step"><i class="ap-num">1</i>@T("Sur la VM de la prod, lance cette commande.")</p>
+                <p class="ap-step"><i class="ap-num">1</i>@T("Sur la VM de la prod, lancez cette commande.")</p>
                 <div class="ap-cmd"><code>@_Cree.Commande</code></div>
             }
             <p class="ap-time"><i class="bi bi-clock" aria-hidden="true"></i> @T("Jeton à usage unique, valable 1 h : plus que") @Minutes min.</p>
@@ -52,21 +58,18 @@
         else
         {
             <p class="ap-step"><i class="ap-num">2</i>@T("Vérifiez que ce code est le même sur la VM.")</p>
-            <div class="ap-code" aria-label="@T("Code de liaison")">@foreach (var chiffre in code)
+            <div class="ap-code" aria-label="@T("Code de liaison")">@foreach (var groupe in code.Split('-'))
                 {
-                    <span>@chiffre</span>
+                    <span>@groupe</span>
                 }</div>
-            @if (_Lie)
-            {
-                <p class="ap-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Prod liée. Le connecteur ouvre son tunnel.")</p>
-            }
-            else if (_PasskeyRequise)
+            <p class="ap-time">@T("6 chiffres sur la VM : son connecteur est plus ancien, annulez et mettez-le d'abord à jour.")</p>
+            @if (_PasskeyRequise)
             {
                 <p class="ap-wait">@T("En attente de votre passkey : elle lie cette prod à {app}.")</p>
             }
             else
             {
-                <p class="ap-wait">@T("Arme ces datacenters, puis valide : ton armement lie cette prod à {app}.")</p>
+                <p class="ap-wait">@T("Armez ces datacenters, puis validez : votre armement lie cette prod à {app}.")</p>
             }
         }
         @if (_Erreur is { } erreur)
@@ -83,7 +86,7 @@
                 <button type="button" class="btn btn-primary" disabled="@(RaisonCreer is not null || _Occupe)" @onclick="CreerAsync"><i class="bi bi-terminal" aria-hidden="true"></i> @T("Créer la commande de liaison")</button>
             </DisabledReason>
         }
-        else if (_Etat?.Code is null && !_Fini)
+        else if (_Etat?.Code is null && !_Lie)
         {
             <button type="button" class="btn btn-primary" @onclick="CopierAsync"><i class="bi bi-copy" aria-hidden="true"></i> @T("Copier la commande")</button>
         }
@@ -115,6 +118,12 @@
     private bool _Occupe;
     private string? _Erreur;
     private readonly CtsSlot _Suivi = new();
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? _AuthenticationState { get; set; }
+
+    /// <summary>Revocation of the token, to do before the person signs out: afterwards, nothing leaves any more.</summary>
+    private IDisposable? _AvantDeconnexion;
     private IReadOnlyList<ConnecteurDto> _Attente = [];
     private Dictionary<string, string> _Noms = new(StringComparer.Ordinal);
 
@@ -131,7 +140,7 @@
             <p class="ap-pending" role="status">
                 <i class="bi bi-hourglass-split" aria-hidden="true"></i>
                 <span>@T("Liaison en attente") : @attente.Nom (@ObjectList.Values(attente.Datacenters.Select(d => _Noms.GetValueOrDefault(d, d)))), @T("expire à") @attente.Expire.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture)</span>
-                @if (attente.Etat == "AttenteLiaison" && _Cree is null)
+                @if (attente.Etat == "AttenteLiaison" && (_Cree is null || _Revoque))
                 {
                     <button type="button" class="btn btn-sm @ActionTones.Css(ActionTone.Neutral)" @onclick="() => ReprendreAsync(attente)"><i class="bi bi-play" aria-hidden="true"></i> @T("Reprendre")</button>
                 }
@@ -173,14 +182,20 @@
     {
         await OpenAsync();
         (_Cree, _Etat) = (new AjouterProdDto { Id = attente.Id, Expire = attente.Expire }, attente);
+        _Attente = [.. _Attente.Where(a => a.Id != attente.Id)];
         _Suivi.Renew();
         _ = SuivreAsync(_Suivi.Token);
+        await SuivreDeconnexionAsync(_Cree);
     }
 
     private int Minutes => _Cree is null ? 0 : Math.Max(0, (int)Math.Ceiling((_Cree.Expire - DateTimeOffset.UtcNow).TotalMinutes));
 
+    // Each opening and each closing (page left included) takes a number: the command that arrives after is revoked, nobody will copy it.
+    private readonly RequestSequence _Ouvertures = new();
+
     private async Task OpenAsync()
     {
+        _Ouvertures.Next();
         (_Cree, _Etat, _Lie, _Fini, _Lxc, _Revoque, _Erreur, _Nom, _Choisis) = (null, null, false, false, false, false, null, "", new HashSet<string>());
         await RelireAsync();
         await _Js.TryVoidAsync("dialogHelper.showModal", _DialogRef);
@@ -192,8 +207,16 @@
             return;
 
         _Occupe = true;
+        var ouverture = _Ouvertures.Current;
         var reponse = await _Api.AjouterProdAsync(new AjouterProdRequest { Nom = _Nom, Datacenters = [.. _Choisis] }, _Navigation.BaseUri);
         _Occupe = false;
+        if (!_Ouvertures.IsCurrent(ouverture))
+        {
+            if (reponse.Data is { } tardif)
+                await _Api.RetirerConnecteurAsync(tardif.Id);
+            return;
+        }
+
         if (reponse.Data is not { } cree)
         {
             _Erreur = reponse.Error?.Message;
@@ -201,9 +224,26 @@
         }
 
         _Cree = cree;
-        (_Erreur, _Fini) = (null, false);
+        (_Erreur, _Fini, _Lie, _Revoque) = (null, false, false, false);
         _Suivi.Renew();
         _ = SuivreAsync(_Suivi.Token);
+        await SuivreDeconnexionAsync(cree);
+    }
+
+    /// <summary>Sign-out while the link waits: its token is revoked first, created here or resumed.</summary>
+    private async Task SuivreDeconnexionAsync(AjouterProdDto cree)
+    {
+        var personne = _AuthenticationState is null ? null : OpenRelays.SubjectOf((await _AuthenticationState).User);
+        _AvantDeconnexion?.Dispose();
+        _AvantDeconnexion = _Relays.BeforeSignOut(personne, () => RevoquerAvantDeconnexionAsync(cree));
+    }
+
+    private async Task RevoquerAvantDeconnexionAsync(AjouterProdDto cree)
+    {
+        if (_Lie || _Fini || _Revoque || _Cree?.Id != cree.Id)
+            return;
+        _Revoque = true;
+        await _Api.RetirerConnecteurAsync(cree.Id);
     }
 
     /// <summary>Reads the enrollment again every 3 s until the link code, then until the link.</summary>
@@ -215,11 +255,11 @@
             {
                 await Task.Delay(_Relecture, ct);
                 var liste = await _Api.GetConnecteursAsync(ct);
-                _Etat = liste.Data?.Items.FirstOrDefault(c => c.Id == _Cree?.Id) ?? _Etat;
+                _Etat = liste.Data?.Items.FirstOrDefault(c => ConnecteurEnrolRules.EstCelui(_Cree?.Id, c.Id)) ?? _Etat;
                 _Lie = ConnecteurEnrolRules.Lie(_Etat?.Etat);
                 _Fini = ConnecteurEnrolRules.Fini(_Etat?.Etat);
                 if (_Fini)
-                    _Erreur = T("Jeton expiré ou enrôlement annulé : recommence.");
+                    _Erreur = T("Jeton expiré ou enrôlement annulé : recommencez.");
                 await InvokeAsync(StateHasChanged);
             }
         }
@@ -295,6 +335,7 @@
     /// <summary>Window closed (Escape included): stops the rereading and revokes the token left without a link.</summary>
     private async Task FermeAsync()
     {
+        _Ouvertures.Next();
         Stop();
         await RevoquerAsync();
     }
@@ -322,7 +363,9 @@
     /// <summary>Page left or tab closed without "Cancel": the token left without a link is revoked anyway (best effort, without waiting).</summary>
     public void Dispose()
     {
+        _Ouvertures.Next();
         _Suivi.Dispose();
+        _AvantDeconnexion?.Dispose();
         if (_Cree is { } cree && !_Lie && !_Revoque)
         {
             _Revoque = true;

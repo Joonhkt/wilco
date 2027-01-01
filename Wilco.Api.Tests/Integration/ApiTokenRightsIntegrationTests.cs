@@ -82,6 +82,18 @@ public sealed class ApiTokenRightsIntegrationTests
     }
 
     [Test]
+    public async Task Call_WhenTheKeyLacksTheDomain_ShouldBeRefusedBeforeItsBodyIsRead()
+    {
+        var created = await CreateAsync("corps", ApiTokenScopes.WriteAll);
+        using var client = TokenClient(created.Token);
+        using var broken = new StringContent("{ not json", System.Text.Encoding.UTF8, "application/json");
+
+        var answer = await client.PostAsync($"/api/datacenters/{Guid.NewGuid()}/guests/100/command", broken);
+
+        Assert.That(answer.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "400 would mean that the body was read first");
+    }
+
+    [Test]
     public async Task Commands_WhenSessionOrToken_ShouldJudgeSessionByRolesAndTokenByTheCommandsRight()
     {
         // The "Run a command" window was refused to every session ("This token does not have this right").

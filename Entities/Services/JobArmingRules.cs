@@ -9,8 +9,16 @@ namespace Entities.Services;
 /// </summary>
 public static class JobArmingRules
 {
-    /// <summary>Deadline of the authorization of a job resumed after an API restart: its original launch plus the maximum duration.</summary>
-    public static DateTimeOffset ResumeDeadline(JobDto stored, TimeSpan max) => stored.StartedAt + max;
+    /// <summary>
+    ///     Deadline of the authorization of a job resumed after an API restart: the end of the one it held, at most its original launch plus the
+    ///     maximum duration; already passed if it held none anymore (its person disarmed meanwhile).
+    /// </summary>
+    public static DateTimeOffset ResumeDeadline(JobDto stored, TimeSpan max)
+    {
+        var longest = stored.StartedAt + max;
+        var held = stored.ArmedUntil ?? DateTimeOffset.MinValue;
+        return held < longest ? held : longest;
+    }
 
     /// <summary>
     ///     Resume without arming: job interrupted by an API restart (not stopped by someone, nor failed), resumed from

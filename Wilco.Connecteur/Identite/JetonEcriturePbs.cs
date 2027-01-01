@@ -46,7 +46,7 @@ public static class JetonEcriturePbs
     {
         if (coffre is null)
             return (new ChoixJeton(SourceJeton.Datacenter, null, null), null);
-        var actif = coffre.Lire(CleSecret.DuProvisionnement(serverId)) is { Length: > 0 };
+        var actif = AdressesJetons.IdentitesActives(coffre, serverId);
         var choix = Choisir(actif, emetteur, principal => coffre.Lire(CleSecret.DuLien(serverId, principal)),
             (user, token) => coffre.Lire(CleSecret.DeLaPersonne(serverId, user, token)) is { Length: > 0 });
         return (choix, choix.TokenId is null ? null : coffre.Lire(CleSecret.DeLaPersonne(serverId, choix.UserId!, choix.TokenName!)));

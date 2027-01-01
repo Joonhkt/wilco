@@ -298,8 +298,14 @@
 
 .dcs-node-offline .dcs-node-guests { color: var(--text-muted); }
 
-/* Ceph base: navy in both themes, linked to the nodes by lines; the whole card leads to the Ceph page. */
+/* Ceph base: navy in both themes, linked to the nodes by lines; the whole card leads to the Ceph page. Its navy is that of the sign-in
+   page: that of the header panels can be the color of the card (wilco theme), and the base would vanish. */
 .dcs-ceph {
+    --dcs-panel-bg: var(--login-hero-bg);
+    --dcs-panel-text: var(--login-hero-text);
+    --dcs-panel-muted: var(--login-hero-muted);
+    --dcs-panel-track: color-mix(in srgb, var(--login-hero-text) 22%, var(--login-hero-bg));
+    --dcs-panel-fill: var(--dcs-accent-guests);
     position: relative;
     display: flex;
     flex-direction: column;

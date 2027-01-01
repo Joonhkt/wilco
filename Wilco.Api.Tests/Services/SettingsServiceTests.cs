@@ -44,7 +44,7 @@ public sealed class SettingsServiceTests
         {
             Assert.That(() => service.SetAsync(ZoneSettings.ProductionPasskey.Key, "false", ByToken, CancellationToken.None),
                 Throws.InstanceOf<ApiException>().With.Property(nameof(ApiException.StatusCode)).EqualTo(403));
-            Assert.That(() => service.ResetAsync(ZoneSettings.ConsoleDailyPasskey.Key, ByToken, CancellationToken.None),
+            Assert.That(() => service.ResetAsync(ZoneSettings.ConsolePasskey.Key, ByToken, CancellationToken.None),
                 Throws.InstanceOf<ApiException>().With.Property(nameof(ApiException.StatusCode)).EqualTo(403));
         });
     }

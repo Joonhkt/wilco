@@ -67,7 +67,6 @@ public sealed partial class HouseRulesMarkupTests
         ["Components/FirstLaunchPage.razor.css|.fl-choices"] = "choix",
         ["Pages/Clients/ClientCompose.razor.css|.cc-params"] = "formulaire",
         ["Pages/Clients/ClientCompose.razor.css|.cc-qs"] = "choix",
-        ["Components/FirstLaunchPage.razor.css|.fl-choices-s"] = "choix",
         ["Pages/Account/AccountPage.razor.css|.account-functions"] = "choix",
         ["Pages/Ceph/CephPage.razor.css|.ceph-perf"] = "courbes",
         ["Pages/Ceph/CephPoolCreateDialog.razor.css|.cpc-advanced"] = "formulaire",
@@ -669,7 +668,6 @@ public sealed partial class HouseRulesMarkupTests
         (string File, string Input, string Validator)[] fields =
         [
             ("Vms/GuestAddNetworkDialog.razor", @"<input[^>]*id=""add-net-vlan""(?:(?!/>).)*/>", "ProxmoxValidator.VlanTag("),
-            ("Vms/GuestConfigCard.razor", @"<input(?:(?!/>).)*?@T\(""VLAN de \{0\}""(?:(?!/>).)*/>", "ProxmoxValidator.VlanTagText("),
             ("Sdn/SdnNewVnetDialog.razor", @"<input[^>]*id=""snv-tag""(?:(?!/>).)*/>", "SdnRules.VnetErrors("),
             ("Sdn/SdnObjectDialog.razor", @"<input[^>]*id=""sdo-tag""(?:(?!/>).)*/>", "SdnValidator.Tag("),
             ("Labo/LaboSettingsPage.razor", @"@T\(""Premier VLAN""\)<input(?:(?!/>).)*/>", "LaboValidator.VlanRangeTyped("),

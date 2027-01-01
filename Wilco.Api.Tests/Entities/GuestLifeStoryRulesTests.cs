@@ -24,7 +24,21 @@ public sealed class GuestLifeStoryRulesTests
             ("Merge_WhenBornOfACloneTaskOfTheSource_ShouldStartWithIt", Merge_WhenBornOfACloneTaskOfTheSource_ShouldStartWithIt),
             ("NameSources_WhenCloneSourceIsKnown_ShouldNameItFromTheJournalThenTheInventory", NameSources_WhenCloneSourceIsKnown_ShouldNameItFromTheJournalThenTheInventory),
             ("HideForeignSources_WhenTheCloneSourceIsNotCovered_ShouldDropItsNumberAndName", HideForeignSources_WhenTheCloneSourceIsNotCovered_ShouldDropItsNumberAndName),
+            ("Merge_WhenTheDeletionWasInterrupted_ShouldNotCutTheLife", Merge_WhenTheDeletionWasInterrupted_ShouldNotCutTheLife),
             ("Milestones_WhenManyMigrations_ShouldKeepCreationDeletionAndTheLatest", Milestones_WhenManyMigrations_ShouldKeepCreationDeletionAndTheLatest));
+
+        void Merge_WhenTheDeletionWasInterrupted_ShouldNotCutTheLife()
+        {
+            var interrupted = Task("qmdestroy", 60) with { State = TaskState.Warning, ExitStatus = TaskExitRules.InterruptedBySignal };
+
+            var story = GuestLifeStoryRules.Merge(104, [Task("qmcreate", 0), interrupted, Task("qmstart", 120)], [], null, false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(story.Entries.Select(e => e.TaskType), Is.EqualTo(new[] { "qmcreate", "qmdestroy", "qmstart" }), "la VM est toujours là, sa vie n'est pas coupée");
+                Assert.That(GuestLifeStoryRules.Milestones(story.Entries).Select(e => e.TaskType), Is.EqualTo(new[] { "qmcreate" }));
+            });
+        }
 
         void NameSources_WhenCloneSourceIsKnown_ShouldNameItFromTheJournalThenTheInventory()
         {

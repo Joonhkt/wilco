@@ -154,10 +154,10 @@ internal sealed class LectNoeuds1McpTools(
             await maintenance.SimulateClusterAsync(dc, ClusterRequest(order, action, nonMigratable, keepMoved, byZone), Gate.User, ct), InfraMcpRules.Limit(limit)), ct);
 
     [McpServerTool(Name = "list_maintenance_schedule", Title = "List the scheduled maintenances", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Maintenances scheduled for later, waiting or refused at the set time, nearest first: date, datacenter, node, who planned it, state. Nothing is started.")]
+    [Description("Scheduled maintenances, nearest first: date, datacenter, node, who planned it, state (waiting, refused at the set time, or that of the job it started). Nothing is started.")]
     [McpMirror(typeof(MaintenanceSchedulesController), nameof(MaintenanceSchedulesController.ListAsync))]
     public Task<string> ListMaintenanceScheduleAsync([Description(LimitHelp)] [Range(1, InfraMcpRules.MaxLimit)] int? limit = null, CancellationToken ct = default) =>
-        ReadAsync(async () => InfraMcpRules.NodeReport(await schedules.ListAsync(ct), InfraMcpRules.Limit(limit)), ct);
+        ReadAsync(async () => InfraMcpRules.MaintenanceSchedules(await schedules.ListAsync(ct), InfraMcpRules.Limit(limit)), ct);
 
     [McpServerTool(Name = "get_node_device_smart", Title = "Get the SMART of a disk", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("SMART of one disk of a node as Proxmox reads it (health, attributes). No test is started.")]

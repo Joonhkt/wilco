@@ -128,25 +128,20 @@ internal static class ApiTokenScopeMap
 }
 
 /// <summary>
-///     Refuses (403) a restricted token the action of a domain or level it does not have, before any other check; a refusal is
+///     Refuses (403) a restricted token the action of a domain or level it does not have, before any other check and before its body is read; a refusal is
 ///     recorded by the refusal audit (<see cref="Middleware.SecurityAuditMiddleware" />). A session without a token (browser) is never
 ///     judged here, as everywhere else only its roles count: otherwise free commands would be refused to it ("This token does not have this right").
 /// </summary>
-internal sealed class ApiTokenScopeFilter : IAsyncActionFilter
+internal sealed class ApiTokenScopeFilter : IAuthorizationFilter
 {
-    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    public void OnAuthorization(AuthorizationFilterContext context)
     {
         if (context.ActionDescriptor is ControllerActionDescriptor action
             && PersonalTokenAuthenticationHandler.IsTokenRequest(context.HttpContext)
             && !ApiTokenScopeMap.AllowsAction(ApiTokenScopeMap.Grants(context.HttpContext), action.ControllerTypeInfo, action.MethodInfo, context.RouteData.Values["tool"]?.ToString()))
-        {
             context.Result = new ObjectResult(ApiResponse<object>.Fail(new ErrorDetail { Code = ApiErrorCodes.Forbidden, Message = Messages.Error_ApiToken_Scope }))
             {
                 StatusCode = StatusCodes.Status403Forbidden
             };
-            return;
-        }
-
-        await next();
     }
 }

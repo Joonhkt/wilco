@@ -312,7 +312,8 @@ internal static class FirstLaunchEndpoints
             ErrorDetail? failed;
             try
             {
-                (done, failed) = await client.CompleteAsync(request, ip, ct);
+                // Without the request: a browser that leaves now does not undo an installation already done, nor its certificate and its session.
+                (done, failed) = await client.CompleteAsync(request, ip, CancellationToken.None);
             }
             catch
             {
@@ -349,7 +350,7 @@ internal static class FirstLaunchEndpoints
             // Title of the first page (before any read of the public settings): already the new name.
             AppIdentity.Set(form.Name.Trim());
             await SignInAsync(context, done, accounts, sessions, time);
-            await accounts.RecordAsync(done.Login ?? "", ip, LocalLoginOutcome.Succeeded, ct);
+            await accounts.RecordAsync(done.Login ?? "", ip, LocalLoginOutcome.Succeeded, CancellationToken.None);
             return Results.LocalRedirect("/");
         }).AllowAnonymous();
     }
@@ -369,10 +370,16 @@ internal static class FirstLaunchEndpoints
     private static async Task SignInAsync(HttpContext context, FirstLaunchResultDto result, LocalAccountClient accounts, LocalSessions sessions, TimeProvider time)
     {
         var subject = LocalAuthentication.AccountSubjectPrefix + result.UserId;
-        var access = await accounts.AccessAsync(subject, result.Login ?? "", context.RequestAborted);
+        var access = await accounts.AccessAsync(subject, result.Login ?? "", CancellationToken.None);
         if (access is not null)
             sessions.Record(subject, access);
-        var now = time.GetUtcNow();
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
+            new ClaimsPrincipal(new ClaimsIdentity(SessionClaims(subject, result, access, time.GetUtcNow()), CookieAuthenticationDefaults.AuthenticationScheme, ClaimTypes.Name, ClaimTypes.Role)));
+    }
+
+    /// <summary>Claims of this first session, like those of an ordinary sign-in.</summary>
+    internal static IReadOnlyList<Claim> SessionClaims(string subject, FirstLaunchResultDto result, EffectiveAccessDto? access, DateTimeOffset now)
+    {
         List<Claim> claims =
         [
             new(ClaimTypes.NameIdentifier, subject),
@@ -383,8 +390,10 @@ internal static class FirstLaunchEndpoints
         ];
         if (access is not null)
             claims.Add(new Claim(LocalAuthentication.PasswordStampClaim, access.PasswordStamp.ToString(CultureInfo.InvariantCulture)));
+        // Break-glass account, shorter session; rights not read: the wizard only creates this kind of account.
+        if (access is null or { BreakGlass: true })
+            claims.Add(new Claim(LocalAuthentication.BreakGlassClaim, "1"));
         claims.AddRange((access?.Roles ?? []).Select(r => new Claim(ClaimTypes.Role, r)));
-        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme, ClaimTypes.Name, ClaimTypes.Role)));
+        return claims;
     }
 }

@@ -210,15 +210,22 @@ internal sealed class LinkedGroupsService(
             current = await db.RoleAssignments.AsNoTracking().Where(a => a.PrincipalType == PrincipalType.Group && a.PrincipalId == groupId).ToListAsync(ct);
         }
 
+        // The window only announced the roles it showed: another one given since then is not removed unseen.
+        if (request.SeenAssignmentIds is { } seen && current.Any(a => !seen.Contains(a.Id)))
+            throw ApiException.Conflict(Messages.Connexion_Error_GroupRolesChanged);
         var wanted = Assignment(groupId, request);
         var scopeId = wanted.ScopeType is ScopeType.All or ScopeType.Labo ? null : wanted.ScopeId?.Trim();
         var kept = current.FirstOrDefault(a => a.Profile == wanted.Profile && a.ScopeType == wanted.ScopeType && a.ScopeId == scopeId);
         // The new right first, then the old ones removed: never a moment without rights.
         if (kept is null)
             await rights.GrantAsync(wanted, user, ct);
+        AdminRevocationDto? waiting = null;
         foreach (var old in current.Where(a => !ReferenceEquals(a, kept)))
-            await rights.RevokeAsync(old.Id, user, ct);
+            waiting = (await rights.RevokeAsync(old.Id, user, ct)).Request ?? waiting;
         identities?.Trigger(user.Email);
+        // Role that takes the admin away: it stays until another admin confirms, and the change says so.
+        if (waiting is not null)
+            throw ApiException.AdminConfirmationPending(string.Format(CultureInfo.CurrentCulture, Messages.Rights_Gesture_Pending, waiting.LoserNames), waiting.Id);
         return (await ListAsync(ct)).First(g => g.GroupId == groupId);
     }
 
@@ -264,11 +271,11 @@ internal sealed class LinkedGroupsService(
         var labels = await ExternalPeopleService.SourceLabelsAsync(db, ct);
         var people = (await db.ExternalPeople.AsNoTracking().OrderBy(p => p.DisplayName).ToListAsync(ct))
             .Where(p => p.GroupKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
-            .Select(p => (Principal: p.Id, Name: p.DisplayName, Source: labels.GetValueOrDefault(p.Source) ?? p.Source, Local: false))
+            .Select(p => (Principal: p.Id, Name: p.DisplayName, p.Login, Source: labels.GetValueOrDefault(p.Source) ?? p.Source, Local: false))
             .ToList();
         var memberIds = await db.GroupMembers.AsNoTracking().Where(m => m.GroupId == groupId).Select(m => m.UserId).ToListAsync(ct);
         people.AddRange((await db.Users.AsNoTracking().Where(u => memberIds.Contains(u.Id)).OrderBy(u => u.DisplayName).ToListAsync(ct))
-            .Select(u => (Principal: RightsService.UserPrincipalPrefix + u.Id, Name: u.DisplayName, Source: "", Local: true)));
+            .Select(u => (Principal: RightsService.UserPrincipalPrefix + u.Id, Name: u.DisplayName, u.Login, Source: "", Local: true)));
         var datacenters = (await db.Endpoints.AsNoTracking().Where(e => e.Kind == EndpointKind.Pve).OrderBy(e => e.Name).Select(e => new { e.Id, e.Name }).ToListAsync(ct))
             .Select(d => new AccessPlace(ScopeType.Datacenter, d.Id, d.Name, d.Id)).ToList();
         var clients = await db.Clients.AsNoTracking().Select(c => new { c.Code, c.DatacenterId }).ToDictionaryAsync(c => c.Code, c => c.DatacenterId, StringComparer.Ordinal, ct);
@@ -286,7 +293,7 @@ internal sealed class LinkedGroupsService(
             var (kind, changedRoles, places) = LinkedGroupChangeRules.Compare(before, after, datacenters, clients);
             result.Add(new LinkedGroupChangePersonDto
             {
-                PrincipalId = person.Principal, DisplayName = person.Name, SourceLabel = person.Source, Local = person.Local, Kind = kind, Roles = changedRoles,
+                PrincipalId = person.Principal, DisplayName = person.Name, Login = person.Login, SourceLabel = person.Source, Local = person.Local, Kind = kind, Roles = changedRoles,
                 Places = places
             });
         }

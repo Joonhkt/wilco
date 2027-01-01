@@ -3,6 +3,7 @@
 @inject DocsService _Docs
 @inject UiState _Ui
 @inject PageHistory _History
+@inject AccessState _Access
 
 @if (_Items.Count > 0)
 {
@@ -73,11 +74,16 @@
 
         // Administration pages: "Home / Administration / <page of the Administration menu>".
         var page = "/" + string.Join('/', segments);
-        if (AdministrationMenu.IsAdministration(page))
+        if (AdministrationMenu.IsAdministration(page) && (_Access.ModulesOpen || segments[0] != "modules"))
         {
             _Items.Add(new Item(Messages.Administration_Title, AdministrationMenu.BasePath, "bi-gear"));
             if (AdministrationMenu.Find(page) is { } entry)
                 _Items.Add(new Item(entry.Label, entry.Href, entry.Icon));
+            // /modules/add, /modules/{id}[/accept]: the page of a module is named as soon as it is read.
+            if (segments is ["modules", var module, ..])
+                _Items.Add(module == "add"
+                    ? new Item(T("Ajouter"), "/modules/add", "bi-plus-lg")
+                    : new Item(_Ui.PageTitle($"/modules/{module}") ?? T("Module"), $"/modules/{module}", "bi-boxes"));
             return;
         }
 

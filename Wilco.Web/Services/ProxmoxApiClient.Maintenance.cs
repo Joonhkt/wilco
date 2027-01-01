@@ -75,6 +75,9 @@ public sealed partial class ProxmoxApiClient
     public Task<ApiResponse<bool>> ForgetNodeSshHostAsync(string datacenterId, string node, CancellationToken ct = default) =>
         SendApiAsync<bool>(() => http.DeleteAsync(Url($"/node-ssh/hosts/{E(datacenterId)}/{E(node)}"), ct), ct);
 
+    public Task<ApiResponse<bool>> ConfirmNodeSshHostAsync(string datacenterId, string node, string fingerprint, CancellationToken ct = default) =>
+        PostAsync<bool>($"/node-ssh/hosts/{E(datacenterId)}/{E(node)}/confirm", new HostKeyConfirmRequest { Fingerprint = fingerprint }, ct);
+
     public Task<ApiResponse<NodeSshTestDto>> TestNodeSshAsync(string datacenterId, string node, CancellationToken ct = default) =>
         SendApiAsync<NodeSshTestDto>(() => http.PostAsync(Url($"/node-ssh/test/{E(datacenterId)}/{E(node)}"), null, ct), ct);
 

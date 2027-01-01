@@ -59,8 +59,27 @@ internal interface INodeShell
 /// </summary>
 internal sealed class ConnecteurNodeShell(IProxmoxClientFactory clients) : INodeShell
 {
-    public Task<NodeShellResult> ExecuteAsync(NodeShellTarget target, string command, Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct) =>
-        clients.NodeCommandAsync(target.Datacenter, target.User, target.Node, command, target.Ssh, onLines, ct);
+    public async Task<NodeShellResult> ExecuteAsync(NodeShellTarget target, string command, Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+    {
+        try
+        {
+            return await clients.NodeCommandAsync(target.Datacenter, target.User, target.Node, command, target.Ssh, onLines, ct);
+        }
+        catch (ApiException ex) when (ex.Code == ApiErrorCodes.ProxmoxUnreachable)
+        {
+            // Tunnel cut: same as a node that does not answer, the caller decides whether to try again.
+            throw new NodeShellUnreachableException(ex.Message, ex);
+        }
+        catch (OtherHostKeyException ex)
+        {
+            throw new NodeShellHostKeyException(ex.Seen);
+        }
+        catch (UnknownOutcomeException ex)
+        {
+            // Answer lost on the way back: the command may be running on the node. Said and audited like a connection cut in the middle.
+            throw new NodeShellInterruptedException(ex.Message, ex);
+        }
+    }
 }
 
 /// <summary>
@@ -134,8 +153,15 @@ internal sealed record NodeSshRun(bool Success, string? Error, string? Tail, str
     /// <summary>Cause of a connection or script failure, for the short line of "Check".</summary>
     public NodeSshVerifyReason Reason { get; init; }
 
+    /// <summary>Reading cut: its output went past the limit of the Settings.</summary>
+    public bool OutputTooLarge { get; init; }
+
     /// <summary>End of the error output of the command (bounded), empty without error.</summary>
     public string Stderr { get; init; } = "";
+
+    /// <summary>The outputs never appear (logs, exceptions): some commands return secrets, such as the recovery codes of root.</summary>
+    public override string ToString() =>
+        $"NodeSshRun {{ Success = {Success}, ExitCode = {ExitCode}, Reason = {Reason}, CommandFailed = {CommandFailed}, Output = ***, Tail = ***, Stderr = *** }}";
 
     /// <summary>Error followed by the end of the output when there is one (text of a refusal or of a log).</summary>
     public string ErrorAndTail() => Tail is { Length: > 0 } tail ? $"{Error} {tail}".Trim() : Error ?? "";
@@ -147,8 +173,8 @@ internal sealed record NodeSshRun(bool Success, string? Error, string? Tail, str
 /// </summary>
 internal sealed record NodeSshAuditGuest(int VmId, string Name, GuestType Type, string? Upid = null);
 
-/// <summary>Maintenance key as seen by the shell of a node: present, host fingerprint kept, script version, address.</summary>
-internal sealed record NodeShellSshState(bool HasKey, string? HostKey, int? ScriptVersion, string Address);
+/// <summary>Maintenance key as seen by the shell of a node: present, host fingerprint kept and confirmed, script version, address.</summary>
+internal sealed record NodeShellSshState(bool HasKey, string? HostKey, bool Confirmed, int? ScriptVersion, string Address);
 
 public interface INodeSshService
 {
@@ -162,6 +188,12 @@ public interface INodeSshService
 
     /// <summary>Forgets the kept fingerprint of a node or a PBS (reinstalled); audited.</summary>
     Task ForgetHostAsync(string endpointId, string node, AppUser user, CancellationToken ct);
+
+    /// <summary>
+    ///     A person compared the fingerprint kept for a node or a PBS: the commands that modify it may go. Only for the one that is kept
+    ///     (another: refused with the one to compare); audited.
+    /// </summary>
+    Task ConfirmHostAsync(string endpointId, string node, string fingerprint, AppUser user, CancellationToken ct);
 
     /// <summary>
     ///     Tries the key on a node or a PBS ("check": nothing is modified); keeps its fingerprint the first time, and the script version.
@@ -201,6 +233,9 @@ internal sealed class NodeSshService(
     /// <summary>Lines of the end of the output kept with an error.</summary>
     private const int TailLines = 40;
 
+    /// <summary>Limit of a reading when the settings are not there (value by default of the setting).</summary>
+    private const int DefaultOutputMegabytes = 4;
+
     private static LocalText L(Func<string> format, params object?[] args) => LocalText.Format(format, args);
 
     public async Task<NodeSshStatusDto> GetStatusAsync(CancellationToken ct)
@@ -208,9 +243,12 @@ internal sealed class NodeSshService(
         await using var db = await contexts.CreateDbContextAsync(ct);
         var key = await db.NodeSshKeys.AsNoTracking().FirstOrDefaultAsync(ct);
         var hosts = await db.NodeSshHosts.AsNoTracking().OrderBy(h => h.DatacenterId).ThenBy(h => h.Node).ToListAsync(ct);
+        var waiting = await db.AllWaitingAsync(HostKeys.Nodes, ct);
         var endpoints = (await datacenters.GetAllAsync(ct)).Concat(await pbsServers.GetAllAsync(ct)).ToDictionary(d => d.Id, StringComparer.Ordinal);
+        var remote = endpoints.Values.Where(clients.IsRemote).Select(e => e.Id).ToList();
         return new NodeSshStatusDto
         {
+            RemoteKeyEndpoints = remote.Count > 0 ? remote : null,
             HasKey = key is not null,
             PublicKey = key?.PublicKey,
             Fingerprint = key?.Fingerprint,
@@ -224,7 +262,8 @@ internal sealed class NodeSshService(
             {
                 DatacenterId = h.DatacenterId, DatacenterName = endpoints.TryGetValue(h.DatacenterId, out var e) ? e.Name : h.DatacenterId,
                 Kind = endpoints.TryGetValue(h.DatacenterId, out var k) ? k.Kind : EndpointKind.Pve, Node = h.Node, Address = h.Address,
-                Fingerprint = h.Fingerprint, PinnedAt = h.PinnedAt, ScriptVersion = h.ScriptVersion, ScriptState = NodeSshRules.ScriptState(h.ScriptVersion)
+                Fingerprint = h.Fingerprint, PinnedAt = h.PinnedAt, ScriptVersion = h.ScriptVersion, ScriptState = NodeSshRules.ScriptState(h.ScriptVersion),
+                Unconfirmed = waiting.GetValueOrDefault(HostKeys.Node(h.DatacenterId, h.Node)) == h.Fingerprint
             }).ToList()
         };
     }
@@ -271,6 +310,9 @@ internal sealed class NodeSshService(
     /// </summary>
     private readonly ConcurrentDictionary<(string Endpoint, string Node), SemaphoreSlim> _ScriptUpdates = new();
 
+    /// <summary>Package commands in progress per node (<see cref="PackagesRunning" />).</summary>
+    private readonly ConcurrentDictionary<(string Endpoint, string Node), int> _Packages = new();
+
     public async Task<NodeSshStatusDto> CreateKeyAsync(AppUser user, CancellationToken ct)
     {
         await _Create.WaitAsync(ct);
@@ -295,16 +337,15 @@ internal sealed class NodeSshService(
             using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var blob = NodeSshRules.PublicKeyBlob(ecdsa.ExportParameters(false));
             var fingerprint = NodeSshRules.Fingerprint(blob);
-            // Private key to the connector vault first: a vault that does not write saves nothing. Empty column,
+            // Private key to the connector vault before the commit: a vault that does not write saves nothing. Empty column,
             // except in a rollback to a version without a vault (Wilco:VaultBackToDatabase), where it is written too, encrypted.
             var pem = ecdsa.ExportECPrivateKeyPem();
-            coffre.Ecrire(CleSecret.DeLaCleSsh(), pem);
             db.NodeSshKeys.Add(new NodeSshKeyRow
             {
                 PrivateKey = options.Value.VaultBackToDatabase ? encryption.Encrypt(pem)! : "", PublicKey = NodeSshRules.PublicKeyLine(blob), Fingerprint = fingerprint,
                 CreatedAt = time.GetUtcNow(), CreatedBy = user.Email
             });
-            await db.SaveChangesAsync(ct);
+            await db.SaveWithVaultAsync(() => coffre.Ecrire(CleSecret.DeLaCleSsh(), pem), ct);
             await audit.LogAsync(user, AuditActions.NodeSshKey, AuditEntityTypes.Setting, "node-ssh-key",
                 new AuditContext { EntityName = Messages.NodeSsh_EntityName, Detail = AuditDetail.Of(nameof(Messages.NodeSsh_Audit_Created), fingerprint) });
         }
@@ -316,6 +357,7 @@ internal sealed class NodeSshService(
         var key = await db.NodeSshKeys.FirstOrDefaultAsync(ct) ?? throw ApiException.NotFound(Messages.NodeSsh_NoKey);
         db.NodeSshKeys.Remove(key);
         db.NodeSshHosts.RemoveRange(db.NodeSshHosts);
+        db.AppSettings.RemoveRange(db.AppSettings.Where(s => s.Key.StartsWith(HostKeys.Nodes)));
         await db.SaveChangesAsync(ct);
         coffre.Effacer(CleSecret.DeLaCleSsh());
         await audit.LogAsync(user, AuditActions.NodeSshKey, AuditEntityTypes.Setting, "node-ssh-key",
@@ -329,15 +371,44 @@ internal sealed class NodeSshService(
                    ?? throw ApiException.NotFound(F(Messages.NodeSsh_HostUnknown, node));
         db.NodeSshHosts.Remove(host);
         await db.SaveChangesAsync(ct);
+        await db.ForgetAsync(HostKeys.Node(endpointId, node), ct);
         var endpoint = await FindEndpointAsync(endpointId, ct);
         await audit.LogAsync(user, AuditActions.NodeSshKey, EntityType(endpoint), node,
             new AuditContext { EntityName = EntityName(endpoint, node), Datacenter = endpoint, Detail = AuditDetail.Of(nameof(Messages.NodeSsh_Audit_Forgotten), host.Fingerprint, host.Address) });
     }
 
+    public async Task ConfirmHostAsync(string endpointId, string node, string fingerprint, AppUser user, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        var endpoint = await GetEndpointAsync(endpointId, ct);
+        node = NodeOf(endpoint, node);
+        var name = EntityName(endpoint, node);
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var host = await db.NodeSshHosts.AsNoTracking().FirstOrDefaultAsync(h => h.DatacenterId == endpoint.Id && h.Node == node, ct)
+                   ?? throw ApiException.NotFound(F(Messages.NodeSsh_HostUnknown, name));
+        var row = HostKeys.Node(endpoint.Id, node);
+        var kept = host.Fingerprint == fingerprint.Trim();
+        if (kept && !await db.IsWaitingAsync(row, host.Fingerprint, ct))
+            return;
+        if (!kept || !user.IsPerson)
+            throw ApiException.InvalidState(F(Messages.NodeSsh_HostKeyToConfirm, name, host.Fingerprint));
+        if (await db.ConfirmAsync(row, host.Fingerprint, ct))
+            await audit.LogAsync(user, AuditActions.NodeSshKey, EntityType(endpoint), node,
+                new AuditContext { EntityName = name, Datacenter = endpoint, Detail = AuditDetail.Of(nameof(Messages.NodeSsh_Audit_Confirmed), host.Fingerprint, host.Address) });
+    }
+
+    /// <summary>Fingerprint kept for a node or a PBS, null before the first contact.</summary>
+    internal async Task<string?> HostKeyAsync(string endpointId, string node, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.NodeSshHosts.Where(h => h.DatacenterId == endpointId && h.Node == node).Select(h => h.Fingerprint).FirstOrDefaultAsync(ct);
+    }
+
     public async Task<bool> IsReadyAsync(CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        return await db.NodeSshKeys.AnyAsync(ct);
+        return await db.NodeSshKeys.AnyAsync(ct)
+               || (await datacenters.GetAllAsync(ct)).Any(clients.IsRemote) || (await pbsServers.GetAllAsync(ct)).Any(clients.IsRemote);
     }
 
     /// <summary>
@@ -445,7 +516,8 @@ internal sealed class NodeSshService(
     ///     action. <paramref name="address" />: address of a node not yet in the cluster (adding a node); <paramref name="input" />:
     ///     standard input of the command ("join" password, never written to the audit or a log); <paramref name="auditDetails" />:
     ///     readable detail of the audit instead of the command line. A command exempt from arming (<see cref="ArmingExemptions" />)
-    ///     never replaces the script: a script too old is refused, its update stays armed.
+    ///     never replaces the script: a script too old is refused, its update stays armed. Nor does an action signed with a passkey, which signs
+    ///     nothing else.
     /// </summary>
     public async Task<NodeSshRun> RunAsync(DatacenterRecord datacenter, string node, NodeSshCommand command, AppUser user,
         Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct, string? argument = null, string? address = null, string? input = null,
@@ -455,8 +527,9 @@ internal sealed class NodeSshService(
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             var key = await db.NodeSshKeys.AsNoTracking().FirstOrDefaultAsync(ct);
-            // The key is read from the vault by the connector; here, only its presence (no key: nothing is tried).
-            if (key is null || coffre.Lire(CleSecret.DeLaCleSsh()) is not { Length: > 0 })
+            // The key is read from the vault by the connector; here, only its presence (no key: nothing is tried). A connector outside the
+            // stack has its own.
+            if (!clients.IsRemote(datacenter) && (key is null || coffre.Lire(CleSecret.DeLaCleSsh()) is not { Length: > 0 }))
                 return new NodeSshRun(false, Messages.NodeSsh_NoKey, null, ErrorText: new LocalText(() => Messages.NodeSsh_NoKey));
             var pinned = await db.NodeSshHosts.AsNoTracking().FirstOrDefaultAsync(h => h.DatacenterId == datacenter.Id && h.Node == node, ct);
             session = new NodeSshSession(datacenter, user, node)
@@ -479,6 +552,10 @@ internal sealed class NodeSshService(
         // Unblocking a VM is never the first contact with a node: "Try" first (host key knowingly kept).
         if (NodeSshRules.NeedsTriedKey(command) && session.HostKey is null)
             return await FinishAsync(session, command, wire, new Execution(L(() => Messages.NodeSsh_TryFirst, EntityName(datacenter, node)), "", null), modifies);
+
+        // Nobody has compared the host key of this node yet: it is only read. Never seen, "check" keeps its key, and the person has one to compare.
+        if (modifies && await HostKeyRefusalAsync(session, ct) is { } unconfirmed)
+            return await FinishAsync(session, command, wire, unconfirmed, modifies);
 
         // A script refuses a command it does not know (code 2) although the kept version said it knew it (stale kept value, script
         // replaced or old on this node): the version is read again once, then the script update or the "script too old" refusal applies.
@@ -514,17 +591,13 @@ internal sealed class NodeSshService(
                 return await FinishAsync(session, command, wire, refused!, modifies);
             }
 
-            if (modifies && !exempt && command != NodeSshCommand.SelfUpdate && NodeSshRules.ScriptState(session.Version) == NodeSshScriptState.SelfUpdate)
+            if (modifies && !exempt && !ArmedByPasskey(datacenter) && command != NodeSshCommand.SelfUpdate && NodeSshRules.ScriptState(session.Version) == NodeSshScriptState.SelfUpdate)
                 await SelfUpdateOnceAsync(session, onLines, ct);
 
             if (session.Version is { } version && version < NodeSshRules.MinVersion(command))
             {
                 // A script that can update itself will be updated through the key (button, or before a command that modifies); older, to be pasted again.
-                var tooOld = version == NodeScriptVersion.Stale
-                    ? StaleScript(datacenter, node)
-                    : new Execution(L(() => NodeSshRules.ScriptState(version) == NodeSshScriptState.SelfUpdate ? Messages.NodeSsh_ScriptOutdated : Messages.NodeSsh_ScriptTooOld,
-                        EntityName(datacenter, node), NodeScriptVersion.Text(version), NodeScriptVersion.Text(NodeSshRules.MinVersion(command))), "", null) { Reason = NodeSshVerifyReason.ScriptOld };
-                return await FinishAsync(session, command, wire, tooOld, modifies);
+                return await FinishAsync(session, command, wire, OldScript(datacenter, node, version, command), modifies);
             }
 
             Execution result;
@@ -532,6 +605,7 @@ internal sealed class NodeSshService(
             var gate = command == NodeSshCommand.SelfUpdate ? ScriptGate(session) : null;
             if (gate is not null)
                 await gate.WaitAsync(limit.Token);
+            using var packages = HoldPackages(session, command);
             try
             {
                 result = await ExecuteAsync(session, command, argument, command == NodeSshCommand.SelfUpdate ? SignedScript() : input, onLines, limit.Token);
@@ -566,8 +640,65 @@ internal sealed class NodeSshService(
         }
     }
 
+    /// <summary>
+    ///     Why nothing may be written on this node yet; null: its host key was compared. A connector outside the stack keeps its own: "check"
+    ///     first gives the one it sees, compared with the one kept here.
+    /// </summary>
+    private async Task<Execution?> HostKeyRefusalAsync(NodeSshSession session, CancellationToken ct)
+    {
+        if ((session.HostKey is null || clients.IsRemote(session.Endpoint))
+            && await ExecuteAsync(session, NodeSshCommand.Check, null, null, _ => Task.CompletedTask, ct) is { Error: not null } check)
+            return check;
+        var name = EntityName(session.Endpoint, session.Node);
+        if (session.HostKey is not { } kept)
+            return new Execution(L(() => Messages.NodeSsh_TryFirst, name), "", null);
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.IsWaitingAsync(HostKeys.Node(session.Endpoint.Id, session.Node), kept, ct)
+            ? new Execution(L(() => Messages.NodeSsh_HostKeyToConfirm, name, kept), "", null)
+            : null;
+    }
+
     /// <summary>The command timeout fired (and not the person cancelling): returned as "timed out" (504), not as a cancellation.</summary>
     internal static bool TimedOut(CancellationToken caller, CancellationToken limit) => !caller.IsCancellationRequested && limit.IsCancellationRequested;
+
+    /// <summary>A command that installs or removes packages was started on this node by this process and has not ended (whoever waits for it, or not).</summary>
+    public bool PackagesRunning(string datacenterId, string node) => _Packages.TryGetValue((datacenterId, node), out var count) && count > 0;
+
+    /// <summary>The node says that packages are being installed on it, by anyone; false if it was never joined or cannot say it.</summary>
+    public async Task<bool> PackagesBusyAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(datacenter);
+        if (!(await JoinedAsync(datacenter.Id, ct)).ContainsKey(node))
+            return false;
+        try
+        {
+            var run = await RunAsync(datacenter, node, NodeSshCommand.PackagesBusy, AppUser.System, static _ => Task.CompletedTask, ct);
+            if (!run.Success)
+                logger.LogInformation("Paquets en cours sur {Node} : non lus ({Reason})", node, run.Error);
+            return run.Success && NodeSshRules.IsPackagesBusy(run.Output);
+        }
+        catch (ApiException e)
+        {
+            // An older remote connector does not know the command.
+            logger.LogInformation("Paquets en cours sur {Node} : non lus ({Reason})", node, e.Message);
+            return false;
+        }
+    }
+
+    /// <summary>Counts the command as running on the node until it is disposed; null for a command that does not touch the packages.</summary>
+    private Release? HoldPackages(NodeSshSession session, NodeSshCommand command)
+    {
+        if (!NodeSshRules.InstallsPackages(command))
+            return null;
+        var key = (session.Endpoint.Id, session.Node);
+        _Packages.AddOrUpdate(key, 1, static (_, count) => count + 1);
+        return new Release(() => _Packages.AddOrUpdate(key, 0, static (_, count) => count - 1));
+    }
+
+    private sealed class Release(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
 
     private SemaphoreSlim ScriptGate(NodeSshSession session) => _ScriptUpdates.GetOrAdd((session.Endpoint.Id, session.Node), static _ => new SemaphoreSlim(1, 1));
 
@@ -631,9 +762,9 @@ internal sealed class NodeSshService(
                 });
         }
 
-        return new NodeSshRun(result.Error is null, result.Error?.ToString(), result.Tail, result.Output, result.CommandFailed, result.Error)
+        return new NodeSshRun(result.Error is null, result.Error?.ToString(), result.Error is null ? result.Tail : ErrorText.Clean(result.Tail), result.Output, result.CommandFailed, result.Error)
         {
-            ExitCode = result.ExitCode, Stderr = result.Stderr, Reason = result.Reason
+            ExitCode = result.ExitCode, Stderr = result.Stderr, Reason = result.Reason, OutputTooLarge = result.TooLarge
         };
     }
 
@@ -646,6 +777,12 @@ internal sealed class NodeSshService(
     {
         var tail = new Queue<string>();
         var all = new StringBuilder();
+        var modifies = NodeSshRules.Modifies(command);
+        var megabytes = settings?.GetInteger(DockerSettings.OutputMegabytes) ?? DefaultOutputMegabytes;
+        // The connector bounds one line, never the total: root of one container could fill the memory with short lines. The output of a free
+        // command in a VM has its own limit, always kept whole.
+        var cap = Math.Max(DockerOutputLimit.Characters(megabytes), command == NodeSshCommand.GuestRun ? 2 * GuestCommandRules.MaxOutputBytes : 0);
+        var tooLarge = false;
         async Task KeepAsync(IReadOnlyList<string> lines)
         {
             foreach (var line in lines)
@@ -653,8 +790,18 @@ internal sealed class NodeSshService(
                 tail.Enqueue(line);
                 if (tail.Count > TailLines)
                     tail.Dequeue();
-                if (command != NodeSshCommand.Upgrade)
-                    all.Append(line).Append('\n');
+                if (command == NodeSshCommand.Upgrade || tooLarge)
+                    continue;
+                if (all.Length + line.Length + 1 > cap)
+                {
+                    tooLarge = true;
+                    // A reading is cut. An action already started on the node is never cut: the rest is only no longer kept.
+                    if (!modifies)
+                        throw new InvalidDataException($"sortie de plus de {megabytes} Mo");
+                    continue;
+                }
+
+                all.Append(line).Append('\n');
             }
 
             await onLines(lines);
@@ -667,7 +814,7 @@ internal sealed class NodeSshService(
         var stderr = "";
         var reason = NodeSshVerifyReason.Other;
         var target = new NodeShellTarget(session.Endpoint, session.User, session.Node, session.Address, session.HostKey,
-            NodeSshRules.Modifies(command) && ArmingExemptions.Match(command) is null, input);
+            modifies && ArmingExemptions.Match(command) is null, input);
         try
         {
             var result = await shell.ExecuteAsync(target, wire, KeepAsync, ct);
@@ -680,13 +827,14 @@ internal sealed class NodeSshService(
             if (session.HostKey is null && result.HostKey.Length > 0 && !wrongNode)
             {
                 // Kept in the meantime by another try (double click, two tabs): that one is authoritative, compared to the one seen here.
-                var pinned = await PinAsync(session.Endpoint.Id, session.Node, session.Address, result.HostKey, ct);
-                session.HostKey = pinned;
-                if (!string.Equals(pinned, result.HostKey, StringComparison.Ordinal))
-                {
-                    error = L(() => Messages.NodeSsh_HostKeyChanged, session.Node, session.Address, result.HostKey, pinned);
-                    return new Execution(error, all.ToString(), tail.Count == 0 ? null : string.Join('\n', tail));
-                }
+                session.HostKey = await PinAsync(session.Endpoint.Id, session.Node, session.Address, result.HostKey, ct);
+            }
+
+            // Seen by a connector that keeps its own key, or by a simultaneous try: the one kept here is authoritative.
+            if (session.HostKey is { } kept && result.HostKey.Length > 0 && !string.Equals(kept, result.HostKey, StringComparison.Ordinal))
+            {
+                error = L(() => Messages.NodeSsh_HostKeyChanged, session.Node, session.Address, result.HostKey, kept);
+                return new Execution(error, all.ToString(), tail.Count == 0 ? null : string.Join('\n', tail));
             }
 
             if (checks)
@@ -715,14 +863,22 @@ internal sealed class NodeSshService(
         }
         catch (NodeShellHostKeyException ex)
         {
-            error = L(() => Messages.NodeSsh_HostKeyChanged, session.Node, session.Address, ex.Seen, session.HostKey);
+            // The same as here: a remote connector keeps the other one.
+            error = L(() => Messages.NodeSsh_HostKeyChanged, session.Node, session.Address, ex.Seen, session.HostKey is { } kept && kept != ex.Seen ? kept : "?");
         }
         catch (NodeShellUnreachableException ex)
         {
             // Authentication refusal: the key is not yet in authorized_keys; everything else = machine unreachable.
             reason = ex.Message.Contains("denied", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("authentication", StringComparison.OrdinalIgnoreCase)
                 ? NodeSshVerifyReason.KeyMissing : NodeSshVerifyReason.Unreachable;
-            error = L(() => Messages.NodeSsh_Unreachable, EntityName(session.Endpoint, session.Node), session.Address, ex.Message);
+            error = reason == NodeSshVerifyReason.KeyMissing
+                ? L(() => Messages.NodeSsh_KeyRefused, EntityName(session.Endpoint, session.Node), session.Address)
+                : L(() => Messages.NodeSsh_Unreachable, EntityName(session.Endpoint, session.Node), session.Address, ex.Message);
+        }
+        catch (Exception ex) when (tooLarge && !modifies && ex is NodeShellInterruptedException or InvalidDataException)
+        {
+            error = L(() => Messages.Docker_OutputTooLarge, EntityName(session.Endpoint, session.Node), megabytes);
+            return new Execution(error, "", null, true) { TooLarge = true };
         }
         catch (NodeShellInterruptedException ex)
         {
@@ -759,7 +915,7 @@ internal sealed class NodeSshService(
 
     private static string AuditAction(NodeSshCommand command) => command switch
     {
-        NodeSshCommand.Upgrade => AuditActions.NodeUpgrade,
+        NodeSshCommand.Upgrade or NodeSshCommand.UpgradeOnly => AuditActions.NodeUpgrade,
         NodeSshCommand.SelfUpdate => AuditActions.NodeSshScript,
         NodeSshCommand.Governor => AuditActions.NodeGovernor,
         NodeSshCommand.NagRemove => AuditActions.SubscriptionNag,
@@ -839,9 +995,10 @@ internal sealed class NodeSshService(
     internal async Task<NodeShellSshState> ShellStateAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var hasKey = await db.NodeSshKeys.AnyAsync(ct) && coffre.Lire(CleSecret.DeLaCleSsh()) is { Length: > 0 };
+        var hasKey = clients.IsRemote(datacenter) || await db.NodeSshKeys.AnyAsync(ct) && coffre.Lire(CleSecret.DeLaCleSsh()) is { Length: > 0 };
         var pinned = await db.NodeSshHosts.AsNoTracking().FirstOrDefaultAsync(h => h.DatacenterId == datacenter.Id && h.Node == node, ct);
-        return new NodeShellSshState(hasKey, pinned?.Fingerprint, pinned?.ScriptVersion,
+        var confirmed = pinned is not null && !await db.IsWaitingAsync(HostKeys.Node(datacenter.Id, node), pinned.Fingerprint, ct);
+        return new NodeShellSshState(hasKey, pinned?.Fingerprint, confirmed, pinned?.ScriptVersion,
             hasKey && pinned is not null ? await AddressAsync(datacenter, node, ct) : "");
     }
 
@@ -854,7 +1011,7 @@ internal sealed class NodeSshService(
     }
 
     /// <summary>
-    ///     Keeps the fingerprint seen if the node does not have one yet; returns the one that is kept (its own, or that of a simultaneous try).
+    ///     Keeps the fingerprint seen if the node does not have one yet, to be compared by a person; returns the one that is kept (its own, or that of a simultaneous try).
     /// </summary>
     private async Task<string> PinAsync(string datacenterId, string node, string address, string fingerprint, CancellationToken ct)
     {
@@ -870,7 +1027,7 @@ internal sealed class NodeSshService(
         {
             await using var db = await contexts.CreateDbContextAsync(ct);
             db.NodeSshHosts.Add(new NodeSshHostRow { DatacenterId = datacenterId, Node = node, Address = address, Fingerprint = fingerprint, PinnedAt = time.GetUtcNow() });
-            await db.SaveChangesAsync(ct);
+            await db.UpsertAsync(HostKeys.Node(datacenterId, node), fingerprint, time, "", ct);
             return fingerprint;
         }
         catch (DbUpdateException)
@@ -926,6 +1083,36 @@ internal sealed class NodeSshService(
         public string? Wire { get; set; }
     }
 
+    internal bool ArmedByPasskey(DatacenterRecord datacenter) =>
+        datacenter.Protection == DatacenterProtection.Production && settings?.GetBoolean(ZoneSettings.ProductionPasskey) == true;
+
+    /// <summary>
+    ///     Why the script of the node cannot run these commands, asked before the first step of a job signed with a passkey, which will not replace it on
+    ///     the way; null if it can, if the job may replace it, or if the node does not answer (each command then says so).
+    /// </summary>
+    public async Task<string?> ScriptRefusalAsync(DatacenterRecord datacenter, string node, IEnumerable<NodeSshCommand> commands, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(datacenter);
+        if (!ArmedByPasskey(datacenter) || !(await JoinedAsync(datacenter.Id, ct)).ContainsKey(node)
+            || !(await RunAsync(datacenter, node, NodeSshCommand.Check, AppUser.System, static _ => Task.CompletedTask, ct)).Success
+            || (await JoinedAsync(datacenter.Id, ct)).GetValueOrDefault(node) is not { } version)
+            return null;
+        return commands.Where(c => version < NodeSshRules.MinVersion(c)).Select(c => OldScript(datacenter, node, version, c).Error?.ToString()).FirstOrDefault();
+    }
+
+    /// <summary>Why the script last seen on the node does not know this command, and where to update it; null: it does, or its version is not known yet.</summary>
+    internal async Task<string?> OldScriptAsync(DatacenterRecord datacenter, string node, NodeSshCommand command, CancellationToken ct) =>
+        (await JoinedAsync(datacenter.Id, ct)).GetValueOrDefault(node) is { } version && version < NodeSshRules.MinVersion(command)
+            ? OldScript(datacenter, node, version, command).Error?.ToString()
+            : null;
+
+    /// <summary>A script that can update itself is updated with the key (button, or before a command that modifies); older, it is pasted again.</summary>
+    private static Execution OldScript(DatacenterRecord? datacenter, string node, int version, NodeSshCommand command) =>
+        version == NodeScriptVersion.Stale
+            ? StaleScript(datacenter, node)
+            : new Execution(L(() => NodeSshRules.ScriptState(version) == NodeSshScriptState.SelfUpdate ? Messages.NodeSsh_ScriptOutdated : Messages.NodeSsh_ScriptTooOld,
+                EntityName(datacenter, node), NodeScriptVersion.Text(version), NodeScriptVersion.Text(NodeSshRules.MinVersion(command))), "", null) { Reason = NodeSshVerifyReason.ScriptOld };
+
     /// <summary>Refusal from a script that carries the application version without having its content: to be updated through the key.</summary>
     private static Execution StaleScript(DatacenterRecord? datacenter, string node) =>
         new(L(() => Messages.NodeSsh_ScriptStale, EntityName(datacenter, node)), "", null) { Reason = NodeSshVerifyReason.ScriptOld };
@@ -936,5 +1123,6 @@ internal sealed class NodeSshService(
         public int? ExitCode { get; init; }
         public string Stderr { get; init; } = "";
         public NodeSshVerifyReason Reason { get; init; }
+        public bool TooLarge { get; init; }
     }
 }

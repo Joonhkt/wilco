@@ -56,6 +56,9 @@ internal sealed class EndpointUrlRules(bool allowsPlainHttp, Func<string, Cancel
             throw ApiException.Validation(Messages.Validation_Webhook_Forbidden);
     }
 
+    /// <summary>Resolved address allowed (rechecked at the connection by a client that resolves the name itself).</summary>
+    public bool IsAllowed(IPAddress address) => AllowsLocalAddresses || !OutboundAddressRules.IsForbidden(address, OutboundAddressRules.LoopbackAllowed);
+
     /// <summary>Host of each entered URL (main and fallback) checked by <see cref="EnsureHostAllowedAsync" />.</summary>
     public async Task EnsureUrlsAllowedAsync(IEnumerable<string> urls, CancellationToken ct)
     {

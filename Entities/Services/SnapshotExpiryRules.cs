@@ -16,7 +16,10 @@ public enum SnapshotKeepReason
     RebootPending,
     NoAgent,
     AgentSilent,
-    ExecFailed
+    ExecFailed,
+
+    /// <summary>The job of the update did not reach its end (wilco stopped, cancelled): nothing says the VM is fine.</summary>
+    UpdateInterrupted
 }
 
 /// <summary>What a deletion planned for its time still targets: only <see cref="Same" /> gets deleted.</summary>
@@ -199,6 +202,17 @@ public static class SnapshotExpiryRules
         return !automatic && details?.Contains($"« {snapshot} »", StringComparison.Ordinal) == true;
     }
 
+    /// <summary>
+    ///     Snapshot taken before an update, at its set time: true to delete it (update finished), false to keep it (interrupted, failed,
+    ///     cancelled, or job unknown), null while the update is still running.
+    /// </summary>
+    public static bool? UpdateFinished(JobState? job) => job switch
+    {
+        JobState.Ok or JobState.Warning => true,
+        JobState.Pending or JobState.Running or JobState.Waiting => null,
+        _ => false
+    };
+
     public static string AuditActionOf(bool deletionDoneOrTried) => deletionDoneOrTried ? AuditActions.SnapshotDelete : AuditActions.Update;
 
     /// <summary>Sentence of the kept snapshot (job summary, audit).</summary>
@@ -209,6 +223,7 @@ public static class SnapshotExpiryRules
         SnapshotKeepReason.NoAgent => Messages.Packages_Auto_Kept_NoAgent,
         SnapshotKeepReason.AgentSilent => Messages.Packages_Auto_Kept_AgentSilent,
         SnapshotKeepReason.ExecFailed => Messages.Packages_Auto_Kept_ExecFailed,
+        SnapshotKeepReason.UpdateInterrupted => Messages.Packages_Auto_Kept_UpdateInterrupted,
         _ => ""
     };
 

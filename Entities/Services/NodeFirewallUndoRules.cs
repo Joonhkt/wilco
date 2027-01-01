@@ -6,6 +6,13 @@ namespace Entities.Services;
 /// </summary>
 public static class NodeFirewallUndoRules
 {
+    /// <summary>
+    ///     The rules at the top of the host are still the copied ones, in the same order: only then may "Cancel" remove as many from the top.
+    ///     Unreadable (null), or copied rules not given: no.
+    /// </summary>
+    public static bool Untouched(int count, IReadOnlyList<string>? copied, IReadOnlyList<string>? top) =>
+        count == 0 || (copied is not null && top is not null && copied.Count == count && copied.SequenceEqual(top, StringComparer.Ordinal));
+
     /// <summary>Previous values of the copied options, read on the host before the copy: null when the option was not set there.</summary>
     public static Dictionary<string, string?> Previous(IEnumerable<string> copiedKeys, IReadOnlyDictionary<string, string> current)
     {

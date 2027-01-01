@@ -387,6 +387,10 @@ public static partial class ReadyTemplateRules
         _ => F(Messages.Ready_Error_CleanFailed, vmName, exitCode?.ToString(CultureInfo.InvariantCulture) ?? "?", output.Trim())
     };
 
+    /// <summary>Reason of a failed cleanup that its signature does not allow again: the step cannot be retried. <paramref name="sourceId" />: the VM prepared, or copied.</summary>
+    public static string CleanedOnce(string reason, int vmId, string name, int sourceId) =>
+        vmId == sourceId ? F(Messages.Ready_Error_CleanedOnce_Vm, reason, name) : F(Messages.Ready_Error_CleanedOnce_Copy, reason, name, vmId);
+
     /// <summary>Job steps according to the source (Windows from an ISO: unattended installation).</summary>
     public static IReadOnlyList<ReadyStepKind> Plan(ReadyPlanInput input)
     {

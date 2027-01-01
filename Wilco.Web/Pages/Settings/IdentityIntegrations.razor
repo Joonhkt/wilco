@@ -9,6 +9,7 @@
 @* Section and title placed by IntegrationsPage (its style), which only shows it to those who can change the settings. *@
 <SignInProvidersCard/>
 <div id="@ClientDirectoryAnchor">
+    <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
     @if (_Settings is not null)
     {
         <ClientDirectoryCard Settings="_Settings" OnSettingChanged="Replace"/>
@@ -22,9 +23,16 @@
     private bool _Scrolled;
     private List<SettingDto>? _Settings;
 
-    protected override async Task OnInitializedAsync()
+    private ErrorDetail? _Error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    // Settings unreadable: said, never a card that shows "not configured" and would write over the directory in place.
+    private async Task LoadAsync()
     {
-        _Settings = (await _Api.GetSettingsAsync()).Data?.Select(SettingText.Translate).ToList() ?? [];
+        var response = await _Api.GetSettingsAsync();
+        _Error = response.Success ? null : response.Error;
+        _Settings = response.Data?.Select(SettingText.Translate).ToList() ?? _Settings;
     }
 
     private void Replace(SettingDto updated)

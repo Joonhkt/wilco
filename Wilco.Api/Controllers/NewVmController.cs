@@ -48,9 +48,9 @@ public sealed class NewVmController(INewVmService newVm, ICurrentUserAccessor us
         [FromQuery] string? node, CancellationToken ct) =>
         Ok(ApiResponse<NewVmCheckDto>.Ok(await newVm.CheckAsync(datacenterId, vnet, octet, node, users.Current, ct)));
 
-    /// <summary>Creates the VM: everything is checked again, then a job creates the empty VM (new disk, ISO, VNet) and starts it if asked.</summary>
+    /// <summary>Creates the VM: everything is checked again, then a job creates the empty VM (new disk, ISO, VNet or bridge) and starts it if asked.</summary>
     /// <param name="datacenterId">Datacenter.</param>
-    /// <param name="request">Name, VNet, last number of the IP, node, disk storage and size, ISO, vCPU, RAM, start.</param>
+    /// <param name="request">Name, VNet and last number of the IP, or bridge, node, disk storage and size, ISO, vCPU, RAM, start.</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Job started.</response>
     /// <response code="400">Invalid name, IP, storage, ISO or resources.</response>
@@ -63,11 +63,10 @@ public sealed class NewVmController(INewVmService newVm, ICurrentUserAccessor us
 
     /// <summary>
     ///     Creates an LXC: everything is checked again, then a job downloads the template if it is missing, creates the container (fixed IP of
-    ///     the VNet, mount
-    ///     points) and starts it if asked.
+    ///     the VNet, or bridge, mount points) and starts it if asked.
     /// </summary>
     /// <param name="datacenterId">Datacenter.</param>
-    /// <param name="request">Name, template, VNet and IP, node, disks, vCPU, RAM, root access, start.</param>
+    /// <param name="request">Name, template, VNet and IP, or bridge, node, disks, vCPU, RAM, root access, start.</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Job started.</response>
     /// <response code="400">Invalid name, template, IP, disks, resources or access.</response>

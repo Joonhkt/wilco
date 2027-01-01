@@ -95,6 +95,17 @@ public sealed class LaboDatacenterIntegrationTests
     }
 
     [Test]
+    public async Task Arming_WhenOnlyAnotherDatacenterIsAMember_ShouldBeRefused()
+    {
+        var (gil, _) = await UserAsync("gil", ObjectGroupRules.BuiltInId(_Other.Id));
+
+        var challenge = await gil.PostAsync("/api/labo/arming/challenge", null);
+        var arm = await gil.PostAsJsonAsync("/api/labo/arming", new ArmRequest(), ApiFactory.Json);
+
+        Assert.That((challenge.StatusCode, arm.StatusCode), Is.EqualTo((HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)));
+    }
+
+    [Test]
     public async Task Create_WhenOnlyAPoolIsAMember_ShouldRefuse()
     {
         var (eve, _) = await UserAsync("eve", await PoolGroupAsync());

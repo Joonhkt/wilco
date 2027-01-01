@@ -9,7 +9,16 @@ namespace Wilco.Connecteur.Identite;
 ///     identifier), whether their account is active, the wilco groups they are a member of and the identifier under which their direct rights
 ///     are given.
 /// </summary>
-internal sealed record ProxmoxPerson(ProxmoxPersonKind Kind, string ExternalId, string Login, bool Active, IReadOnlyList<string> GroupIds, string? DirectPrincipalId);
+internal sealed record ProxmoxPerson(ProxmoxPersonKind Kind, string ExternalId, string Login, bool Active, IReadOnlyList<string> GroupIds, string? DirectPrincipalId)
+{
+    /// <summary>
+    ///     Is this right theirs: given to one of their groups, or to them? Blocked is also found under the bare identifier of a local account, the one
+    ///     the rights are saved with; any other right given straight to a local account makes no Proxmox account (said in the release notes).
+    /// </summary>
+    public bool Holds(AssignmentDto right) => right.PrincipalType == PrincipalType.Group
+        ? GroupIds.Contains(right.PrincipalId, StringComparer.Ordinal)
+        : DirectPrincipalId is { } direct && (right.PrincipalId == direct || (right.Profile == Profiles.Bloque && right.PrincipalId == AccountRules.LocalId(direct)));
+}
 
 /// <summary>
 ///     What the core reads to place a person's rights on Proxmox: object groups (built-in groups included), preparation roles
@@ -89,9 +98,7 @@ internal static class ProxmoxWishBuilder
         var wishes = new List<ProxmoxIdentityWish>();
         foreach (var person in people)
         {
-            var own = assignments.Where(a =>
-                (a.PrincipalType == PrincipalType.Group && person.GroupIds.Contains(a.PrincipalId, StringComparer.Ordinal))
-                || (a.PrincipalType == PrincipalType.User && person.DirectPrincipalId is not null && a.PrincipalId == person.DirectPrincipalId)).ToList();
+            var own = assignments.Where(person.Holds).ToList();
             var profile = own.Any(a => a.Profile == Profiles.Bloque)
                 ? Profiles.Bloque
                 : own.Where(a => Covers(a, datacenterId, reach)).Select(a => a.Profile).OrderBy(Rank).ThenBy(p => p, StringComparer.Ordinal).FirstOrDefault();
@@ -134,9 +141,7 @@ internal static class ProxmoxWishBuilder
         var infos = new Dictionary<string, PersonInfo>(StringComparer.Ordinal);
         foreach (var person in people)
         {
-            var own = assignments.Where(a =>
-                (a.PrincipalType == PrincipalType.Group && person.GroupIds.Contains(a.PrincipalId, StringComparer.Ordinal))
-                || (a.PrincipalType == PrincipalType.User && person.DirectPrincipalId is not null && a.PrincipalId == person.DirectPrincipalId)).ToList();
+            var own = assignments.Where(person.Holds).ToList();
             var scope = own.Any(a => a.ScopeType == ScopeType.All) ? "all" : "datacenter";
             infos[person.ExternalId] = new PersonInfo(person.Login, scope, person.DirectPrincipalId);
         }

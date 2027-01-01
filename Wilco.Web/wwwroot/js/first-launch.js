@@ -1,5 +1,6 @@
-// First launch (standalone page, without a Blazor circuit): the preview follows the typed name, the chosen logo is displayed at once
-// (refused on the spot if it is neither SVG nor PNG or exceeds 1 MB; the server rechecks), "Next" greyed out as long as the name is empty.
+// First launch (standalone page, without a Blazor circuit): the slide follows the typed name, "Next" is greyed out as long as the name is
+// empty, a chosen file is named at once, and a chosen logo is displayed (refused on the spot if it is neither SVG nor PNG or exceeds 1 MB;
+// the server rechecks).
 (function () {
     const name = document.querySelector('[data-fl-name]');
     const next = document.querySelector('[data-fl-next]');
@@ -16,26 +17,28 @@
         if (next) { next.disabled = initial.length === 0; }
     }
 
-    const file = document.querySelector('[data-fl-file]');
-    if (file) {
+    document.querySelectorAll('[data-fl-file]').forEach(function (file) {
+        const note = file.closest('.fl-row').querySelector('[data-fl-file-text] > span');
         file.addEventListener('change', function () {
             const chosen = file.files && file.files[0];
-            if (!chosen) { return; }
-            const nameEl = document.querySelector('[data-fl-logo-name]');
-            const hint = document.querySelector('[data-fl-logo-hint]');
-            if (nameEl) { nameEl.textContent = chosen.name; }
-            const max = parseInt(file.getAttribute('data-max'), 10);
-            const ok = chosen.size > 0 && chosen.size <= max && /\.(svg|png)$/i.test(chosen.name);
-            if (!ok) {
-                if (hint) { hint.textContent = file.getAttribute('data-refused'); hint.className = 'fl-error'; hint.setAttribute('role', 'alert'); }
+            if (!chosen || !note) { return; }
+            const refused = file.getAttribute('data-refused');
+            if (refused && !(chosen.size > 0 && chosen.size <= parseInt(file.getAttribute('data-max'), 10) && /\.(svg|png)$/i.test(chosen.name))) {
+                note.classList.replace('fl-hint', 'fl-error');
+                note.setAttribute('role', 'alert');
+                note.textContent = refused;
                 file.value = '';
                 return;
             }
+            note.classList.replace('fl-error', 'fl-hint');
+            note.removeAttribute('role');
+            note.textContent = chosen.name;
+            if (file.name !== 'logoFile') { return; }
             const reader = new FileReader();
             reader.onload = function () {
                 document.querySelectorAll('[data-fl-logo]').forEach(function (img) { img.src = reader.result; });
             };
             reader.readAsDataURL(chosen);
         });
-    }
+    });
 })();

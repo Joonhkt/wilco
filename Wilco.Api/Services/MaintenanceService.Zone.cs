@@ -132,7 +132,7 @@ internal sealed partial class MaintenanceService
             inventory.Invalidate(datacenter.Id);
             var nodes = await inventory.GetNodesAsync(datacenter, ct);
             var reader = clients.CreateReader(datacenter);
-            var (quorum, votes) = await ClusterFacts.ReadQuorumVotesAsync(reader, nodes, ct);
+            var (quorum, votes) = await ClusterFacts.ReadQuorumVotesAsync(reader, maintenances.ForQuorum(datacenter.Id, nodes, zone.Nodes), ct);
             var breaks = QuorumRules.GroupLossBreaksQuorum(votes, zone.Nodes, quorum.QDevice);
             // Ceph still required: a group only exists through its CRUSH locations. A maintenance that never read it (checks
             // refused then "continue anyway") or an "absent" reading does not set it aside: not read, the guard does not pass.

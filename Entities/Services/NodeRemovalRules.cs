@@ -25,19 +25,22 @@ public sealed record NodeRemovalGuest
     public string? Problem { get; init; }
 
     /// <summary>
-    ///     Dead node: online nodes that have a replicated copy of its local disks (ZFS); the configuration is moved there, as Proxmox
-    ///     documents for recovering a replicated VM.
+    ///     Dead node: its local disks have, or may have, a copy on an online node. wilco does not take it over (the script of the nodes only moves a VM on
+    ///     shared disks) and never erases it: each reason says where the copy is and what to do, and the removal waits.
     /// </summary>
-    public IReadOnlyList<string> ReplicaNodes { get; init; } = [];
+    public IReadOnlyList<MoveReason> Copies { get; init; } = [];
 
-    /// <summary>Dead node: local disk with no replicated copy on an online node, the VM is lost.</summary>
-    public bool Lost => LocalStorages.Count > 0 && ReplicaNodes.Count == 0;
+    /// <summary>Dead node: local disk without any copy on an online node, the VM is lost.</summary>
+    public bool Lost => LocalStorages.Count > 0 && Copies.Count == 0;
 
     public string Display => string.IsNullOrEmpty(Name) ? VmId.ToString(CultureInfo.InvariantCulture) : Name;
 }
 
 /// <summary>HA group (PVE 8) or node affinity rule (PVE 9) that names the node, with its node list ("pve1:2,pve2:1").</summary>
 public sealed record NodeRemovalHaEntry(string Name, bool Rule, string? Nodes);
+
+/// <summary>HA resource ("vm:104") and its group (PVE 8).</summary>
+public sealed record NodeRemovalHaResource(string Sid, string? Group);
 
 /// <summary>Storage in storage.cfg restricted to nodes (nodes=…) including this one.</summary>
 public sealed record NodeRemovalStorage(string Storage, string? Nodes);
@@ -100,6 +103,9 @@ public sealed record NodeRemovalCeph
     public bool Present => Installed && (Osds.Count > 0 || Monitor || Manager || Mds);
 }
 
+/// <summary>Quorum votes (corosync.conf): those of the node, those of the others, and those of the others that are online.</summary>
+public sealed record NodeRemovalVotes(int Node, int Others, int OnlineOthers);
+
 /// <summary>What the API read before removing a node from the cluster.</summary>
 public sealed record NodeRemovalFacts
 {
@@ -115,6 +121,13 @@ public sealed record NodeRemovalFacts
     public IReadOnlyList<NodeRemovalHaEntry>? Ha { get; init; } = [];
 
     public string? HaError { get; init; }
+
+    /// <summary>HA resources of the cluster (none if unreadable: see <see cref="NodeRemovalGuest.HaManaged" />).</summary>
+    public IReadOnlyList<NodeRemovalHaResource> HaResources { get; init; } = [];
+
+    /// <summary>The removal is signed with a passkey, which names each object that it changes.</summary>
+    public bool Passkey { get; init; }
+
     public NodeRemovalCeph Ceph { get; init; } = new();
     /// <summary>Scheduled backups restricted to the node ("node=" in jobs.cfg); null: unreadable.</summary>
     public IReadOnlyList<string>? PinnedBackups { get; init; } = [];
@@ -131,6 +144,9 @@ public sealed record NodeRemovalFacts
     /// <summary>Other online nodes.</summary>
     public int OnlineOthers { get; init; }
 
+    /// <summary>Votes read; null: one for each node.</summary>
+    public NodeRemovalVotes? Votes { get; init; }
+
     /// <summary>Cluster quorum now; null: unknown.</summary>
     public bool? Quorate { get; init; }
 
@@ -140,6 +156,12 @@ public sealed record NodeRemovalFacts
     public string? Runner { get; init; }
 
     public string? RunnerProblem { get; init; }
+
+    /// <summary>Offline node: whether it is really powered off (<see cref="NodeOffRules" />); null: online node.</summary>
+    public NodeOffReading? Off { get; init; }
+
+    /// <summary>Online node: why its shutdown is refused for a network change that waits (<see cref="PendingNetworkRules" />); null: nothing.</summary>
+    public string? PendingNetwork { get; init; }
 }
 
 /// <summary>Change to storage.cfg: storage removed (only this node), or its node list without it.</summary>
@@ -159,7 +181,7 @@ public static class NodeRemovalRules
     /// <summary>
     ///     Dead node: replication to this node has already run (its 1st synchronization creates the volumes): every local disk of the VM
     ///     ("storage:volume" in its configuration) is on the target node. No local disk, or an unreadable storage, or a single missing
-    ///     disk: no copy (a VM is never recovered with a missing disk).
+    ///     disk: no whole copy.
     /// </summary>
     public static bool HasReplica(IReadOnlyCollection<string> volumes, IReadOnlyDictionary<string, IReadOnlyList<string>> present)
     {
@@ -175,8 +197,39 @@ public static class NodeRemovalRules
         ArgumentNullException.ThrowIfNull(facts);
         return new NodeRemovalPlanDto
         {
-            Node = facts.Node, Online = facts.Online, Steps = Steps(facts), Quorum = QuorumLine(facts), Refusals = Refusals(facts), Runner = facts.Runner
+            Node = facts.Node, Online = facts.Online, Steps = Steps(facts), Quorum = QuorumLine(facts), Refusals = Refusals(facts), Runner = facts.Runner,
+            OffUnproven = facts.Off is { Unproven: true }, Targets = Targets(facts)
         };
+    }
+
+    /// <summary>
+    ///     Objects that the removal changes, as the passkey names them: the node, its VMs and containers, their HA resource (moved or deleted), the
+    ///     resources of a group left empty, the HA groups and rules that name the node, its OSDs, the storages and the replications of its configuration.
+    /// </summary>
+    public static IReadOnlyList<string> Targets(NodeRemovalFacts facts)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        var ha = facts.Ha ?? [];
+        var emptied = ha.Where(e => !e.Rule && WithoutNode(e.Nodes, facts.Node) is null).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. new[] { PasskeyPlan.NodeTarget(facts.Node) }
+                .Concat(facts.Guests.Select(g => PasskeyPlan.GuestTarget(g.Type, g.VmId)))
+                .Concat(facts.Guests.Where(g => (facts.Online || g.Lost) && (g.HaManaged || facts.HaResources.Any(r => r.Sid == Sid(g)))).Select(g => "resources/" + Sid(g)))
+                .Concat(facts.HaResources.Where(r => r.Group is { } group && emptied.Contains(group)).Select(r => "resources/" + r.Sid))
+                .Concat(ha.Select(e => (e.Rule ? "rules/" : "groups/") + e.Name))
+                .Concat(facts.Ceph.Osds.Order().Select(id => string.Create(CultureInfo.InvariantCulture, $"osd/{id}")))
+                .Concat(StorageChanges(facts.Storages ?? [], facts.Node).Select(c => PasskeyPlan.StorageTarget(c.Storage)))
+                .Concat(ReplicationsToDrop(facts.Replications ?? [], facts.Node, facts.Online).Select(r => "replication/" + r.Id))
+                .Distinct(StringComparer.Ordinal)
+        ];
+    }
+
+    /// <summary>HA resource of a guest ("vm:104", "ct:201").</summary>
+    public static string Sid(NodeRemovalGuest guest)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        return string.Create(CultureInfo.InvariantCulture, $"{(guest.Type == GuestType.Lxc ? "ct" : "vm")}:{guest.VmId}");
     }
 
     /// <summary>The steps, in job order: HA, VMs, Ceph, config, shutdown (online node), delnode, leftovers.</summary>
@@ -193,7 +246,12 @@ public static class NodeRemovalRules
         if (facts.Online)
             steps.Add(new NodeRemovalStepDto { Kind = NodeRemovalStepKind.Shutdown, Label = F(Messages.NodeRemoval_Step_Shutdown, facts.Node) });
         steps.Add(facts.Runner is { } runner
-            ? new NodeRemovalStepDto { Kind = NodeRemovalStepKind.Delnode, Label = DelnodeCommand(facts.Node), Detail = F(Messages.NodeRemoval_Step_Delnode_Detail, runner) }
+            ? new NodeRemovalStepDto
+            {
+                Kind = NodeRemovalStepKind.Delnode, Label = DelnodeCommand(facts.Node), Detail = F(Messages.NodeRemoval_Step_Delnode_Detail, runner),
+                // Said right above the name to type again: that is what the name confirms.
+                Warning = facts.Off is { Unproven: true } ? F(Messages.NodeRemoval_Off_Unproven, facts.Node) : null
+            }
             : new NodeRemovalStepDto { Kind = NodeRemovalStepKind.Delnode, Label = DelnodeCommand(facts.Node), Warning = facts.RunnerProblem ?? Messages.NodeRemoval_NoRunner });
         steps.Add(new NodeRemovalStepDto { Kind = NodeRemovalStepKind.Traces, Label = Messages.NodeRemoval_Step_Traces, Detail = TracesDetail(facts) });
         return steps;
@@ -239,7 +297,7 @@ public static class NodeRemovalRules
             yield break;
         }
 
-        var recovered = f.Guests.Where(g => !g.Lost).ToList();
+        var recovered = f.Guests.Where(g => g is { Lost: false, Copies.Count: 0 }).ToList();
         if (recovered.Count > 0)
         {
             yield return new NodeRemovalStepDto
@@ -333,14 +391,14 @@ public static class NodeRemovalRules
     {
         ArgumentNullException.ThrowIfNull(facts);
         var refusals = new List<string>();
+        if (facts.Off is { } off && OffRefusal(facts.Node, off, confirmed: true) is { } running)
+            refusals.Add(running);
+        if (facts.PendingNetwork is { } network)
+            refusals.Add(network);
         if (facts.ClusterNodes < 2)
             refusals.Add(Messages.NodeRemoval_LastNode);
-        else if (facts.Quorate == false)
-            refusals.Add(Messages.NodeRemoval_NoQuorum);
-        else if (VotesAfter(facts) is not { } votes)
-            refusals.Add(Messages.NodeRemoval_QDeviceUnknown);
-        else if (!Keeps(votes))
-            refusals.Add(F(Messages.NodeRemoval_QuorumLost, facts.Node, Votes(votes)));
+        else if (QuorumRefusal(facts) is { } quorum)
+            refusals.Add(quorum);
 
         if (facts.Ceph.Error is { } cephError)
             refusals.Add(F(Messages.NodeRemoval_CephUnreadable, cephError));
@@ -350,6 +408,7 @@ public static class NodeRemovalRules
             refusals.Add(daemons);
         if (facts.GuestsError is { } guestsError)
             refusals.Add(F(Messages.NodeRemoval_GuestsUnreadable, facts.Node, guestsError));
+        refusals.AddRange(CopyRefusals(facts.Guests));
         if (facts.Runner is null)
             refusals.Add(facts.RunnerProblem ?? Messages.NodeRemoval_NoRunner);
         // Proxmox no longer runs a backup restricted to a removed node: its VMs would no longer be backed up, without any notice.
@@ -357,7 +416,46 @@ public static class NodeRemovalRules
             refusals.Add(Messages.NodeRemoval_BackupsUnreadable);
         else if (facts.PinnedBackups.Count > 0)
             refusals.Add(F(Messages.NodeRemoval_PinnedBackups, facts.Node, ObjectList.Block(facts.PinnedBackups)));
+        if (facts.Passkey && Targets(facts).Count is var named and > PasskeyPlan.MaxTargets)
+            refusals.Add(F(Messages.NodeRemoval_TooManyTargets, facts.Node, named, PasskeyPlan.MaxTargets));
         return refusals;
+    }
+
+    /// <summary>
+    ///     Quorum absent, unreadable, or lost without the node; an online node is also stopped before it leaves: off, it stays expected in the quorum
+    ///     until <c>pvecm delnode</c>, which needs the quorum. Judged at launch, then again just before the stop and before the removal. Null: kept.
+    /// </summary>
+    public static string? QuorumRefusal(NodeRemovalFacts facts)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        if (facts.Quorate != true)
+            return Messages.NodeRemoval_NoQuorum;
+        if (VotesAfter(facts) is not { } after)
+            return Messages.NodeRemoval_QDeviceUnknown;
+        if (!Keeps(after))
+            return F(Messages.NodeRemoval_QuorumLost, facts.Node, Votes(after));
+        var stopped = (after.Present, after.Expected + VotesOf(facts).Node);
+        return !facts.Online || Keeps(stopped)
+            ? null
+            : F(facts.ClusterNodes == 2 ? Messages.NodeRemoval_StopTwoNodes : Messages.NodeRemoval_StopQuorumLost, facts.Node, Votes(stopped));
+    }
+
+    private static NodeRemovalVotes VotesOf(NodeRemovalFacts facts) => facts.Votes ?? new NodeRemovalVotes(1, Math.Max(0, facts.ClusterNodes - 1), facts.OnlineOthers);
+
+    /// <summary>VMs of a dead node whose disks have a copy elsewhere: where it is and what to do, one line per copy.</summary>
+    public static IEnumerable<string> CopyRefusals(IEnumerable<NodeRemovalGuest> guests) =>
+        guests.SelectMany(g => g.Copies.Select(c => Words.Labeled(g.Name.Length > 0 ? $"{g.Name} ({g.VmId})" : g.Display, MoveTexts.Sentence(c))));
+
+    /// <summary>
+    ///     Refusal of an offline node that still answers (its VMs may run there: started elsewhere, they would write twice to the same disks), or
+    ///     whose power-off nothing proves without the request having <paramref name="confirmed" /> it; null: it may be removed.
+    /// </summary>
+    public static string? OffRefusal(string node, NodeOffReading off, bool confirmed)
+    {
+        ArgumentNullException.ThrowIfNull(off);
+        if (off.Answers.Count > 0)
+            return F(Messages.NodeRemoval_Off_Answers, node, ObjectList.Block(off.Answers));
+        return off.Unproven && !confirmed ? F(Messages.NodeRemoval_Off_Unconfirmed, node) : null;
     }
 
     /// <summary>"Quorum without pve-demo3: 2 votes out of 2, kept."; null if the QDevice is unreadable or if no node remains.</summary>
@@ -375,19 +473,19 @@ public static class NodeRemovalRules
         F(Words.Of(votes.Present, Messages.NodeRemoval_Votes_One, Messages.NodeRemoval_Votes_Many), votes.Present, votes.Expected);
 
     /// <summary>
-    ///     Votes present and expected once the node is removed: the other nodes (one vote each) and the QDevice if configured (its vote
+    ///     Votes present and expected once the node is removed: the other nodes and the QDevice if configured (its vote
     ///     present if it answers); null if the QDevice could not be read.
     /// </summary>
     public static (int Present, int Expected)? VotesAfter(NodeRemovalFacts facts)
     {
         ArgumentNullException.ThrowIfNull(facts);
-        var others = Math.Max(0, facts.ClusterNodes - 1);
+        var (_, others, online) = VotesOf(facts);
         return facts.QDevice switch
         {
             QDeviceState.Unknown => null,
-            QDeviceState.Absent => (facts.OnlineOthers, others),
-            QDeviceState.Connected => (facts.OnlineOthers + 1, others + 1),
-            _ => (facts.OnlineOthers, others + 1)
+            QDeviceState.Absent => (online, others),
+            QDeviceState.Connected => (online + 1, others + 1),
+            _ => (online, others + 1)
         };
     }
 

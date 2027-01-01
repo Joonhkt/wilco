@@ -51,10 +51,12 @@ else
     var lockLabel = GuestFacts.LockLabel(g.Lock);
     var os = DisplayFormat.OsType(_Guest.OsType);
     var locked = Locked;
+    var sheet = SheetKey;
     var powerOff = !_Guest.Allows(Capabilities.VmPower) || _Busy || _Access.IsViewingAs || locked;
     // Shutdown, start or reboot in progress: everything is greyed out except "Force stop" (Back up, Migrate, "…" menu included).
     // Hibernation ("suspended" lock): Proxmox refuses any modification, Start (which resumes it) stays allowed.
-    var busyReason = locked ? GuestLockRules.Tooltip : GuestLockRules.HibernatedReason(g.Lock)
+    // Leftover lock: no task to wait for, the pill of the header says what to do.
+    var busyReason = locked ? StaleReason ?? GuestLockRules.Tooltip : GuestLockRules.BlockedReason(_Guest)
         ?? (PowerShown is { } running ? TextRules.Capitalize(GuestSheetRules.PowerTaskLabel(running.Type)) : null);
     // A greyed out action of the ⋯ menu always says why (bubble on hover), even in "view as".
     var viewWhy = _Access.IsViewingAs ? T("Lecture seule (voir comme)") : null;
@@ -132,18 +134,35 @@ else
                             <i class="bi bi-building" aria-hidden="true"></i> @T("Client : {0} ›", client.Name)
                         </a>
                     }
-                    @if (_LockInfo is { Stale: true } && _Relocated is { } relocated)
+                    @if (_Relocated is { } relocated && (_LockInfo is { Stale: true } || (_LockInfo is null && g.IsStopped)))
                     {
                         @* Stopped copy kept from a relocation: its "migrate" lock is intended (not "Leftover lock"), link to the VM in service. *@
                         <a class="sheet-chip vm-stale-pill" href="@(relocated.KeptOnSource ? AppLinks.Guest(relocated.DestinationId, relocated.TargetVmId) : AppLinks.Guest(relocated.SourceId, relocated.VmId))"
                            title="@T("Gardée arrêtée, rappel le {0}", relocated.ReminderAt?.ToLocalTime().ToString("dd/MM", CultureInfo.CurrentCulture))">
                             @(relocated.KeptOnSource ? T("déménagée à {0}", relocated.DestinationName) : T("revenue à {0}", relocated.SourceName)) ›
                         </a>
+                        @if (relocated.JobId is { } relocation)
+                        {
+                            <a class="sheet-chip" href="/jobs/@Uri.EscapeDataString(relocation)">@(relocated.KeptOnSource ? T("Supprimer ou ramener ›") : T("Supprimer la copie ›"))</a>
+                        }
                     }
                     else if (_LockInfo is { Stale: true })
                     {
                         <button type="button" class="sheet-chip vm-stale-pill" title="@T("Verrou resté sans tâche : voir sa cause, débloquer")" @onclick="OpenStaleAsync">
                             @T("Verrou resté ›")
+                        </button>
+                    }
+                    @if (RestoreCut)
+                    {
+                        @* Its restore did not finish: nothing to start, a backup to restore again. *@
+                        <button type="button" class="sheet-chip vm-stale-pill" title="@RestoreCutReason" @onclick="@(() => SelectTab("backups"))">
+                            @T("Restauration inachevée ›")
+                        </button>
+                    }
+                    else if (RollbackHalfway)
+                    {
+                        <button type="button" class="sheet-chip vm-stale-pill" title="@Messages.Guest_RollbackHalfway" @onclick="@(() => SelectTab("snapshots"))">
+                            @T("Retour inachevé ›")
                         </button>
                     }
                     @if (_Evacuated is { } evacuated)
@@ -293,7 +312,7 @@ else
                             var suspendWhy = busyReason ?? viewWhy ?? (!_Guest.AllowedActions.Contains(PowerAction.Suspend) ? (g.IsStopped ? T("La VM est arrêtée.") : T("Seulement une VM en marche")) : null);
                             <DisabledReason Reason="@suspendWhy" Side="true" CssClass="why-block">
                             <button class="vm-more-item" role="menuitem" disabled="@(powerOff || suspendWhy is not null)"
-                                    @onclick="() => PowerAsync(PowerAction.Suspend)" title="@(locked ? GuestLockRules.Tooltip : suspendWhy ?? T("Mettre en pause, la RAM est gardée"))">
+                                    @onclick="() => PowerAsync(PowerAction.Suspend)" title="@(suspendWhy ?? T("Mettre en pause, la RAM est gardée"))">
                                 <i class="bi bi-pause-fill"></i> @T("Suspendre")
                             </button>
                             </DisabledReason>
@@ -303,7 +322,7 @@ else
                             @* Infrequent: "Eject all" here; "Insert a CD" stays in Resources. *@
                             <DisabledReason Reason="@(busyReason ?? viewWhy)" Side="true" CssClass="why-block">
                             <button class="vm-more-item" role="menuitem" disabled="@(busyReason is not null || _Access.IsViewingAs)" @onclick="EjectAllAsync"
-                                    title="@(locked ? GuestLockRules.Tooltip : T("Retirer les ISO de tous les lecteurs CD"))">
+                                    title="@(busyReason ?? T("Retirer les ISO de tous les lecteurs CD"))">
                                 <i class="bi bi-eject" aria-hidden="true"></i> @T("Tout éjecter")
                             </button>
                             </DisabledReason>
@@ -484,7 +503,8 @@ else
                                 <span class="vm-more-separator" role="separator"></span>
                             }
                             @* Proxmox protection: Proxmox would refuse the deletion (the API too, before it). *@
-                            var deleteWhy = busyReason ?? (_Guest.Protected ? ProtectedReason : null);
+                            @* An unfinished copy, on the contrary, is there to be deleted. *@
+                            var deleteWhy = (!locked && GuestLockRules.IsHalfCopy(_Guest) ? null : busyReason) ?? (_Guest.Protected ? ProtectedReason : null);
                             <DisabledReason Reason="@deleteWhy" Side="true" CssClass="why-block">
                             <button class="vm-more-item act-red" role="menuitem" disabled="@(deleteWhy is not null)" @onclick="OpenDeleteAsync"
                                     title="@(g.IsRunning ? T("Arrêter puis supprimer la VM et ses disques") : T("Supprimer la VM et ses disques (et, au choix, ses sauvegardes PBS)"))">
@@ -528,7 +548,7 @@ else
 
         @if (_Guest.Allows(Capabilities.VmPower))
         {
-            <PowerButtons Row="true" ShowPower="@(!g.IsTemplate)" Allowed="@(a => !powerOff && _Guest.AllowedActions.Contains(a) && (PowerShown is null || GuestSheetRules.AllowedDuringPowerTask(a)))"
+            <PowerButtons Row="true" ShowPower="@(!g.IsTemplate)" Allowed="@(a => !powerOff && !(RestoreCut && a == PowerAction.Start) && _Guest.AllowedActions.Contains(a) && (PowerShown is null || GuestSheetRules.AllowedDuringPowerTask(a)))"
                           Title="PowerTitle" ShowForceStop="@(PowerShown is not null && _Guest.AllowedActions.Contains(PowerAction.Stop))"
                           ShowResume="@_Guest.AllowedActions.Contains(PowerAction.Resume)"
                           ShowReset="@(g.Type != GuestType.Lxc)" OnPower="PowerAsync" ShowMigrate="_CanSeeMigration" MigrateDisabled="@(busyReason is not null || MigrateWhy is not null)"
@@ -601,15 +621,7 @@ else
         @* Usage tiles: their stat in the panel on the right; in the side-by-side view (Embedded), the VM's stats page. *@
         <CascadingValue Value="Slide" IsFixed="true">
             <GuestSummaryTab @key="SheetKey" Guest="_Guest" ReadToken="_RefreshToken" Datacenter="_DatacenterRef" Locked="locked" BusyReason="@busyReason" OnChanged="LoadAsync" OnShowTasks="@(() => SelectTab("tasks"))"
-                             OnAddDisk="@(_Guest.Allows(Capabilities.VmDisks) ? EventCallback.Factory.Create(this, OpenAddDiskAsync) : default)"
-                             OnAddNetwork="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create(this, OpenAddNetworkAsync) : default)"
-                             OnEditNetwork="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestNetwork>(this, OpenEditNetworkAsync) : default)"
-                             OnRemoveDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<string>(this, RemoveDiskAsync) : default)"
-                             OnEditDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _EditDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
-                             OnDetachDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _DetachDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
-                             OnAttachDisk="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create<GuestDisk>(this, d => _AttachDiskDialog?.ShowAsync(d) ?? Task.CompletedTask) : default)"
-                             OnBootOrder="@(_Guest.Allows(Capabilities.VmConfig) ? EventCallback.Factory.Create(this, () => _BootOrderDialog?.ShowAsync() ?? Task.CompletedTask) : default)"
-                             OnMoveDisks="OpenDisksMoveAsync" OnOpenHa="OpenHaAsync" HaPending="_HaPending is not null" Addresses="_Addresses" TasksRead="_TasksRead"
+                             OnEditDisks="OpenDisksAsync" OnEditNetworks="OpenNetworksAsync" OnOpenHa="OpenHaAsync" HaPending="_HaPending is not null" Addresses="_Addresses" TasksRead="_TasksRead"
                              Services="_Services" OnShowServices="@(() => SelectTab("services"))" OnShowPending="OpenRebootAsync" OnAgentRestart="OpenAgentAsync"/>
         </CascadingValue>
         @if (!Embedded)
@@ -666,16 +678,16 @@ else
         </div>
     }
 
-    @if (_Guest.Allows(Capabilities.VmDisks))
-    {
-        <GuestDisksMoveDialog @ref="_DisksDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" SnapshotNames="@(_SnapshotList?.Select(s => s.Name).ToList())" OnChanged="OnOperationDoneAsync"/>
-        <GuestAddDiskDialog @ref="_AddDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
-    }
+    @* The windows follow the VM they were opened on: when the page moves to another VM, they start again closed (never an action on the new one).
+       Their own key: the open tab, just above, already has SheetKey, and two neighbours with the same key break the page. *@
+    <div class="vm-dialogs" @key="@(("windows", SheetKey))">
     @* "Clone" of the "…" menu: the same function as its entry (Create VMs), not the disks one. *@
     @if (_Guest.Allows(Capabilities.VmCreate))
     {
         <GuestCloneDialog @ref="_CloneDialog" Guest="_Guest" Datacenter="_DatacenterRef" OnChanged="OnOperationDoneAsync"/>
     }
+    @* Disks and Network: one window each, where every action unfolds. *@
+    <GuestDisksDialog @ref="_DisksDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" Why="@busyReason" SnapshotNames="@(_SnapshotList?.Select(s => s.Name).ToList())" OnChanged="OnOperationDoneAsync"/>
     <GuestMigrationDialog @ref="_MigrationDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
     @if (_Guest.Allows(Capabilities.VmMigrate))
     {
@@ -683,13 +695,7 @@ else
     }
     @if (_Guest.Allows(Capabilities.VmConfig))
     {
-        <GuestAddNetworkDialog @ref="_AddNetworkDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
-        <GuestEditDiskDialog @ref="_EditDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
-        <GuestDetachDiskDialog @ref="_DetachDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
-        <GuestAttachDiskDialog @ref="_AttachDiskDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
-        <GuestBootOrderDialog @ref="_BootOrderDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"
-                              OnAddCloudInit="@(() => _CloudInitDriveDialog?.ShowAsync() ?? Task.CompletedTask)"/>
-        <GuestCloudInitDriveDialog @ref="_CloudInitDriveDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" OnChanged="OnOperationDoneAsync"/>
+        <GuestNetworksDialog @ref="_NetworksDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked" Why="@busyReason" OnChanged="OnOperationDoneAsync"/>
         <GuestPackagesDialog @ref="_PackagesDialog"/>
         <GuestDistUpgradeDialog @ref="_DistDialog"/>
         <GuestDefenderDialog @ref="_DefenderDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
@@ -697,11 +703,15 @@ else
     @if (_Guest.Allows(Capabilities.VmCommand))
     {
         <GuestCommandDialog @ref="_CommandDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
+    }
+    @* Same condition as its entry of the "…" menu, not that of the commands. *@
+    @if (_Guest.Allows(Capabilities.AppInstall) || _Access.Has(Capabilities.AppTemplatesManage))
+    {
         <AppInstallDialog @ref="_AppInstallDialog" Guest="_Guest" Datacenter="_DatacenterRef"/>
     }
     @if (_Guest.Allows(Capabilities.VmHa))
     {
-        <GuestHaDialog @ref="_HaDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked || _HaPending is not null" OnApplied="WaitHaAsync" OnChanged="LoadAsync"/>
+        <GuestHaDialog @ref="_HaDialog" Guest="_Guest" Datacenter="_DatacenterRef" Locked="locked || _HaPending is not null" OnApplied="@((HaExpectation expected) => WaitHaAsync(sheet, expected))" OnChanged="LoadAsync"/>
     }
     <DockerConnectDialog @ref="_DockerConnect" PublicKey="@_DockerKey" OnSaved="OnDockerConnectedAsync"/>
     @if (_BackupData is not null)
@@ -720,4 +730,5 @@ else
     <SnapshotLastDialog @ref="_SnapshotLastDialog" OnLaunched="@(_ => LoadAsync())"/>
     <GuestOperationsDialog @ref="_OperationsDialog" Guest="_Guest" Datacenter="_DatacenterRef" ShowLog="ShowTaskLogAsync"/>
     <TaskLogDialog @ref="_LogDialog"/>
+    </div>
 }

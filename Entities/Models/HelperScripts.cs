@@ -42,7 +42,7 @@ public sealed record HelperScriptCatalogDto
 
 /// <summary>
 ///     Launch of a Helper-Scripts script: chosen script and its modified values, like a New LXC: name, VNet and last
-///     number of the IP (the VMID is derived from it), node, storage and disk size, vCPU, RAM in MB (in steps of 512 MB).
+///     number of the IP (the VMID is derived from it) or bridge of the node with a fixed address, node, storage and disk size, vCPU, RAM in MB (in steps of 512 MB).
 /// </summary>
 public sealed record HelperScriptRequest
 {
@@ -50,6 +50,14 @@ public sealed record HelperScriptRequest
     public string Name { get; init; } = "";
     public string Vnet { get; init; } = "";
     public int Octet { get; init; }
+
+    /// <summary>Bridge of the node instead of a VNet: next free number; the node script takes neither DHCP nor a VLAN.</summary>
+    public string? Bridge { get; init; }
+
+    /// <summary>Address in CIDR and gateway on <see cref="Bridge" />, both required.</summary>
+    public string? Ip { get; init; }
+
+    public string? Gateway { get; init; }
     public string Node { get; init; } = "";
     public string Storage { get; init; } = "";
     public int DiskGb { get; init; }

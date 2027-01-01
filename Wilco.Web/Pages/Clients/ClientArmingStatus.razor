@@ -113,7 +113,7 @@
         var challenge = await _Api.GetClientArmingChallengeAsync(Code);
         if (!challenge.Success || challenge.Data is null)
             _Toasts.ShowError(challenge.Error, Messages.Ui_ArmFailed);
-        else if (!challenge.Data.Required)
+        else if (challenge.Data is { Required: false, Passkey: false })
             Armed(await _Api.ArmClientAsync(Code, null));
         else
         {

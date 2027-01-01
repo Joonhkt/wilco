@@ -38,6 +38,7 @@ public sealed class NodeSshRulesTests
             ("NodeScript_ShouldControlTheOsdArgumentsBeforeRunningPveceph", NodeScript_ShouldControlTheOsdArgumentsBeforeRunningPveceph),
             ("InstallCommand_ShouldPoseTheScriptAndRestrictTheKeyToItOnce", InstallCommand_ShouldPoseTheScriptAndRestrictTheKeyToItOnce),
             ("PublicKeyBlob_ShouldFollowTheOpenSshEcdsaFormat", PublicKeyBlob_ShouldFollowTheOpenSshEcdsaFormat),
+            ("UpgradeOnly_ShouldTakeNamesAloneAndReadWhatWouldBeRemoved", UpgradeOnly_ShouldTakeNamesAloneAndReadWhatWouldBeRemoved),
             ("Upgrade_WhenAlreadyRunning_ShouldReturnTheRealOutcome", Upgrade_WhenAlreadyRunning_ShouldReturnTheRealOutcome),
             ("NodeScript_WhenDirs_ShouldControlThePathAndOnlyRead", NodeScript_WhenDirs_ShouldControlThePathAndOnlyRead),
             ("NodeScript_ShouldAcceptOnlyTheKnownCommandsOnTheNodeItself", NodeScript_ShouldAcceptOnlyTheKnownCommandsOnTheNodeItself),
@@ -54,7 +55,7 @@ public sealed class NodeSshRulesTests
             ("""ParseCheck_ShouldReadTheScriptVersionFromItsAnswer ("wilco-maint -3 pve1\n", Garbage)""", () => ParseCheck_ShouldReadTheScriptVersionFromItsAnswer("wilco-maint -3 pve1\n", NodeScriptVersion.Garbage)),
             ("""ParseCheck_ShouldReadTheScriptVersionFromItsAnswer ("wilco-maint 0.50.1.1 pve1\n", 0.50.1.1)""", () => ParseCheck_ShouldReadTheScriptVersionFromItsAnswer("wilco-maint 0.50.1.1 pve1\n", NodeScriptVersion.Of(0, 50, 1, 1))),
             ("""ParseCheck_ShouldReadTheScriptVersionFromItsAnswer ("wilco-maint 0.50.1.1 \n", null)""", () => ParseCheck_ShouldReadTheScriptVersionFromItsAnswer("wilco-maint 0.50.1.1 \n", null)),
-            ("ScriptVersion_ShouldFollowWilcoAndRankOldIntegersBeforeIt", ScriptVersion_ShouldFollowWilcoAndRankOldIntegersBeforeIt),
+            ("ScriptVersion_ShouldBeItsOwnAndRankOldIntegersBeforeIt", ScriptVersion_ShouldBeItsOwnAndRankOldIntegersBeforeIt),
             ("FakeScriptVersion_ShouldBeTheOneEmbeddedByTheApplication", FakeScriptVersion_ShouldBeTheOneEmbeddedByTheApplication),
             ("RouteArgument_WithValidValues_ShouldJoinHopsWaitAndTargets", RouteArgument_WithValidValues_ShouldJoinHopsWaitAndTargets),
             ("""OsdIdArgument_ShouldBeAPlainNumberWithinTheScriptBounds (0, "0")""", () => OsdIdArgument_ShouldBeAPlainNumberWithinTheScriptBounds(0, "0")),
@@ -198,9 +199,15 @@ public sealed class NodeSshRulesTests
                         NodeSshCommand.CephConfigGet, NodeSshCommand.HostPackages, NodeSshCommand.DefenderStatus, NodeSshCommand.NicPinCheck,
                         NodeSshCommand.NicPinVerify, NodeSshCommand.CorosyncPing, NodeSshCommand.CorosyncConfRead, NodeSshCommand.PbsProbe, NodeSshCommand.SysUsage, NodeSshCommand.CorosyncLinks, NodeSshCommand.CephPoolQuotas, NodeSshCommand.ChronyTracking, NodeSshCommand.RootPubkey, NodeSshCommand.NicSpeeds,
                         NodeSshCommand.DiskSedScan, NodeSshCommand.DistCheck, NodeSshCommand.Pve8to9,
-                        NodeSshCommand.BootFacts, NodeSshCommand.DmiMemory, NodeSshCommand.VhostFacts, NodeSshCommand.CephOkToStop, NodeSshCommand.CephSpace
+                        NodeSshCommand.BootFacts, NodeSshCommand.DmiMemory, NodeSshCommand.VhostFacts, NodeSshCommand.CephOkToStop, NodeSshCommand.CephSpace,
+                        NodeSshCommand.PackagesBusy
                     }),
                     "lectures : ni armement, ni audit");
+                Assert.That((int)NodeSshCommand.PackagesBusy, Is.EqualTo(135), "même numéro que la version Rust");
+                Assert.That(((int)NodeSshCommand.UpgradeOnly, NodeSshRules.MinVersion(NodeSshCommand.UpgradeOnly)),
+                    Is.EqualTo((136, NodeScriptVersion.Parse("1.0.0-beta.6"))), "chosen packages of a host");
+                Assert.That(new[] { NodeSshCommand.PackagesBusy, NodeSshCommand.NetApply }.Select(NodeSshRules.MinVersion),
+                    Is.All.EqualTo(NodeScriptVersion.Parse("1.0.0-beta.4")), "packages-busy, et cidr6 dans le plan réseau");
                 Assert.That(NodeSshRules.MinVersion(NodeSshCommand.Dirs), Is.EqualTo(16), "dossiers du fleecing, reçu par self-update");
                 Assert.That(NodeSshRules.MinVersion(NodeSshCommand.Listen), Is.EqualTo(4), "services, reçu par self-update");
                 Assert.That(new[] { NodeSshCommand.ChronyTracking, NodeSshCommand.RootPubkey, NodeSshCommand.QDeviceUninstall, NodeSshCommand.QnetdInstall, NodeSshCommand.QnetdRemove }
@@ -323,19 +330,18 @@ public sealed class NodeSshRulesTests
         void NodeScript_WhenListenVersion21_ShouldReadSoftwareOnlyAndPoseEveryTemplate()
         {
             var script = NodeSshRules.NodeScript();
-            var probe = NodeSshRules.SoftwareProbe + NodeSshRules.TitleAndHeaders;
-            var powershell = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(NodeSshRules.WindowsProbeEncoded()));
+            var probe = NodeScriptParts.Quoted("probe");
+            var powershell = NodeScriptParts.WindowsProbe;
 
             Assert.Multiple(() =>
             {
                 Assert.That(NodeSshRules.ScriptVersion, Is.GreaterThanOrEqualTo(NodeSshRules.SoftwareSince), "logiciels, reçu par self-update");
                 Assert.That(script, Does.Not.Match("@[A-Z]+@"), "gabarits posés");
                 Assert.That(probe, Does.Not.Contain("'"), "le probe est entre apostrophes dans le script");
-                Assert.That(script, Does.Contain("dpkg-query -W").And.Contain("rpm -qa").And.Contain($"head -n {NodeSshRules.ListenMaxPackages}"));
+                Assert.That(script, Does.Contain("dpkg-query -W").And.Contain("rpm -qa").And.Contain("head -n 5000"));
                 Assert.That(NodeSshRules.ScriptVersion, Is.GreaterThanOrEqualTo(22), "contexte SELinux, erreur de rpm, apk");
                 Assert.That(script, Does.Contain("/proc/self/attr/current").And.Contain("pkgerr=rpm").And.Contain("apk list -I"));
                 Assert.That(script, Does.Contain($"--timeout {NodeSshRules.WindowsProbeSeconds} -- powershell -NoProfile -NonInteractive"));
-                Assert.That(powershell, Is.EqualTo(NodeSshRules.WindowsProbe.Replace("\r\n", "\n", StringComparison.Ordinal)));
                 Assert.That(probe + powershell, Does.Not.Contain("Set-").And.Not.Contain("apt ").And.Not.Contain(" rm ").And.Not.Contain("Remove-"), "lecture seule");
             });
         }
@@ -604,8 +610,8 @@ public sealed class NodeSshRulesTests
         void Upgrade_WhenAlreadyRunning_ShouldReturnTheRealOutcome()
         {
             var script = NodeSshRules.NodeScript();
-            var start = script.IndexOf("upgrade) no_arg", StringComparison.Ordinal);
-            var upgrade = script[start..script.IndexOf("ha-enable)", start, StringComparison.Ordinal)];
+            var start = script.IndexOf("node_upgrade() {", StringComparison.Ordinal);
+            var upgrade = script[start..script.IndexOf("nag_state() {", start, StringComparison.Ordinal)];
 
             var lines = upgrade.Split('\n').Select(l => l.Trim()).ToList();
             var wait = lines.IndexOf("while systemctl is-active --quiet \"$upgrade_unit\"; do sleep 2; done");
@@ -615,6 +621,19 @@ public sealed class NodeSshRulesTests
                 Assert.That(wait, Is.GreaterThan(0), "fin attendue");
                 Assert.That(lines[wait + 1], Is.EqualTo("if systemctl is-failed --quiet \"$upgrade_unit\"; then status=1; fi"), "issue réelle lue");
                 Assert.That(upgrade, Does.Contain("[ \"$status\" -eq 0 ] || {"), "code rendu");
+            });
+        }
+
+        void UpgradeOnly_ShouldTakeNamesAloneAndReadWhatWouldBeRemoved()
+        {
+            string[][] refused = [[], ["openssl libssl3"], ["openssl;reboot"], ["$(id)"], ["-o"], ["openssl-"], ["openssl\n"], [.. Enumerable.Range(0, NodeSshRules.PackagesMax + 1).Select(i => $"p{i}")]];
+            Assert.Multiple(() =>
+            {
+                Assert.That(NodeSshRules.UpgradeOnlyArgument(["openssl", "libssl3t64", "openssl", "g++-14"]), Is.EqualTo("openssl,libssl3t64,g++-14"));
+                foreach (var names in refused)
+                    Assert.That(NodeSshRules.UpgradeOnlyArgument(names), Is.Null, string.Join(" ", names));
+                Assert.That(NodeSshRules.UpgradeOnlyRemovals("Reading package lists...\nRemv pve-manager [9.0.10]\nRemv proxmox-ve [9.0.0]\n"), Is.EqualTo(new[] { "pve-manager", "proxmox-ve" }));
+                Assert.That(NodeSshRules.UpgradeOnlyRemovals("Setting up openssl ..."), Is.Empty);
             });
         }
 
@@ -639,7 +658,7 @@ public sealed class NodeSshRulesTests
             Assert.Multiple(() =>
             {
                 foreach (var command in Enum.GetValues<NodeSshCommand>())
-                    Assert.That(script, Does.Contain($"  {NodeSshRules.Wire(command)}) "), command.ToString());
+                    Assert.That(script, Does.Match($@"  {NodeSshRules.Wire(command)}\)\s"), command.ToString());
                 Assert.That(script, Does.Contain("node=$(hostname)"), "jamais un nœud venu de l'application");
                 Assert.That(script, Does.Contain("*) echo \"commande refusée"));
                 Assert.That(script, Does.Contain("DEBIAN_FRONTEND=noninteractive").And.Contain("--force-confold"), "aucune question d'apt");
@@ -711,9 +730,9 @@ public sealed class NodeSshRulesTests
         void ParseCheck_ShouldReadTheScriptVersionFromItsAnswer(string output, int? expected) =>
             Assert.That(NodeSshRules.ParseCheck(output)?.Version, Is.EqualTo(expected));
 
-        // The script number follows that of the wilco version. Old integer always older,
+        // The script has its own number, raised at each change of the script, not that of the wilco version. Old integer always older,
         // unreadable older than everything (never "newer" by mistake), pre-release before the final, text rendered as written.
-        void ScriptVersion_ShouldFollowWilcoAndRankOldIntegersBeforeIt()
+        void ScriptVersion_ShouldBeItsOwnAndRankOldIntegersBeforeIt()
         {
             var app = NodeSshRules.ScriptVersion;
             static int R(string text) => NodeScriptVersion.Parse(text) ?? 0;
@@ -721,13 +740,13 @@ public sealed class NodeSshRulesTests
             [
                 (null, NodeSshScriptState.Unknown), ("1", NodeSshScriptState.Reinstall), ("72", NodeSshScriptState.SelfUpdate),
                 ("73", NodeSshScriptState.SelfUpdate), ("999999", NodeSshScriptState.SelfUpdate), ("0.50.1", NodeSshScriptState.SelfUpdate),
-                (NodeSshRules.ScriptVersionText, NodeSshScriptState.Current), ("9.0.0.0", NodeSshScriptState.Newer),
+                ("1.0.0-beta.3", NodeSshScriptState.SelfUpdate), ("1.0.0-beta.5", NodeSshScriptState.SelfUpdate), ("1.0.0-beta.6", NodeSshScriptState.Current),
+                ("9.0.0.0", NodeSshScriptState.Newer),
                 ("abc", NodeSshScriptState.SelfUpdate), ("1000000", NodeSshScriptState.SelfUpdate), ("0.50.1.1.1", NodeSshScriptState.SelfUpdate),
                 ("10.0.0", NodeSshScriptState.SelfUpdate), ("0.50.1.9500", NodeSshScriptState.SelfUpdate), ("0.50.x", NodeSshScriptState.SelfUpdate)
             ];
             Assert.Multiple(() =>
             {
-                Assert.That(NodeSshRules.ScriptVersionText, Is.EqualTo(BuildVersion.Of(typeof(NodeSshRules).Assembly)), "version de wilco (Directory.Build.props)");
                 Assert.That(app, Is.GreaterThanOrEqualTo(NodeScriptVersion.AppBase));
                 foreach (var (text, state) in table)
                     Assert.That(NodeSshRules.ScriptState(NodeScriptVersion.Parse(text)), Is.EqualTo(state), text ?? "null");

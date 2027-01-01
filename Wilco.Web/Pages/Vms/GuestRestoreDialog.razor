@@ -109,18 +109,23 @@
                 <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
                 <span class="vmx-note-text">
                     @* Short: the shutdown first if it is running or paused, then what is lost. *@
-                    @T("{0} : ce qui a été écrit depuis le {1} sera perdu.", (Active ? T("Arrêtée puis remplacée") : T("Remplacée")), DisplayFormat.DayAt(backup.Created))
+                    @T("{0} : ce qui a été écrit depuis le {1} sera perdu.", (Active ? T("Arrêtée (arrêt forcé si elle ne répond pas) puis remplacée") : T("Remplacée")), DisplayFormat.DayAt(backup.Created))
+                    <SnapshotsLostNote @key="_Openings.Current" DatacenterId="@Datacenter.Id" VmId="Guest.Summary.VmId"/>
                 </span>
             </div>
         }
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Restore))"
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: PasskeyPlan.ForRestore(Guest.Summary.Type, Guest.Summary.VmId))"
                              ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
+        @{
+            // Another button (@key) for "stop and replace": a click never stops a VM that the button did not say it would stop.
+            var stops = Active;
+        }
         <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : Guest.Protected ? VmDetail.ProtectedReason : null)" Above="true" CssClass="vm-dialog-primary">
-        <button type="button" class="btn btn-cmd vmx-btn-restore vm-dialog-primary" disabled="@(_Backup is null || _Access.IsViewingAs || Locked || Guest.Protected || _Busy || !_Ready || LimitError is not null || (_Storage.Length == 0 && OriginRefused))"
-                title="@(Locked ? GuestLockRules.Tooltip : null)" @onclick="RestoreAsync">
+        <button type="button" @key="stops" class="btn btn-cmd vmx-btn-restore vm-dialog-primary" disabled="@(_Busy || !CanRestore)"
+                title="@(Locked ? GuestLockRules.Tooltip : null)" @onclick="() => RestoreAsync(stops)">
             <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @(Active ? T("Arrêter et remplacer {0}", Guest.Summary.Name) : T("Remplacer {0}", Guest.Summary.Name))
         </button>
         </DisabledReason>
@@ -133,6 +138,9 @@
 
     /// <summary>Running or paused: stopped first, then replaced ("Stop and restore").</summary>
     private bool Active => Guest.Summary.IsRunning || Paused;
+
+    private bool CanRestore => _Backup is not null && !_Access.IsViewingAs && !Locked && !Guest.Protected && _Ready && LimitError is null
+                               && (_Storage.Length > 0 || !OriginRefused);
 
     private DetailDialog? _Dialog;
     /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
@@ -154,6 +162,9 @@
 
     private string? LimitError => RestoreOptionsRules.Refusal(false, _Limit, true, null);
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -193,6 +204,7 @@
 
     public async Task ShowAsync(BackupDto backup)
     {
+        _Openings.Next();
         _ActionError = null;
         _Busy = false;
         (_Backup, _Storage, _StartAfter, _Busy, _Live, _Limit) = (backup, "", true, false, false, null);
@@ -218,9 +230,9 @@
     }
 
     /// <summary>Restores the backup onto the VM: name retyped, targeted datacenter and arming at the bottom of the window.</summary>
-    private async Task RestoreAsync()
+    private async Task RestoreAsync(bool stops)
     {
-        if (_Busy)
+        if (_Busy || !CanRestore || stops != Active)
             return;
 
         if (_Backup is not { } backup)
@@ -228,13 +240,15 @@
         var g = Guest.Summary;
         var storage = _Storage.Length == 0 ? null : _Storage;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(
             () => _Api.RestoreBackupAsync(Datacenter.Id, g.VmId,
-                new RestoreRequest { VolId = backup.VolId, Storage = storage, ConfirmName = g.Name, StartAfter = _StartAfter && !_Live, StopFirst = Active, LiveRestore = _Live && LiveAllowed, BwlimitMbps = _Limit }),
-            T("Restauration — {0}", g.Name), onError: error => _ActionError = error);
-        _Busy = false;
-        if (result is not null && _Dialog is not null)
+                new RestoreRequest { VolId = backup.VolId, Storage = storage, ConfirmName = g.Name, StartAfter = _StartAfter && !_Live, StopFirst = stops, LiveRestore = _Live && LiveAllowed, BwlimitMbps = _Limit }),
+            T("Restauration — {0}", g.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
+        if (result is not null && _Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
     }
 }

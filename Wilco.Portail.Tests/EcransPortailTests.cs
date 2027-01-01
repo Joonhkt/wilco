@@ -810,6 +810,8 @@ public sealed class RegleEcransTests
         foreach (var code in new[] { CodesDemande.Format, CodesDemande.ClientInconnu, CodesDemande.ServeurInconnu, CodesDemande.GesteInterdit,
                      CodesDemande.Expiree, CodesDemande.DejaVue, CodesDemande.Indisponible, "autre", null })
             Assert.That(RegleEcrans.RaisonRefus(code), Does.EndWith(".").And.Not.Contain("-"));
+        foreach (var code in new[] { CodesDemande.CopieDemarree, CodesDemande.AvantDemarrage, CodesDemande.TropDeDemandes })
+            Assert.That(RegleEcrans.RaisonRefus(code), Does.EndWith(".").And.Not.EqualTo(RegleEcrans.RaisonRefus(null)), code);
     }
 
     [TestCase(7424, "/sync", true)]

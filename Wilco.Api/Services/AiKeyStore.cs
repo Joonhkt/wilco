@@ -75,7 +75,7 @@ internal sealed class AiKeyStore(IDbContextFactory<WilcoDbContext> contexts, Sec
             await using var db = await contexts.CreateDbContextAsync(ct);
             var row = await db.AppSettings.FirstOrDefaultAsync(s => s.Key == RowKey, ct);
             // Key in the connector's vault: empty value in the database, except in case of a rollback to a version without a vault.
-            var value = secrets.Ranger(SecretsIntegrations.Ia, RowKey, key);
+            var value = secrets.Colonne(key);
             if (row is null)
                 db.AppSettings.Add(new SettingRow { Key = RowKey, Value = value, UpdatedAt = time.GetUtcNow(), UpdatedBy = user.Email });
             else
@@ -85,7 +85,7 @@ internal sealed class AiKeyStore(IDbContextFactory<WilcoDbContext> contexts, Sec
                 row.UpdatedBy = user.Email;
             }
 
-            await db.SaveChangesAsync(ct);
+            await db.SaveWithVaultAsync(() => secrets.Ecrire(SecretsIntegrations.Ia, RowKey, key), ct);
             _State = new Loaded(key);
         }
         finally

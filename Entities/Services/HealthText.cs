@@ -148,6 +148,7 @@ public static class HealthText
     public static string? Command(string? check) => check switch
     {
         "ceph-noout" or "ceph-noout-old" => "ceph osd unset noout",
+        "ceph-delete-allowed" => "ceph config rm mon mon_allow_pool_delete",
         "certificate" => "pvenode acme cert order",
         _ => null
     };

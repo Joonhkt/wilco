@@ -34,7 +34,7 @@ public sealed class ClusterMaintenanceSimulationRulesTests
             ("Server_WhenOffline_ShouldBlock", Server_WhenOffline_ShouldBlock),
             ("Server_WhenUnreadable_ShouldBlock", Server_WhenUnreadable_ShouldBlock),
             ("Server_WhenUpToDateForAMoveOnly_ShouldNotBePassed", Server_WhenUpToDateForAMoveOnly_ShouldNotBePassed),
-            ("Datacenter_WhenNotArmed_ShouldOnlyWarn", Datacenter_WhenNotArmed_ShouldOnlyWarn),
+            ("Datacenter_WhenNotArmed_ShouldOnlyInform", Datacenter_WhenNotArmed_ShouldOnlyInform),
             ("Datacenter_WhenQuorumBlocks_ShouldBlock", Datacenter_WhenQuorumBlocks_ShouldBlock),
             ("Datacenter_WhenChecksWereReadAndAllPass_ShouldNameTheGuards", Datacenter_WhenChecksWereReadAndAllPass_ShouldNameTheGuards),
             ("Node_WhenAVmCannotMove_ShouldGiveAKoLineWithTheReason", Node_WhenAVmCannotMove_ShouldGiveAKoLineWithTheReason),
@@ -64,7 +64,7 @@ public sealed class ClusterMaintenanceSimulationRulesTests
             Assert.Multiple(() =>
             {
                 Assert.That(result.Passes, Is.True);
-                Assert.That(result.Status, Is.EqualTo(MaintenanceCheckStatus.Warning));
+                Assert.That(result.Status, Is.EqualTo(MaintenanceCheckStatus.Ok));
                 Assert.That(result.Summary, Is.EqualTo(Messages.ClusterSimulation_Pass));
             });
         }
@@ -136,8 +136,16 @@ public sealed class ClusterMaintenanceSimulationRulesTests
         void Server_WhenUpToDateForAMoveOnly_ShouldNotBePassed() =>
             Assert.That(ClusterSimulationRules.Server(ClusterMaintenanceAction.MoveOnly, Node("pve1", packages: 0), Preview("pve1"), null).Passed, Is.False);
 
-        void Datacenter_WhenNotArmed_ShouldOnlyWarn() =>
-            Assert.That(ClusterSimulationRules.Datacenter(armed: false, null, []).Status, Is.EqualTo(MaintenanceCheckStatus.Warning));
+        void Datacenter_WhenNotArmed_ShouldOnlyInform()
+        {
+            var node = ClusterSimulationRules.Node("pve1", armed: false, null, Preview("pve1"), shutdownAll: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(ClusterSimulationRules.Datacenter(armed: false, null, []).Status, Is.EqualTo(MaintenanceCheckStatus.Info));
+                Assert.That(node.Lines.Select(l => l.Reason), Does.Contain(Messages.ClusterSimulation_NotArmed), "still said");
+                Assert.That(node.Summary, Is.EqualTo(Messages.ClusterSimulation_Pass), "the same verdict as the header of the plan");
+            });
+        }
 
         void Datacenter_WhenChecksWereReadAndAllPass_ShouldNameTheGuards()
         {

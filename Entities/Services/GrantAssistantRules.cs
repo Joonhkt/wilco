@@ -24,7 +24,8 @@ public static class GrantAssistantRules
     public static string WhoKey(PrincipalType type, string id) => (type == PrincipalType.Group ? "g:" : "u:") + id;
 
     /// <summary>
-    ///     "Who?": the local accounts, the people who came through OpenID or the directory, then the groups of people, each with its detail
+    ///     "Who?": the local accounts, the people who came through OpenID or the directory (with their login: a displayed name can be chosen by
+    ///     its account), then the groups of people, each with its detail
     ///     ("local account", its source, "group of people, 6 members").
     /// </summary>
     public static IReadOnlyList<AssistantWho> Who(IEnumerable<UserDto> users, IEnumerable<ExternalPersonDto> people, IEnumerable<GroupDto> groups)
@@ -33,10 +34,10 @@ public static class GrantAssistantRules
         ArgumentNullException.ThrowIfNull(people);
         ArgumentNullException.ThrowIfNull(groups);
         var list = new List<AssistantWho>();
-        list.AddRange(users.Select(u => new AssistantWho(WhoKey(PrincipalType.User, u.Id), PrincipalType.User, u.Id, u.DisplayName, T("compte local"))));
+        list.AddRange(users.Select(u => new AssistantWho(WhoKey(PrincipalType.User, u.Id), PrincipalType.User, u.Id, RightsListRules.WithLogin(u), T("compte local"))));
         var local = list.Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         list.AddRange(people.Where(p => !local.Contains(p.Id))
-            .Select(p => new AssistantWho(WhoKey(PrincipalType.User, p.Id), PrincipalType.User, p.Id, p.DisplayName, p.SourceLabel)));
+            .Select(p => new AssistantWho(WhoKey(PrincipalType.User, p.Id), PrincipalType.User, p.Id, RightsListRules.WithLogin(p.DisplayName, p.Login), p.SourceLabel)));
         list.AddRange(groups.Select(g => new AssistantWho(WhoKey(PrincipalType.Group, g.Id), PrincipalType.Group, g.Id, g.Name,
             T("groupe de personnes, {0}", Words.N(g.MemberIds.Count + g.PeopleCount, T("membre"), T("membres"))))));
         return list;

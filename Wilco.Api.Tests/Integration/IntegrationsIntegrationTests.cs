@@ -262,6 +262,26 @@ public sealed class IntegrationsIntegrationTests
     }
 
     [Test]
+    public async Task SendToUser_WhenTheMailIsNotAttempted_ShouldMaskTheSecretOfItsLinkInTheJournal()
+    {
+        const string secret = "canari-lien-42";
+        await SaveAsync(IntegrationType.Smtp, SmtpSettings() with { Enabled = false });
+        try
+        {
+            var link = new NotificationLink("Account", "7", $"/admin/decision?code={secret}");
+            await Notifications.SendToUserAsync("julie@example.com", () => new NotificationText("Accès", $"Code {secret}"), link, _Scheduler, secret);
+            await Notifications.SendToUserAsync("julie", () => new NotificationText("Accès", $"Code {secret}"), link, _Scheduler, secret);
+        }
+        finally
+        {
+            await SaveAsync(IntegrationType.Smtp, SmtpSettings());
+        }
+
+        var journal = await _Client.GetStringAsync("/api/notifications");
+        Assert.That(journal, Does.Contain("/admin/decision?code=").And.Not.Contain(secret));
+    }
+
+    [Test]
     public async Task SendToUser_WhenAddressInvalidOrSmtpDisabled_ShouldRecordWithoutSending()
     {
         await SaveAsync(IntegrationType.Smtp, SmtpSettings() with { Enabled = false });

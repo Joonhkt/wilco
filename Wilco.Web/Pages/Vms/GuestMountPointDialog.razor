@@ -99,6 +99,9 @@
     private int? _SizeGb = 8;
     private bool _Backup = true, _ReadOnly, _Acl, _Quota, _Advanced, _Loading, _Busy, _Ready;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
 
@@ -122,6 +125,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         (_SizeGb, _Storage, _Path, _Backup, _ReadOnly, _Acl, _Quota, _Advanced, _Busy, _ActionError) = (8, null, "", true, false, false, false, false, false, null);
         StateHasChanged();
         if (_Dialog is not null)
@@ -155,13 +159,15 @@
         var g = Guest.Summary;
         var request = Request;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(() => _Api.AddMountPointAsync(Datacenter.Id, g.VmId, request), T("Point de montage — {0}", g.Name),
-            T("{0} : {1} monté sur {2}", g.Name, request.Path.Trim(), request.Storage), error => _ActionError = error);
-        _Busy = false;
+            T("{0} : {1} monté sur {2}", g.Name, request.Path.Trim(), request.Storage), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

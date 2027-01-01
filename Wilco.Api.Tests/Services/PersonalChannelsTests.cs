@@ -16,6 +16,7 @@ public sealed class PersonalChannelsTests
 {
     private IWebhookSender _Sender = null!;
     private NotificationDispatcher _Dispatcher = null!;
+    private INotificationLog _Journal = null!;
 
     private static readonly WebhookTarget _Target = new(
         new WebhookDto { Id = "w1", Name = "perso", Format = WebhookFormat.Json, Host = "hooks.example.org", Enabled = true }, "https://hooks.example.org/x", null);
@@ -26,11 +27,21 @@ public sealed class PersonalChannelsTests
         _Sender = Substitute.For<IWebhookSender>();
         _Sender.SendAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>(), Arg.Any<bool>(), Arg.Any<string?>(),
             Arg.Any<bool>()).Returns(1);
-        var journal = Substitute.For<INotificationLog>();
-        journal.AddAsync(Arg.Any<NotificationDto>()).Returns(1L);
-        _Dispatcher = new NotificationDispatcher(Substitute.For<IMailSender>(), Substitute.For<ITeamsNotifier>(), Substitute.For<IOdooTicketService>(), _Sender, journal,
+        _Journal = Substitute.For<INotificationLog>();
+        _Journal.AddAsync(Arg.Any<NotificationDto>()).Returns(1L);
+        _Dispatcher = new NotificationDispatcher(Substitute.For<IMailSender>(), Substitute.For<ITeamsNotifier>(), Substitute.For<IOdooTicketService>(), _Sender, _Journal,
             PublicAddressFixture.FromEnvironment("https://wilco.example.com"), Substitute.For<ISettingsService>(), TimeProvider.System,
             NullLogger<NotificationDispatcher>.Instance);
+    }
+
+    /// <summary>Whoever reads the notification log must not be able to use the personal link of somebody else's mail.</summary>
+    [Test]
+    public async Task MailAsync_WhenTheLinkCarriesASecret_ShouldMaskItInTheLogEverywhere()
+    {
+        await _Dispatcher.MailAsync(new IntegrationSettings { Type = IntegrationType.Smtp }, ["admin@example.com"], "Confirmer", "Un clic", [], null, new NotificationLink("x", "1", "/revocation/t0ken"), AppUser.System,
+            "t0ken");
+
+        await _Journal.Received(1).AddAsync(Arg.Is<NotificationDto>(n => n.Link != null && !n.Link.Contains("t0ken") && !n.Body!.Contains("t0ken")));
     }
 
     [Test]

@@ -30,7 +30,7 @@ public sealed class CoeurSyncPanneTests
     {
         var datacenter = TestData.Datacenter();
         var inventaire = Substitute.For<IInventoryService>();
-        inventaire.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(datacenter, new GuestSummary
+        inventaire.FindFreshGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(datacenter, new GuestSummary
         {
             DatacenterId = "dc1", VmId = 101, DatacenterName = "Prod 1", Name = "web-01", Node = "pve-2", Status = GuestStatuses.Running, Type = GuestType.Qemu
         }));

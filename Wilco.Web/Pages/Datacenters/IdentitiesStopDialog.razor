@@ -1,5 +1,6 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
+@inject IToastService _Toasts
 
 @*
     "Disable" a datacenter's identities: one window, two levels. "Stop only" (by default) keeps the
@@ -67,8 +68,12 @@
         : new(Datacenter, T("Identités Proxmox"),
             Passkey: PasskeyPlan.ForAudits([_Delete ? AuditActions.ProxmoxIdentityPurge : AuditActions.ProxmoxIdentityStop], AuditEntityTypes.Datacenter, count: 1));
 
+    /// <summary>Changes at each opening: the end of a send never closes the window opened since.</summary>
+    private int _Opening;
+
     public async Task ShowAsync()
     {
+        _Opening++;
         _Busy = false;
         (_Delete, _Ready, _Busy, _Error) = (false, false, false, null);
         StateHasChanged();
@@ -84,20 +89,32 @@
 
     private async Task StopAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready)
             return;
 
         _Busy = true;
         // The name as typed: the API compares it itself (a direct call does not get around it).
         var typed = _Delete ? _TargetCard?.Typed ?? "" : null;
         var request = new IdentityStopRequest { Mode = _Delete ? "delete" : "stop", ConfirmName = typed };
-        var done = await _Runner.RunClientInFormAsync(() => Pbs ? _Api.StopPbsIdentitiesAsync(Datacenter.Id, request) : _Api.StopIdentitiesAsync(Datacenter.Id, request), T("Désactiver les identités"),
-            _Delete ? T("Identités désactivées, comptes supprimés") : T("Identités désactivées, comptes gardés"), error => _Error = error);
-        _Busy = false;
-        if (done is null)
-            return;
-        await _Dialog.CloseAsync();
-        await OnDone.InvokeAsync();
+        var (opening, id, pbs) = (_Opening, Datacenter.Id, Pbs);
+        var done = await _Runner.RunClientInFormAsync(() => pbs ? _Api.StopPbsIdentitiesAsync(id, request) : _Api.StopIdentitiesAsync(id, request), T("Désactiver les identités"),
+            _Delete ? T("Identités désactivées, comptes supprimés") : T("Identités désactivées, comptes gardés"), error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, T("Désactiver les identités"));
+            });
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (done is null)
+                return;
+            await _Dialog.CloseAsync();
+        }
+
+        if (done is not null)
+            await OnDone.InvokeAsync();
     }
 
     private void OnClosed() => (_Delete, _Error) = (false, null);

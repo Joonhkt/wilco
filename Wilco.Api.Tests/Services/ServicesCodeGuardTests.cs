@@ -80,10 +80,10 @@ public sealed class ServicesCodeGuardTests
         Assert.That(source, Does.Contain("Messages.ClusterPower_CephFlagsFailed"));
     }
 
-    // psql stopped early no longer freezes the writing of the dump (first failure = both stopped).
+    // pg_restore stopped early does not freeze the writing of the dump, and never outlives a reading that fails.
     [Test]
-    public void RestoreAsync_WhenPsqlStopsEarly_ShouldNotWaitForever() =>
-        Assert.That(Source("Services", "ConfigurationDatabaseService.cs"), Does.Contain("Task.WhenAny(write, pipe)").And.Contain("Kill(psql)"));
+    public void RestoreAsync_WhenPgRestoreStopsEarly_ShouldNotWaitForever() =>
+        Assert.That(Source("Data", "DatabaseRebuild.cs"), Does.Contain("catch (IOException)").And.Contain("PostgresTools.Kill(restore);"));
 
     // A preset refused at write time no longer cuts the first launch halfway.
     [Test]

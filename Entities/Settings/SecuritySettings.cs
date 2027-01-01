@@ -42,6 +42,11 @@ public static class SecuritySettings
         "Codes faux acceptés avant qu'un nouveau code soit tiré.",
         SettingType.Integer, "3", Min: 1, Max: 10, Unit: "essais", Order: 35);
 
+    public static readonly SettingDefinition ArmingCodeDayAttempts = new(
+        "securite.armement.code-essais-jour", SettingGroups.Security, "Codes d'armement faux par clé et par jour",
+        "Codes faux acceptés sur 24 h pour une même clé MCP, même si un bon code est saisi entre-temps ; au-delà, seul le lien de la demande arme.",
+        SettingType.Integer, "10", Min: 1, Max: 100, Unit: "essais", Order: 36);
+
     public static readonly SettingDefinition ConsoleMaxSessionMinutes = new(
         "securite.console.duree-max", SettingGroups.Security, "Durée maximale d'une console",
         "Une console de VM se ferme au bout de ce temps (la rouvrir suffit). Vaut pour les consoles ouvertes ensuite.",
@@ -56,6 +61,11 @@ public static class SecuritySettings
         "securite.console.validite-ouverture", SettingGroups.Security, "Validité d'une ouverture de console",
         "Temps laissé au navigateur pour se connecter à la console demandée (session à usage unique, personnelle).",
         SettingType.Integer, "60", Min: 10, Max: 300, Unit: "s", Order: 70);
+
+    public static readonly SettingDefinition ConsolePasskeyMinutes = new(
+        "securite.console.passkey-minutes", SettingGroups.Security, "Consoles et fichiers signés : durée",
+        "Une signature permet de rouvrir le même écran, le même terminal ou les mêmes fichiers pendant ce temps ; ensuite, l'écran et le terminal se ferment.",
+        SettingType.Integer, "60", Min: 1, Max: 480, Unit: "min", Order: 71);
 
     public static readonly SettingDefinition ConsoleSwitchSeconds = new(
         "securite.console.delai-bascule", SettingGroups.Security, "Délai avant de basculer de VNC à terminal",

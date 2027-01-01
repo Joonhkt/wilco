@@ -66,7 +66,8 @@
     [Parameter]
     public EventCallback<ClientRunDto> OnLaunched { get; set; }
 
-    private OperationTarget DestroyTarget => new(Datacenter, T("{0} ({1}) · pool {2}", ClientName, Code, Pool), Client: Code);
+    private OperationTarget DestroyTarget => new(Datacenter, T("{0} ({1}) · pool {2}", ClientName, Code, Pool), Client: Code,
+        Passkey: PasskeyPlan.ForAudit(AuditActions.ClientDestroy));
 
     public async Task ShowAsync()
     {

@@ -1,3 +1,4 @@
+using Entities.Localization;
 using Entities.Models;
 using Entities.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -210,9 +211,9 @@ public sealed class RevocationsDistantTests
         });
     }
 
-    // Disarming revokes the kept proofs of the schedules of this datacenter; person gone, all of them; setting off, nothing.
+    // A schedule has an approval of its own: disarming leaves its kept proof. Person gone, all of theirs, also while the setting is off.
     [Test]
-    public async Task Disarm_WhenPersonDisarmsOrLeaves_ShouldRevokeTheKeptJobProofsAlsoRemotely()
+    public async Task Disarm_WhenPersonDisarmsThenLeaves_ShouldRevokeTheKeptJobProofsOnlyOnceGone()
     {
         var settings = Substitute.For<ISettingsService>();
         settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(true);
@@ -223,19 +224,19 @@ public sealed class RevocationsDistantTests
         store.RevokeAsync(Alice, Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns([gardee]);
         var revoquees = new List<PorteePasskey>();
         registre.Revoquees += revoquees.AddRange;
-        var service = new PasskeyJobRevocations(store, registre, arming, settings, NullLogger<PasskeyJobRevocations>.Instance);
+        var service = new PasskeyJobRevocations(store, registre, NullLogger<PasskeyJobRevocations>.Instance);
         await service.StartAsync(CancellationToken.None);
 
         arming.Disarm(Alice, TestData.Datacenter("dc-prod"));
         registre.RevoquerPersonne(Alice);
         settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(false);
-        arming.Disarm(Alice, TestData.Datacenter("dc-prod"));
+        registre.RevoquerPersonne(Alice);
         await service.StopAsync(CancellationToken.None);
 
         Assert.Multiple(async () =>
         {
-            await store.Received(1).RevokeAsync(Alice, "dc-prod", Arg.Any<CancellationToken>());
-            await store.Received(1).RevokeAsync(Alice, null, Arg.Any<CancellationToken>());
+            await store.DidNotReceive().RevokeAsync(Alice, "dc-prod", Arg.Any<CancellationToken>());
+            await store.Received(2).RevokeAsync(Alice, null, Arg.Any<CancellationToken>());
             Assert.That(revoquees, Is.EqualTo(new[] { gardee.Portee, gardee.Portee }), "révoquées au connecteur distant par le chemin des portées");
         });
     }
@@ -266,8 +267,8 @@ public sealed class RevocationsDistantTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(revoquee?.Message, Does.Contain(CodesPasskey.PorteeRevoquee));
-            Assert.That(partie?.Message, Does.Contain(CodesPasskey.PersonneInactive));
+            Assert.That(revoquee?.Message, Does.Contain(PasskeyRefusalTexts.Of(CodesPasskey.PorteeRevoquee)));
+            Assert.That(partie?.Message, Does.Contain(PasskeyRefusalTexts.Of(CodesPasskey.PersonneInactive)));
             await audit.Received(2).LogAsync(Arg.Any<AppUser>(), AuditActions.Arm, AuditEntityTypes.Security, "dc-prod",
                 Arg.Is<AuditContext>(c => c.Success == false));
             await store.DidNotReceive().CountRunAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());

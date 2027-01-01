@@ -1,5 +1,6 @@
 ﻿using Entities.Models;
 using Entities.Services;
+using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Entities;
 
@@ -36,7 +37,7 @@ public sealed class DatacenterSheetSummaryTests
             ("Points_WhenTheSshScriptIsOld_ShouldCountTheNodesKeepTheBlockedFeaturesAndTheCheck", Points_WhenTheSshScriptIsOld_ShouldCountTheNodesKeepTheBlockedFeaturesAndTheCheck),
             ("HaText_WhenPve9HasRules_ShouldCountRulesAndResources", HaText_WhenPve9HasRules_ShouldCountRulesAndResources),
             ("LocalDisks_WhenLocalStorageHoldsOnlyIsoBackupsAndTemplates_ShouldNotCountIt", LocalDisks_WhenLocalStorageHoldsOnlyIsoBackupsAndTemplates_ShouldNotCountIt),
-            ("Specs_WhenSocketsAreSeveral_ShouldMultiplyCoresPerSocket", Specs_WhenSocketsAreSeveral_ShouldMultiplyCoresPerSocket),
+            ("Specs_WhenSocketsAreSeveral_ShouldCountTheCoresOnce", Specs_WhenSocketsAreSeveral_ShouldCountTheCoresOnce),
             ("Specs_WhenOneStatusIsMissing_ShouldNotGiveAPartialCoreCount", Specs_WhenOneStatusIsMissing_ShouldNotGiveAPartialCoreCount),
             ("LocalDisks_WhenSharedAndLocalStoragesMix_ShouldAddLocalOnesOnce", LocalDisks_WhenSharedAndLocalStoragesMix_ShouldAddLocalOnesOnce),
             ("NodeTags_WhenMasterPromisedAndRebootRequired_ShouldGiveThreeTagsAndWarn", NodeTags_WhenMasterPromisedAndRebootRequired_ShouldGiveThreeTagsAndWarn),
@@ -358,15 +359,16 @@ public sealed class DatacenterSheetSummaryTests
             Assert.That(DatacenterSheetRules.LocalDisks(storages), Is.EqualTo((6L, 60L)), "seuls les stockages de disques de VM/CT comptent");
         }
 
-        void Specs_WhenSocketsAreSeveral_ShouldMultiplyCoresPerSocket()
+        void Specs_WhenSocketsAreSeveral_ShouldCountTheCoresOnce()
         {
             var specs = DatacenterSheetRules.Specs(
             [
-                new NodeSpecs("pve1", 0, new NodeStatusDto { Sockets = 2, Cores = 8, Threads = 32 }, null, null),
-                new NodeSpecs("pve2", 0, new NodeStatusDto { Sockets = 1, Cores = 4, Threads = 4 }, null, null)
+                new NodeSpecs("pve1", 0, new NodeStatusDto { Sockets = 2, Cores = 16, Threads = 32 }, null, null),
+                new NodeSpecs("pve2", 0, new NodeStatusDto { Sockets = 6, Cores = 6, Threads = 6 }, null, null)
             ]);
 
-            Assert.That((specs.Cores, specs.Threads), Is.EqualTo((20, 36)));
+            Assert.That((specs.Cores, specs.Threads), Is.EqualTo((22, 38)));
+            Assert.That(LoadCapacityRules.PhysicalCores(new NodeHardwareSpecs { Cpu = new NodeCpuSpecs { Sockets = 6, Cores = 6, Threads = 6 } }), Is.EqualTo(6), "capacity report");
         }
 
         void Specs_WhenOneStatusIsMissing_ShouldNotGiveAPartialCoreCount()

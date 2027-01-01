@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -11,6 +12,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Modules.Journaux;
 using Wilco.Api.Services.Connexion;
+using Wilco.Connecteur.Zone.Passkeys;
 
 namespace Wilco.Api.Services;
 
@@ -348,6 +350,7 @@ internal sealed class BellService(
                     .Concat(BellRules.FromTasks(await OwnTasksAsync(viewer, [.. mine], ct), since))
                     .Concat(BellRules.FromScheduleGuests(await ScheduleGuestsAsync(viewer.OwnerId, since, ct)))
                     .Concat(BellRules.FromScheduleKeys(await ScheduleKeysAsync(viewer.OwnerId, since, ct)))
+                    .Concat(BellRules.FromScheduleSignatures(await ScheduleSignaturesAsync(viewer.OwnerId, ct), time.GetUtcNow()))
                     // Arming codes of the MCP client: never read by a key (the model would see them) nor under "View as".
                     .Concat(viewer.OwnSession && notices is not null ? notices.For(viewer.OwnerId) : []);
                 if (!viewer.Reminders)
@@ -366,7 +369,7 @@ internal sealed class BellService(
                 try
                 {
                     return ([.. requests, .. BellRules.FromSecrets((await signIn.GetAsync(ct)).Providers), .. BellRules.FromAdminGrants(await AdminGrantsAsync(since, ct)),
-                        .. BellRules.FromScriptsAuto(await ScriptsAutoAsync(since, ct))], true);
+                        .. BellRules.FromScriptsAuto(await ScriptsAutoAsync(since, ct)), .. BellRules.FromAuthorGone(await AuthorGoneAsync(since, ct))], true);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -417,6 +420,19 @@ internal sealed class BellService(
             Entities.Localization.AuditDetail.Display(r.Details, r.DetailParts) ?? "", r.Success, r.Timestamp))];
     }
 
+    /// <summary>Schedules that wait, their author gone, read from the audit (50 at most).</summary>
+    private async Task<IReadOnlyList<ScheduleGuestLine>> AuthorGoneAsync(DateTimeOffset since, CancellationToken ct)
+    {
+        if (audits is null)
+            return [];
+        await using var db = await audits.CreateDbContextAsync(ct);
+        var rows = await db.AuditLog.AsNoTracking().Where(a => a.Action == AuditActions.ActionSchedulePause && a.Origin == AuditOrigins.System && a.Success
+                                                               && a.Timestamp >= since && a.DetailParts != null && a.DetailParts.Contains(BellRules.ScheduleAuthorGoneKey))
+            .OrderByDescending(a => a.Timestamp).Take(50).Select(a => new { a.Id, a.DatacenterName, a.Details, a.DetailParts, a.Timestamp }).ToListAsync(ct);
+        return [.. rows.Select(r => new ScheduleGuestLine(r.Id.ToString(CultureInfo.InvariantCulture),
+            Entities.Localization.AuditDetail.Display(r.Details, r.DetailParts) ?? "", r.DatacenterName, r.Timestamp))];
+    }
+
     /// <summary>
     ///     Deleted VMs removed from my schedules (reused no.): lines written in my name by wilco (origin "system",
     ///     <see cref="ActionScheduleGuests" />) within the duration of read lines, read from the audit (50 at most).
@@ -434,6 +450,45 @@ internal sealed class BellService(
         return [.. rows.Where(r => BellRules.ScheduleGuestKeys.Any(key => r.DetailParts!.Contains(key, StringComparison.Ordinal))).Take(50)
             .Select(r => new ScheduleGuestLine(r.Id.ToString(CultureInfo.InvariantCulture),
                 Entities.Localization.AuditDetail.Display(r.Details, r.DetailParts) ?? "", r.DatacenterName, r.Timestamp))];
+    }
+
+    /// <summary>Dated passkey signatures of my active schedules; one that runs once before the end of its signature needs no other.</summary>
+    private async Task<IReadOnlyList<ScheduleSignatureLine>> ScheduleSignaturesAsync(string ownerId, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var proofs = await db.PasskeyJobScopes.AsNoTracking().Where(p => p.UserId == ownerId && p.RevokedAt == null && p.Reference.StartsWith("plan:")).ToListAsync(ct);
+        if (proofs.Count == 0)
+            return [];
+        var schedules = await db.ActionSchedules.AsNoTracking().Where(s => s.UserId == ownerId && s.Active).ToListAsync(ct);
+        var names = await db.Endpoints.AsNoTracking().Select(e => new { e.Id, e.Name }).ToDictionaryAsync(e => e.Id, e => e.Name, ct);
+        var lines = new List<ScheduleSignatureLine>();
+        foreach (var schedule in schedules)
+        {
+            var owner = PasskeyScheduling.Owner("plan", schedule.Id);
+            if (proofs.FirstOrDefault(p => p.Reference == owner) is not { } proof || Scope(proof.ProofJson) is not { EstSansFin: false } scope
+                || (IsOnce(schedule.WhenJson) && schedule.NextRunAt < scope.Fin && proof.Runs < scope.NombreMax))
+                continue;
+            lines.Add(new ScheduleSignatureLine(schedule.Id.ToString(CultureInfo.InvariantCulture), schedule.Name,
+                names.GetValueOrDefault(schedule.DatacenterId, schedule.DatacenterId), scope.Fin, scope.NombreMax - proof.Runs, schedule.LastRunAt ?? proof.CreatedAt));
+        }
+
+        return lines;
+
+        static bool IsOnce(string whenJson) => JsonSerializer.Deserialize<ActionScheduleWhen>(whenJson, JsonSerializerOptions.Web)?.Repeat == ActionRepeat.Once;
+
+        PorteePasskey? Scope(string proofJson)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<PreuvePortee>(proofJson)?.Portee;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
+            {
+                // Its next run is refused, and its author told then: the rest of the bell is still read.
+                logger.LogWarning(ex, "Signature passkey d'une programmation illisible");
+                return null;
+            }
+        }
     }
 
     /// <summary>Refused runs of my schedules made by an API/MCP key: audit lines in my name, 50 at most.</summary>

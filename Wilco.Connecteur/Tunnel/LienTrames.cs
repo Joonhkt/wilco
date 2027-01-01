@@ -34,6 +34,10 @@ public sealed class LienTrames(WebSocket socket, int tailleMax = Trame.TailleMax
         {
             await socket.SendAsync(octets, WebSocketMessageType.Binary, endOfMessage: true, ct);
         }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw Silence(ex);
+        }
         finally
         {
             _Envoi.Release();
@@ -47,7 +51,16 @@ public sealed class LienTrames(WebSocket socket, int tailleMax = Trame.TailleMax
         using var message = new MemoryStream();
         while (true)
         {
-            var recu = await socket.ReceiveAsync(tampon, ct);
+            WebSocketReceiveResult recu;
+            try
+            {
+                recu = await socket.ReceiveAsync(tampon, ct);
+            }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+            {
+                throw Silence(ex);
+            }
+
             if (recu.MessageType == WebSocketMessageType.Close)
                 return null;
             if (recu.MessageType != WebSocketMessageType.Binary || message.Length + recu.Count > TailleMax)
@@ -82,6 +95,10 @@ public sealed class LienTrames(WebSocket socket, int tailleMax = Trame.TailleMax
         socket.Dispose();
         _Envoi.Dispose();
     }
+
+    // Peer silent beyond the ping timeout: .NET aborts the socket and says "canceled", as if the caller had stopped. It is a cut.
+    private static WebSocketException Silence(OperationCanceledException cause) =>
+        new(WebSocketError.ConnectionClosedPrematurely, "Liaison coupée : plus de réponse de l'autre côté", cause);
 
     private async Task<Trame?> Rejeter(string raison, CancellationToken ct)
     {

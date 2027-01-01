@@ -87,6 +87,7 @@ This page tells the story of an operation from start to end. It opens from the t
 ### Stop, retry, resume {#interrompre-reessayer-reprendre}
 
 - **Stop** halts the operation before the next step. You need the “Stop tasks and operations” function, or to be the person who started it.
+- A Proxmox task stopped before its end fails its step: what depends on it does not start, and an original is never deleted.
 - **Retry** runs a failed power action again on the same VM: start, stop, reboot, reset, suspend or resume. It is a new operation, with its own arming.
 - The button is greyed out, with the reason, if the VM no longer exists, if its state does not allow it, or if you do not have “VM lifecycle” on it. Shut down and actions on several VMs are not run again from here.
 - **Resume** restarts a maintenance that stopped before the end, or that ended as “Partial failures”. It keeps its number and its completed subtasks, and starts again from the first one that is not complete. Your name is added to that of the requester.
@@ -180,7 +181,7 @@ A deleted wall, firewall profile, schedule, theme or probe goes to the bin (**Ad
 - **Restore** puts the object back as it was. If its name was taken in the meantime, it comes back as “name (restored)”, or `name-restored` for a wall.
 - A schedule comes back **disabled**, and enabling it runs it with your rights. A probe comes back **paused**. The display links of a wall stay revoked. A theme does not find the accounts that had chosen it.
 - Restoring is impossible if the datacenter of the schedule or the client of the probe no longer exists, or if a theme with the same identifier already exists.
-- **Wipe** on an item, or **Empty the bin**, is final. The name must be typed again.
+- **Wipe** on an item, or **Empty the bin**, is final. The name must be typed again. Emptying only erases what the list showed: an object deleted in the meantime stays.
 - Everyone only sees what they may delete: walls and themes with “Settings”, firewall profiles with “Node maintenance” everywhere, schedules with “Node maintenance” on their datacenter, probes with “Integrations”.
 - The bin icon at the top of the pages concerned opens the bin filtered on their type.
 

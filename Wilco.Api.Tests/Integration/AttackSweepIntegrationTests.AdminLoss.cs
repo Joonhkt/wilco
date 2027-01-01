@@ -91,6 +91,9 @@ public sealed partial class AttackSweepIntegrationTests
         var group = await AdminGroupAsync("Admins annuaire", "5b0c1f6e-7d1a-4f43-9a52-2a8e6d0c4b17");
         await using (var db = await Db())
         {
+            // Their directory is in use: people of a disabled or removed source are nobody's other admin.
+            if (!await db.Directories.AnyAsync())
+                db.Directories.Add(new DirectoryRow { Server = "ldap.example.test" });
             db.ExternalPeople.Add(new ExternalPersonRow
             {
                 Id = "ldap:perte.annuaire", Source = SignInRules.DirectorySource, Login = "perte.annuaire", DisplayName = "Perte Annuaire",

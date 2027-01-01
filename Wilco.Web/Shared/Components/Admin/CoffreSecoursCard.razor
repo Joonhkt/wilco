@@ -47,6 +47,10 @@
             {
                 <p class="csc-err" role="alert">@erreur</p>
             }
+            @if (_Perte is not null)
+            {
+                <label class="csc-warn"><input type="checkbox" class="form-check-input" data-testid="vault-rescue-give-up" @bind="_Accepte" disabled="@_Occupe"/> @T("J'ai compris : ces secrets seront perdus pour toujours.")</label>
+            }
             @if (_Cible is { } cible)
             {
                 <OperationTargetCard @ref="_CreateCard" Target="cible" ReadyChanged="@(ready => _Pret = ready)"/>
@@ -56,7 +60,7 @@
     <Footer>
         @if (_Code is null)
         {
-            <ArmedSubmit Ready="_Pret" Busy="_Occupe" Blocked="@(_Cible is null)" OnClick="CreateAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer le code")</ArmedSubmit>
+            <ArmedSubmit Ready="@(_Pret && (_Perte is null || _Accepte))" Busy="_Occupe" Blocked="@(_Cible is null)" OnClick="CreateAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer le code")</ArmedSubmit>
         }
         else
         {
@@ -70,6 +74,10 @@
         @if (_Restaure is { } fait)
         {
             <p class="csc-ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i> @T("Coffre restauré. Secrets remis : {0}.", fait.Restored)</p>
+            @if (fait.SetAside > 0)
+            {
+                <p class="csc-note">@T("Secrets laissés de côté, leur adresse a changé depuis (à saisir à nouveau) : {0}.", fait.SetAside)</p>
+            }
             <p class="csc-note">@(fait.ChainKeyRestored ? T("Clé de la chaîne d'audit remise : la chaîne est revérifiée.") : T("Clé de la chaîne d'audit déjà la bonne."))</p>
         }
         else
@@ -108,26 +116,33 @@
     private string? _Code;
     private string _Saisie = "";
     private string? _Erreur;
+
+    /// <summary>Context of the refusal of a new code that would erase the previous copy: sent back once the person accepts that loss.</summary>
+    private string? _Perte;
+
+    private bool _Accepte;
     private bool _Pret;
     private bool _Occupe;
+    private bool _Ouvert;
 
     protected override async Task OnInitializedAsync() => _Etat = (await _Api.GetCoffreSecoursAsync()).Data;
 
     private static string Date(DateTimeOffset? quand) => quand is { } at ? DisplayFormat.DateTimeMinutes(at) : "";
 
     /// <summary>Production datacenter to arm (first offered), like "Change the core key" without a passkey.</summary>
-    private async Task PrepareAsync()
+    private async Task PrepareAsync(PasskeyPlan plan)
     {
-        (_Code, _Restaure, _Erreur, _Saisie, _Pret, _Cible) = (null, null, null, "", false, null);
+        (_Code, _Restaure, _Erreur, _Saisie, _Pret, _Cible, _Perte, _Accepte) = (null, null, null, "", false, null, null, false);
         var tous = (await _Api.GetDatacentersAsync()).Data ?? [];
         var dc = ProductionArmingRules.ToArm(tous, d => d.Protection).FirstOrDefault();
-        _Cible = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("coffre de {app}"));
+        _Cible = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("coffre de {app}"), Passkey: plan);
         StateHasChanged();
     }
 
     private async Task OpenCreateAsync()
     {
-        await PrepareAsync();
+        await PrepareAsync(PasskeyPlan.ForAudit(AuditActions.VaultRescueCreate));
+        _Ouvert = true;
         await _Create.ShowAsync();
         if (_CreateCard is not null)
             await _CreateCard.ResetAsync();
@@ -135,7 +150,7 @@
 
     private async Task OpenRestoreAsync()
     {
-        await PrepareAsync();
+        await PrepareAsync(PasskeyPlan.ForAudit(AuditActions.VaultRescueRestore));
         await _Restore.ShowAsync();
         if (_RestoreCard is not null)
             await _RestoreCard.ResetAsync();
@@ -149,11 +164,22 @@
         ApiResponse<CoffreSecoursCreeDto>? reponse = null;
         await _Runner.RunInFormAsync(async () =>
         {
-            reponse = await _Api.CreateCoffreSecoursAsync();
+            reponse = await _Api.CreateCoffreSecoursAsync(_Accepte ? _Perte : null);
             return reponse.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(reponse.Error?.Code ?? "error", reponse.Error?.Message ?? "");
         }, T("créer le code de secours du coffre"), T("Code de secours créé."), error => _Erreur = error?.Message);
+        // Refused again: another loss, to accept again.
+        (_Perte, _Accepte) = (reponse?.Error is { Code: ApiErrorCodes.RescueCopyWouldBeLost } lost ? lost.Context : null, false);
         if (reponse?.Data is { } cree)
+        {
             (_Code, _Etat) = (cree.Code, cree.State);
+            // Closed during the creation: the previous code no longer opens anything, the window comes back with the new one.
+            if (!_Ouvert)
+            {
+                _Ouvert = true;
+                await _Create.ShowAsync();
+            }
+        }
+
         _Occupe = false;
     }
 
@@ -184,5 +210,5 @@
     }
 
     /// <summary>Any closing forgets the shown code and the input.</summary>
-    private void Forget() => (_Code, _Saisie, _Erreur) = (null, "", null);
+    private void Forget() => (_Code, _Saisie, _Erreur, _Ouvert) = (null, "", null, false);
 }

@@ -30,6 +30,28 @@ public sealed class CephManageRulesTests
         Assert.That((lines[1].Source, lines[1].Text, lines[1].At), Is.EqualTo(("mon.pve-demo1", "1 OSD lent", (DateTimeOffset?)new DateTimeOffset(2026, 11, 11, 9, 12, 1, TimeSpan.FromHours(1)))));
     }
 
+    [TestCase("192.0.2.11 192.0.2.12", "archives", true, TestName = "UsesFromOutside_WhenAMonitorIsOurs_ShouldBeTrue")]
+    [TestCase("[2001:db8::1]:6789", "archives", true, TestName = "UsesFromOutside_WhenAnIpv6MonitorIsOurs_ShouldBeTrue")]
+    [TestCase("ceph-mon.example", "archives", true, TestName = "UsesFromOutside_WhenAMonitorIsAName_ShouldBeTrueInDoubt")]
+    [TestCase("198.51.100.1;198.51.100.2:3300", "archives", false, TestName = "UsesFromOutside_WhenEveryMonitorIsElsewhere_ShouldBeFalse")]
+    [TestCase("", "archives", false, TestName = "UsesFromOutside_WhenItIsTheCephOfItsOwnCluster_ShouldBeFalse")]
+    [TestCase("192.0.2.11", "autre", false, TestName = "UsesFromOutside_WhenItIsAnotherPool_ShouldBeFalse")]
+    public void UsesFromOutside_ShouldRecognizeOurCephByItsMonitors(string monitors, string pool, bool expected)
+    {
+        var rbd = new Dictionary<string, string> { ["type"] = "rbd", ["pool"] = pool, ["monhost"] = monitors };
+        var data = new Dictionary<string, string> { ["type"] = "rbd", ["pool"] = "meta", ["data-pool"] = pool, ["monhost"] = monitors };
+        var cephFs = new Dictionary<string, string> { ["type"] = "cephfs", ["fs-name"] = pool, ["monhost"] = monitors };
+        string?[] ours = ["192.0.2.11:6789/0", "[v2:[2001:db8::1]:3300/0,v1:[2001:db8::1]:6789/0]", null];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CephManageRules.UsesFromOutside(rbd, "archives", false, ours), Is.EqualTo(expected));
+            Assert.That(CephManageRules.UsesFromOutside(data, "archives", false, ours), Is.EqualTo(expected), "pool de données");
+            Assert.That(CephManageRules.UsesFromOutside(cephFs, "archives", true, ours), Is.EqualTo(expected), "CephFS");
+            Assert.That(CephManageRules.UsesFromOutside(cephFs, "archives", false, ours), Is.False, "un CephFS n'est pas un pool RBD");
+        });
+    }
+
     [Test]
     public void Form_ShouldSendOnlyWhatChanges()
     {

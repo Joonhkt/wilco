@@ -31,9 +31,14 @@ internal sealed class SecretsIntegrations(IEncryptionService encryption, ICoffre
     /// <summary>Stores <paramref name="secret" /> into the vault; returns the column value: <c>""</c>, or the encrypted secret in rollback.</summary>
     public string Ranger(string colonne, string id, string secret)
     {
-        coffre.Ecrire(Cle(colonne, id), secret);
-        return options.Value.VaultBackToDatabase ? encryption.Encrypt(secret)! : "";
+        Ecrire(colonne, id, secret);
+        return Colonne(secret);
     }
+
+    /// <summary>Column value alone, for a row saved with <see cref="VaultSaveExtensions.SaveWithVaultAsync" />: the vault follows with <see cref="Ecrire" />.</summary>
+    public string Colonne(string secret) => options.Value.VaultBackToDatabase ? encryption.Encrypt(secret)! : "";
+
+    public void Ecrire(string colonne, string id, string secret) => coffre.Ecrire(Cle(colonne, id), secret);
 
     /// <summary>Removes the secret from the vault (secret erased, row deleted).</summary>
     public void Effacer(string colonne, string id) => coffre.Effacer(Cle(colonne, id));

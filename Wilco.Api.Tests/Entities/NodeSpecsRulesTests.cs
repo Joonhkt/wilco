@@ -79,13 +79,13 @@ public sealed class NodeSpecsRulesTests
 
         void Cpu_WhenStatusRead_ShouldKeepTheNominalAndTheCurrentFrequency()
         {
-            var cpu = NodeSpecsRules.Cpu(new NodeStatusDto { CpuModel = "Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz", Sockets = 2, Cores = 10, Threads = 40, Mhz = 2194.8 });
+            var cpu = NodeSpecsRules.Cpu(new NodeStatusDto { CpuModel = "Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz", Sockets = 2, Cores = 20, Threads = 40, Mhz = 2194.8 });
 
             Assert.Multiple(() =>
             {
                 Assert.That(cpu.NominalMhz, Is.EqualTo(2200d));
                 Assert.That(cpu.CurrentMhz, Is.EqualTo(2194.8));
-                Assert.That((cpu.Sockets, cpu.Cores, cpu.Threads), Is.EqualTo((2, 10, 40)));
+                Assert.That((cpu.Sockets, cpu.Cores, cpu.Threads), Is.EqualTo((2, 20, 40)));
             });
         }
 

@@ -50,8 +50,8 @@ public sealed partial class DisplayCultureTests
                     Assert.That(DisplayFormat.Uptime(86_400), Is.EqualTo("1d"));
                     Assert.That(DisplayFormat.Uptime(7_200), Is.EqualTo("2h"));
                     Assert.That(DisplayFormat.Uptime(183_840), Is.EqualTo("2d 3h04"));
-                    Assert.That(DisplayFormat.DayAt(new DateTimeOffset(2026, 10, 3, 14, 20, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 10, 3)))),
-                        Is.EqualTo("03/10 at 14:20"));
+                    var day = new DateTimeOffset(new DateTime(2026, 10, 3, 14, 20, 0, DateTimeKind.Local));
+                    Assert.That(DisplayFormat.DayAt(day, day), Is.EqualTo("03/10 at 14:20"));
                     Assert.That(Words.N(0, "task", "tasks"), Is.EqualTo("0 tasks"));
                 });
                 CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = Languages.FrenchCulture;

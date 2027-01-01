@@ -110,7 +110,7 @@ This URL is a **secret**, because it is enough to post in the channel. It is enc
 
 ## Outgoing webhooks {#webhooks-sortants}
 
-**Add a webhook**, under the channels, asks for a name, an address, a format (**JSON**, **Slack**, **Mattermost** or **GitLab trigger**) and an optional secret.
+**Add a webhook**, under the channels, asks for a name, an address, a format (**JSON**, **Slack**, **Mattermost** or **GitLab trigger**) and an optional secret. Changing the address needs the secret typed again.
 
 - The webhook becomes one more choice under **To**, in the Notification configuration. It receives the same text as the email, with a link to the object's page.
 - These webhooks belong to the administrators. Everyone sets their own in [My account](compte.md).
@@ -259,7 +259,8 @@ Everything is set up in the **Proxmox nodes** section:
 1. Click **Create the key**. A single key serves the whole application.
 2. Click **Copy the command**, then paste it **as root on each node and each PBS**. It installs the `/usr/local/sbin/wilco-maint` script and adds the key, **limited to this script**.
 3. Click **Check**. {app} reads the state of the key and the script on all online nodes and PBS, without changing anything. Each machine has its line: *key in place*, *key missing*, *unreachable* or *old script: update it*.
-4. Tick nodes or PBS, then click **Try**. The **host key fingerprint** is remembered, then required at each connection. If a node was reinstalled, click **Forget**.
+4. Tick nodes or PBS, then click **Try**. The **host key fingerprint** is remembered, then required at each connection. If a node was reinstalled, click **Forget**, then **Try**.
+5. Compare the fingerprint shown with the one the machine gives (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), then tick **Compared on …**. This is done once per machine. Until then, {app} reads it but changes nothing on it. An API key cannot tick it.
 
 Each command that changes something goes through the **production lock** and is audited.
 
@@ -288,7 +289,7 @@ Each command that changes something goes through the **production lock** and is 
 
 ### Keeping the script up to date {#script-a-jour}
 
-- Each version of {app} has its own script. **Update the script** installs it, and {app} does so automatically before a command that changes something. A newer script is never rolled back.
+- The script has its own version number, separate from that of {app}. **Update the script** installs the one that {app} contains, and {app} does so automatically before a command that changes something. A newer script is never rolled back.
 - The tools missing on the node (iostat, traceroute) are then installed in the background.
 - The very first script cannot update itself: paste the installation command again.
 - A node's page, Health and the **Administration ▾** menu of a datacenter also open the [script window](datacenters.md#script-de-la-cle-ssh), for several nodes at once.

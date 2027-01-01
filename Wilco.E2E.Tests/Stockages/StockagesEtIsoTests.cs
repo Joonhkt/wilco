@@ -80,23 +80,37 @@ public sealed class StockagesEtIsoTests : Support.E2EPageTest
     {
         var (id, _) = await FirstDatacenterAsync();
         await ArmAsync(id);
-        // Backups of VM 100 on nfs-backup ("keep last 3") until there are some to prune.
-        JsonElement preview = default;
-        for (var i = 0; i < 8; i++)
+        // nfs-backup keeps the last 3 and wilco refuses one more. Protected backups are not counted: all are protected until there are four, then released.
+        var counted = await BackupsAsync(id, unprotected: true);
+        await ProtectAsync(id, counted, true);
+        while (counted.Count < 4)
         {
-            preview = (await _Http.GetFromJsonAsync<JsonElement>($"datacenters/{id}/storages/nfs-backup/purge")).GetProperty("data");
-            if (preview.GetProperty("removeCount").GetInt32() > 0)
-                break;
-            await _Http.PostAsJsonAsync($"datacenters/{id}/guests/100/backups", new { storage = "nfs-backup", mode = "Snapshot", compression = "Zstd" });
-            await Task.Delay(3000);
+            var known = await BackupsAsync(id);
+            (await _Http.PostAsJsonAsync($"datacenters/{id}/guests/100/backups",
+                new { storage = "nfs-backup", mode = "Snapshot", compression = "Zstd", @protected = true })).EnsureSuccessStatusCode();
+            List<string> added = [];
+            for (var wait = 0; wait < 30 && added.Count == 0; wait++)
+            {
+                await Task.Delay(1000);
+                added = [.. (await BackupsAsync(id)).Except(known)];
+            }
+
+            Assert.That(added, Has.Count.EqualTo(1), "la sauvegarde demandée est là");
+            counted.AddRange(added);
         }
+
+        await ProtectAsync(id, counted, false);
+        var preview = (await _Http.GetFromJsonAsync<JsonElement>($"datacenters/{id}/storages/nfs-backup/purge")).GetProperty("data");
+        Assert.That(preview.GetProperty("removeCount").GetInt32(), Is.Positive, "il y a de quoi purger avant d'ouvrir la fenêtre");
 
         var shown = preview.GetProperty("removeVolumes").EnumerateArray().Select(v => v.GetProperty("volId").GetString()!).ToHashSet();
         var before = await BackupsAsync(id);
         await GotoAsync($"/datacenters/{id}?tab=storage");
         var dialog = Page.GetByRole(AriaRole.Dialog);
-        await Expect(Page.GetByText("nfs-backup").First).ToBeVisibleAsync();
-        await Page.GetByText("nfs-backup").First.ClickAsync(new() { Button = MouseButton.Right });
+        // Its row: the follow-up of the backups just made also names the storage, elsewhere on the page.
+        var row = Page.GetByRole(AriaRole.Row).Filter(new() { HasText = "nfs-backup" }).First;
+        await Expect(row).ToBeVisibleAsync();
+        await row.ClickAsync(new() { Button = MouseButton.Right });
         await ClickUntilVisibleAsync(Page.GetByRole(AriaRole.Menuitem, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Purger") }), dialog);
         await dialog.Locator("#spd-confirm").FillAsync("nfs-backup");
         await dialog.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex("^Supprimer") }).ClickAsync();
@@ -110,9 +124,15 @@ public sealed class StockagesEtIsoTests : Support.E2EPageTest
         Assert.That(ConsoleErrors, Is.Empty, "erreurs de la console : " + string.Join(" | ", ConsoleErrors));
     }
 
-    private async Task<List<string>> BackupsAsync(string id) =>
+    private async Task ProtectAsync(string id, IEnumerable<string> volumes, bool on)
+    {
+        foreach (var volId in volumes)
+            (await _Http.PutAsJsonAsync($"datacenters/{id}/guests/100/backups/volume", new { volId, notes = "", @protected = on })).EnsureSuccessStatusCode();
+    }
+
+    private async Task<List<string>> BackupsAsync(string id, bool unprotected = false) =>
         [.. (await _Http.GetFromJsonAsync<JsonElement>($"datacenters/{id}/guests/100/backups")).GetProperty("data").GetProperty("backups").EnumerateArray()
-            .Where(b => b.GetProperty("storage").GetString() == "nfs-backup").Select(b => b.GetProperty("volId").GetString()!)];
+            .Where(b => b.GetProperty("storage").GetString() == "nfs-backup" && !(unprotected && b.GetProperty("protected").GetBoolean())).Select(b => b.GetProperty("volId").GetString()!)];
 
     private async Task ArmAsync(string id)
     {

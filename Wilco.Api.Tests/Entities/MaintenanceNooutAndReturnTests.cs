@@ -60,6 +60,19 @@ public sealed class MaintenanceNooutAndReturnTests
     }
 
     [Test]
+    public void Plan_WhenNooutLeftByUnfinishedMaintenanceAndPrepareAsked_ShouldTakeItOverAndRemoveIt()
+    {
+        var plan = MaintenancePlanner.Plan("n1", MaintenanceOperations.Prepare | MaintenanceOperations.Control, Facts(nooutAlready: true, ours: true));
+        var leftover = string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Plan_NooutLeftover, "n1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Single(p => p.Operation == MaintenanceOperations.Prepare).Actions, Has.Member(leftover).And.No.Member(Messages.Maintenance_Plan_NooutAlready));
+            Assert.That(plan.Single(p => p.Operation == MaintenanceOperations.Control).Actions, Has.Member(leftover).And.No.Member(Messages.Maintenance_Plan_NooutKept));
+        });
+    }
+
+    [Test]
     public void ControlActions_WhenNooutLeftByUnfinishedMaintenance_ShouldRemoveIt()
     {
         var plan = MaintenancePlanner.Plan("n1", MaintenancePlanner.ReturnOnly, Facts(nooutAlready: true, ours: true));
@@ -67,7 +80,7 @@ public sealed class MaintenanceNooutAndReturnTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(control, Has.Member(string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Plan_NooutLeftover, "n1")));
+            Assert.That(control[0], Is.EqualTo(string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Plan_NooutLeftover, "n1")));
             Assert.That(control, Has.No.Member(Messages.Maintenance_Plan_NooutKept));
         });
     }

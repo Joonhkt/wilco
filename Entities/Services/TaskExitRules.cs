@@ -1,3 +1,5 @@
+using Entities.Models;
+
 namespace Entities.Services;
 
 /// <summary>Outcome of a finished Proxmox task, read in its exitstatus.</summary>
@@ -31,4 +33,17 @@ public static class TaskExitRules
         : IsInterrupted(exitStatus) ? TaskExit.Interrupted
         : exitStatus?.StartsWith("WARNINGS", StringComparison.OrdinalIgnoreCase) == true ? TaskExit.Warnings
         : TaskExit.Error;
+
+    /// <summary>Task that did its work (OK or warnings); one stopped before its end did not, whatever its color in the lists.</summary>
+    public static bool Succeeded(TaskState state, string? exitStatus) => state == TaskState.Ok || (state == TaskState.Warning && !IsInterrupted(exitStatus));
+
+    /// <summary>
+    ///     Clean shutdown that may still be under way or done: task successful, but also lost from sight or stopped. The VM then keeps its whole delay
+    ///     before the stop is forced; only a shutdown that Proxmox says failed is forced right away.
+    /// </summary>
+    public static bool ShutdownMayFollow(TaskDto task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return task.State is TaskState.Ok or TaskState.Warning || task.Lost || IsInterrupted(task.ExitStatus);
+    }
 }

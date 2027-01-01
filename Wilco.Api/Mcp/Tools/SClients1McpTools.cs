@@ -41,7 +41,6 @@ internal sealed partial class SClients1McpTools(
     IClientNetworkDeployService network,
     IClientPortalAccounts portal,
     IDatacenterRepository datacenters,
-    TokenArmingService requests,
     IAccessContext access,
     ILogger<SClients1McpTools> logger)
 {
@@ -145,7 +144,7 @@ internal sealed partial class SClients1McpTools(
     // ------------------------------------------------------------------ deployment wizard
 
     [McpServerTool(Name = "deploy_client_deploy", Title = "Deploy a new client", Destructive = false, Idempotent = false, OpenWorld = true)]
-    [Description("Deploy a new client: Semaphore environment, inactive sheet, deployment task. First call: the plan and its previewId; call again with it once the user agreed (and the code typed when asked).")]
+    [Description("Deploy a new client: Semaphore environment, inactive sheet, deployment task. First call: the plan and its previewId; call again with it once the user agreed (and the code typed when asked)." + Arming)]
     [McpMirror(typeof(ClientsDeployController), nameof(ClientsDeployController.DeployAsync))]
     public Task<string> DeployClientDeployAsync([Description("Code of the new client.")] [Required] [MaxLength(64)] string code,
         [Description("Company name of the new client.")] [Required] [MaxLength(200)] string name,
@@ -166,9 +165,17 @@ internal sealed partial class SClients1McpTools(
                 return InfraMcpRules.ClientPreview(text, id, request.Code, previewId is not null);
             if (confirmName is not null && !ConfirmNameRules.Matches(confirmName, request.Code))
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, Messages.Mcp_EcrInfra_NotConfirmed);
-            // Like the screen: the service does not arm this action (nothing towards Proxmox here, Semaphore creates the VMs with its own account).
-            var result = await RefusingAsync(() => operations.DeployAsync(request, gate.User, Access, ct), every: true);
-            return Answer(result.Client, result);
+            async Task<string> Deploy()
+            {
+                McpPreviewRules.StartCurrent();
+                var result = await RefusingAsync(() => operations.DeployAsync(request with { ShownPlan = plan.VariablesJson }, gate.User, Access, ct), every: true, method: nameof(DeployClientDeployAsync));
+                return Answer(result.Client, result);
+            }
+
+            // Semaphore creates the VMs with its own account: nothing would stop it afterwards, a person agrees to this plan first.
+            return plan.Datacenter is { } target
+                ? await ArmedAsync(null, TokenArmingRules.ClientDeploy, $"{request.Code} {id}", Deploy, ct, datacenterId: target.Id)
+                : await Deploy();
         });
 
     [McpServerTool(Name = "retry_client_deploy", Title = "Retry a failed client deployment", Destructive = false, Idempotent = false, OpenWorld = true)]
@@ -248,9 +255,8 @@ internal sealed partial class SClients1McpTools(
                      ?? throw await gate.RefusedAsync(Tool(method), StatusCodes.Status404NotFound, string.Format(C, Messages.Error_Datacenter_NotFound, id));
         var kind = client is null ? TokenArmingTarget.Datacenter : TokenArmingTarget.Client;
         var named = TokenArmingRules.ObjectName(name);
-        var granted = await requests.FindForToolAsync(record, gesture, null, named, null, gate.User, ct, kind, client?.Code) is { State: TokenArmingState.Granted };
         return await gate.RunArmedAsync([new McpGesture(record, gesture, null, named, Kind: kind, TargetId: client?.Code)], () => RefusingAsync(act, method: method), ct,
-            armFirst: granted || client is null);
+            armFirst: client is null);
     }
 
     /// <summary>Code or name retyped by the person: refusal traced (400) before any call or arming if it is not that of the object.</summary>

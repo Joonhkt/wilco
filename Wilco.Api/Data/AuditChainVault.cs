@@ -14,10 +14,12 @@ public sealed class AuditChainVault
     private static readonly CleSecret _Cle = CleSecret.DuCoeur("audit-hmac");
     private static readonly CleSecret _Tetes = CleSecret.DuCoeur("audit-tetes");
     private static readonly CleSecret _Reprise = CleSecret.DuCoeur("audit-reprise-demandee");
+    private static readonly CleSecret _Absentes = CleSecret.DuCoeur("audit-fin-absente");
     private readonly ICoffreSecrets? _Coffre;
     private readonly Lock _Verrou = new();
     private Heads? _Heads;
     private bool _ResumeRequested;
+    private Heads? _Missing;
     private (long Id, byte[] Hash)? _WrittenEntries;
     private (long Id, byte[] Hash)? _WrittenOutcomes;
     private int _SinceSaved;
@@ -43,7 +45,10 @@ public sealed class AuditChainVault
         }
 
         var heads = coffre.Lire(_Tetes) is { } json ? JsonSerializer.Deserialize<Heads>(json) : null;
-        return new AuditChainVault(coffre, key, heads, coffre.Lire(_Reprise) is "1");
+        return new AuditChainVault(coffre, key, heads, coffre.Lire(_Reprise) is "1")
+        {
+            _Missing = coffre.Lire(_Absentes) is { } missing ? JsonSerializer.Deserialize<Heads>(missing) : null
+        };
     }
 
     /// <summary>
@@ -106,6 +111,79 @@ public sealed class AuditChainVault
                 return (_Heads?.Entries, _Heads?.Outcomes);
         }
     }
+
+    /// <summary>Hash of the last row known of a chain (written by this process, otherwise kept in the vault): the next write must find it. Null: none.</summary>
+    internal byte[]? LastKnown(bool outcome)
+    {
+        lock (_Verrou)
+            return outcome ? _WrittenOutcomes?.Hash ?? _Heads?.Outcomes : _WrittenEntries?.Hash ?? _Heads?.Entries;
+    }
+
+    /// <summary>
+    ///     Last known rows (log, task outcomes) that a write no longer found: the end of the log was erased. Kept in the vault, whatever is written
+    ///     next, until an administrator resumes the chain (audited).
+    /// </summary>
+    internal (byte[]? Entries, byte[]? Outcomes) MissingHeads
+    {
+        get
+        {
+            lock (_Verrou)
+                return (_Missing?.Entries, _Missing?.Outcomes);
+        }
+    }
+
+    /// <summary>Notes a missing row; the first one of each chain is kept.</summary>
+    internal void NoteMissing(bool outcome, byte[] hash)
+    {
+        lock (_Verrou)
+        {
+            if ((outcome ? _Missing?.Outcomes : _Missing?.Entries) is not null)
+                return;
+            _Missing = outcome ? new Heads(_Missing?.Entries, hash) : new Heads(hash, _Missing?.Outcomes);
+            _Coffre?.Ecrire(_Absentes, JsonSerializer.Serialize(_Missing));
+        }
+    }
+
+    /// <summary>The missing rows are accepted (resume asked by an administrator, database replaced) or found again.</summary>
+    internal void ClearMissing()
+    {
+        lock (_Verrou)
+        {
+            if (_Missing is null)
+                return;
+            _Coffre?.Effacer(_Absentes);
+            _Missing = null;
+        }
+    }
+
+    /// <summary>Another database is in place (replacement asked by an administrator): its last rows are the known ones, those of the previous one are forgotten.</summary>
+    internal void Rebase(byte[]? entries, byte[]? outcomes)
+    {
+        lock (_Verrou)
+        {
+            (_WrittenEntries, _WrittenOutcomes, _SinceSaved) = (null, null, 0);
+            ClearMissing();
+            _Heads = new Heads(entries, outcomes);
+            _Coffre?.Ecrire(_Tetes, JsonSerializer.Serialize(_Heads));
+        }
+    }
+
+    /// <summary>Last write of the log that failed: when; null: none since the startup. A line that is lost must show.</summary>
+    internal DateTimeOffset? LastFailure
+    {
+        get
+        {
+            lock (_Verrou)
+                return _LastFailure;
+        }
+        set
+        {
+            lock (_Verrou)
+                _LastFailure = value;
+        }
+    }
+
+    private DateTimeOffset? _LastFailure;
 
     /// <summary>
     ///     Rows kept in the vault between two writes of the head (setting "securite.audit.tete-coffre", carried over by the chain

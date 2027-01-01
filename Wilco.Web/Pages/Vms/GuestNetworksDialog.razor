@@ -1,0 +1,94 @@
+@inject AccessState _Access
+@inherits PanelWindow
+
+@*
+    "Network" window (Network tile): the network cards of a VM or container in one list. Every action unfolds under its card with its own target
+    and arming, one at a time (never a window from a window).
+*@
+@{
+    // The open action of a line, just under it.
+    RenderFragment<string> under = line => @<text>
+        @if (Panel is { } open && open.Line == line)
+        {
+            <CascadingValue @key="Unfolding" Name="@Hosted" Value="true" IsFixed="true">
+                @switch (open.Kind)
+                {
+                    case Link:
+                        <GuestNicLinkDialog Guest="Guest" Datacenter="Datacenter" Line="@line" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Device:
+                        <GuestDeviceDialog Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    default:
+                        <GuestAddNetworkDialog Guest="Guest" Datacenter="Datacenter" Line="@line" Remove="@(open.Kind == Remove)" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                }
+            </CascadingValue>
+        }
+    </text>;
+}
+<DetailDialog @ref="_Dialog" Title="@(T("Réseau · {0}", Guest.Summary.Name))" TitleIcon="bi-diagram-3" CssClass="vm-dialog" OnClose="Fold">
+    <ChildContent>
+        @if (Guest.Networks.Count == 0)
+        {
+            <p class="text-muted small">@T("Aucune carte.")</p>
+        }
+        <div class="vmcfg-list">
+            @foreach (var net in GuestResourceLists.Networks(Guest.Networks))
+            {
+                <div class="vmcfg-row" @key="net.Key">
+                    <i class="bi bi-ethernet vmcfg-icon @(net.LinkDown ? "off" : "")" aria-hidden="true"></i>
+                    <div class="vmcfg-name">
+                        <code>@net.Key</code>
+                        <small>@Line(net)</small>
+                        <small>@string.Join(" · ", new[] { net.Mac, net.Ip }.Where(p => !string.IsNullOrEmpty(p)))</small>
+                    </div>
+                    <div class="vmcfg-acts">
+                        <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@Off" aria-label="@T("Modifier la carte {0}", net.Key)" aria-expanded="@(IsOpen(Edit, net.Key) ? "true" : "false")" @onclick="() => Toggle(Edit, net.Key)"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Modifier")</button>
+                        @if (net.LinkDown)
+                        {
+                            <button type="button" class="btn btn-sm act-green" disabled="@Off" aria-label="@T("Rebrancher la carte {0}", net.Key)" aria-expanded="@(IsOpen(Link, net.Key) ? "true" : "false")" @onclick="() => Toggle(Link, net.Key)"><i class="bi @CommandIcons.NicPlug" aria-hidden="true"></i> @T("Rebrancher")</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-sm act-red" disabled="@Off" aria-label="@T("Débrancher la carte {0}", net.Key)" aria-expanded="@(IsOpen(Link, net.Key) ? "true" : "false")" @onclick="() => Toggle(Link, net.Key)"><i class="bi @CommandIcons.NicUnplug" aria-hidden="true"></i> @T("Débrancher")</button>
+                        }
+                        <button type="button" class="btn btn-sm act-red" disabled="@Off" aria-label="@T("Retirer la carte {0}", net.Key)" aria-expanded="@(IsOpen(Remove, net.Key) ? "true" : "false")" @onclick="() => Toggle(Remove, net.Key)"><i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Retirer")</button>
+                    </div>
+                </div>
+                @under(net.Key)
+            }
+            @under("")
+        </div>
+        <div class="vmcfg-add">
+            <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-expanded="@(IsOpen(Add) ? "true" : "false")" @onclick="() => Toggle(Add)"><i class="bi bi-ethernet" aria-hidden="true"></i> @T("Ajouter une carte réseau")</button>
+            @if (Guest.Summary.Type == GuestType.Qemu)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Ajouter un périphérique PCI ou USB")" aria-expanded="@(IsOpen(Device) ? "true" : "false")" @onclick="() => Toggle(Device)"><i class="bi bi-usb-plug" aria-hidden="true"></i> @T("PCI/USB")</button>
+            }
+        </div>
+        @if (Why is { } why)
+        {
+            <p class="text-muted small"><i class="bi bi-info-circle" aria-hidden="true"></i> @why</p>
+        }
+    </ChildContent>
+</DetailDialog>
+
+@code {
+    // The actions: also the buttons of the Network tile, which open this window on one of them.
+    public const string Add = "add";
+    public const string Edit = "edit";
+    public const string Remove = "remove";
+    public const string Link = "link";
+    public const string Device = "device";
+
+    protected override bool HasLine(string line) => Guest.Networks.Any(n => n.Key == line);
+
+    private bool Off => _Access.IsViewingAs || Why is not null;
+
+    private static string Line(GuestNetwork net) =>
+        string.Join(" · ", new[]
+        {
+            net.Bridge, net.VlanTag is { } tag ? T("VLAN {0}", tag) : null, net.Firewall ? T("pare-feu activé") : T("pare-feu désactivé"), net.LinkDown ? T("débranchée") : null
+        }.Where(p => !string.IsNullOrEmpty(p)));
+}

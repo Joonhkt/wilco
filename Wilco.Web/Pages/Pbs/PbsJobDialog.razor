@@ -128,6 +128,11 @@
             <button type="button" class="pbj-fold" aria-expanded="@(_Advanced ? "true" : "false")" @onclick="() => _Advanced = !_Advanced">
                 <i class="bi @(_Advanced ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> @T("Réglages avancés")
             </button>
+            @* Set on the PBS itself: not edited here, sent back as it is. *@
+            @if (_MaxDepth is { } depth)
+            {
+                <small class="pbj-hint">@T("Profondeur des namespaces limitée à {0} : réglée sur le PBS, gardée telle quelle.", depth)</small>
+            }
             @if (_Advanced)
             {
                 <div class="pbj-grid pbj-advanced">
@@ -189,6 +194,9 @@
     private string _Store = "";
     private string _Schedule = "";
     private string _Ns = "";
+
+    /// <summary>Namespace depth of the job being edited: not offered in the window, sent back as it is (removed, the job would reach every namespace below).</summary>
+    private int? _MaxDepth;
     private string _Comment = "";
     private string _Remote = "";
     private string _RemoteStore = "";
@@ -235,15 +243,15 @@
 
     private PbsDatastoreDto? Store => Overview.Datastores.FirstOrDefault(d => d.Name == _Store);
 
-    /// <summary>The job name to type: dangerous box checked now (a job that already had it asks for nothing again).</summary>
-    private bool AskName => _Kind == PbsJobKind.Sync && _RemoveVanished && _Existing?.RemoveVanished != true;
+    /// <summary>The job name to type: dangerous box checked now, or its source or target changed (otherwise a job that already had it asks for nothing again).</summary>
+    private bool AskName => PbsConfigRules.VanishedToConfirm(Request, _Existing);
 
     private int? KeepOf(int index) => _Kind == PbsJobKind.Prune && _Keeps.Count > index && _Keeps[index].Value > 0 ? _Keeps[index].Value : null;
 
     private PbsJobRequest Request => new()
     {
         Kind = _Kind, Id = _Id.Trim(), Existing = _Existing is not null, Store = _Store, Ns = _Ns.Trim().Trim('/'), Schedule = _Schedule.Trim(),
-        Comment = TextRules.NullIfBlank(_Comment), Remote = _Kind == PbsJobKind.Sync ? _Remote : null,
+        MaxDepth = _MaxDepth, Comment = TextRules.NullIfBlank(_Comment), Remote = _Kind == PbsJobKind.Sync ? _Remote : null,
         RemoteStore = _Kind == PbsJobKind.Sync ? _RemoteStore.Trim() : null, RemoteNs = _Kind == PbsJobKind.Sync ? _RemoteNs.Trim().Trim('/') : "",
         RemoveVanished = _Kind == PbsJobKind.Sync && _RemoveVanished, RateIn = _Kind == PbsJobKind.Sync && _Rate > 0 ? _Rate : null,
         KeepLast = KeepOf(0), KeepDaily = KeepOf(1), KeepWeekly = KeepOf(2), KeepMonthly = KeepOf(3), KeepHourly = KeepOf(4), KeepYearly = KeepOf(5),
@@ -277,7 +285,7 @@
         _Kind = kind;
         _Store = Overview.Datastores.FirstOrDefault()?.Name ?? "";
         _Remote = Config.Remotes.FirstOrDefault()?.Name ?? "";
-        (_RemoteStore, _RemoteNs, _Ns, _Comment, _RemoveVanished, _Rate, _IgnoreVerified, _OutdatedAfter) = ("", "", "", "", false, 0, true, 30);
+        (_RemoteStore, _RemoteNs, _Ns, _MaxDepth, _Comment, _RemoveVanished, _Rate, _IgnoreVerified, _OutdatedAfter) = ("", "", "", null, "", false, 0, true, 30);
         _Schedule = kind switch { PbsJobKind.Sync => "02:00", PbsJobKind.Prune => "sun 03:00", _ => "sat 05:00" };
         _Keeps = Keeps(kind == PbsJobKind.Prune ? [3, 7, 4, 6, 0, 0] : [0, 0, 0, 0, 0, 0]);
         var prefix = kind switch { PbsJobKind.Sync => "sync-" + _Remote, PbsJobKind.Prune => "purge-" + _Store, _ => "verif-" + _Store };
@@ -288,7 +296,7 @@
 
     private void Fill(PbsJobConfigDto job)
     {
-        (_Kind, _Id, _Store, _Schedule, _Ns, _Comment) = (job.Kind, job.Id, job.Store, job.Schedule ?? "", job.Ns, job.Comment ?? "");
+        (_Kind, _Id, _Store, _Schedule, _Ns, _MaxDepth, _Comment) = (job.Kind, job.Id, job.Store, job.Schedule ?? "", job.Ns, job.MaxDepth, job.Comment ?? "");
         (_Remote, _RemoteStore, _RemoteNs, _RemoveVanished, _Rate) = (job.Remote ?? "", job.RemoteStore ?? "", job.RemoteNs, job.RemoveVanished, job.RateIn ?? 0);
         (_IgnoreVerified, _OutdatedAfter) = (job.IgnoreVerified, job.OutdatedAfter ?? 30);
         _Keeps = Keeps([job.KeepLast ?? 0, job.KeepDaily ?? 0, job.KeepWeekly ?? 0, job.KeepMonthly ?? 0, job.KeepHourly ?? 0, job.KeepYearly ?? 0]);
@@ -318,7 +326,7 @@
         var seq = ++_PreviewSeq;
         var response = await _Api.PreviewPbsPruneJobAsync(Server.Id, new PbsPrunePreviewRequest
         {
-            Store = _Store, Ns = _Ns.Trim().Trim('/'), KeepLast = KeepOf(0), KeepDaily = KeepOf(1), KeepWeekly = KeepOf(2), KeepMonthly = KeepOf(3),
+            Store = _Store, Ns = _Ns.Trim().Trim('/'), MaxDepth = _MaxDepth, KeepLast = KeepOf(0), KeepDaily = KeepOf(1), KeepWeekly = KeepOf(2), KeepMonthly = KeepOf(3),
             KeepHourly = KeepOf(4), KeepYearly = KeepOf(5)
         });
         if (seq != _PreviewSeq)

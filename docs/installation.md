@@ -105,6 +105,8 @@ Aucune variable n'est obligatoire. Pour changer une valeur, posez-la dans l'envi
 | `WILCO_API_MEMOIRE`, `WILCO_API_PROCESSUS` | Mémoire et processus au plus de l'API | 2g, 1024 |
 | `WILCO_WEB_MEMOIRE`, `WILCO_WEB_PROCESSUS` | Idem pour l'interface | 1g, 512 |
 | `WILCO_PORTAIL_MEMOIRE`, `WILCO_PORTAIL_PROCESSUS` | Idem pour le portail | 512m, 256 |
+| `WILCO_POSTGRES_MEMOIRE` | Mémoire au plus de la base PostgreSQL | 1g |
+| `WILCO_JOURNAUX_TAILLE`, `WILCO_JOURNAUX_FICHIERS` | Journal de chaque conteneur : taille d'un fichier et nombre de fichiers gardés, le plus ancien part en premier | 10m, 5 |
 | `WILCO_SCRIPTS_AUTO` | `true` : au démarrage, les scripts des nœuds et des PBS plus anciens que {app} sont mis à jour ([Clé SSH de maintenance](integrations.md#cle-ssh-de-maintenance)) | `false` |
 
 - **Mémoire de l'API** : le tas .NET est plafonné à 75 % de `WILCO_API_MEMOIRE`, le reste sert au code natif (SSH, TLS). Sous charge, montez `WILCO_API_MEMOIRE` (3g) plutôt que de baisser ce plafond. Une pause de plus de 500 ms s'écrit au journal (« Pause de l'API », réglages `observabilite.pauses.*`).
@@ -185,7 +187,7 @@ Le portail démarre avec le kit, une fois le cœur sain. Il n'a ni base ni accè
 - Chaque geste part avec le compte Proxmox du client, `wilco-client-<code>@wilco`, limité à son pool. Il faut les [identités Proxmox](architecture.md#identites-proxmox) actives sur le datacenter des clients, et rejouer « Voir la préparation » (rôle `wilco-portail`). Sinon, les gestes sont refusés et la Santé le dit.
 - **Restaurer** n'est pas permis par défaut : cochez-le dans Paramètres › Sécurité › *Gestes permis aux clients*.
 - **Limite actuelle** : Proxmox demande aussi `Datastore.AllocateSpace` sur les stockages de la sauvegarde et du serveur. Le compte du client n'a pas ce droit, donc une restauration par le portail est refusée tant que ce droit n'est pas décidé.
-- Le client ne voit que les sauvegardes faites depuis la création du serveur, dans la limite de *Sauvegardes montrées aux clients*. Une seule restauration tourne à la fois par serveur.
+- Le client ne voit que les sauvegardes faites depuis la création du serveur, dans la limite de *Sauvegardes montrées aux clients*. Sur un stockage que plusieurs datacenters utilisent, une sauvegarde dont l'origine n'est pas prouvée reste cachée. Une seule restauration tourne à la fois par serveur.
 - **À côté** (conseillé) crée une copie « <serveur>-restauration » dans le pool du client.
 - **Sur place** arrête le serveur puis le remplace, **sans retour**. Le client recopie le nom pour confirmer, et le geste **Arrêter** doit être permis. {app} attend l'arrêt 120 s (*Attente de l'arrêt avant une restauration sur place*).
 
@@ -201,13 +203,17 @@ Le connecteur local, livré avec la stack, sert les datacenters que la stack peu
 
 Chacun ouvre lui-même le tunnel vers le cœur, sur le port **7424** (mTLS, AC interne seule), sans aucun port entrant. Vous verrez ici comment l'installer, le mettre à jour et gérer ses certificats.
 
-1. Ouvrez le tunnel dans Paramètres › Connecteurs, avec l'adresse du cœur vue des prods : `wss://<nom du cœur>:7424/tunnel`. Au pare-feu, n'ouvrez 7424 qu'aux VM de prod.
+1. Ouvrez le tunnel dans Paramètres › Sécurité : cochez *Connecteurs d'autres sites : écoute ouverte*, et donnez l'adresse du cœur vue des prods, `wss://<nom du cœur>:7424/tunnel`. Redémarrez ensuite {app}. Au pare-feu, n'ouvrez 7424 qu'aux VM de prod.
 2. Dans *Administration*, cliquez *Ajouter une prod*. Copiez sur la VM la commande `docker run … enroler …` affichée, puis comparez le code de liaison. Pour préparer la VM, voyez [Premiers pas](premiers-pas.md#connecteur-d-une-prod).
 
 - Le jeton de la commande sert une seule fois, pendant une heure. L'empreinte de l'AC y est épinglée.
+- **Certificat auto-signé** (celui par défaut) : ajoutez `--empreinte-tls <empreinte>` à la fin de la commande. L'empreinte est donnée par `docker compose logs web | grep "empreinte SHA-256"`, sur le serveur de {app}.
+- L'adresse après `--coeur` est celle de votre navigateur : remplacez-la si la VM joint {app} sous un autre nom.
 - L'image est `ghcr.io/<propriétaire>/wilco-connecteur:<version>` (publique), ou celle du kit (`wilco-connecteur:<WILCO_VERSION>`, `WILCO_REGISTRY` devant). `WILCO_CONNECTEUR_IMAGE` change le nom cité par la commande.
 - **Prod armée par [passkey](architecture.md#passkeys-archi)** : son administrateur pose sur la VM, à côté du certificat, le fichier `passkeys.json` (clés publiques de confiance). Il règle aussi `OriginePasskeys`, l'adresse de {app} où elles sont signées.
+- **Portail des clients** : aucun geste de client n'est accepté tant que l'administrateur de la prod n'a pas écrit deux choses dans `connecteur.json`. Ce sont les pools des clients (`PoolsClients`, sur le datacenter) et les gestes permis (`securite.portail.gestes`, dans `Reglages`). Un serveur hors de ces pools est refusé.
 - Le compteur des écritures signées, `portees-comptees.json`, est dans le volume de données : sauvegardez-le, ne l'effacez jamais.
+- Une prod liée reste servie par son connecteur, même arrêté : aucun écran ne la rend encore au connecteur local.
 
 Le connecteur s'installe de trois façons. *Ajouter une prod* montre la commande d'enrôlement de chacune, dans les onglets *Docker* et *LXC*.
 
@@ -249,7 +255,15 @@ En root sur un nœud Proxmox, lancez la commande de l'onglet *LXC* : `bash -c "$
 - Il pose ses questions avec des valeurs par défaut. Vous pouvez aussi donner des variables (`CTID`, `STOCKAGE`, `PONT`, `IP`), toutes listées par `--aide`.
 - L'adresse du script se règle dans *Paramètres › Sécurité › Script d'installation LXC du connecteur*. Si elle est vide, l'onglet *LXC* montre la commande `pct exec`.
 
+### Clés SSH des nœuds {#connecteur-cles-hotes}
+
+- Le connecteur a sa propre clé de maintenance : **Créer la clé** dans Intégrations n'est pas nécessaire pour les nœuds qu'il sert.
+- À la première lecture d'un nœud, le connecteur retient sa clé d'hôte dans `cles-hotes.json`, dans son dossier d'état. Avant cela, il refuse toute commande qui modifie le nœud : cliquez d'abord **Essayer** dans [Intégrations](integrations.md).
+- Une autre clé est ensuite refusée. Si le nœud a été réinstallé, retirez sa ligne de ce fichier, puis cliquez **Oublier** et **Essayer** dans Intégrations.
+
 ### Mise à jour du connecteur {#connecteur-maj}
+
+Mettez le connecteur à jour avant les scripts de ses nœuds. Un connecteur plus ancien peut refuser le nouveau script : jusqu'à sa mise à jour, les commandes qui modifient un nœud sont refusées aussi.
 
 Le cœur montre l'état et demande **Mettre à jour dans la prochaine fenêtre** ([État de {app}](etat-wilco.md)). C'est la VM du connecteur qui décide :
 
@@ -268,7 +282,7 @@ Sur une VM Docker, l'outil `wilco-connecteur-maj` passe toutes les 5 minutes. En
 ### Clés du cœur sur le connecteur {#connecteur-cles-coeur}
 
 - Une rotation acceptée ou une révocation s'écrit dans `/var/lib/wilco-connecteur/cles-coeur`, lu avant `/etc/wilco-connecteur`. Les révocations des deux dossiers s'ajoutent. Un nouvel enrôlement repart de la clé reçue.
-- Pour révoquer la clé du cœur, lancez `wilco-connecteur revoquer-coeur` (LXC) ou `docker compose --profile connecteur run --rm connecteur revoquer-coeur` (stack).
+- Pour révoquer la clé du cœur, lancez `wilco-connecteur revoquer-coeur` (LXC) ou `docker compose --profile connecteur run --rm connecteur revoquer-coeur` (stack). La liaison se ferme en 2 secondes environ, avec les écrans, terminaux et envois de fichiers ouverts, et reste fermée jusqu'à un nouvel enrôlement.
 - Si ce trousseau est abîmé, le connecteur refuse de démarrer plutôt que de revenir à une clé plus ancienne. Restaurez-le, supprimez-le pour repartir de `/etc`, ou enrôlez à nouveau le connecteur.
 
 ## Brancher les systèmes
@@ -329,12 +343,19 @@ Il n'y a pas de compte à créer. Dans *Status Pages › New Status Page*, crée
 
 ## Données et sauvegarde {#donnees-et-sauvegarde}
 
-Tout ce que {app} garde est dans des volumes Docker. Sauvegardez ces quatre éléments ensemble, car **ils ne servent qu'ensemble** :
+Tout ce que {app} garde est dans des volumes Docker. Une commande sauvegarde ce qu'il faut pour tout retrouver :
 
-- la base, avec `docker compose exec postgres pg_dump -U wilco wilco > wilco.sql` ;
-- le volume `connecteur-data`, le **coffre** des jetons Proxmox et des clés : le perdre oblige à ressaisir chaque jeton ;
-- le volume `api-data` : connecteurs liés, passkeys et fichiers des modèles d'application ;
-- le volume `cles` (**mot de passe de la base, clé maître, clé de signature**), à garder à part, hors ligne : sans lui, la base et le coffre sont illisibles.
+```sh
+deploy/backup.sh
+```
+
+{app} s'arrête pendant la copie, puis redémarre. La sauvegarde va dans `../wilco-backups/<date>`, ou dans le dossier donné à la commande. Ses fichiers **ne servent qu'ensemble** :
+
+- `wilco.dump` : la base ;
+- `connecteur-data.tgz` : le **coffre** des jetons Proxmox et des clés. Le perdre oblige à ressaisir chaque jeton ;
+- `api-data.tgz` : connecteurs liés, passkeys et fichiers des modèles d'application ;
+- `env` et `version` : la version de {app} et ses images épinglées ;
+- `cles.tgz` (**mot de passe de la base, clé maître, clé de signature**) : déplacez-le à part, hors ligne. Sans lui, la base et le coffre sont illisibles.
 
 Les autres volumes :
 
@@ -348,12 +369,31 @@ Les autres volumes :
 
 ## Mise à jour de l'application {#mise-a-jour-de-lapplication}
 
-Récupérez d'abord les sources de la nouvelle version (`git pull`). Une mise à jour construit ensuite les nouvelles images et relance le kit. Faites d'abord une sauvegarde de la base ([Données et sauvegarde](#donnees-et-sauvegarde)).
+> **Sauvegardez d'abord.** {app} 1.0.0-beta.3 ne démarre pas sur une base passée en 1.0.0-beta.4 ou plus récente : sans la sauvegarde, aucun retour n'est possible.
+
+1. Récupérez les sources de la nouvelle version (`git pull`).
+2. Sauvegardez, construisez les nouvelles images et relancez le kit. Si une étape échoue, les suivantes ne partent pas :
 
 ```sh
-deploy/build-images.sh <version> && WILCO_VERSION=<version> docker compose up -d
+deploy/backup.sh && deploy/build-images.sh <version> && WILCO_VERSION=<version> docker compose up -d
 ```
 
 - Le script épingle les nouvelles images dans le `.env` ([Images épinglées](#images-epinglees)).
 - La base est migrée au démarrage de l'API, et les volumes sont conservés.
 - Si un client porte un code réservé (alertes, support), une page de l'application cacherait sa fiche. Le journal de l'API le nomme au démarrage : donnez-lui un nouveau code.
+
+### Revenir à la version d'avant {#revenir-a-la-version-d-avant}
+
+Tout ce qui a été fait depuis la sauvegarde est perdu. {app} est interrompu pendant l'opération.
+
+```sh
+deploy/restore.sh ../wilco-backups/<date>
+```
+
+- Le script vérifie toute la sauvegarde avant de changer quoi que ce soit, et refuse un fichier absent ou coupé.
+- Il demande ensuite d'écrire `yes`, en anglais. Toute autre réponse arrête tout, sans rien changer.
+- Il sauvegarde aussi l'état actuel, dans `before-restore-<date>`, à côté.
+- À la fin, il donne les commandes pour démarrer la version d'avant, avec ses sources et ses images.
+- Les clés (`cles`) ne changent pas : le retour se fait sur l'installation d'origine.
+
+Si la version d'avant ne démarre pas, `docker compose logs api` dit pourquoi. « This database was updated… » : la sauvegarde n'a pas été remise.

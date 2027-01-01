@@ -40,6 +40,9 @@ public static class GuestIpRules
         if (!IPAddress.TryParse(address, out var ip))
             return true;
         ip = NetworkAddress.Plain(ip);
+        // The scope ("::1%1") counts in the comparison of two addresses: compared without it.
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6 && ip.ScopeId != 0)
+            ip = new IPAddress(ip.GetAddressBytes());
         if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None))
             return true;
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)

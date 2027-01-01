@@ -25,7 +25,8 @@ internal sealed class ClientTunnel(
     JournalOrdres journal,
     TimeProvider temps,
     ILogger<ClientTunnel> logger,
-    Wilco.Connecteur.MiseAJour.DossierMiseAJour? miseAJour = null) : BackgroundService
+    Wilco.Connecteur.MiseAJour.DossierMiseAJour? miseAJour = null,
+    CancellationToken sansCle = default) : BackgroundService
 {
     /// <summary>Renewal requested when the certificate has less than this left (the core refuses earlier).</summary>
     internal static readonly TimeSpan AvantFin = TimeSpan.FromDays(10);
@@ -60,7 +61,20 @@ internal sealed class ClientTunnel(
     /// <summary>True while a tunnel is open (tests, "etat" command).</summary>
     public bool Connecte { get; private set; }
 
+    /// <summary>
+    ///     Keeps the tunnel open until the service stops, or until no core key is active any more (<paramref name="stoppingToken" /> or
+    ///     <see cref="TrousseauHote.SansCle" />): the session and its channels (consoles, terminals, files) then end at once, without waiting
+    ///     for the core to answer, and none opens again.
+    /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var fin = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, sansCle);
+        await TenirAsync(fin.Token);
+        if (sansCle.IsCancellationRequested)
+            logger.LogWarning("Plus aucune clé du cœur active : tunnel fermé jusqu'à un nouvel enrôlement");
+    }
+
+    private async Task TenirAsync(CancellationToken stoppingToken)
     {
         var echecs = 0;
         while (!stoppingToken.IsCancellationRequested)
@@ -77,6 +91,11 @@ internal sealed class ClientTunnel(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
+            }
+            catch (OperationCanceledException ex)
+            {
+                // Nobody asked to stop: a cut like another one, the host must not stop with it.
+                logger.LogWarning("Tunnel vers le cœur coupé : {Raison}", ex.Message);
             }
 
             echecs = tenue ? 0 : echecs + 1;

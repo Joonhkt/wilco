@@ -106,7 +106,7 @@ public sealed partial class FakePveState
                     ("GET", ["access", "users"]) => RootUsers().Select(u => new Dictionary<string, object?>
                     {
                         ["userid"] = u.Key, ["enable"] = 1, ["expire"] = 0, ["comment"] = _RootUserComments.GetValueOrDefault(u.Key),
-                        ["tokens"] = u.Value.Keys.Select(t => new Dictionary<string, object?> { ["tokenid"] = t, ["privsep"] = 0, ["expire"] = 0 }).ToList()
+                        ["tokens"] = u.Value.Keys.Count == 0 ? null : u.Value.Keys.Select(t => new Dictionary<string, object?> { ["tokenid"] = t, ["privsep"] = 0, ["expire"] = 0 }).ToList()
                     }).ToList(),
                     ("GET", ["access", "acl"]) => _RootAcl.Select(a => new Dictionary<string, object?>
                     {

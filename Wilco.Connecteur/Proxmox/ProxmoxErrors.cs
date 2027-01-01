@@ -2,6 +2,7 @@ using System.Net;
 using Entities.Models;
 using Entities.Localization;
 using Entities.Resources;
+using Entities.Services;
 
 namespace Wilco.Connecteur.Proxmox;
 
@@ -19,6 +20,10 @@ internal static class ProxmoxErrors
 
     public static ProxmoxTransportException TlsError(ProxmoxConnection connection, LocalText message, string? details) =>
         new(ApiErrorCodes.ProxmoxUnreachable, message.ToString(), 503, null, details, connection.DatacenterName) { Text = message, Tls = true };
+
+    /// <summary>Nothing left: see <see cref="ProxmoxConnection.LacksSecret" />.</summary>
+    public static ProxmoxTransportException NoSecret(ProxmoxConnection connection) =>
+        Error(connection, ApiErrorCodes.ProxmoxAuthFailed, LocalText.Format(() => Messages.Error_Proxmox_NoSecret, connection.DatacenterName), 502, null, null);
 
     /// <summary>Error returned after the last attempt; with several URLs, the details say what each one gave.</summary>
     public static ProxmoxTransportException FromFailures(ProxmoxConnection connection, IReadOnlyList<TransportFailure> failures)
@@ -79,7 +84,7 @@ internal static class ProxmoxErrors
             if (document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
                 && (document.RootElement.TryGetProperty("data", out _) || document.RootElement.TryGetProperty("errors", out _)
                                                                      || document.RootElement.TryGetProperty("message", out _)))
-                return Truncate(body);
+                return Truncate(ErrorText.Clean(body));
         }
         catch (System.Text.Json.JsonException)
         {

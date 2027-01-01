@@ -140,7 +140,14 @@ internal sealed partial class CephSetupService
         var node = await CrushNodeAsync(datacenter, user, overview, AuditActions.CephCrushRuleDelete, title, NodeSshCommand.CrushRuleRm, ct);
         List<JobStep> steps =
         [
-            new(F(Messages.CephCrush_Step_Remove, rule), (context, token) => SiteShellAsync(datacenter, user, node, NodeSshCommand.CrushRuleRm, rule, context, token))
+            new(F(Messages.CephCrush_Step_Remove, rule), async (context, token) =>
+            {
+                // Read again right before: a pool may use the rule since the launch.
+                var now = (await CrushReadAsync(datacenter.Id, token)).Overview.CrushRules.FirstOrDefault(r => r.Name == rule);
+                if ((now is null ? F(Messages.CephCrush_Unknown, rule) : CephCrushRuleRules.DeleteBlock(now)) is { } block)
+                    throw await RefuseCreateAsync(datacenter, user, AuditActions.CephCrushRuleDelete, title, ApiException.InvalidState(block));
+                return await SiteShellAsync(datacenter, user, node, NodeSshCommand.CrushRuleRm, rule, context, token);
+            })
         ];
         return await LaunchAsync(datacenter.Id, () => jobs.StartAsync(ToolIds.CephCrushRuleDelete, title, datacenter, user, steps, 1, OriginPath(datacenter)), ct);
     }
@@ -166,7 +173,7 @@ internal sealed partial class CephSetupService
     {
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(action, null), ct);
             await clients.EnsureNodeCommandArmedAsync(datacenter, user, command, ct);
         }
         catch (ApiException ex)

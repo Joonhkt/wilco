@@ -1,0 +1,79 @@
+@page "/modules/{Id}/accept"
+@layout MainLayout
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+@inject IProxmoxApiClient _Api
+@inject NavigationManager _Navigation
+@inject IToastService _Toasts
+@inject UiState _Ui
+
+@* Yes to a module that waits, or another choice of functions for a linked one. *@
+<PageTitle>@T("Accepter un module - {app}")</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <h1>@(_Module is { } named ? T("Accepter {0}", named.Name) : T("Accepter un module"))<span class="title-dot" aria-hidden="true">.</span></h1>
+</div>
+
+<SectionLoad Ready="@(_Module is not null)" Error="_Error" OnRetry="LoadAsync">
+    @if (_Module is { State: ModuleState.Invited } early)
+    {
+        <EmptyState Icon="bi-hourglass-split" Title="@T("Le module n'a pas encore appelé")" Reason="@ModuleRules.Status(early).Detail">
+            <button type="button" class="btn btn-secondary" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Revérifier")</button>
+        </EmptyState>
+    }
+    else if (_Module is { } module)
+    {
+        <ModuleAcceptance Module="module" OnAccepted="Linked" OnRejected="Leave" OnReloaded="fresh => _Module = fresh">
+            <Start>
+                @if (module.State == ModuleState.AwaitsAcceptance)
+                {
+                    <button type="button" class="btn btn-outline-danger" @onclick="() => _Remove!.OpenAsync()"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Refuser")</button>
+                }
+                else
+                {
+                    <a class="btn btn-secondary" href="@(module.State == ModuleState.AwaitsLink ? "/modules" : Href(module.Id))"><i class="bi bi-arrow-left" aria-hidden="true"></i> @T("Retour")</a>
+                }
+            </Start>
+        </ModuleAcceptance>
+        <ModuleRemoveDialog @ref="_Remove" Module="module" OnRemoved="Leave"/>
+    }
+</SectionLoad>
+
+@code {
+    private ModuleRemoveDialog? _Remove;
+    private ModuleDto? _Module;
+    private ErrorDetail? _Error;
+    private string? _Read;
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || _Read == Id)
+            return;
+        (_Read, _Module, _Error) = (Id, null, null);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var asked = Id;
+        var answer = await _Api.GetLinkedModuleAsync(asked);
+        if (asked != Id)
+            return;
+        (_Module, _Error) = (answer.Data ?? _Module, answer.Error);
+        if (_Module is { } module)
+            _Ui.SetPageTitle(Href(Id), module.Name);
+    }
+
+    private static string Href(string id) => $"/modules/{Uri.EscapeDataString(id)}";
+
+    /// <summary>A module that was just linked has a new identifier.</summary>
+    private void Linked(ModuleDto module)
+    {
+        _Toasts.ShowSuccess(T("{0} accepté.", module.Name));
+        _Navigation.NavigateTo(Href(module.Id));
+    }
+
+    private void Leave() => _Navigation.NavigateTo("/modules");
+}

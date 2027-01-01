@@ -64,7 +64,11 @@ internal sealed class ActionPlannerService(
     ISettingsService settings,
     TimeProvider time,
     ILogger<ActionPlannerService> logger,
-    IPasskeyService? passkeys = null) : IActionPlannerService
+    ScheduleSeals seals,
+    ScheduleNotices notices,
+    IPasskeyService? passkeys = null,
+    LinkedModules.RecordKeepers? keepers = null,
+    IPasskeyJobScopeStore? people = null) : IActionPlannerService
 {
     private const int MaxAgendaDays = 62;
     private const string MaintenanceLink = AppLinks.ActionPlanner;
@@ -74,16 +78,23 @@ internal sealed class ActionPlannerService(
     {
         var names = await NamesAsync(ct);
         var rows = await VisibleRowsAsync(datacenterId, ct);
-        var planned = rows.Select(r => ToDto(r, names)).ToList();
-        var resumed = (await maintenances.ListAsync(ct))
-            .Where(m => datacenterId is null || m.DatacenterId == datacenterId)
-            .Select(m => new ActionScheduleDto
+        var jobIds = rows.Select(r => r.LastJobId).OfType<string>().Distinct().ToList();
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var states = await db.Jobs.AsNoTracking().Where(j => jobIds.Contains(j.Id)).ToDictionaryAsync(j => j.Id, j => j.State, ct);
+        var planned = rows.Select(r => ToDto(r, names) with { LastJobState = r.LastJobId is { } id && states.TryGetValue(id, out var state) ? state : null }).ToList();
+        var scheduled = (await maintenances.ListAsync(ct)).Where(m => datacenterId is null || m.DatacenterId == datacenterId).ToList();
+        var passed = await OnlyPassedAsync(db, [.. states.Where(s => s.Value == JobState.Ok).Select(s => s.Key)], ct);
+        planned = [.. planned.Select(s => s with { LastJobOnlyPassed = s.LastJobId is { } id && passed.Contains(id) })];
+        var resumed = scheduled.Select(m => new ActionScheduleDto
             {
                 Id = m.Id, Source = ActionScheduleSource.Maintenance, DatacenterId = m.DatacenterId, DatacenterName = m.DatacenterName, Name = m.Title,
                 // A node, and the date of the schedule, never "VM" nor 01/01/0001.
                 TargetKind = PlanTargetKind.Node, TargetId = m.Node, CreatedAt = m.CreatedAt,
-                When = new ActionScheduleWhen { Repeat = ActionRepeat.Once, RunAt = m.RunAt }, Active = m.State == ScheduledMaintenanceState.Pending,
+                When = new ActionScheduleWhen { Repeat = ActionRepeat.Once, RunAt = m.RunAt },
+                // Being started: still planned, nobody paused it.
+                Active = m.State is ScheduledMaintenanceState.Pending or ScheduledMaintenanceState.Running,
                 Author = m.RequestedBy, NextRunAt = m.State == ScheduledMaintenanceState.Done ? null : m.RunAt, LastMessage = m.Message, Link = MaintenanceLink,
+                LastJobState = m.LastJobState, LastJobOnlyPassed = m.LastJobOnlyPassed,
                 // "Done" (launched) or "Refused" like a VM schedule; pending or running: nothing.
                 LastOutcome = m.State switch
                 {
@@ -95,18 +106,33 @@ internal sealed class ActionPlannerService(
         return [.. planned.Concat(resumed).OrderBy(s => s.NextRunAt ?? DateTimeOffset.MaxValue).ThenBy(s => s.Name, StringComparer.CurrentCulture)];
     }
 
+    /// <summary>Among these successful jobs, those where a person skipped everything (<see cref="JobRules.OnlyPassed(JobDto)" />).</summary>
+    internal static async Task<HashSet<string>> OnlyPassedAsync(WilcoDbContext db, IReadOnlyCollection<string> jobIds, CancellationToken ct)
+    {
+        if (jobIds.Count == 0)
+            return [];
+        var rows = await db.Jobs.AsNoTracking().Include(j => j.Steps).Where(j => jobIds.Contains(j.Id) && j.Steps.Any(s => s.State == JobState.Skipped)).ToListAsync(ct);
+        return rows.Where(r => JobRules.OnlyPassed(JobRows.ToDto(r))).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+    }
+
     public async Task<ActionScheduleDto> GetAsync(int id, CancellationToken ct)
     {
         var row = await FindVisibleAsync(id, ct);
-        return ToDto(row, await NamesAsync(ct));
+        var datacenter = await datacenters.GetAsync(row.DatacenterId, ct);
+        return ToDto(row, await NamesAsync(ct)) with
+        {
+            IsToSave = datacenter is not null && (row.IsStoppedByWilco() || await WaitsAsync(row, datacenter, ct) || !await SameProtectionAsync(row, datacenter, ct))
+        };
     }
 
     public async Task<ActionScheduleDto> CreateAsync(ActionScheduleRequest request, AppUser user, AccessInputs? inputs, CancellationToken ct)
     {
         var datacenter = await CheckAsync(request, ct);
-        var preuve = await SignAsync(datacenter, user, request, ct);
+        await EnsureSchedulableAsync(request, user, ct);
+        var pbs = await PbsOfAsync(request, ct);
+        var preuve = await SignAsync(datacenter, pbs, user, request, ct);
         RequireArmed(datacenter, user, preuve is not null);
-        var pbsArmed = await RequirePbsArmedAsync(request, user, ct);
+        var pbsArmed = RequirePbsArmed(pbs, user, preuve is not null);
         var now = time.GetUtcNow();
         var row = new ActionScheduleRow
         {
@@ -120,8 +146,13 @@ internal sealed class ActionPlannerService(
         };
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
+            // Sealed with its number: both writes, or none.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             db.ActionSchedules.Add(row);
             await db.SaveChangesAsync(ct);
+            seals.Seal(row, By(preuve));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
 
         await KeepAsync(row.Id, preuve, ct);
@@ -133,22 +164,27 @@ internal sealed class ActionPlannerService(
 
     public async Task<ActionScheduleDto> UpdateAsync(int id, ActionScheduleRequest request, AppUser user, AccessInputs? inputs, CancellationToken ct)
     {
-        await RequireManageAsync(await FindVisibleAsync(id, ct), false, ct);
+        var current = await FindVisibleAsync(id, ct);
+        await RequireManageAsync(current, false, ct);
         var datacenter = await CheckAsync(request, ct);
-        var preuve = await SignAsync(datacenter, user, request, ct);
+        if (await IsRenamedAsync(current, request, datacenter, ct))
+            return await RenameAsync(current, request.Name.Trim(), user, datacenter, ct);
+        await EnsureSchedulableAsync(request, user, ct);
+        var pbs = await PbsOfAsync(request, ct);
+        var preuve = await SignAsync(datacenter, pbs, user, request, ct);
         RequireArmed(datacenter, user, preuve is not null);
-        var pbsArmed = await RequirePbsArmedAsync(request, user, ct);
+        var pbsArmed = RequirePbsArmed(pbs, user, preuve is not null);
+        var hostGone = await LostItsHostAsync(current, request, datacenter, ct);
+        // Before the new sequence is saved: cut in between, it is left without a signature, never with that of the former one.
+        await KeepAsync(id, null, ct);
         var now = time.GetUtcNow();
         ActionScheduleRow row;
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             row = await db.ActionSchedules.FirstOrDefaultAsync(s => s.Id == id, ct) ?? throw ApiException.NotFound(Messages.ActionPlanner_NotFound);
-            // Emptied of its deleted VMs (ActionScheduleGuests) then corrected: "Not run: no VM left" no longer applies.
-            if (row is { TargetKind: PlanTargetKind.Vm, LastOutcome: ActionRunOutcome.Refused } && (Deserialize<List<int>>(row.VmIdsJson) ?? []).Count == 0)
-            {
-                row.LastOutcome = null;
-                row.LastMessage = null;
-            }
+            // Stopped by wilco then approved: what it says no longer applies, it goes on at its next time, or it is off because the person wants it so.
+            if (row.IsStoppedByWilco() && !hostGone)
+                row.ForgetRefusal();
 
             row.DatacenterId = datacenter.Id;
             row.Name = request.Name.Trim();
@@ -161,8 +197,8 @@ internal sealed class ActionPlannerService(
             row.PbsArmed = pbsArmed;
             row.StepsJson = Serialize(request.Steps);
             row.WhenJson = Serialize(Normalize(request.When));
-            row.Active = request.Active;
-            row.NextRunAt = request.Active ? Utc(ActionScheduleRules.Next(request.When, now, time.LocalTimeZone)) : null;
+            row.Active = request.Active && !hostGone;
+            row.NextRunAt = row.Active ? Utc(ActionScheduleRules.Next(request.When, now, time.LocalTimeZone)) : null;
             row.UpdatedAt = now;
             row.Protection = datacenter.Protection;
             // Whoever edits becomes its author: their rights (and their arming) apply at the set time.
@@ -172,12 +208,75 @@ internal sealed class ActionPlannerService(
             row.AccessJson = Serialize(inputs ?? new AccessInputs(user.Id, user.Email, user.Roles, []));
             // Resumed by someone: no longer a schedule stopped by the departure of the former author.
             row.StoppedByDeparture = null;
+            seals.Seal(row, By(preuve));
             await db.SaveChangesAsync(ct);
         }
 
-        // Edited: the previous scope (other sequence, other author) no longer applies; the new signature replaces it.
-        await KeepAsync(id, preuve, ct);
+        // Edited: the previous scope (other sequence, other author) no longer applies, forgotten above; the new signature replaces it.
+        if (preuve is not null)
+            await KeepAsync(id, preuve, ct);
         await LogAsync(user, AuditActions.ActionScheduleUpdate, row, datacenter, nameof(Messages.ActionPlanner_Audit_Updated));
+        return ToDto(row, await NamesAsync(ct)) with { Warnings = await SameMinuteWarningsAsync(row, datacenter, ct) };
+    }
+
+    /// <summary>
+    ///     Stopped because its Docker host is gone, and saved with the same number: nobody, or another machine, holds it. It stays off, with its reason, until
+    ///     another host is chosen or a person resumes it on this one.
+    /// </summary>
+    private async Task<bool> LostItsHostAsync(ActionScheduleRow row, ActionScheduleRequest request, DatacenterRecord datacenter, CancellationToken ct) =>
+        row.IsStoppedByWilco() && row.TargetKind == PlanTargetKind.Docker && request.TargetKind == PlanTargetKind.Docker && row.DatacenterId == datacenter.Id
+        && row.TargetId == request.TargetId && int.TryParse(row.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var host)
+        && ((await inventory.GetGuestsAsync(datacenter, ct)).All(g => g.VmId != host)
+            || await runner.IsReplacedAsync(datacenter.Id, host, row.TargetsSetAt ?? row.CreatedAt, ct));
+
+    /// <summary>Before anything is signed: nothing here could go through a module that asks for a passkey at each order.</summary>
+    private Task EnsureSchedulableAsync(ActionScheduleRequest request, AppUser user, CancellationToken ct) =>
+        keepers?.EnsureSchedulableAsync(user, request.DatacenterId, request.TargetKind, request.TargetId, ct) ?? Task.CompletedTask;
+
+    private static ScheduleArmedBy By(PreuvePortee? preuve) => preuve is null ? ScheduleArmedBy.Code : ScheduleArmedBy.Passkey;
+
+    /// <summary>
+    ///     The name alone changes, on a schedule that waits for nobody: one stopped by wilco or that waits to be saved again, or whose servers are no longer protected as when it
+    ///     was approved, takes the full way, whatever changes.
+    /// </summary>
+    private async Task<bool> IsRenamedAsync(ActionScheduleRow row, ActionScheduleRequest request, DatacenterRecord datacenter, CancellationToken ct) =>
+        !row.IsStoppedByWilco() && row.Name != request.Name.Trim() && row.DatacenterId == datacenter.Id && row.TargetKind == request.TargetKind && row.TargetId == request.TargetId
+        && row.Active == request.Active
+        && (Deserialize<List<int>>(row.VmIdsJson) ?? []).ToHashSet().SetEquals(request.VmIds)
+        && (Deserialize<List<string>>(row.NodeNamesJson) ?? []).SequenceEqual(request.NodeNames.Distinct(StringComparer.Ordinal), StringComparer.Ordinal)
+        && Serialize(Deserialize<List<ActionStepDto>>(row.StepsJson) ?? []) == Serialize(request.Steps.ToList())
+        && Serialize(Deserialize<ActionScheduleWhen>(row.WhenJson) ?? new ActionScheduleWhen()) == Serialize(Normalize(request.When))
+        && !await WaitsAsync(row, datacenter, ct) && await SameProtectionAsync(row, datacenter, ct);
+
+    /// <summary>Its datacenter and its PBS are protected as when it was approved.</summary>
+    private async Task<bool> SameProtectionAsync(ActionScheduleRow row, DatacenterRecord datacenter, CancellationToken ct) =>
+        row.Protection == datacenter.Protection && row.PbsArmed == (await PbsOfAsync(row, ct) is { Protection: DatacenterProtection.Production });
+
+    /// <summary>Approved while its datacenter or its PBS was a test one: that says nothing of the production it became.</summary>
+    private async Task<bool> BecameProductionAsync(ActionScheduleRow row, CancellationToken ct) =>
+        (row.Protection == DatacenterProtection.Test && (await inventory.GetDatacenterAsync(row.DatacenterId, ct)).Protection == DatacenterProtection.Production)
+        || (!row.PbsArmed && await PbsOfAsync(row, ct) is { Protection: DatacenterProtection.Production });
+
+    /// <summary>On production, made by a person, and not approved as it is: it starts nothing until it is saved again.</summary>
+    private async Task<bool> WaitsAsync(ActionScheduleRow row, DatacenterRecord datacenter, CancellationToken ct) =>
+        KeyOf(row) is null && seals.Read(row) is null && (datacenter.Protection == DatacenterProtection.Production || await PbsOfAsync(row, ct) is { Protection: DatacenterProtection.Production });
+
+    private static long? KeyOf(ActionScheduleRow row) => Deserialize<AccessInputs>(row.AccessJson)?.KeyId;
+
+    private async Task<DatacenterRecord?> PbsOfAsync(ActionScheduleRow row, CancellationToken ct) =>
+        row.TargetKind == PlanTargetKind.Pbs ? await pbsServers.GetAsync(row.TargetId ?? "", ct) : null;
+
+    /// <summary>The name is not part of what was approved: author, rights, time and approval stay as they are.</summary>
+    private async Task<ActionScheduleDto> RenameAsync(ActionScheduleRow row, string name, AppUser user, DatacenterRecord datacenter, CancellationToken ct)
+    {
+        arming.RequireForKey(user, datacenter);
+        var now = time.GetUtcNow();
+        await using (var db = await contexts.CreateDbContextAsync(ct))
+            if (await db.ActionSchedules.Where(s => s.Id == row.Id && s.UpdatedAt == row.UpdatedAt)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Name, name).SetProperty(x => x.UpdatedAt, now), ct) == 0)
+                throw ApiException.Conflict(Messages.ActionPlanner_ChangedMeanwhile);
+        await LogAsync(user, AuditActions.ActionScheduleUpdate, row, datacenter, nameof(Messages.ActionPlanner_Audit_Renamed), name);
+        row.Name = name;
         return ToDto(row, await NamesAsync(ct)) with { Warnings = await SameMinuteWarningsAsync(row, datacenter, ct) };
     }
 
@@ -223,9 +322,12 @@ internal sealed class ActionPlannerService(
             throw ApiException.Locked(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_Locked, datacenter.Name), datacenter.Name);
     }
 
-    /// <summary>Passkey signature of the schedule (production under passkey), null otherwise.</summary>
-    private Task<PreuvePortee?> SignAsync(DatacenterRecord datacenter, AppUser user, ActionScheduleRequest request, CancellationToken ct) =>
-        passkeys is null ? Task.FromResult<PreuvePortee?>(null) : PasskeyScheduling.SignAsync(passkeys, settings, datacenter, user, request.Passkey, "plan", ct);
+    /// <summary>Passkey signature of the schedule (its datacenter, or its PBS, is a production under passkey), null otherwise.</summary>
+    private Task<PreuvePortee?> SignAsync(DatacenterRecord datacenter, DatacenterRecord? pbs, AppUser user, ActionScheduleRequest request, CancellationToken ct) =>
+        passkeys is null
+            ? Task.FromResult<PreuvePortee?>(null)
+            : PasskeyScheduling.SignAsync(passkeys, settings, datacenter, user, request.Passkey, "plan", ct, pbs,
+                PasskeyPlan.ForActionPlanRuns(request.Steps.Select(s => s.Kind)).Gestures);
 
     /// <summary>Keeps the proof with the schedule; without proof, a previous scope drops (nothing covers it any more).</summary>
     private async Task KeepAsync(int id, PreuvePortee? preuve, CancellationToken ct)
@@ -244,20 +346,23 @@ internal sealed class ActionPlannerService(
     ///     that server to be armed (same 403 DatacenterLocked refusal, audited). True only for a production server that is really armed: a
     ///     test server, armed by default, gives no arming for the set time; switched to production, it still has to be armed.
     /// </summary>
-    private async Task<bool> RequirePbsArmedAsync(ActionScheduleRequest request, AppUser user, CancellationToken ct)
+    private bool RequirePbsArmed(DatacenterRecord? server, AppUser user, bool signed)
     {
-        if (request.TargetKind != PlanTargetKind.Pbs)
+        if (server is null)
             return false;
-        var server = await pbsServers.GetAsync(request.TargetId ?? "", ct)
-                     ?? throw ApiException.Validation(F(Messages.Error_Pbs_NotFound, request.TargetId ?? ""));
-        RequireArmed(server, user);
+        RequireArmed(server, user, signed);
         return server.Protection == DatacenterProtection.Production;
     }
+
+    private async Task<DatacenterRecord?> PbsOfAsync(ActionScheduleRequest request, CancellationToken ct) =>
+        request.TargetKind != PlanTargetKind.Pbs ? null
+            : await pbsServers.GetAsync(request.TargetId ?? "", ct) ?? throw ApiException.Validation(F(Messages.Error_Pbs_NotFound, request.TargetId ?? ""));
 
     public async Task DeleteAsync(int id, AppUser user, CancellationToken ct)
     {
         var row = await FindVisibleAsync(id, ct);
         await RequireManageAsync(row, false, ct);
+        arming.RequireForKey(user, await inventory.GetDatacenterAsync(row.DatacenterId, ct));
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             // Bin: the schedule goes there; restored, it comes back disabled.
@@ -278,35 +383,93 @@ internal sealed class ActionPlannerService(
         var row = await FindVisibleAsync(id, ct);
         await RequireManageAsync(row, active, ct);
         if (active)
+            arming.RequireForKey(user, await inventory.GetDatacenterAsync(row.DatacenterId, ct));
+        // Before any arming is asked for: a time already passed is not resumed.
+        var next = active ? Utc(ActionScheduleRules.Next(Deserialize<ActionScheduleWhen>(row.WhenJson) ?? new ActionScheduleWhen(), time.GetUtcNow(), time.LocalTimeZone)) : null;
+        if (active && next is null)
+            throw ApiException.Validation(Messages.ActionPlanner_Validation_PastDate);
+        var otherAuthor = false;
+        if (active)
         {
+            // An approval that would be refused at the next time (passkey removed) is asked for again now.
+            var approved = await BecameProductionAsync(row, ct) || await WillWaitAsync(row, ct) ? null : seals.Read(row);
             // Emptied of its deleted VMs (reused number): nothing to resume until the person has chosen other VMs.
             if (row.TargetKind == PlanTargetKind.Vm && (Deserialize<List<int>>(row.VmIdsJson) ?? []).Count == 0)
                 throw ApiException.Validation(Messages.ActionPlanner_Validation_NoVm);
             // Whoever resumes becomes its author: the sequence never restarts under the identity of whoever paused or created it.
-            // The PBS arming given at scheduling was that of the former author: it does not pass to another.
-            row.PbsArmed &= row.UserId == user.Id;
-            // Passkey scope signed by the former author: it does not pass to another (to be signed again by editing).
-            if (row.UserId != user.Id)
-                await KeepAsync(id, null, ct);
+            // The arming given at scheduling, PBS included, was that of the former author: it does not pass to another, nor from a key to its person.
+            otherAuthor = row.UserId != user.Id || KeyOf(row) != inputs?.KeyId;
+            row.PbsArmed &= !otherAuthor;
             row.UserId = user.Id;
             row.UserEmail = user.Email;
             row.UserRolesJson = Serialize(user.Roles);
             row.AccessJson = Serialize(inputs ?? new AccessInputs(user.Id, user.Email, user.Roles, []));
+            if (approved is null || otherAuthor)
+            {
+                await ApproveResumedAsync(row, user, ct);
+                approved = ScheduleArmedBy.Code;
+            }
+
+            seals.Seal(row, approved.Value);
         }
 
-        var next = active ? Utc(ActionScheduleRules.Next(Deserialize<ActionScheduleWhen>(row.WhenJson) ?? new ActionScheduleWhen(), time.GetUtcNow(), time.LocalTimeZone)) : null;
-        if (active && next is null)
-            throw ApiException.Validation(Messages.ActionPlanner_Validation_PastDate);
+        // Resumed, or off by hand: in both cases it no longer waits for anybody.
+        row.ForgetRefusal();
+        // Passkey scope signed by the former author: it does not pass to another (to be signed again by editing). Forgotten before the
+        // resumption is saved: in between, the schedule runs with less, never with the signature of somebody else.
+        if (otherAuthor)
+            await KeepAsync(id, null, ct);
         await using (var db = await contexts.CreateDbContextAsync(ct))
-            await db.ActionSchedules.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, active)
-                .SetProperty(x => x.NextRunAt, next).SetProperty(x => x.UpdatedAt, time.GetUtcNow()).SetProperty(x => x.StoppedByDeparture, (string?)null)
-                .SetProperty(x => x.PbsArmed, row.PbsArmed).SetProperty(x => x.UserId, row.UserId).SetProperty(x => x.UserEmail, row.UserEmail)
-                .SetProperty(x => x.UserRolesJson, row.UserRolesJson).SetProperty(x => x.AccessJson, row.AccessJson), ct);
+        {
+            // Pausing always works and changes nothing else. Resuming applies to the content just read and judged: edited meanwhile, it
+            // would run what the person has not seen, under their rights.
+            var written = active
+                ? await db.ActionSchedules.Where(s => s.Id == id && s.UpdatedAt == row.UpdatedAt).ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, true)
+                    .SetProperty(x => x.NextRunAt, next).SetProperty(x => x.UpdatedAt, time.GetUtcNow()).SetProperty(x => x.StoppedByDeparture, (string?)null)
+                    .SetProperty(x => x.Protection, row.Protection).SetProperty(x => x.PbsArmed, row.PbsArmed).SetProperty(x => x.UserId, row.UserId).SetProperty(x => x.UserEmail, row.UserEmail)
+                    .SetProperty(x => x.UserRolesJson, row.UserRolesJson).SetProperty(x => x.AccessJson, row.AccessJson).SetProperty(x => x.Arming, row.Arming)
+                    .SetProperty(x => x.LastOutcome, row.LastOutcome).SetProperty(x => x.LastMessage, row.LastMessage), ct)
+                : await db.ActionSchedules.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, false)
+                    .SetProperty(x => x.NextRunAt, (DateTimeOffset?)null).SetProperty(x => x.UpdatedAt, time.GetUtcNow())
+                    .SetProperty(x => x.LastMessage, x => x.LastOutcome == ActionRunOutcome.Refused ? null : x.LastMessage)
+                    .SetProperty(x => x.LastOutcome, x => x.LastOutcome == ActionRunOutcome.Refused ? null : x.LastOutcome)
+                    .SetProperty(x => x.StoppedByDeparture, (string?)null), ct);
+            if (written == 0)
+                throw ApiException.Conflict(Messages.ActionPlanner_ChangedMeanwhile);
+        }
+
         row.Active = active;
         row.NextRunAt = next;
+        row.StoppedByDeparture = null;
         await LogAsync(user, active ? AuditActions.ActionScheduleResume : AuditActions.ActionSchedulePause, row, await inventory.GetDatacenterAsync(row.DatacenterId, ct),
             active ? nameof(Messages.ActionPlanner_Audit_Resumed) : nameof(Messages.ActionPlanner_Audit_Paused));
         return ToDto(row, await NamesAsync(ct));
+    }
+
+    /// <summary>
+    ///     Resumed by somebody else, or without an approval that holds: on production, whoever resumes gives theirs, as when saving. Under passkey there is nothing
+    ///     to sign from a switch: refused, to open and save.
+    /// </summary>
+    private async Task ApproveResumedAsync(ActionScheduleRow row, AppUser user, CancellationToken ct)
+    {
+        var datacenter = await inventory.GetDatacenterAsync(row.DatacenterId, ct);
+        // A key resumes as before: its arming, asked for a moment ago on this datacenter as it is today, is judged again at the set time.
+        if (user.TokenId is not null)
+        {
+            row.Protection = datacenter.Protection;
+            return;
+        }
+
+        var server = await PbsOfAsync(row, ct);
+        foreach (var target in new[] { datacenter, server }.OfType<DatacenterRecord>())
+        {
+            if (PasskeyScheduling.Required(target, settings))
+                throw ApiException.Validation(Messages.ActionPlanner_Resume_ToSave);
+            RequireArmed(target, user);
+        }
+
+        row.Protection = datacenter.Protection;
+        row.PbsArmed = server is { Protection: DatacenterProtection.Production };
     }
 
     public async Task<IReadOnlyList<ActionAgendaItemDto>> AgendaAsync(DateTimeOffset from, DateTimeOffset to, string? datacenterId, int? vmId, CancellationToken ct)
@@ -448,16 +611,27 @@ internal sealed class ActionPlannerService(
             due = await db.ActionSchedules.AsNoTracking().Where(s => s.Active && s.NextRunAt != null && s.NextRunAt <= now)
                 .OrderBy(s => s.NextRunAt).ToListAsync(ct);
         var maxLate = TimeSpan.FromMinutes(Math.Clamp(settings.GetInteger(ActionPlannerSettings.MaxLateMinutes), 1, 1440));
-        foreach (var row in due)
+        var waiting = new List<ActionScheduleRow>();
+        try
         {
-            try
+            foreach (var row in due)
             {
-                await RunAsync(row, now, maxLate, ct);
+                try
+                {
+                    if (await RunAsync(row, now, maxLate, ct))
+                        waiting.Add(row);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Programmation {Id} ({Name}) : passage en échec", row.Id, row.Name);
+                }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                logger.LogError(ex, "Programmation {Id} ({Name}) : passage en échec", row.Id, row.Name);
-            }
+        }
+        finally
+        {
+            // Already paused: said even if the API stops here.
+            foreach (var author in waiting.GroupBy(r => r.UserId, StringComparer.Ordinal))
+                await TellWaitingAsync([.. author]);
         }
 
         try
@@ -472,9 +646,9 @@ internal sealed class ActionPlannerService(
 
     /// <summary>
     ///     A run: the next execution is moved forward first (reservation: never launched twice, nor edited since the read,
-    ///     "once" paused), then the launch (or the refusal) and its outcome.
+    ///     "once" paused), then the launch (or the refusal) and its outcome. True: paused, it waits to be saved.
     /// </summary>
-    private async Task RunAsync(ActionScheduleRow row, DateTimeOffset now, TimeSpan maxLate, CancellationToken ct)
+    private async Task<bool> RunAsync(ActionScheduleRow row, DateTimeOffset now, TimeSpan maxLate, CancellationToken ct)
     {
         var dueAt = row.NextRunAt!.Value;
         var when = Deserialize<ActionScheduleWhen>(row.WhenJson) ?? new ActionScheduleWhen();
@@ -485,14 +659,17 @@ internal sealed class ActionPlannerService(
             if (await db.ActionSchedules.Where(s => s.Id == row.Id && s.Active && s.NextRunAt == dueAt && s.UpdatedAt == row.UpdatedAt)
                     .ExecuteUpdateAsync(s => s.SetProperty(x => x.NextRunAt, next).SetProperty(x => x.Active, next != null)
                         .SetProperty(x => x.LastRunAt, now), ct) != 1)
-                return;
+                return false;
         }
 
         var user = new AppUser(row.UserId, row.UserEmail, Deserialize<List<string>>(row.UserRolesJson) ?? [], null, null) { Automated = true };
         ActionPlanLaunch launch;
-        if (now - dueAt > maxLate)
+        var refusal = now - dueAt > maxLate ? F(Messages.ActionPlanner_Refused_Late, (int)maxLate.TotalMinutes)
+            : await RanSinceAsync(row.Id, dueAt, ct) ? Messages.ActionPlanner_Refused_JustRan
+            : null;
+        if (refusal is not null)
         {
-            launch = new ActionPlanLaunch(null, F(Messages.ActionPlanner_Refused_Late, (int)maxLate.TotalMinutes));
+            launch = new ActionPlanLaunch(null, refusal);
             await audit.LogAsync(user, AuditActions.ActionScheduleRun, AuditEntityTypes.Datacenter, row.DatacenterId, new AuditContext
             {
                 EntityName = row.Name, Success = false, Detail = AuditDetail.Of(nameof(Messages.ActionPlanner_Audit_Refused), row.Name, launch.Refusal)
@@ -506,7 +683,10 @@ internal sealed class ActionPlannerService(
             {
                 launch = await runner.LaunchAsync(new ActionPlanRun(row.Id, row.Name, row.DatacenterId, Deserialize<List<int>>(row.VmIdsJson) ?? [],
                     steps, dueAt, row.Protection, user, inputs, ActionScheduleRules.DatedSnapshot(when, steps), row.TargetKind,
-                    Deserialize<List<string>>(row.NodeNamesJson) ?? [], row.TargetId, row.PbsArmed, row.TargetsSetAt ?? row.CreatedAt), ct);
+                    Deserialize<List<string>>(row.NodeNamesJson) ?? [], row.TargetId, row.PbsArmed, row.TargetsSetAt ?? row.CreatedAt)
+                {
+                    ApprovedBy = seals.Read(row)
+                }, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -522,7 +702,8 @@ internal sealed class ActionPlannerService(
         var outcome = launch.Job is null ? ActionRunOutcome.Refused : ActionRunOutcome.Started;
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
-            await db.ActionSchedules.Where(s => s.Id == row.Id).ExecuteUpdateAsync(s => s
+            // Refused after a person switched it off: it stays off, not stopped by wilco. The refusal is in its runs.
+            await db.ActionSchedules.Where(s => s.Id == row.Id && (outcome != ActionRunOutcome.Refused || s.Active || s.UpdatedAt == row.UpdatedAt)).ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.LastOutcome, outcome)
                 .SetProperty(x => x.LastMessage, launch.Refusal == null ? null : Truncate(launch.Refusal))
                 .SetProperty(x => x.LastJobId, launch.Job == null ? null : launch.Job.Id), ct);
@@ -533,7 +714,71 @@ internal sealed class ActionPlannerService(
                 Message = launch.Refusal == null ? null : Truncate(launch.Refusal), JobId = launch.Job?.Id
             });
             await db.SaveChangesAsync(ct);
+            // Not approved as it is: paused until somebody saves it. Saved meanwhile: approved, it stays as it is.
+            return launch.MustBeSaved && await db.ActionSchedules.Where(s => s.Id == row.Id && s.UpdatedAt == row.UpdatedAt)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, false).SetProperty(x => x.NextRunAt, (DateTimeOffset?)null), ct) != 0;
         }
+    }
+
+    /// <summary>
+    ///     One line for their author, with the list. Those that would be refused for the same reason at a later time wait from now on: one message, not one
+    ///     at each time.
+    /// </summary>
+    private async Task TellWaitingAsync(List<ActionScheduleRow> waiting)
+    {
+        var (userId, email) = (waiting[0].UserId, waiting[0].UserEmail);
+        try
+        {
+            await using var db = await contexts.CreateDbContextAsync();
+            foreach (var row in await db.ActionSchedules.AsNoTracking().Where(s => s.UserId == userId && s.Active).OrderBy(s => s.NextRunAt).ToListAsync())
+                if (await WillWaitAsync(row, CancellationToken.None)
+                    && await db.ActionSchedules.Where(s => s.Id == row.Id && s.Active && s.UpdatedAt == row.UpdatedAt).ExecuteUpdateAsync(s => s.SetProperty(x => x.Active, false)
+                        .SetProperty(x => x.NextRunAt, (DateTimeOffset?)null).SetProperty(x => x.LastOutcome, ActionRunOutcome.Refused)
+                        .SetProperty(x => x.LastMessage, Messages.ActionPlanner_Refused_ToSave)) != 0)
+                    waiting.Add(row);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Programmations de {User} : les suivantes n'ont pas été relues", email);
+        }
+
+        try
+        {
+            await notices.WaitingAsync(userId, email, [.. waiting.Select(r => (r.Name, r.DatacenterId))], false, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Programmations de {User} en attente : avis en échec", email);
+        }
+    }
+
+    /// <summary>Would its next run be refused until somebody saves it (<see cref="ActionPlanRunner" />)? One made by a key keeps the rule of the keys for its arming.</summary>
+    private async Task<bool> WillWaitAsync(ActionScheduleRow row, CancellationToken ct)
+    {
+        if (await datacenters.GetAsync(row.DatacenterId, ct) is not { } datacenter)
+            return false;
+        if (row.Protection == DatacenterProtection.Test && datacenter.Protection == DatacenterProtection.Production)
+            return true;
+        if (people is not null && await people.PersonGoneAsync(row.UserId, ct))
+            return true;
+        if (KeyOf(row) is not null)
+            return false;
+        var pbs = await PbsOfAsync(row, ct);
+        if (datacenter.Protection != DatacenterProtection.Production && pbs?.Protection != DatacenterProtection.Production)
+            return false;
+        if (seals.Read(row) is not { } approvedBy)
+            return true;
+        if (!row.PbsArmed && pbs is { Protection: DatacenterProtection.Production })
+            return true;
+        return passkeys is not null && await PasskeyScheduling.WillRefuseAsync(passkeys, settings, PasskeyScheduling.Owner("plan", row.Id), approvedBy, datacenter, pbs, ct);
+    }
+
+    /// <summary>A run of this schedule (started by hand, or the previous one) started or ended after this set time: it already did the work wanted for it.</summary>
+    private async Task<bool> RanSinceAsync(int scheduleId, DateTimeOffset dueAt, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.ActionScheduleRuns.AsNoTracking().Where(r => r.ScheduleId == scheduleId && r.JobId != null)
+            .AnyAsync(r => r.RanAt >= dueAt || db.Jobs.Any(j => j.Id == r.JobId && j.EndedAt >= dueAt), ct);
     }
 
     /// <summary>Validation (pure core), datacenter visible, VMs known, and each action allowed to the person on this datacenter.</summary>
@@ -660,7 +905,7 @@ internal sealed class ActionPlannerService(
     /// </summary>
     private void RequireSteps(IEnumerable<ActionStepDto> steps, string datacenterId, PlanTargetKind target)
     {
-        foreach (var capability in steps.Select(s => ActionScheduleRules.Capability(s.Kind)).Distinct(StringComparer.Ordinal))
+        foreach (var capability in steps.SelectMany(s => ActionScheduleRules.Functions(s.Kind)).Distinct(StringComparer.Ordinal))
             if (target == PlanTargetKind.Pbs ? !access.Scope(capability).IsEverything : !access.Allows(capability, ScopeType.Datacenter, datacenterId, datacenterId))
                 throw ApiException.Forbidden(F(Messages.ActionPlanner_Forbidden, Label(capability)));
     }
@@ -744,7 +989,7 @@ internal sealed class ActionPlannerService(
         NodeNames = Deserialize<List<string>>(row.NodeNamesJson) ?? [], TargetId = row.TargetId, Steps = Deserialize<List<ActionStepDto>>(row.StepsJson) ?? [],
         When = Deserialize<ActionScheduleWhen>(row.WhenJson) ?? new ActionScheduleWhen(), Active = row.Active, Author = row.UserEmail,
         CreatedAt = row.CreatedAt, NextRunAt = row.NextRunAt, LastRunAt = row.LastRunAt, LastOutcome = row.LastOutcome, LastMessage = row.LastMessage,
-        LastJobId = row.LastJobId
+        LastJobId = row.LastJobId, StoppedByWilco = row.IsStoppedByWilco()
     };
 }
 

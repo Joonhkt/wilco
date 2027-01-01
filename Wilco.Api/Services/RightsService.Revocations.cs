@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
@@ -38,7 +39,7 @@ internal sealed partial class RightsService
             Id = Guid.NewGuid().ToString("N"),
             AssignmentId = pending.AssignmentId,
             Gesture = pending.Gesture,
-            Payload = pending.Payload,
+            Payload = WithPeople(pending, losers, gainers),
             LoserNames = NamesOf(losers),
             GainerNames = NamesOf(gainers),
             PrincipalType = pending.PrincipalType,
@@ -121,7 +122,8 @@ internal sealed partial class RightsService
         {
             // Confirmed action: replayed on today's state, it must take away or give the admin to the people read by the confirming admin, not
             // to others added since the request (role given, member added while the role or group did not give the admin yet).
-            if (AdminApprovalRules.Changed(approval.LoserNames, approval.GainerNames, NamesOf(losers), NamesOf(gainers)))
+            if (AdminApprovalRules.Changed(approval.People.AdminLoserIds, approval.People.AdminGainerIds, losers.Select(p => p.Id), gainers.Select(p => p.Id))
+                ?? AdminApprovalRules.Changed(approval.LoserNames, approval.GainerNames, NamesOf(losers), NamesOf(gainers)))
                 throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Rights_Revocation_Error_Changed,
                     string.Join(Words.Semicolon, new[] { NamesOf(losers), NamesOf(gainers) }.Where(n => n is not null))));
             return new AdminCheck([], [], false, null);
@@ -194,12 +196,32 @@ internal sealed partial class RightsService
 
     private static readonly JsonSerializerOptions _PayloadJson = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Who loses and who receives the admin, by identifier: kept next to what must be replayed (same JSON object, ignored by the replay).</summary>
+    private sealed record RequestedPeople
+    {
+        public IReadOnlyList<string>? AdminLoserIds { get; init; }
+        public IReadOnlyList<string>? AdminGainerIds { get; init; }
+    }
+
+    private static string? WithPeople(PendingGesture pending, IReadOnlyList<AdminSnapshotPerson> losers, IReadOnlyList<AdminSnapshotPerson> gainers)
+    {
+        // Account to create: its identifier is only drawn when it is created, its name stays the reference.
+        if (pending.Gesture == AdminGesture.UserCreate)
+            return pending.Payload;
+        var json = pending.Payload is { } payload ? JsonNode.Parse(payload)!.AsObject() : [];
+        var people = new RequestedPeople { AdminLoserIds = [.. losers.Select(p => p.Id)], AdminGainerIds = [.. gainers.Select(p => p.Id)] };
+        foreach (var (name, value) in JsonSerializer.SerializeToNode(people, _PayloadJson)!.AsObject())
+            json[name] = value?.DeepClone();
+        return json.ToJsonString(_PayloadJson);
+    }
+
     /// <summary>Action confirmed by another admin: replayed in the name of the one confirming, the audit says who requested it.</summary>
     /// <param name="RequestedBy">Who requested the action.</param>
     /// <param name="ConfirmedBy">The other admin, who confirms it.</param>
     /// <param name="LoserNames">Who was losing the admin at request time (what the confirming admin read).</param>
     /// <param name="GainerNames">Who was receiving the admin at request time.</param>
-    private sealed record AdminApproval(string RequestedBy, string ConfirmedBy, string? LoserNames, string? GainerNames)
+    /// <param name="People">The same people by identifier (empty for a request made before they were kept).</param>
+    private sealed record AdminApproval(string RequestedBy, string ConfirmedBy, string? LoserNames, string? GainerNames, RequestedPeople People)
     {
         /// <summary>Who requested, who confirmed (without the ";" that separates it from the rest).</summary>
         public AuditDetail Detail => AuditDetail.Of(nameof(Messages.Rights_Audit_Approval), RequestedBy, ConfirmedBy);
@@ -226,7 +248,9 @@ internal sealed partial class RightsService
             F(reset ? Messages.Rights_PasswordReset_Mail_Subject
                     : gain ? Messages.Rights_Gain_Mail_Subject : Messages.Rights_Revocation_Mail_Subject,
                 revoke || reset ? request.PrincipalName : gain ? dto.GainerNames : dto.LoserNames),
-            revoke
+            !reset && request.LoserNames is not null && request.GainerNames is not null
+                ? F(Messages.Rights_Gesture_Mail_BodyBoth, requestedBy, LowerFirst(summary), breakGlass, dto.LoserNames, dto.GainerNames, expires)
+                : revoke
                 ? F(Messages.Rights_Revocation_Mail_Body, requestedBy, dto.RoleName, request.PrincipalName, breakGlass, expires)
                 : reset
                 ? F(Messages.Rights_PasswordReset_Mail_Body, requestedBy, request.PrincipalName, breakGlass, expires)
@@ -456,7 +480,7 @@ internal sealed partial class RightsService
     /// </summary>
     private async Task<(bool Done, string? Password)> ReplayAsync(WilcoDbContext db, AdminRevocationRow request, RoleAssignmentRow? assignment, AppUser user, CancellationToken ct)
     {
-        var approval = new AdminApproval(request.RequestedByName, user.Email, request.LoserNames, request.GainerNames);
+        var approval = new AdminApproval(request.RequestedByName, user.Email, request.LoserNames, request.GainerNames, Payload<RequestedPeople>(request));
         switch (request.Gesture)
         {
             case AdminGesture.RoleRevoke:
@@ -481,9 +505,9 @@ internal sealed partial class RightsService
                 return (true, (await CreateUserAsync(Payload<UserUpsertRequest>(request), user, approval, ct)).Password);
             case AdminGesture.GroupMembers when await db.Groups.AnyAsync(g => g.Id == request.PrincipalId, ct):
                 // An account deleted in the meantime is no longer to be put back in the group.
-                var wanted = Payload<GroupMembersRequest>(request).UserIds;
-                var known = await db.Users.Where(u => wanted.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
-                await SetMembersAsync(request.PrincipalId, new GroupMembersRequest { UserIds = [.. wanted.Where(known.Contains)] }, user, approval, ct);
+                var members = Payload<GroupMembersRequest>(request);
+                var known = await db.Users.Where(u => members.UserIds.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
+                await SetMembersAsync(request.PrincipalId, members with { UserIds = [.. members.UserIds.Where(known.Contains)] }, user, approval, ct);
                 return (true, null);
             case AdminGesture.GroupDelete or AdminGesture.GroupUnlink when await db.Groups.AnyAsync(g => g.Id == request.PrincipalId, ct):
                 await DeleteGroupAsync(request.PrincipalId, user, approval, ct);

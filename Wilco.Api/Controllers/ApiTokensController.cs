@@ -72,6 +72,7 @@ public sealed class ApiTokensController(IApiTokenService tokens, IAccessContext 
     /// <response code="200">Token revoked.</response>
     /// <response code="404">Unknown token, or another person's.</response>
     [HttpDelete("{id:long}")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> RevokeAsync(long id, CancellationToken ct)

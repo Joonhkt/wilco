@@ -51,6 +51,7 @@ public sealed class PbsConfigRulesTests
             ("PathRefusal_WhenRootRelativeOrSystem_ShouldRefuse", PathRefusal_WhenRootRelativeOrSystem_ShouldRefuse),
             ("JobRefusal_WhenSyncRemovesVanishedWithoutTheJobName_ShouldRefuse", JobRefusal_WhenSyncRemovesVanishedWithoutTheJobName_ShouldRefuse),
             ("JobRefusal_WhenTheJobAlreadyRemovedVanished_ShouldNotAskAgain", JobRefusal_WhenTheJobAlreadyRemovedVanished_ShouldNotAskAgain),
+            ("JobRefusal_WhenASyncThatRemovesVanishedChangesItsSourceOrTarget_ShouldAskAgain", JobRefusal_WhenASyncThatRemovesVanishedChangesItsSourceOrTarget_ShouldAskAgain),
             ("JobRefusal_WhenRemoteStoreScheduleOrKeepIsWrong_ShouldRefuse", JobRefusal_WhenRemoteStoreScheduleOrKeepIsWrong_ShouldRefuse),
             ("JobRefusal_WhenCreatingATakenIdOrEditingAMissingOne_ShouldRefuse", JobRefusal_WhenCreatingATakenIdOrEditingAMissingOne_ShouldRefuse),
             ("JobForm_WhenEditingAndAFieldIsEmptied_ShouldSendItInDelete", JobForm_WhenEditingAndAFieldIsEmptied_ShouldSendItInDelete),
@@ -165,6 +166,25 @@ public sealed class PbsConfigRulesTests
         var request = Sync("s-offsite") with { Existing = true, Store = "archive", RemoveVanished = true };
 
         Assert.That(PbsConfigRules.JobRefusal(request, _Stores, _Remotes, _Jobs), Is.Null);
+    }
+
+    /// <summary>From another source, everything it does not have would be removed here.</summary>
+    private static void JobRefusal_WhenASyncThatRemovesVanishedChangesItsSourceOrTarget_ShouldAskAgain()
+    {
+        var same = Sync("s-offsite") with { Existing = true, Store = "archive", RemoveVanished = true };
+
+        Assert.Multiple(() =>
+        {
+            foreach (var request in new[]
+                     {
+                         same with { Remote = "other" }, same with { RemoteStore = "main" }, same with { RemoteNs = "paris" }, same with { Store = "backups" },
+                         same with { Ns = "paris" }, same with { MaxDepth = 1 }
+                     })
+            {
+                Assert.That(PbsConfigRules.JobRefusal(request, _Stores, ["offsite", "other"], _Jobs), Is.EqualTo(F(Messages.PbsConfig_VanishedConfirm, "s-offsite")), request.ToString());
+                Assert.That(PbsConfigRules.JobRefusal(request with { Confirm = "s-offsite" }, _Stores, ["offsite", "other"], _Jobs), Is.Null, request.ToString());
+            }
+        });
     }
 
     private static void JobRefusal_WhenRemoteStoreScheduleOrKeepIsWrong_ShouldRefuse()

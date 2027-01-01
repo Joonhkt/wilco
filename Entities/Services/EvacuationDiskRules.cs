@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Entities.Models;
 using Entities.Resources;
 
@@ -9,8 +10,26 @@ namespace Entities.Services;
 ///     its origin storage is noted, and "Bring back" returns it there if it still exists on the node, active, and has the room. Otherwise the
 ///     disk stays where it is, with the reason (never a job failure).
 /// </summary>
-public static class EvacuationDiskRules
+public static partial class EvacuationDiskRules
 {
+    /// <summary>Line of a migration log: volume copied, and its name on the target ("volume 'local-lvm:vm-1' is 'ceph-vm:vm-1' on the target").</summary>
+    [GeneratedRegex(@"volume '(?<from>[^':]+):[^']+' is '(?<to>[^']+)' on the target", RegexOptions.CultureInvariant)]
+    private static partial Regex CopiedVolume();
+
+    /// <summary>
+    ///     Local disks that a finished migration copied to another storage, with their original one: read in its log (<paramref name="log" />) and
+    ///     recognized among the current disks by their volume. A disk moved again since is not recognized: it stays where it is.
+    /// </summary>
+    public static IReadOnlyList<EvacuatedDisk> Copied(IEnumerable<string> log, IEnumerable<GuestDisk> now)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        var from = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var match in log.Select(l => CopiedVolume().Match(l)).Where(m => m.Success))
+            from[match.Groups["to"].Value] = match.Groups["from"].Value;
+        return [.. (now ?? []).Where(d => d.Storage is not null && from.TryGetValue(d.VolumeId, out var origin) && origin != d.Storage)
+            .Select(d => new EvacuatedDisk(d.Key, from[d.VolumeId]))];
+    }
+
     /// <summary>Movable disks of the VM on a local storage of its node (not shared): those the evacuation will copy.</summary>
     public static IReadOnlyList<EvacuatedDisk> Local(IEnumerable<GuestDisk> disks, string node, IReadOnlyList<StorageSummary> storages)
     {

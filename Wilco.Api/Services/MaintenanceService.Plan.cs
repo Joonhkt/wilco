@@ -25,7 +25,7 @@ internal sealed partial class MaintenanceService
         {
             new(Messages.Maintenance_Op_Checks, token => PlanChecksAsync(run, token), Description: Messages.Maintenance_Plan_Checks)
         };
-        foreach (var operation in MaintenancePlanner.Order.Where(o => run.Operations.HasFlag(o)))
+        foreach (var operation in MaintenancePlanner.Order.Where(o => run.Planned.HasFlag(o)))
         {
             var phase = Phase(run, operation, description(operation)) with { SkipIf = _ => LeftAloneSkips(run, operation) };
             phases.Add(run.Request.ManualOperations.HasFlag(operation)
@@ -39,6 +39,12 @@ internal sealed partial class MaintenanceService
                 : phase);
         }
 
+        // "Bring back" not planned: kept for a VM shut down on an answer, which the maintenance must start again.
+        if (run.RestartPhase)
+            phases.Add(Phase(run, MaintenanceOperations.Return, Messages.Maintenance_Plan_RestartOnly) with
+            {
+                SkipIf = _ => !run.Operations.HasFlag(MaintenanceOperations.Return)
+            });
         return phases;
     }
 
@@ -277,12 +283,16 @@ internal sealed partial class MaintenanceService
         {
             var name = $"{item.Name} ({item.VmId})";
             var force = item.ForceTarget;
-            var answer = await context.AskAsync(new JobManualAction(MaintenanceStuckRules.Instruction(name, run.Node, Sentence(item.Reason)))
-            {
-                Choices = MaintenanceStuckRules.Choices(force, withUpdate)
-            });
+            // A CD held too: the snapshots alone would be deleted for nothing.
+            var snapshots = HeldBySnapshots(item) && !CdBlocks(item, run.Request);
+            var answer = await context.AskAsync(StuckQuestion(name, run.Node, Sentence(item.Reason), force, withUpdate, snapshots));
             switch (answer)
             {
+                case MaintenanceBlockerRules.DeleteSnapshots when snapshots:
+                    // Only those the question named; the evacuation deletes them then moves it.
+                    run.UpdateRequest(r => MaintenanceSnapshotRules.With(r, item.VmId, item.Snapshots));
+                    said.Add(F(Messages.Maintenance_Stuck_AnsweredSnapshots, name, item.Argument));
+                    break;
                 case MaintenanceStuckRules.Move when force is not null:
                     run.UpdateRequest(r => r with { MoveAnywayVmIds = [.. r.MoveAnywayVmIds, item.VmId] });
                     said.Add(F(Messages.Maintenance_Stuck_AnsweredMove, name, force));
@@ -305,6 +315,14 @@ internal sealed partial class MaintenanceService
 
         await context.ReportAsync(string.Join(" ", said));
     }
+
+    /// <summary>The question about a VM that cannot leave; deleting its snapshots is kept to those who have the right to.</summary>
+    private static JobManualAction StuckQuestion(string name, string node, string reason, string? force, bool withUpdate, bool snapshots) =>
+        new(MaintenanceStuckRules.Instruction(name, node, reason))
+        {
+            Choices = MaintenanceStuckRules.Choices(force, withUpdate, snapshots),
+            ChoiceRoles = snapshots ? new Dictionary<string, string>(StringComparer.Ordinal) { [MaintenanceBlockerRules.DeleteSnapshots] = UserRoles.DeleteSnapshotVm } : null
+        };
 
     /// <summary>Reason ended with a period, to chain with "What to do?".</summary>
     private static string Sentence(string? reason)
@@ -481,12 +499,24 @@ internal sealed partial class MaintenanceService
     }
 
     /// <summary>
-    ///     VM that leaves: migratable, or blocked by a snapshot on a local disk that the request has deleted ("Delete the snapshots").
+    ///     VM that leaves: migratable, or blocked by a snapshot on a local disk that the request has deleted ("Delete the snapshots"); never when
+    ///     one of its snapshots was not seen by the person (<see cref="MaintenanceSnapshotRules" />).
     /// </summary>
     private static bool Leaves(ToolItemDto item, MaintenanceRequest request) =>
         !request.ShutdownVmIds.Contains(item.VmId) && !LeftOnLocalDisk(item, request) && !StoppedStays(item, request) && !RunningStays(item, request)
-        && (item.Applicable || (request.DeleteSnapshots && item.Snapshots.Count > 0 && item.Argument is not null))
+        && (item.Applicable || (DeletesSnapshots(item, request) && item.Argument is not null))
         && !CdBlocks(item, request);
+
+    /// <summary>The snapshots that hold back this VM are deleted: asked, and each one seen by the person.</summary>
+    private static bool DeletesSnapshots(ToolItemDto item, MaintenanceRequest request) =>
+        MaintenanceSnapshotRules.MayDelete(AsksDeletion(item, request), item.VmId, item.Snapshots, request.SnapshotsSeen);
+
+    private static bool AsksDeletion(ToolItemDto item, MaintenanceRequest request) =>
+        MaintenanceSnapshotRules.Asked(request.DeleteSnapshots, request.DeleteSnapshotVmIds, item.VmId);
+
+    /// <summary>Held by its snapshots alone: a node would take it once they are deleted.</summary>
+    private static bool HeldBySnapshots(ToolItemDto item) =>
+        item is { Applicable: false, Argument: not null, Snapshots.Count: > 0, Locked: false, LocalResources.Count: 0 };
 
     /// <summary>Local ISO mounted without "Remove the CD then migrate": Proxmox would refuse the migration, the VM stays.</summary>
     private static bool CdBlocks(ToolItemDto? item, MaintenanceRequest request) =>
@@ -500,6 +530,7 @@ internal sealed partial class MaintenanceService
     private static string StuckReason(ToolItemDto item, MaintenanceRequest request, bool limited = false) =>
         CdBlocks(item, request) ? F(Messages.Maintenance_Blocker_CdReason, ObjectList.Block(item.LocalCds))
         : LeftOnLocalDisk(item, request) ? F(Messages.Maintenance_Reason_LeftOnLocalDisk, ObjectList.Block(item.LocalStorages))
+        : MaintenanceSnapshotRules.UnseenReason(AsksDeletion(item, request), item.VmId, item.Snapshots, request.SnapshotsSeen) is { } unseen ? unseen
         : MaintenancePlanner.ReasonOrRaw(item.Reason, item.LocalResources, item.LocalStorages, item.Locked, item.Snapshots) is var reason
           && limited && reason == Messages.Maintenance_Reason_Unknown ? Messages.Maintenance_Reason_NoGroupNode
         : reason;
@@ -563,7 +594,7 @@ internal sealed partial class MaintenanceService
     private static int StoppedLeaving(MaintenanceSurvey survey)
     {
         var items = survey.Evacuation?.Items ?? [];
-        return MaintenanceStoppedRules.ToMove(survey.OnNode.Select(g => (g.VmId, g.IsRunning, items.Any(i => i.VmId == g.VmId && Leaves(i, survey.Request)))),
+        return MaintenanceStoppedRules.ToMove(survey.OnNode.Where(g => !g.IsPaused).Select(g => (g.VmId, g.IsRunning, items.Any(i => i.VmId == g.VmId && Leaves(i, survey.Request)))),
             survey.Request.StoppedStayVmIds, [.. survey.AlreadyShutDown.Keys]);
     }
 
@@ -593,7 +624,7 @@ internal sealed partial class MaintenanceService
     {
         var items = survey.Evacuation?.Items ?? [];
         // VMs moved anyway do not count in the room under the reserve: the person chose to exceed it (their host is checked by the plan).
-        var moving = survey.OnNode.Where(g => g.IsRunning && !survey.Request.MoveAnywayVmIds.Contains(g.VmId) && items.Any(i => i.VmId == g.VmId && Leaves(i, survey.Request))).ToList();
+        var moving = survey.OnNode.Where(g => g.HoldsMemory && !survey.Request.MoveAnywayVmIds.Contains(g.VmId) && items.Any(i => i.VmId == g.VmId && Leaves(i, survey.Request))).ToList();
         var loads = survey.Nodes.Select(n => new MaintenanceNodeLoad(n.Name, n.Online && !survey.Unavailable.ContainsKey(n.Name), n.MemUsed, n.MemTotal))
             .ToList();
         return (loads, moving, settings.MaintenanceReserve(survey.Datacenter));
@@ -611,6 +642,8 @@ internal sealed partial class MaintenanceService
         steps.AddRange(leaving.Where(i => i.LocalCds.Count > 0 && run.Request.EjectCdVmIds.Contains(i.VmId)).Select(i =>
             new JobStep(F(Messages.Maintenance_Step_EjectCd, $"{i.Name} ({i.VmId})"), async (context, token) =>
             {
+                if (!await StillOursAsync(run, i.VmId, evacuate: true, context, token))
+                    return null;
                 var result = await guests.SetCdromAsync(run.Datacenter.Id, i.VmId, new GuestCdromRequest(), run.User, token);
                 return result.Upid;
             })));
@@ -635,7 +668,7 @@ internal sealed partial class MaintenanceService
         var retried = Retried(preview.Items, run.Request, haTaken);
         var stopping = preview.Items.Where(i => WillStop(i, run.Request, haTaken)).Except(retried).ToList();
         // VMs to shut down (right away or after the ceiling question) confirmed now: the gate is passed again before each stop.
-        await ConfirmStopsAsync(run, [.. stopping, .. retried], ct);
+        await ConfirmStopsAsync(run, [.. stopping, .. retried, .. leaving], ct);
         foreach (var item in stopping)
         {
             // A VM under HA: the "hastop" task only forwards the request, the VM stops afterwards; the step waits to see it stopped.
@@ -929,24 +962,8 @@ internal sealed partial class MaintenanceService
         if (blocked.Count == 0)
             return [];
         var steps = blocked.Select(i => new JobStep(
-            F(Messages.Maintenance_Step_SnapshotDelete, i.Name, i.VmId, string.Join(", ", i.Snapshots)), async token =>
-            {
-                // Identity gate: the VM seen at planning (name), confirmed at its step then passed again before each deletion (another machine
-                // under the ID: refusal, no snapshot deleted).
-                var shown = new GuestTarget { DatacenterId = run.Datacenter.Id, VmId = i.VmId, Name = i.Name };
-                var gate = await guests.ConfirmShownAsync([shown], token);
-                foreach (var name in i.Snapshots.SkipLast(1))
-                {
-                    await gate.PassAsync(shown, token);
-                    var deleted = await guests.DeleteSnapshotAsync(run.Datacenter.Id, i.VmId, name, i.Name, run.User, token);
-                    var task = await tracker.WaitAsync(deleted.Upid!, token);
-                    if (task.State != TaskState.Ok)
-                        throw ApiException.InvalidState(task.ExitStatus ?? name);
-                }
-
-                await gate.PassAsync(shown, token);
-                return (await guests.DeleteSnapshotAsync(run.Datacenter.Id, i.VmId, i.Snapshots[^1], i.Name, run.User, token)).Upid;
-            })).ToList();
+            F(Messages.Maintenance_Step_SnapshotDelete, i.Name, i.VmId, string.Join(", ", i.Snapshots)),
+            token => DeleteBlockingSnapshotsAsync(run, i.VmId, i.Name, i.Snapshots, i.Argument!, token))).ToList();
         steps.Add(new JobStep(Messages.Maintenance_Step_SnapshotCheck, async (context, token) =>
         {
             var left = new List<string>();
@@ -964,6 +981,39 @@ internal sealed partial class MaintenanceService
         }) { Guard = true });
         return steps;
     }
+
+    /// <summary>The snapshots that hold back a VM, one after the other; the task of the last one is left to the caller to follow.</summary>
+    private async Task<string?> DeleteBlockingSnapshotsAsync(MaintenanceRun run, int vmId, string vmName, IReadOnlyList<string> snapshots, string target, CancellationToken token)
+    {
+        // Identity gate: the VM seen at planning (name), confirmed at its step then passed again before each deletion (another machine
+        // under the ID: refusal, no snapshot deleted).
+        var shown = new GuestTarget { DatacenterId = run.Datacenter.Id, VmId = vmId, Name = vmName };
+        var gate = await guests.ConfirmShownAsync([shown], token);
+        foreach (var name in snapshots.SkipLast(1))
+        {
+            await gate.PassAsync(shown, token);
+            await LeavesWithoutAsync(run, vmId, snapshots, target, token);
+            var deleted = await guests.DeleteSnapshotAsync(run.Datacenter.Id, vmId, name, vmName, run.User, token);
+            var task = await tracker.WaitAsync(deleted.Upid!, token);
+            if (task.State != TaskState.Ok)
+                throw ApiException.InvalidState(task.ExitStatus ?? name);
+        }
+
+        await gate.PassAsync(shown, token);
+        await LeavesWithoutAsync(run, vmId, snapshots, target, token);
+        return (await guests.DeleteSnapshotAsync(run.Datacenter.Id, vmId, snapshots[^1], vmName, run.User, token)).Upid;
+    }
+
+    /// <summary>
+    ///     Before a deletion, everything else the migration would refuse (rights, storage, room, replication, lock): no snapshot lost for nothing. The
+    ///     reserve is not counted here, the migration picks its node on the RAM of its turn.
+    /// </summary>
+    private Task LeavesWithoutAsync(MaintenanceRun run, int vmId, IReadOnlyList<string> snapshots, string target, CancellationToken token) =>
+        guests.CheckMigrationAsync(run.Datacenter.Id, vmId, new MigrateRequest
+        {
+            TargetNode = target, Online = true, SharedStorage = true, TargetStorage = run.Request.ArrivalStorages.GetValueOrDefault(target),
+            Reserve = MigrateReserve.None, DeleteSnapshots = snapshots
+        }, run.User, token);
 
     private async Task<IReadOnlyList<JobStep>> PlanUpdateAsync(MaintenanceRun run, CancellationToken ct)
     {
@@ -985,13 +1035,16 @@ internal sealed partial class MaintenanceService
             _ => JobStep.ManualAction(label, new JobManualAction(F(Messages.Maintenance_Manual_Update, run.Node),
                 "apt update && apt full-upgrade"))
         };
+        var only = run.Request.Packages;
         List<JobStep> steps =
         [
             // In place ("Update only"): the VMs stay, no "empty node" check.
             .. run.Request.UpdateInPlace ? Array.Empty<JobStep>() : [EmptyNodeStep(run, beforeUpdate: true)],
             new JobStep(Messages.Maintenance_Step_PackagesBefore, async (context, token) =>
             {
-                await context.ReportAsync(PackagesText(await PackagesAsync(run, token), before: true));
+                var packages = await PackagesAsync(run, token);
+                run.RestartPackage = packages.FirstOrDefault(p => PackageListRules.NeedsRestart(p.Package))?.Package;
+                await context.ReportAsync(PackagesText(packages, before: true));
                 return null;
             }),
             DownGuardStep(run),
@@ -1001,8 +1054,9 @@ internal sealed partial class MaintenanceService
             new JobStep(Messages.Maintenance_Step_PackagesAfter, async (context, token) =>
             {
                 var refreshed = await RefreshPackagesAsync(run, token);
+                await RereadSoftwareAsync(run, token);
                 var packages = await PackagesAsync(run, token);
-                var text = PackagesText(packages, before: false) + (refreshed is null ? "" : " " + refreshed);
+                var text = (only.Count > 0 && packages.Count == 0 ? F(Messages.Maintenance_Packages_Only, ObjectList.Values(only)) : PackagesText(packages, before: false)) + (refreshed is null ? "" : " " + refreshed);
                 if (packages.Count > 0)
                     context.Warn(text);
                 else
@@ -1020,9 +1074,13 @@ internal sealed partial class MaintenanceService
             steps.Add(new JobStep(Messages.Maintenance_InPlace_RebootStep, async (context, token) =>
             {
                 var updates = (await tools.UpdatesAsync(run.Datacenter.Id, token)).FirstOrDefault(u => u.Node == run.Node);
-                if (updates is { RebootRequired: true } or { KernelUpdatePending: true })
+                // A kernel left pending on purpose (chosen packages alone) asks for nothing.
+                if (updates is { RebootRequired: true } || (only.Count == 0 && updates is { KernelUpdatePending: true }))
                     context.Warn(F(Messages.Maintenance_InPlace_RebootNeeded, run.Node,
                         updates.InstalledKernel ?? updates.RunningKernel ?? Messages.Packages_Head_Reboot));
+                // Microcode: Proxmox does not say that it waits for a restart.
+                else if (run.RestartPackage is { } installed && updates is { Error: null } && updates.Packages.All(p => p.Package != installed))
+                    context.Warn(F(Messages.Maintenance_InPlace_RebootNeeded, run.Node, installed));
                 else
                     await context.ReportAsync(F(Messages.Maintenance_InPlace_NoReboot, run.Node));
                 return null;
@@ -1056,7 +1114,12 @@ internal sealed partial class MaintenanceService
             return [Info(label, Messages.Hardware_Drain_ResumeRestart)];
         if (run.FirmwarePending.IsEmpty)
             return [Info(label, Messages.Hardware_NoRestart)];
-        return [EmptyNodeStep(run), DownGuardStep(run, stops: true), .. MdsFailSteps(run), firmwares.RestartStep(plan, run.User, run.FirmwarePending) with { Guard = true }];
+        var restart = firmwares.RestartStep(plan, run.User, run.FirmwarePending, token => StopRefusalAsync(run, token),
+            () => maintenances.CardStopSent(run.Datacenter.Id, run.Node));
+        return
+        [
+            EmptyNodeStep(run), DownGuardStep(run, stops: true), .. MdsFailSteps(run), AfterGuard(run, restart) with { MaxDuration = restart.MaxDuration }
+        ];
     }
 
     /// <summary>Removes the subscription banner again after the update; a failure is a step warning, nothing more.</summary>
@@ -1096,7 +1159,9 @@ internal sealed partial class MaintenanceService
             var result = await SshUpgradeOnceAsync(run, context, ct);
             if (result.Success)
             {
-                await context.ReportAsync(F(Messages.Maintenance_Ssh_UpgradeDone, run.Node));
+                await context.ReportAsync(run.Request.Packages is { Count: > 0 } only
+                    ? F(Messages.Maintenance_Packages_Only, ObjectList.Values(only))
+                    : F(Messages.Maintenance_Ssh_UpgradeDone, run.Node));
                 return null;
             }
 
@@ -1109,30 +1174,39 @@ internal sealed partial class MaintenanceService
                 continue;
             }
 
-            var manual = NodeSshRules.ManualEquivalent(NodeSshCommand.Upgrade, run.Node);
-            run.NothingInstalled = unreachable;
+            var manual = ManualUpgrade(run);
+            var removals = run.Request.Packages.Count > 0 ? NodeSshRules.UpgradeOnlyRemovals(result.Output) : [];
+            run.NothingInstalled = unreachable || removals.Count > 0;
+            if (removals.Count > 0)
+                throw new JobManualActionRequiredException(new JobManualAction(F(Messages.Maintenance_Packages_Removal, run.Node, ObjectList.Block(removals)),
+                    manual, result.Tail, CanSkip: true));
             throw new JobManualActionRequiredException(unreachable
                 ? new JobManualAction(F(Messages.Maintenance_Ssh_UpgradeUnreachable, run.Node, attempts, result.Error), manual, result.Tail, CanSkip: true)
                 : new JobManualAction(F(Messages.Maintenance_Ssh_UpgradeFailed, run.Node, result.Error), manual, result.Tail, CanSkip: false));
         }
     }
 
+    private static string ManualUpgrade(MaintenanceRun run) => run.Request.Packages is { Count: > 0 } only
+        ? NodeSshRules.UpgradeOnlyManual(only)
+        : NodeSshRules.ManualEquivalent(NodeSshCommand.Upgrade, run.Node);
+
     /// <summary>One apt run through the SSH key; on timeout, the manual action (apt is never cut).</summary>
     private async Task<NodeSshRun> SshUpgradeOnceAsync(MaintenanceRun run, JobStepContext context, CancellationToken ct)
     {
         var minutes = settings.GetInteger(MaintenanceSettings.UpgradeMinutes);
-        var manual = NodeSshRules.ManualEquivalent(NodeSshCommand.Upgrade, run.Node);
+        var manual = ManualUpgrade(run);
+        var only = run.Request.Packages;
         // Output copied as long as the step is waiting for it; the command itself is never cancelled (neither on timeout nor on job cancellation).
         var forward = 1;
         var progress = NodeUpgradeRunner.ProgressReader(context);
-        var upgrade = ssh.RunAsync(run.Datacenter, run.Node, NodeSshCommand.Upgrade, run.User,
+        var upgrade = ssh.RunAsync(run.Datacenter, run.Node, only.Count > 0 ? NodeSshCommand.UpgradeOnly : NodeSshCommand.Upgrade, run.User,
             async lines =>
             {
                 if (Volatile.Read(ref forward) != 1)
                     return;
                 await context.AppendOutputAsync(lines);
                 await progress(lines);
-            }, CancellationToken.None);
+            }, CancellationToken.None, only.Count > 0 ? NodeSshRules.UpgradeOnlyArgument(only) ?? throw ApiException.Validation(Messages.Maintenance_Validation_Unknown) : null);
         var finished = false;
         try
         {
@@ -1148,9 +1222,15 @@ internal sealed partial class MaintenanceService
         }
 
         if (!finished)
-            throw new JobManualActionRequiredException(new JobManualAction(F(Messages.Maintenance_Ssh_UpgradeTimeout, run.Node, minutes), manual, CanSkip: false));
+            throw new JobManualActionRequiredException(new JobManualAction(F(Messages.Maintenance_Ssh_UpgradeTimeout, run.Node, minutes), manual, CanSkip: false)
+            {
+                NotYet = () => AptStillRuns(upgrade, run.Node)
+            });
         return await upgrade;
     }
+
+    /// <summary>"Done" too early: the packages are still being installed, a restart now could leave a node that no longer starts.</summary>
+    private static string? AptStillRuns(Task upgrade, string node) => upgrade.IsCompleted ? null : F(Messages.Maintenance_Ssh_UpgradeStillRunning, node);
 
     /// <summary>
     ///     apt finished after the wait timeout: its end is noted in the step output (otherwise it would only be in the
@@ -1415,7 +1495,7 @@ internal sealed partial class MaintenanceService
                 return null;
             }));
             if (run.Operations.HasFlag(MaintenanceOperations.Prepare))
-                steps.Add(new JobStep(Messages.Maintenance_Step_NooutUnset, (context, token) => UnsetNooutAsync(run, context, token)));
+                steps.Add(new JobStep(Messages.Maintenance_Step_NooutUnset, (context, token) => UnsetNooutAsync(run, context, token)) { GivesBack = true });
             else if (await LeftNooutAsync(run, ct) is { } previous)
             {
                 // noout left by a previous maintenance of this node that remained unfinished (a shutdown, for example): removed here.
@@ -1430,7 +1510,7 @@ internal sealed partial class MaintenanceService
 
                     await context.ReportAsync(F(Messages.Maintenance_NooutLeftoverUnset, run.Node, previous.Title));
                     return null;
-                }));
+                }) { GivesBack = true });
             }
         }
 
@@ -1448,23 +1528,25 @@ internal sealed partial class MaintenanceService
     }
 
     /// <summary>
-    ///     Finished maintenance of this node that set noout and did not remove it (the most recent one that handled it), according to the history; null:
-    ///     noout does not belong to wilco (set by someone else, or already taken back), it stays as is.
+    ///     Finished maintenance of this node or of the whole cluster that set noout and did not remove it, according to the history. noout is one for
+    ///     the cluster: the most recent maintenance that handled it, of any node, decides alone, the earlier ones have nothing left behind. Null: noout
+    ///     does not belong to them (another node, someone else, or already taken back), it stays as is.
     /// </summary>
     private async Task<JobDto?> NooutLeftByAsync(Data.DatacenterRecord datacenter, string node, CancellationToken ct)
     {
-        var origin = MaintenancePlanner.WizardPath(datacenter.Id, node);
         try
         {
-            var page = await jobs.SearchAsync(new JobQuery { Tool = ToolIds.Maintenance, DatacenterId = datacenter.Id, Search = node, PageSize = 20 }, ct);
+            var marked = pauseMarks is null ? null : await pauseMarks.NooutSetByWilcoAtAsync(datacenter.Id, ct);
+            var page = await jobs.SearchAsync(new JobQuery { Tool = ToolIds.Maintenance, DatacenterId = datacenter.Id, PageSize = 50 }, ct);
             foreach (var summary in page.Items)
             {
-                if (await jobs.GetAsync(summary.Id, ct) is not { IsFinished: true } job || job.Origin != origin)
+                if (await jobs.GetAsync(summary.Id, ct) is not { IsFinished: true } job)
                     continue;
-                if (MaintenanceCleanup.LeftNoout(job))
-                    return job;
+                // Cut between the order and its result: no message says it, the mark written just before the order does.
+                if (MaintenanceResume.NooutOrdered(job, marked))
+                    return MaintenanceCleanup.Covers(job, node) ? job : null;
                 if (MaintenanceCleanup.HandledNoout(job))
-                    return null;
+                    return MaintenanceCleanup.LeftNoout(job) && MaintenanceCleanup.Covers(job, node) ? job : null;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1644,6 +1726,9 @@ internal sealed partial class MaintenanceService
     private async Task<IReadOnlyList<JobStep>> PlanReturnAsync(MaintenanceRun run, CancellationToken ct)
     {
         var preview = await tools.PreviewReturnAsync(run.Datacenter.Id, run.Node, run.Request.ReturnAnywayVmIds, ct);
+        // Bringing the VMs back was not asked: only those that this maintenance shut down start again.
+        if (!run.ReturnAsked)
+            preview = preview with { Items = [] };
         // VMs left where they are: neither brought back nor awaited: noted as returned (the "to bring back" banner forgets them), said in the job.
         var left = preview.Items.Where(i => run.Request.ReturnStayVmIds.Contains(i.VmId)).ToList();
         preview = preview with { Items = [.. preview.Items.Where(i => !run.Request.ReturnStayVmIds.Contains(i.VmId))] };
@@ -1684,8 +1769,9 @@ internal sealed partial class MaintenanceService
                 CheckReturnAsync(run, [.. preview.Items.Where(i => !run.Request.ReturnStayVmIds.Contains(i.VmId))], context, token)) { Closing = true });
 
         // VMs shut down by a maintenance of this node interrupted before its return, noted on the node: started again here too.
-        foreach (var noted in await shutdowns.PendingAsync(run.Datacenter.Id, run.Node, ct))
-            run.ShutDown.TryAdd(noted.VmId, noted.Name);
+        if (run.ReturnAsked)
+            foreach (var noted in await shutdowns.PendingAsync(run.Datacenter.Id, run.Node, ct))
+                run.ShutDown.TryAdd(noted.VmId, noted.Name);
         // Restarted in the meantime (by hand, or by a resume redoing this subtask): nothing to do, not a refused "Start".
         // In Proxmox startup order (groups by order, "up" delay before the next group), no longer in ID order.
         steps.AddRange(StartupOrderSteps.Flat(await RestartPlanAsync(run, ct), v => RestartStep(run, v.Key, v.Value), _ => null, time));
@@ -1716,9 +1802,13 @@ internal sealed partial class MaintenanceService
     }
 
     /// <summary>Restart of a VM shut down by the maintenance; already running: nothing to do.</summary>
-    private JobStep RestartStep(MaintenanceRun run, int vmId, string name) =>
-            new(F(Messages.Maintenance_Step_Restart, name, vmId), async (context, token) =>
+    private JobStep RestartStep(MaintenanceRun run, int vmId, string name)
+    {
+        // Left stopped without a proof of its identity: the step ends as a warning, which counts as a success for the note.
+        var keepNote = false;
+        return new JobStep(F(Messages.Maintenance_Step_Restart, name, vmId), async (context, token) =>
             {
+                keepNote = false;
                 GuestContext guest;
                 try
                 {
@@ -1734,7 +1824,7 @@ internal sealed partial class MaintenanceService
 
                 // Identity gate taken at planning (machine that this maintenance shut down), passed again before the start as before the stop:
                 // ID destroyed, recreated or restored since (full history of the ID on each node): never started again, left as is.
-                if (run.StopGates.TryGetValue(vmId, out IGuestGate? gate))
+                if (GateOf(run, vmId) is { } gate)
                 {
                     try
                     {
@@ -1749,6 +1839,7 @@ internal sealed partial class MaintenanceService
                     catch (GuestIdentityUnprovenException ex)
                     {
                         // Identity only not proven (history of a node unreadable): no start, the note stays for the next return.
+                        keepNote = true;
                         var unproven = F(Messages.Maintenance_RestartUnproven, name, vmId, ex.Message);
                         await context.ReportAsync(unproven);
                         context.Warn(unproven);
@@ -1782,7 +1873,8 @@ internal sealed partial class MaintenanceService
                 }
 
                 return (await guests.PowerAsync(run.Datacenter.Id, vmId, PowerAction.Start, run.User, token)).Upid;
-            }, _ => shutdowns.MarkRestartedAsync(run.Datacenter.Id, vmId, CancellationToken.None));
+            }, _ => keepNote ? Task.CompletedTask : shutdowns.MarkRestartedAsync(run.Datacenter.Id, vmId, CancellationToken.None));
+    }
 
     /// <summary>
     ///     Is the VM with this ID another one than the one noted as shut down by the maintenance (<see cref="GuestLifeRules.Replaced" />): born

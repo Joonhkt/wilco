@@ -335,7 +335,7 @@ else
         var result = await _Runner.RunAsync(
             new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_CloudTemplate_FixTitle, template.Name),
                 string.Format(CultureInfo.CurrentCulture, Messages.Ui_CloudTemplate_FixMessage, missing, template.Name), Messages.Ui_CloudTemplate_Fix,
-                Target: new OperationTarget(d, T("Modèle {0} « {1} »", template.VmId, template.Name), Passkey: PasskeyPlan.ForTool(ToolIds.CloudModel))),
+                Target: new OperationTarget(d, T("Modèle {0} « {1} »", template.VmId, template.Name), Passkey: PasskeyPlan.ForCloudTemplateFix(template))),
             () => _Api.FixCloudTemplateAsync(d.Id, template.VmId), T("Modèle — {0}", template.Name));
         _Busy = false;
         if (result is not null)

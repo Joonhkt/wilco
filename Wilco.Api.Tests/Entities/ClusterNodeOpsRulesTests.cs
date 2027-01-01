@@ -118,7 +118,11 @@ public sealed class ClusterNodeOpsRulesTests
 
         void Conflicts_WhenAClusterOperationRuns_ShouldBlockTheOtherOnes()
         {
-            string[] blocking = [ToolIds.ClusterPower, ToolIds.Maintenance, ToolIds.NodeAdd, ToolIds.NodeRemove, ToolIds.ClusterCertificates, ToolIds.ClusterNodeScripts];
+            string[] blocking =
+            [
+                ToolIds.ClusterPower, ToolIds.Maintenance, ToolIds.NodeAdd, ToolIds.NodeRemove, ToolIds.ClusterCertificates, ToolIds.ClusterNodeScripts, ToolIds.QDeviceAdd,
+                ToolIds.FirmwareUpdate
+            ];
 
             Assert.Multiple(() =>
             {

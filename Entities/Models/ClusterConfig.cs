@@ -211,6 +211,12 @@ public sealed record BackupJobRequest
 
     /// <summary>Hourly retention; 0: removed; null: unchanged (kept in the retention that the form does not show).</summary>
     public int? KeepHourly { get; init; }
+
+    /// <summary>
+    ///     Version of the backup this change starts from (<see cref="Services.BackupJobRules.Digest" />): refused if it was changed since; null: not
+    ///     checked.
+    /// </summary>
+    public string? Digest { get; init; }
 }
 
 // ------------------------------------------------------------------ Datacenter options (/cluster/options)

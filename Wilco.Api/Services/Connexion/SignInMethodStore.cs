@@ -1,5 +1,6 @@
 using System.Globalization;
 using Entities.Interfaces;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -74,6 +75,12 @@ internal interface ISignInSecrets
 
     Task<OidcProvider?> ProviderAsync(string id, CancellationToken ct);
 
+    /// <summary>
+    ///     False if the source this person came through (directory, provider) is disabled or removed. A secret that cannot be read does not count
+    ///     as such; a person never seen at a sign-in has no source here: true.
+    /// </summary>
+    Task<bool> SourceActiveAsync(string principalId, CancellationToken ct);
+
     /// <summary>Provider as it would be with this setting (assistant test): secret entered, otherwise the saved one.</summary>
     Task<OidcProvider> DraftAsync(string? id, SignInProviderRequest request, CancellationToken ct);
 
@@ -101,8 +108,11 @@ internal sealed class SignInMethodStore(
     IConfiguration configuration,
     Wilco.Api.Services.PublicAddress.IPublicAddress publicAddress,
     ISettingsService settings,
+    IRoleCatalog roles,
+    Wilco.Api.Services.EndpointUrlRules urls,
     TimeProvider time,
-    ILogger<SignInMethodStore> logger) : ISignInMethodStore, ISignInSecrets
+    ILogger<SignInMethodStore> logger,
+    Wilco.Connecteur.Zone.Passkeys.RegistrePortees? portees = null) : ISignInMethodStore, ISignInSecrets
 {
     // Last successfully tested setting (fingerprint, secret included, never the secret itself): a provider saved with exactly this
     // setting keeps that test; any other setting goes back to "Not tested".
@@ -161,18 +171,21 @@ internal sealed class SignInMethodStore(
         if (SignInValidator.Provider(request, row.Secret is not null && SignInRules.SameProviderDestination(row.Kind, row.Tenant, row.Issuer, row.ClientId, request)) is { } error)
             throw ApiException.Validation(error);
 
+        if (row.Enabled && !request.Enabled)
+            await EnsureAdminLeftAsync(db, row.Id, row.ButtonName, user, ct);
         var secretChanged = !string.IsNullOrWhiteSpace(request.Secret);
         var previousExpiry = row.SecretExpiresOn;
+        // Whoever answers at another address signs its people in: both are said.
+        var (address, client) = (AddressOf(row), row.ClientId);
         Apply(row, request);
         if (row.LastTestOk is null)
             KeepTest(row);
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = user.Email;
-        await db.SaveChangesAsync(ct);
-        if (!row.Enabled)
-            await RevokeSourceTokensAsync(db, row.Id, ct);
+        await SaveAsync(db, row.Enabled ? null : row.Id, ct);
         await AuditAsync(user, row.Id, row.ButtonName,
-            $"fournisseur {row.Kind} « {row.ButtonName} » modifié{(secretChanged ? ", secret remplacé" : "")}" +
+            $"fournisseur {row.Kind} « {row.ButtonName} » modifié{(AddressOf(row) != address ? $", adresse : {address} → {AddressOf(row)}" : "")}" +
+            $"{(row.ClientId != client ? $", application : {client} → {row.ClientId}" : "")}{(secretChanged ? ", secret remplacé" : "")}" +
             $"{(row.SecretExpiresOn != previousExpiry ? $", expiration du secret : {row.SecretExpiresOn?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "inconnue"}" : "")}{(row.Enabled ? "" : ", désactivé")}");
         return ToDto(row, await db.ExternalPeople.CountAsync(p => p.Source == id, ct));
     }
@@ -187,6 +200,54 @@ internal sealed class SignInMethodStore(
         row.UpdatedBy = user.Email;
         await db.SaveChangesAsync(ct);
         await AuditAsync(user, row.Id, row.ButtonName, $"fournisseur {row.Kind} « {row.ButtonName} » : adresse de retour {SignInRules.ReturnPath}");
+    }
+
+    /// <summary>
+    ///     Safeguard: cutting a source signs its people out at once, the caller included. Refused (traced) if they are the only admins and no
+    ///     break-glass account can come in: nobody could turn it on again. A caller who comes through no source (server configuration) can.
+    /// </summary>
+    private async Task EnsureAdminLeftAsync(WilcoDbContext db, string source, string name, AppUser user, CancellationToken ct)
+    {
+        var people = await db.ExternalPeople.AsNoTracking().Select(p => new { p.Id, p.Source, p.AppRoles }).ToListAsync(ct);
+        if (AccountRules.LocalId(user.Id) is null && people.All(p => p.Id != user.Id))
+            return;
+        var state = await AdminGrantNotifier.ReadAsync(db, await roles.FunctionsAsync(ct), ct);
+        // Admin through an Entra application role as well: it is not an assignment.
+        var admins = AdminLossRules.Admins(state with { Assignments = [.. state.Assignments, .. people.SelectMany(p => AccessRules.FromLegacyRoles(p.Id, p.AppRoles))] });
+        var cut = people.Where(p => p.Source == source).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        if (admins.Count == 0 || admins.Any(a => !cut.Contains(a.Id)) || await db.Users.AnyAsync(u => u.BreakGlass && u.Enabled, ct))
+            return;
+        var message = Text.F(Messages.Connexion_Error_LastAdminSource, name);
+        await audit.LogAsync(user, AuditActions.SignInMethod, AuditEntityTypes.Setting, source, new AuditContext { EntityName = name, Success = false, Details = message });
+        throw ApiException.InvalidState(message);
+    }
+
+    /// <summary>
+    ///     Saves the change; <paramref name="cut" />: source it removes or disables, whose people lose their API tokens in the same transaction, then
+    ///     their signed passkey scopes.
+    /// </summary>
+    private async Task SaveAsync(WilcoDbContext db, string? cut, CancellationToken ct)
+    {
+        if (cut is null)
+        {
+            await db.SaveChangesAsync(ct);
+            return;
+        }
+
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.SaveChangesAsync(ct);
+            await RevokeSourceTokensAsync(db, cut, ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        if (portees is null)
+            return;
+        // Only those who hold a scope, now or kept for a schedule: a directory may have thousands of people.
+        var kept = await db.PasskeyJobScopes.Where(s => s.RevokedAt == null).Select(s => s.UserId).Distinct().ToListAsync(CancellationToken.None);
+        var holders = portees.Personnes().Concat(kept).ToHashSet(StringComparer.Ordinal);
+        foreach (var person in await db.ExternalPeople.Where(p => p.Source == cut && holders.Contains(p.Id)).Select(p => p.Id).ToListAsync(CancellationToken.None))
+            portees.RevoquerPersonne(person);
     }
 
     /// <summary>
@@ -207,9 +268,10 @@ internal sealed class SignInMethodStore(
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await db.SignInProviders.FirstOrDefaultAsync(p => p.Id == id, ct) ?? throw ApiException.NotFound(Messages.Connexion_Error_ProviderNotFound);
+        if (row.Enabled)
+            await EnsureAdminLeftAsync(db, row.Id, row.ButtonName, user, ct);
         db.SignInProviders.Remove(row);
-        await db.SaveChangesAsync(ct);
-        await RevokeSourceTokensAsync(db, row.Id, ct);
+        await SaveAsync(db, row.Id, ct);
         await AuditAsync(user, row.Id, row.ButtonName, $"fournisseur {row.Kind} « {row.ButtonName} » retiré");
     }
 
@@ -222,7 +284,13 @@ internal sealed class SignInMethodStore(
             throw ApiException.Validation(error);
         if (!string.IsNullOrWhiteSpace(request.TrustCertificatePem) && CaCertificatePem.Validate(request.TrustCertificatePem) is { } caError)
             throw ApiException.Validation(caError);
+        // Same guard as the test: the read account is never sent to this machine or its link-local network. A directory being turned off is not contacted.
+        if (request.Enabled)
+            foreach (var server in new[] { request.Server, request.BackupServer }.Select(SignInRules.ParseServer).OfType<DirectoryServer>())
+                await urls.EnsureHostAllowedAsync(server.Host, ct);
 
+        if (row is { Enabled: true } && !request.Enabled)
+            await EnsureAdminLeftAsync(db, SignInRules.DirectorySource, row.Server, user, ct);
         if (row is null)
         {
             row = new DirectoryRow();
@@ -233,9 +301,7 @@ internal sealed class SignInMethodStore(
         ApplyDirectory(row, request);
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = user.Email;
-        await db.SaveChangesAsync(ct);
-        if (!row.Enabled)
-            await RevokeSourceTokensAsync(db, SignInRules.DirectorySource, ct);
+        await SaveAsync(db, row.Enabled ? null : SignInRules.DirectorySource, ct);
         await AuditAsync(user, SignInRules.DirectorySource, row.Server,
             $"annuaire {row.Server} (base {row.BaseDn}, compte {row.BindUser}){(passwordChanged ? ", mot de passe remplacé" : "")}" +
             $"{(string.IsNullOrWhiteSpace(request.TrustCertificatePem) ? "" : ", autorité ajoutée à la confiance")}{(row.Enabled ? "" : ", désactivé")}");
@@ -246,9 +312,10 @@ internal sealed class SignInMethodStore(
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await db.Directories.FirstOrDefaultAsync(d => d.Id == 1, ct) ?? throw ApiException.NotFound(Messages.Connexion_Error_DirectoryNotFound);
+        if (row.Enabled)
+            await EnsureAdminLeftAsync(db, SignInRules.DirectorySource, row.Server, user, ct);
         db.Directories.Remove(row);
-        await db.SaveChangesAsync(ct);
-        await RevokeSourceTokensAsync(db, SignInRules.DirectorySource, ct);
+        await SaveAsync(db, SignInRules.DirectorySource, ct);
         await AuditAsync(user, SignInRules.DirectorySource, row.Server, $"annuaire {row.Server} retiré");
     }
 
@@ -276,6 +343,20 @@ internal sealed class SignInMethodStore(
 
     public async Task<OidcProvider?> ProviderAsync(string id, CancellationToken ct) =>
         (await ProvidersAsync(ct)).FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+
+    public async Task<bool> SourceActiveAsync(string principalId, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        // One query: read at each request of a person who came from outside.
+        var state = await db.ExternalPeople.Where(p => p.Id == principalId).Select(p => new
+        {
+            p.Source,
+            Active = p.Source == SignInRules.DirectorySource
+                ? db.Directories.Any(d => d.Id == 1 && d.Enabled)
+                : db.SignInProviders.Any(s => s.Id == p.Source && s.Enabled)
+        }).FirstOrDefaultAsync(ct);
+        return state is null || state.Active || state.Source == SignInRules.ConfigurationProviderId && ConfigurationProvider() is not null;
+    }
 
     public async Task<OidcProvider> DraftAsync(string? id, SignInProviderRequest request, CancellationToken ct)
     {
@@ -379,6 +460,8 @@ internal sealed class SignInMethodStore(
             SignInRules.Authority(SignInProviderKind.Entra, tenant, null)!, client.Trim(), secret.Trim(), SignInRules.Scopes(null), "groups", false,
             SignInRules.LegacyReturnPath); // fallback of an old installation: its application carries the old address
     }
+
+    private static string AddressOf(SignInProviderRow row) => SignInRules.Authority(row.Kind, row.Tenant, row.Issuer) ?? "";
 
     private OidcProvider? ToProvider(SignInProviderRow row)
     {

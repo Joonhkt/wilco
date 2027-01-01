@@ -8,7 +8,7 @@ namespace Entities.Services;
 
 /// <summary>Current facts about the node, useful to describe what the maintenance will do.</summary>
 /// <param name="CephPresent">Ceph is installed on the cluster.</param>
-/// <param name="CephNooutAlready">noout is already set (it will remain so at the end).</param>
+/// <param name="CephNooutAlready">noout is already set (it will remain so at the end, unless an unfinished maintenance left it).</param>
 /// <param name="HaManaged">VMs of the node are managed by HA.</param>
 /// <param name="Migratable">VMs / CTs that will leave.</param>
 /// <param name="ToShutdown">Running VMs that cannot migrate, shut down during the maintenance.</param>
@@ -29,6 +29,8 @@ namespace Entities.Services;
 /// <param name="AskCeiling">RAM (%) beyond which we ask for a VM that the plan does not place ("maintenance.ram.plafond-question").</param>
 /// <param name="Retried">Non-HA VMs without room in the plan, "shut them down": tried when the time comes, shut down only if there is no room.</param>
 /// <param name="NoKvm">KVM unavailable on the node: "Bring back" brings nothing back, the VMs stay where they are.</param>
+/// <param name="Restarted">Running containers that will leave: Proxmox restarts them on the other node.</param>
+/// <param name="Packages">"Update only" of these packages alone; null or empty: all of them.</param>
 public sealed record MaintenanceFacts(
     bool CephPresent,
     bool CephNooutAlready,
@@ -51,7 +53,9 @@ public sealed record MaintenanceFacts(
     int ShutDownNoted = 0,
     int AskCeiling = 95,
     int Retried = 0,
-    bool NoKvm = false);
+    bool NoKvm = false,
+    IReadOnlyList<string>? Restarted = null,
+    IReadOnlyList<string>? Packages = null);
 
 /// <summary>
 ///     Rules of the "Node maintenance" wizard (pure core, tested): retained operations and imposed dependencies, presets,
@@ -115,6 +119,14 @@ public static partial class MaintenancePlanner
         MaintenanceOperations.Evacuate => NeedsEmptyNode(operations),
         _ => true
     };
+
+    /// <summary>
+    ///     A VM may have to be shut down on an answer given during these actions while "Bring back" is not among them: the job then keeps a last
+    ///     subtask to start it again. Not when the node is shut down: its VMs wait for its power-on.
+    /// </summary>
+    public static bool MayShutGuestsDown(MaintenanceOperations operations) =>
+        !operations.HasFlag(MaintenanceOperations.Return) && !operations.HasFlag(MaintenanceOperations.Shutdown)
+        && (operations.HasFlag(MaintenanceOperations.Evacuate) || NeedsEmptyNode(operations));
 
     /// <summary>
     ///     "By hand" steps sent: those marked among the displayed operations, ticked or imposed by the preview ("Evacuate" added
@@ -289,8 +301,10 @@ public static partial class MaintenancePlanner
     ];
 
     /// <summary>Job title: "Maintenance de pve-node-01 : évacuer, mettre à jour, redémarrer, récupérer" (or "arrêter").</summary>
-    public static string Title(string node, MaintenanceOperations operations)
+    public static string Title(string node, MaintenanceOperations operations, IReadOnlyList<string>? packages = null)
     {
+        if (packages is { Count: > 0 })
+            return F(Messages.Maintenance_Title_Packages, node, ObjectList.Values(packages));
         var verbs = Verbs(operations).Select(o => Label(o).ToLower(CultureInfo.CurrentCulture)).ToList();
         return verbs.Count == 0
             ? string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Title_Short, node)
@@ -472,6 +486,16 @@ public static partial class MaintenancePlanner
     }
 
     /// <summary>
+    ///     The same right before a node stops: a quorum whose hold cannot be checked refuses too (the plan, made before, only warns). A
+    ///     maintenance waits for it like an unreadable Ceph, then asks.
+    /// </summary>
+    public static (MaintenanceCheckStatus Status, string Message) QuorumStopCheck(string node, QuorumDto quorum)
+    {
+        var check = QuorumCheck(node, quorum, nodeGoesDown: true);
+        return check.Status == MaintenanceCheckStatus.Warning ? check with { Status = MaintenanceCheckStatus.Blocking } : check;
+    }
+
+    /// <summary>
     ///     Only one node at a time per cluster: refusal while a maintenance is in progress on another node of the same datacenter (two nodes
     ///     stopped together can cost the quorum or Ceph data, and each one checks the cluster as if the other did not exist).
     /// </summary>
@@ -539,8 +563,8 @@ public static partial class MaintenancePlanner
 
     /// <summary>
     ///     Guard just before the update and the restart: the quorum must hold without the node, and Ceph (if present) must withstand its
-    ///     shutdown (<see cref="CephPrecheck" /> with the node going down). Blocking if either refuses, or if Ceph, present at the start of
-    ///     the maintenance, has become unreadable: we do not restart blind.
+    ///     shutdown (<see cref="CephPrecheck" /> with the node going down). Blocking if either refuses, if the hold of the quorum cannot be
+    ///     checked, or if Ceph, present at the start of the maintenance, has become unreadable: we do not restart blind.
     /// </summary>
     /// <param name="node">Node that is going down.</param>
     /// <param name="quorum">Quorum reread just now.</param>
@@ -551,10 +575,13 @@ public static partial class MaintenancePlanner
     ///     Ceph's answer to "can these daemons stop", requested only when the node is going to stop; null: not requested,
     ///     the previous guard, to the letter.
     /// </param>
+    /// <param name="stays">Node that stays on (update in place): the same guard, without "during the shutdown".</param>
     public static (MaintenanceCheckStatus Status, string Message) DownGuard(string node, QuorumDto quorum, bool cephPresent,
-        (MaintenanceCheckStatus Status, string Message)? ceph, string? cephError, CephStopReading? stop = null)
+        (MaintenanceCheckStatus Status, string Message)? ceph, string? cephError, CephStopReading? stop = null, bool stays = false)
     {
-        var checks = new List<(MaintenanceCheckStatus Status, string Message)> { QuorumCheck(node, quorum, nodeGoesDown: true) };
+        var held = QuorumStopCheck(node, quorum);
+        var checks = new List<(MaintenanceCheckStatus Status, string Message)>
+            { stays && held.Status == MaintenanceCheckStatus.Ok ? QuorumCheck(node, quorum, nodeGoesDown: false) : held };
         if (cephPresent)
         {
             checks.Add(ceph ?? (MaintenanceCheckStatus.Blocking,
@@ -673,6 +700,7 @@ public static partial class MaintenancePlanner
         {
             case MaintenanceOperations.Prepare:
                 actions.Add(!facts.CephPresent ? Messages.Maintenance_Plan_NooutNoCeph
+                    : facts.CephNooutAlready && facts.NooutSetByUnfinishedMaintenance ? F(Messages.Maintenance_Plan_NooutLeftover, node)
                     : facts.CephNooutAlready ? Messages.Maintenance_Plan_NooutAlready : Messages.Maintenance_Plan_NooutSet);
                 break;
             case MaintenanceOperations.HaMaintenance:
@@ -687,6 +715,14 @@ public static partial class MaintenancePlanner
                 if (facts.EjectCd is { Count: > 0 } ejected)
                     actions.Add(F(Messages.Maintenance_Plan_EjectCd, ObjectList.Block(ejected)));
                 actions.Add(F(Messages.Maintenance_Plan_Evacuate, facts.Migratable, facts.Parallelism));
+                if (facts.Restarted is { Count: > 0 } restarted)
+                {
+                    // Their number in the first line, the only one shown before "Detail"; their names below it. In front of
+                    // the CDs to remove: that line ends with a list of names.
+                    var restarts = restarted.Count == 1 ? Messages.Maintenance_Plan_Restarts_One : F(Messages.Maintenance_Plan_Restarts_Many, restarted.Count);
+                    actions[0] = facts.EjectCd is { Count: > 0 } ? $"{restarts} {actions[0]}" : $"{actions[0]} {restarts}";
+                    actions.Add(F(Messages.Maintenance_Plan_Restarted, ObjectList.Block(restarted)));
+                }
                 if (facts.ToShutdown > 0)
                     actions.Add(F(Messages.Maintenance_Plan_Shutdown, facts.ToShutdown));
                 if (facts.Retried > 0)
@@ -701,6 +737,7 @@ public static partial class MaintenancePlanner
                 actions.Add(F(Messages.Maintenance_Plan_GuardWatch, node));
                 actions.Add(facts.UpdateMode switch
                 {
+                    MaintenanceUpdateMode.Ssh when facts.Packages is { Count: > 0 } only => F(Messages.Maintenance_Plan_UpdatePackages, ObjectList.Block(only)),
                     MaintenanceUpdateMode.Ssh => Messages.Maintenance_Plan_UpdateSsh,
                     MaintenanceUpdateMode.Semaphore => Messages.Maintenance_Plan_UpdateSemaphore,
                     MaintenanceUpdateMode.Console => Messages.Maintenance_Plan_UpdateConsole,
@@ -764,15 +801,13 @@ public static partial class MaintenancePlanner
         if (facts.CephPresent)
         {
             actions.Add(Messages.Maintenance_Plan_ControlCeph);
-            // wilco only lifts the noout it set: by the "Prepare" of this maintenance, or by an unfinished maintenance of this node.
-            if (facts.CephNooutAlready && !facts.NooutSetByUnfinishedMaintenance)
+            // wilco only lifts the noout it set: by the "Prepare" of this maintenance, or by an unfinished maintenance that covered this node.
+            // Said first: the plan shows the first line of a step, the others are folded.
+            if (facts.CephNooutAlready && facts.NooutSetByUnfinishedMaintenance)
+                actions.Insert(0, F(Messages.Maintenance_Plan_NooutLeftover, node));
+            else if (facts.CephNooutAlready)
                 actions.Add(Messages.Maintenance_Plan_NooutKept);
-            else if (!operations.HasFlag(MaintenanceOperations.Prepare))
-            {
-                if (facts.CephNooutAlready)
-                    actions.Add(F(Messages.Maintenance_Plan_NooutLeftover, node));
-            }
-            else if (!facts.CephNooutAlready)
+            else if (operations.HasFlag(MaintenanceOperations.Prepare))
                 actions.Add(Messages.Maintenance_Plan_NooutUnset);
         }
     }

@@ -220,8 +220,10 @@
 
     private static long MaxGb(RamReductionRowDto row) => Math.Max(1, (row.AllocatedBytes - 1) / Giga);
 
-    /// <summary>GB entered (integer, at least 1, below the assigned RAM); null: empty or invalid field.</summary>
-    private long? Gb(int vmId) => _Values.TryGetValue(vmId, out var text) && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var gb) && gb >= 1 ? gb : null;
+    /// <summary>GB entered (integer, at least 1, below the assigned RAM); null: empty or invalid field, or a number too large for a size in
+    /// bytes.</summary>
+    private long? Gb(int vmId) => _Values.TryGetValue(vmId, out var text) && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var gb)
+                                  && gb is >= 1 and <= long.MaxValue / Giga ? gb : null;
 
     /// <summary>Entered value that actually reduces the RAM (below the assigned amount): only such a row gets checked and counts.</summary>
     private bool Usable(RamReductionRowDto row) => Gb(row.VmId) is { } gb && RamReductionRules.IsReduction(gb * 1024, row.AllocatedBytes, 0);
@@ -300,14 +302,22 @@
         if (_Plan is null || _Datacenter is null || _Checked.Count == 0)
             return;
         var items = _Plan.Rows.Where(r => _Checked.Contains(r.VmId) && Gb(r.VmId) is { } gb && gb * Giga < r.AllocatedBytes)
-            .Select(r => new GuestMemoryTarget { DatacenterId = _Datacenter.Id, VmId = r.VmId, MemoryMb = Gb(r.VmId)!.Value * 1024 }).ToList();
+            .Select(r => new GuestMemoryTarget { DatacenterId = _Datacenter.Id, VmId = r.VmId, Name = r.Name, MemoryMb = Gb(r.VmId)!.Value * 1024 }).ToList();
         if (items.Count == 0)
             return;
         _Busy = true;
         _Error = null;
         var restart = _RestartNow;
+        var (opening, names) = (_Reads.Token, _Plan.Rows.ToDictionary(r => r.VmId, r => r.Name));
         var result = await _Runner.RunBulkInFormAsync(() => _Api.BulkReduceMemoryAsync(new BulkMemoryRequest { Items = items, RestartNow = restart }),
-            T("Réduire la RAM — {0}", Words.N(items.Count, T("VM"), T("VM@@pluriel"))), item => NameOf(item.VmId));
+            T("Réduire la RAM — {0}", Words.N(items.Count, T("VM"), T("VM@@pluriel"))), item => names.GetValueOrDefault(item.VmId) ?? NameOf(item.VmId));
+        // Window opened on another node meanwhile: its boxes, its values and its state stay its own.
+        if (opening.IsCancellationRequested)
+        {
+            if (result is not null)
+                await OnChanged.InvokeAsync();
+            return;
+        }
         _Busy = false;
         if (result is null)
             return;
@@ -326,7 +336,7 @@
         _Checked.RemoveWhere(id => !failed.Contains(id));
         var keep = _Values.Where(v => failed.Contains(v.Key)).ToDictionary(v => v.Key, v => v.Value);
         await LoadAsync(false);
-        foreach (var (id, value) in keep)
+        foreach (var (id, value) in opening.IsCancellationRequested ? [] : keep)
         {
             _Values[id] = value;
             _Checked.Add(id);

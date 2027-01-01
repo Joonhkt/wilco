@@ -130,6 +130,72 @@ public sealed class DatabaseAccountsIntegrationTests
         });
     }
 
+    /// <summary>What 1.0.0-beta.3 calls at each start: it stops there, with what to do, and nobody but the owner may call it or the one that replaced it.</summary>
+    [Test]
+    public async Task FormerApplyFunction_WhenAnOlderVersionStarts_ShouldStopItAndSayWhatToDo()
+    {
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(Accounts.Owner) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync();
+        await using var start = new NpgsqlCommand($"SELECT {DatabaseAccounts.FormerApplyFunction}()", connection);
+
+        var refusal = await Assert.ThrowsAsync<PostgresException>(() => start.ExecuteNonQueryAsync());
+
+        await Assert.MultipleAsync(async () =>
+        {
+            Assert.That(refusal!.MessageText, Does.Contain("1.0.0-beta.4 or later").And.Contain("restore the backup"));
+            foreach (var function in new[] { DatabaseAccounts.ApplyFunction, DatabaseAccounts.FormerApplyFunction })
+            {
+                foreach (var role in new[] { "public", DatabaseAccounts.AppRole, DatabaseAccounts.AuditRole, DatabaseAccounts.PortalRole })
+                    Assert.That(await ScalarAsync(Accounts.Owner, $"SELECT has_function_privilege('{role}', 'public.{function}()', 'EXECUTE')"), Is.False, $"{role}, {function}");
+                Assert.That(await ScalarAsync(Accounts.Owner, $"SELECT proowner = current_user::regrole FROM pg_proc WHERE oid = 'public.{function}()'::regprocedure"), Is.True, function);
+            }
+        });
+    }
+
+    /// <summary>
+    ///     Database already used by a newer version: a protection it does not know ("_Required") refuses the start and says which version to take,
+    ///     nothing changed in the database; an ordinary unknown migration does not.
+    /// </summary>
+    [TestCase("20991231000000_Later_Required", ExpectedResult = true)]
+    [TestCase("20991231000000_Later", ExpectedResult = false)]
+    public async Task<bool> Initialize_WhenTheDatabaseHasAnUnknownMigration_ShouldOnlyRefuseAProtection(string migration)
+    {
+        var name = "wilco_t_maj_" + Guid.NewGuid().ToString("N")[..10];
+        var server = new NpgsqlConnectionStringBuilder(_Factory.ConnectionString) { Pooling = false };
+        var admin = new NpgsqlConnectionStringBuilder(server.ConnectionString) { Database = "postgres" }.ConnectionString;
+        var owner = new NpgsqlConnectionStringBuilder(server.ConnectionString) { Database = name }.ConnectionString;
+        // Name generated above, never from external input.
+        await ScalarAsync(admin, $"CREATE DATABASE {name}");
+        try
+        {
+            var initializer = new DatabaseInitializer(new DatabaseAccounts(owner), NullLogger<DatabaseInitializer>.Instance);
+            await initializer.InitializeAsync(CancellationToken.None);
+            // The last known migration is missing: it must not be applied to a database that is refused.
+            await ScalarAsync(owner, "DELETE FROM __ef_migrations WHERE migration_id LIKE '%SignedMandates_Required'; ALTER TABLE api_token_mandates DROP COLUMN signed");
+            await ScalarAsync(owner, $"INSERT INTO __ef_migrations (migration_id, product_version) VALUES ('{migration}', '10.0.0')");
+            const string known = "SELECT count(*) FROM __ef_migrations WHERE migration_id LIKE '%SignedMandates_Required'";
+
+            Exception? refusal = null;
+            try
+            {
+                await initializer.InitializeAsync(CancellationToken.None);
+            }
+            catch (InvalidOperationException e)
+            {
+                refusal = e;
+            }
+
+            Assert.That(await ScalarAsync(owner, known), Is.EqualTo(refusal is null ? 1L : 0L), "base refusée : inchangée");
+            if (refusal is not null)
+                Assert.That(refusal.Message, Does.Contain(migration).And.Contain("31/12/2099"), "la migration et sa date, pour choisir la version");
+            return refusal is not null;
+        }
+        finally
+        {
+            await ApiFactory.DropLaterAsync(name);
+        }
+    }
+
     [Test]
     public async Task Initialize_WhenTheDatabaseIsNew_ShouldCreateTheAccountsAndStandARestart()
     {
@@ -163,7 +229,7 @@ public sealed class DatabaseAccountsIntegrationTests
         }
         finally
         {
-            await ScalarAsync(admin, $"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await ApiFactory.DropLaterAsync(name);
         }
     }
 }

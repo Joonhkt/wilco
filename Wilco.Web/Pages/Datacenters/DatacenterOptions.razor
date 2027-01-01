@@ -121,13 +121,18 @@ else
         if (_LoadedFor == Datacenter.Id)
             return;
         _LoadedFor = Datacenter.Id;
+        _Options = null;
         await LoadAsync();
     }
 
     private async Task LoadAsync()
     {
         _Error = null;
-        var read = await _Api.GetClusterOptionsAsync(Datacenter.Id);
+        var id = Datacenter.Id;
+        var read = await _Api.GetClusterOptionsAsync(id);
+        // Another datacenter displayed during the reading: the options of the old one are not shown under the new one.
+        if (id != Datacenter.Id)
+            return;
         if (read is { Success: true, Data: { } options })
             (_Options, _Error) = (options, null);
         else

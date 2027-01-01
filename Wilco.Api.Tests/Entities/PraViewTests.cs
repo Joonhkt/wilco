@@ -19,7 +19,7 @@ public sealed class PraViewTests
     private static CapacityReportDto Report(params NodeCapacityDto[] nodes) => new()
     {
         Datacenter = new DatacenterRef(Dc, "Metz", DatacenterProtection.Production), Nodes = nodes,
-        Quorum = new QuorumDto { Nodes = 3, OnlineNodes = 3, NodeLossBreaksQuorum = false }
+        Quorum = new QuorumDto { Nodes = 3, OnlineNodes = 3, HasQuorum = true, NodeLossBreaksQuorum = false }
     };
 
     private static HealthDecisionDto Decision(int vmId, bool active = true) => new()

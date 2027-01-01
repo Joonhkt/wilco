@@ -50,6 +50,8 @@ internal sealed class GuestOsRowConfiguration : IEntityTypeConfiguration<GuestOs
 /// <summary>A question asked to OSV ("écosystème|paquet|version"): the vulnerabilities returned (identifiers separated by line breaks).</summary>
 internal sealed class OsvQueryRow
 {
+    public const int MaxKeyLength = 512;
+
     public required string Key { get; set; }
     public string Ids { get; set; } = "";
     public DateTimeOffset ReadAt { get; set; }
@@ -106,7 +108,7 @@ internal sealed class OsvQueryRowConfiguration : IEntityTypeConfiguration<OsvQue
     {
         builder.ToTable("osv_queries");
         builder.HasKey(x => x.Key);
-        builder.Property(x => x.Key).HasMaxLength(512);
+        builder.Property(x => x.Key).HasMaxLength(OsvQueryRow.MaxKeyLength);
     }
 }
 

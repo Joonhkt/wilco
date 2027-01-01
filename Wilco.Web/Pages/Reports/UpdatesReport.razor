@@ -172,6 +172,7 @@ else
     /// <summary>PBS servers: their packages read like a host's (no reboot detection, no maintenance wizard).</summary>
     private async Task LoadPbsAsync()
     {
+        var key = _PbsKey;
         var reads = await Task.WhenAll(PbsServers.Select(async server =>
         {
             var response = await _Api.GetPbsUpdatesAsync(server.Id);
@@ -179,7 +180,9 @@ else
                 ? UpdateTriage.PbsAsNode(server.Name, pbs)
                 : new NodeUpdatesDto { Node = server.Name, Online = false, Error = response.Error?.Message };
         }));
-        _Pbs = reads;
+        // The list of servers changed during the reading: the older list does not replace the one read since.
+        if (key == _PbsKey)
+            _Pbs = reads;
     }
 
     // End of a node maintenance: the package list of its datacenter is re-read (an update empties it).

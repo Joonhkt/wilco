@@ -57,6 +57,11 @@ public sealed record PbsGroupRef
     public string Namespace { get; init; } = "";
     public required string BackupType { get; init; }
     public required string BackupId { get; init; }
+
+    /// <summary>Backups shown when the group was chosen, and the date of the last one: a deletion never takes one that was not shown; null: not compared.</summary>
+    public int? SeenCount { get; init; }
+
+    public DateTimeOffset? SeenLast { get; init; }
 }
 
 /// <summary>

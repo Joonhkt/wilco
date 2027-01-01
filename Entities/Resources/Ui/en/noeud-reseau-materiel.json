@@ -6,6 +6,7 @@
   "Changements en attente": "Pending changes",
   ": rien n'est appliqué tant que vous n'avez pas cliqué.": ": nothing is applied until you click.",
   "Un nœud à la fois : {0} attend encore « Garder » ou son retour.": "One node at a time: {0} is still waiting for \"Keep\" or its return.",
+  "Évacuer {0}": "Evacuate {0}",
   "{0} sert à la gestion : retrait refusé.": "{0} carries management: removal refused.",
   "Lecture seule : vos droits ne permettent pas de modifier le réseau des nœuds.": "Read only: your rights do not allow changing the nodes' network.",
   "{0} sert à l'adresse de gestion : celle par laquelle l'application parle à ce nœud.": "{0} carries the management address: the one the application uses to talk to this node.",

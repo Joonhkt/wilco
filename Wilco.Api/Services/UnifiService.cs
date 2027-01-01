@@ -63,7 +63,7 @@ internal sealed class UnifiService(
         try
         {
             var targets = await store.GetUnifiTargetsAsync(ct);
-            var readings = await Task.WhenAll(targets.Select(t => ReadAsync(t, ct)));
+            var readings = await BoundedReads.WhenAllAsync(targets, settings.GetInteger(ReseauSettings.ParallelReads), t => ReadAsync(t, ct), ct);
             // What happened during the reading counts: a deleted controller does not come back, a more recent on-demand reading stays.
             var still = (await store.GetUnifiTargetsAsync(ct)).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
             lock (_Lock)

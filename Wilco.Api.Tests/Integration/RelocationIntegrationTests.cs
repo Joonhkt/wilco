@@ -258,6 +258,30 @@ public sealed class RelocationIntegrationTests
     }
 
     [Test]
+    public async Task Relocate_WhenThePbsHoldsItsMaximumOfBackups_ShouldLeaveTheVmRunning()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeTwoFakePvesAsync(o => o with { PbsNamespace = "commun" },
+            o => o with { PbsNamespace = "commun", DeniedPrivileges = [RelocationRulesPrivilege] });
+        using var client = factory.CreateClient();
+        await PrepareAsync(factory);
+        factory.FakePveState.AddBackupForPurge("pbs", VmId, 1);
+        factory.FakePveState.UpdateStorage("pbs", nodes: null, prune: "keep-last=1");
+        var (paris, lyon) = await DatacentersAsync(client);
+
+        var job = await PostAsync<JobDto>(client, "/api/relocations", new RelocateRequest
+        {
+            Targets = [new GuestTarget { DatacenterId = paris.Id, VmId = VmId }], DestinationId = lyon.Id, Storage = "ceph-vm",
+            Nics = [new RelocationNicChoice { VmId = VmId, Key = "net0", Network = "vnet40", Ip = "172.22.40.21" }]
+        });
+        var held = await WaitForJobAsync(client, job.Id);
+        var original = await GuestAsync(factory.CreateFakePveClient(), VmId);
+
+        Assert.That(string.Join(" | ", held.Steps.Select(s => $"{s.Message} {s.Manual?.Instruction}")), Does.Contain("maximum de sauvegardes"));
+        Assert.That(original.Status, Is.EqualTo("running"));
+    }
+
+    [Test]
     public async Task Relocate_WhenNumberTakenAtTheDestination_ShouldProposeAnotherAndRefuseTheTakenOne()
     {
         var factory = await _Hosts.GetAsync();
@@ -369,7 +393,7 @@ public sealed class RelocationIntegrationTests
         });
     }
 
-    private const string RelocationRulesPrivilege = "Sys.Incoming";
+    internal const string RelocationRulesPrivilege = "Sys.Incoming";
 
     /// <summary>
     ///     Departure: VM db-01 (number free on both sides), cloud-init, on the VNet of VLAN 30, running. Arrival: VLAN 30 removed, a VNet
@@ -384,7 +408,8 @@ public sealed class RelocationIntegrationTests
             ["ide2"] = "ceph-vm:cloudinit", ["net0"] = "virtio=BC:24:11:AA:00:01,bridge=vnet30", ["ipconfig0"] = "ip=10.0.130.21/24,gw=10.0.130.1", ["start"] = start ? "1" : "0"
         }));
         Assert.That(created.IsSuccessStatusCode, Is.True, await created.Content.ReadAsStringAsync());
-        await WaitAsync(async () => (await GuestAsync(paris, VmId)).Status == (start ? "running" : "stopped"));
+        // A new VM is "stopped" at once, but locked until its creation ends: the inventory would keep that lock for a moment.
+        await WaitAsync(async () => await GuestAsync(paris, VmId) is { Lock: null } guest && guest.Status == (start ? "running" : "stopped"));
         if (!replaceVlan30)
             return;
 
@@ -403,7 +428,7 @@ public sealed class RelocationIntegrationTests
         }
     }
 
-    private static async Task<(DatacenterDto Paris, DatacenterDto Lyon)> DatacentersAsync(HttpClient client)
+    internal static async Task<(DatacenterDto Paris, DatacenterDto Lyon)> DatacentersAsync(HttpClient client)
     {
         var paris = await PostAsync<DatacenterDto>(client, "/api/datacenters", ApiFactory.FakeDatacenter("Paris", DatacenterProtection.Test));
         var lyon = await PostAsync<DatacenterDto>(client, "/api/datacenters", ApiFactory.FakeDatacenter2());
@@ -411,7 +436,7 @@ public sealed class RelocationIntegrationTests
     }
 
     /// <summary>SSH key of the source nodes (unlock the original before deleting it).</summary>
-    private static async Task SshAsync(HttpClient client, string datacenterId)
+    internal static async Task SshAsync(HttpClient client, string datacenterId)
     {
         Assert.That((await client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
         foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03" })
@@ -442,7 +467,7 @@ public sealed class RelocationIntegrationTests
 
     private static Task<T> GetAsync<T>(HttpClient client, string url) => client.GetDataAsync<T>(url);
 
-    private static Task<JobDto> WaitForJobAsync(HttpClient client, string id) => client.PollJobAsync(id, 60, j => j.IsFinished || j.IsWaiting);
+    internal static Task<JobDto> WaitForJobAsync(HttpClient client, string id) => client.PollJobAsync(id, 60, j => j.IsFinished || j.IsWaiting);
 
     private static async Task WaitAsync(Func<Task<bool>> done)
     {

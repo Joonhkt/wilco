@@ -46,8 +46,9 @@ internal sealed class WebhookService(IWebhookStore store, NotificationDispatcher
         await _SaveLock.WaitAsync(ct);
         try
         {
-            var saved = id is null ? null : (await FindAsync(id, ct)).Webhook;
-            if (WebhookValidator.Validate(request, saved) is { } error)
+            var target = id is null ? null : await FindAsync(id, ct);
+            var saved = target?.Webhook;
+            if ((WebhookValidator.Validate(request, saved) ?? SecretDestination(request, target)) is { } error)
                 throw ApiException.Validation(error);
             // A duplicate already in the database stays editable (enable, format): only a new name must be free.
             if (!string.Equals(saved?.Name, request.Name.Trim(), StringComparison.OrdinalIgnoreCase) && WebhookValidator.NameTaken(await store.GetAllAsync(ct), id, request.Name))
@@ -77,7 +78,7 @@ internal sealed class WebhookService(IWebhookStore store, NotificationDispatcher
         ArgumentNullException.ThrowIfNull(request);
         var stopwatch = Stopwatch.StartNew();
         var saved = id is null ? null : await FindAsync(id, ct);
-        if (WebhookValidator.Validate(request, saved?.Webhook) is { } error)
+        if ((WebhookValidator.Validate(request, saved?.Webhook) ?? SecretDestination(request, saved)) is { } error)
             throw ApiException.Validation(error);
         var url = string.IsNullOrWhiteSpace(request.Url) ? saved?.Url : request.Url.Trim();
         if (string.IsNullOrEmpty(url))
@@ -109,6 +110,9 @@ internal sealed class WebhookService(IWebhookStore store, NotificationDispatcher
 
     private async Task<WebhookTarget> FindAsync(string id, CancellationToken ct) =>
         (await store.GetTargetsAsync(ct)).FirstOrDefault(t => t.Webhook.Id == id) ?? throw ApiException.NotFound(Messages.Error_Webhook_NotFound);
+
+    private static string? SecretDestination(WebhookRequest request, WebhookTarget? saved) =>
+        saved is null ? null : WebhookValidator.StoredSecretDestination(request, saved.Url, saved.Webhook.HasSecret);
 
     /// <summary>Traced entity: "webhook/&lt;id&gt;" ("webhook/nouveau" for the test of a webhook not yet saved).</summary>
     private static string EntityId(string? id) => $"webhook/{id ?? "nouveau"}";

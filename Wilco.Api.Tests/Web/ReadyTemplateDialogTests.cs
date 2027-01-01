@@ -61,7 +61,7 @@ public sealed class ReadyTemplateDialogTests
     public void Review_WhenTheNameIsFilledByTheAssistant_ShouldRememberItAsProposed()
     {
         var source = Source("Pages", "Isos", "ReadyTemplateDialog.razor.cs");
-        var review = Method(source, "private async Task ReviewAsync", "private string? SnippetFix");
+        var review = Method(source, "private async Task<bool> ReviewAsync", "private string? SnippetFix");
 
         Assert.Multiple(() =>
         {

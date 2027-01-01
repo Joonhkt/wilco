@@ -43,4 +43,31 @@ public sealed class HaFencingRulesTests
     [TestCase("armed", false, true)]
     public void ArmNeeded_WhenStateIsUnreadable_ShouldBeUnknownNotArmed(string? state, bool? needed, bool back) =>
         Assert.That((HaFencingRules.ArmNeeded(state), HaFencingRules.BackArmed(state)), Is.EqualTo((needed, back)));
+
+    // Which node its watchdog restarts when it loses the cluster, as in pve-ha-manager (LRM.pm).
+    [TestCase("active", "active", "stopped", true)]
+    [TestCase("lost_agent_lock", "active", "started", true)]
+    [TestCase("wait_for_agent_lock", "active", "stopped", false)]
+    [TestCase("wait_for_agent_lock", "active", "started", true)]
+    [TestCase("wait_for_agent_lock", "disarm", "started", false)]
+    [TestCase("maintenance", "maintenance", "migrate", true)]
+    [TestCase("maintenance", "maintenance", "freeze", false)]
+    public void Watched_WhenTheAgentIsActiveOrAResourceRuns_ShouldNameTheResources(string agent, string mode, string state, bool held)
+    {
+        var status = Status($$$"""
+            {"lrm_status":{"pve1":{"state":"{{{agent}}}","mode":"{{{mode}}}"}},"manager_status":{"service_status":{
+              "vm:102":{"node":"pve2","target":"pve1","state":"{{{state}}}"},
+              "vm:101":{"node":"pve1","state":"{{{state}}}"},
+              "vm:103":{"node":"pve2","state":"started"} } } }
+            """);
+
+        Assert.That(HaFencingRules.Watched(status, "pve1"), held ? Is.EqualTo(new[] { "vm:101", "vm:102" }) : Is.Null);
+    }
+
+    [Test]
+    public void Watched_WhenTheLastResourceJustLeft_ShouldStayHeldWithoutAName()
+    {
+        Assert.That(HaFencingRules.Watched(Status("""{"lrm_status":{"pve1":{"state":"active"}},"manager_status":{}}"""), "pve1"), Is.Empty);
+        Assert.That(HaFencingRules.Watched(Status("{}"), "pve1"), Is.Null, "no HA at all");
+    }
 }

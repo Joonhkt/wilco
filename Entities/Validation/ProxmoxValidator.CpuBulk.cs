@@ -24,10 +24,11 @@ public static partial class ProxmoxValidator
             return Messages.Validation_Sockets;
         if (request.Cores is < 1 or > 256)
             return Messages.Validation_Cores;
-        if (request.CpuLimit is < 0 or > MaxCpuLimit || request.CpuLimit is double.NaN)
-            return string.Format(CultureInfo.CurrentCulture, Messages.CpuBulk_Invalid_Limit, MaxCpuLimit);
-        if (request.CpuUnits is < 1 or > MaxCpuUnits)
-            return string.Format(CultureInfo.CurrentCulture, Messages.CpuBulk_Invalid_Units, MaxCpuUnits);
-        return null;
+        return CpuShare(request.CpuLimit, request.CpuUnits);
     }
+
+    private static string? CpuShare(double? limit, int? units) =>
+        limit is < 0 or > MaxCpuLimit or double.NaN ? string.Format(CultureInfo.CurrentCulture, Messages.CpuBulk_Invalid_Limit, MaxCpuLimit)
+        : units is < 1 or > MaxCpuUnits ? string.Format(CultureInfo.CurrentCulture, Messages.CpuBulk_Invalid_Units, MaxCpuUnits)
+        : null;
 }

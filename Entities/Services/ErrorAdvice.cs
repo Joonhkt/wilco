@@ -33,6 +33,7 @@ public static class ErrorAdvice
         ApiErrorCodes.DatabaseUnavailable or ApiErrorCodes.ConnectorUnavailable or ApiErrorCodes.InternalError =>
             T("Réessayez ; si cela dure, ouvrez les détails techniques pour le support."),
         ApiErrorCodes.ProxmoxError => T("Lisez les détails techniques, corrigez, puis relancez le geste."),
+        ModuleErrorCodes.OutcomeUnknown => T("Ne recommencez pas : regardez d'abord sur le service ce qui a été fait."),
         _ => null
     };
 }

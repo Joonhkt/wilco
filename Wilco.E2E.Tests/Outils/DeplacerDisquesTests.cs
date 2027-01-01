@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
@@ -11,18 +10,10 @@ namespace Wilco.E2E.Tests.Outils;
 [TestFixture]
 public sealed class DeplacerDisquesTests : Support.E2EPageTest
 {
-    private static readonly Uri _Api = new((Environment.GetEnvironmentVariable("WILCO_E2E_API") ?? "http://localhost:5078").TrimEnd('/') + "/api/");
-
     [Test]
     public async Task Preview_WhenTheTargetRefusesContainers_ShouldListThemUntickedWithTheReason()
     {
-        using var http = new HttpClient { BaseAddress = _Api, Timeout = TimeSpan.FromSeconds(60) };
-        using var doc = JsonDocument.Parse(await http.GetStringAsync("datacenters"));
-        var dc = doc.RootElement.GetProperty("data").EnumerateArray().FirstOrDefault(d => d.GetProperty("kind").GetString() == "Pve");
-        if (dc.ValueKind != JsonValueKind.Object)
-            Assert.Ignore("Aucun datacenter Proxmox sur la pile.");
-
-        await GotoAsync($"/tools?dc={dc.GetProperty("id").GetString()}&tool=disk-move&choice=ceph-vm");
+        await GotoAsync($"/tools?dc={(await Support.StackApi.MainAsync()).Id}&tool=disk-move&choice=ceph-vm");
         var target = Page.GetByText("ceph-bulk", new() { Exact = true }).First;
         await Expect(target).ToBeVisibleAsync(new() { Timeout = 60000 });
         await target.ClickAsync();

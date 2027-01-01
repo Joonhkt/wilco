@@ -271,7 +271,7 @@ public sealed class NodeMaintenanceRulesTests
             Lines = [new JobJournalLineDto { Text = "Migration de paie lancée", Upid = "UPID:pve1:3", StepLabel = "paie (103) pve1 → pve2" }, new JobJournalLineDto { Text = "web01 partie", Upid = "UPID:pve1:4" }]
         };
 
-        var seen = MaintenanceProjection.Journal(journal, Member().Mask);
+        var seen = MaintenanceProjection.Journal(journal, [], Member().Mask);
         var output = MaintenanceProjection.Output(new JobStepOutputDto { Lines = ["paie ok"] }, Member().Mask, hiddenStep: true);
 
         Assert.Multiple(() =>

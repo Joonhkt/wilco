@@ -12,8 +12,8 @@ namespace Entities.Services;
 public static class ClusterSimulationRules
 {
     /// <summary>
-    ///     Datacenter row: blocked by the reason from the preview (operation in progress, quorum, Ceph); otherwise a warning from its checks
-    ///     in warning or from a datacenter that is not armed (arming will be requested at launch); otherwise "armed", with the guards read named
+    ///     Datacenter row: blocked by the reason from the preview (operation in progress, quorum, Ceph); otherwise a warning from its checks;
+    ///     otherwise, for information, a datacenter that is not armed (normal for a test: arming will be requested at launch); otherwise "armed", with the guards read named
     ///     when the preview has any.
     /// </summary>
     public static ClusterSimulationLineDto Datacenter(bool armed, string? blocked, IReadOnlyList<MaintenanceCheckDto> checks)
@@ -22,10 +22,10 @@ public static class ClusterSimulationRules
         if (blocked is not null)
             return Line(Messages.ClusterSimulation_Datacenter, null, MaintenanceCheckStatus.Blocking, blocked);
         var warnings = checks.Where(c => c.Status == MaintenanceCheckStatus.Warning).Select(c => c.Message).ToList();
-        if (!armed)
-            warnings.Add(Messages.ClusterSimulation_NotArmed);
-        return warnings.Count > 0
-            ? Line(Messages.ClusterSimulation_Datacenter, null, MaintenanceCheckStatus.Warning, warnings[0])
+        if (warnings.Count > 0)
+            return Line(Messages.ClusterSimulation_Datacenter, null, MaintenanceCheckStatus.Warning, warnings[0]);
+        return !armed
+            ? Line(Messages.ClusterSimulation_Datacenter, null, MaintenanceCheckStatus.Info, Messages.ClusterSimulation_NotArmed)
             : Line(Messages.ClusterSimulation_Datacenter, null, MaintenanceCheckStatus.Ok, checks.Count > 0 ? Messages.ClusterSimulation_ArmedChecked : Messages.ClusterSimulation_Armed);
     }
 
@@ -105,7 +105,7 @@ public static class ClusterSimulationRules
         // for "Reintegrate" (without "Evacuate"): nothing leaves, no VM "will not be evacuated".
         var evacuates = preview.Operations == MaintenanceOperations.None || preview.Operations.HasFlag(MaintenanceOperations.Evacuate);
         var listed = !preview.UpdateInPlace && evacuates
-            ? preview.Guests.Where(g => g is { Status: "running", HaMoved: false } && (g.Blocker != MaintenanceBlocker.None || g.EjectCd)).ToList()
+            ? preview.Guests.Where(MaintenanceBlockerRules.Asks).ToList()
             : [];
         // "VMs that cannot migrate" and one row per VM would name the same VMs twice; the row per VM, more precise, stays.
         var names = GuestNames(listed);
@@ -145,7 +145,7 @@ public static class ClusterSimulationRules
     public static bool RepeatsResultLines(MaintenancePreviewDto preview, MaintenanceCheckDto check)
     {
         ArgumentNullException.ThrowIfNull(preview);
-        return RepeatsGuestLines(check, GuestNames(preview.Guests.Where(g => g is { Status: "running", HaMoved: false } && (g.Blocker != MaintenanceBlocker.None || g.EjectCd))));
+        return RepeatsGuestLines(check, GuestNames(preview.Guests.Where(MaintenanceBlockerRules.Asks)));
     }
 
     /// <summary>Names of the VMs that have their own row, alone and as "name (number)" (as "Shut down during the maintenance" names them).</summary>
@@ -163,7 +163,7 @@ public static class ClusterSimulationRules
     private static ClusterSimulationLineDto GuestLine(MaintenanceGuestDto guest, bool shutdownAll, bool nodeGoesDown)
     {
         var outcome = MaintenanceBlockerRules.Outcome(guest, shutdownAll, nodeGoesDown: nodeGoesDown);
-        var why = MaintenanceBlockerRules.Label(guest.EjectCd ? MaintenanceBlocker.LocalCd : guest.Blocker);
+        var why = MaintenanceBlockerRules.Label(MaintenanceBlockerRules.Subject(guest));
         if (guest.BlockerDetail is { Length: > 0 } detail)
             why = Words.Labeled(why, detail);
         // A VM is never "a check without a problem": the fate chosen for it is given for information.

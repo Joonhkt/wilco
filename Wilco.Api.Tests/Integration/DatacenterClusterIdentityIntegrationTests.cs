@@ -52,6 +52,52 @@ public sealed class DatacenterClusterIdentityIntegrationTests
     }
 
     [Test]
+    public async Task Update_WhenTheUrlMovesToAnotherUndeclaredCluster_ShouldRefuseAndKeepTheRecord()
+    {
+        await using var factory = new ApiFactory { RefusesDuplicateClusters = true };
+        await factory.InitializeTwoFakePvesAsync();
+        using var client = factory.CreateClient();
+        var paris = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+
+        var moved = await client.PutAsJsonAsync($"/api/datacenters/{paris.Id}", ApiFactory.FakeDatacenter2(paris.Name));
+        var body = await moved.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json);
+        var stored = (await client.GetFromJsonAsync<ApiResponse<List<DatacenterDto>>>("/api/datacenters", ApiFactory.Json))!.Data!.Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(moved.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(body?.Error?.Message, Does.StartWith($"Cette adresse mène à un autre cluster que celui de « {paris.Name} »"));
+            Assert.That(stored.ApiUrl, Is.EqualTo(paris.ApiUrl), "enregistrement inchangé");
+        });
+    }
+
+    [Test]
+    public async Task Update_WhenTheNewConnectionSeesNoVmAnyMore_ShouldRefuseAndKeepTheRecord()
+    {
+        await using var factory = new ApiFactory { RefusesDuplicateClusters = true };
+        // Two doors of the same cluster: through the second one, the rights show no VM at all.
+        await factory.InitializeTwoFakePvesAsync(second: o => o with { ClusterName = "pve-test", NodePrefix = "pve-node", Seed = 1 });
+        using var client = factory.CreateClient();
+        var paris = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+
+        var same = await client.PutAsJsonAsync($"/api/datacenters/{paris.Id}", ApiFactory.FakeDatacenter2(paris.Name));
+        await client.PutAsJsonAsync($"/api/datacenters/{paris.Id}", ApiFactory.FakeDatacenter(paris.Name, DatacenterProtection.Test));
+        foreach (var vmId in factory.FakePve2State.Resources().Select(r => r.GetValueOrDefault("vmid")).OfType<int>())
+            factory.FakePve2State.HiddenGuests[vmId] = 0;
+        var blind = await client.PutAsJsonAsync($"/api/datacenters/{paris.Id}", ApiFactory.FakeDatacenter2(paris.Name));
+        var body = await blind.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json);
+        var stored = (await client.GetFromJsonAsync<ApiResponse<List<DatacenterDto>>>("/api/datacenters", ApiFactory.Json))!.Data!.Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(same.StatusCode, Is.EqualTo(HttpStatusCode.OK), "autre porte du même cluster : acceptée");
+            Assert.That(blind.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(body?.Error?.Message, Does.StartWith($"Avec ces réglages, plus aucune VM de « {paris.Name} » n'est visible"));
+            Assert.That(stored.ApiUrl, Is.EqualTo(paris.ApiUrl), "enregistrement inchangé");
+        });
+    }
+
+    [Test]
     public async Task Update_WhenAFallbackUrlLeadsToAnAlreadyDeclaredCluster_ShouldRefuseNamingTheDatacenter()
     {
         await using var factory = new ApiFactory { RefusesDuplicateClusters = true };

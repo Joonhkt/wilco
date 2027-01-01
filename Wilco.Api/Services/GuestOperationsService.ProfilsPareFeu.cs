@@ -79,7 +79,7 @@ internal sealed partial class GuestOperationsService
         ArgumentNullException.ThrowIfNull(profiles);
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         await KnownProfileNamesAsync(context, profiles, ct);
-        var (read, digest) = await ReadForProfilesAsync(context, profiles, ct);
+        var (read, rules, configDigest) = await ReadForProfilesAsync(context, profiles, ct);
         var nics = tickNics ? read.NicsWithoutFirewall : [];
         if (read.Plan.RulesUnchanged && read.Options.Count == 0 && nics.Count == 0)
             return null;
@@ -90,9 +90,21 @@ internal sealed partial class GuestOperationsService
                       + (nics.Count > 0 ? $", pare-feu coché sur {string.Join(", ", nics.Select(n => n.Key))}" : "");
         return await FirewallChangeAsync(context, user, description, details, async client =>
         {
-            await ClusterFirewallService.WriteProfileRulesAsync(client, $"{context.Path}/firewall", read.Plan, digest, read.Options, ct);
+            await KeepOwnVmOpenAsync(context, state => state with
+            {
+                Rules = read.Plan.Result, Enabled = state.Enabled || profiles.Any(p => p.EnableFirewall),
+                PolicyIn = FirewallProfileRules.PolicyIn(profiles) ?? state.PolicyIn
+            }, ct);
+            await ClusterFirewallService.WriteProfileRulesAsync(client, $"{context.Path}/firewall", rules, read.Plan, read.Options, ct);
             if (nics.Count > 0)
-                await client.PutAsync($"{context.Path}/config", nics.ToDictionary(n => n.Key, n => (string?)NicEditRules.WithFirewall(n.Value)), ct);
+            {
+                // Lines sent back whole: with the version read, a card changed in the meantime is refused, never undone.
+                var form = nics.ToDictionary(n => n.Key, n => (string?)NicEditRules.WithFirewall(n.Value));
+                if (configDigest is { Length: > 0 })
+                    form["digest"] = configDigest;
+                await client.PutAsync($"{context.Path}/config", form, ct);
+            }
+
             return null;
         }, AuditActions.FirewallProfileApply, ct);
     }
@@ -102,32 +114,32 @@ internal sealed partial class GuestOperationsService
     {
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         var reader = clients.CreateReader(context.Datacenter);
-        var optionsTask = reader.GetAsync<JsonElement>($"{context.Path}/firewall/options", ct: ct);
-        var rulesJson = await reader.GetAsync<JsonElement>($"{context.Path}/firewall/rules", ct: ct);
-        var digest = ClusterFirewallParsers.Digest(rulesJson, await optionsTask);
-        var plan = FirewallProfileRules.RemovalPlan(ClusterFirewallParsers.Rules(rulesJson), profileKey);
+        var rules = ClusterFirewallParsers.Rules(await reader.GetAsync<JsonElement>($"{context.Path}/firewall/rules", ct: ct));
+        var plan = FirewallProfileRules.RemovalPlan(rules, profileKey);
         if (plan.RulesUnchanged)
             return null;
         var description = string.Format(CultureInfo.CurrentCulture, Messages.FwProfile_Removed, profileName, context.Guest.Name);
         return await FirewallChangeAsync(context, user, description, $"profil {profileName} retiré : {plan.Deletes.Count} règle(s) retirée(s)", async client =>
         {
-            await ClusterFirewallService.WriteProfileRulesAsync(client, $"{context.Path}/firewall", plan, digest, [], ct);
+            await KeepOwnVmOpenAsync(context, state => state with { Rules = plan.Result }, ct);
+            await ClusterFirewallService.WriteProfileRulesAsync(client, $"{context.Path}/firewall", rules, plan, [], ct);
             return null;
         }, AuditActions.FirewallProfileRemove, ct);
     }
 
-    /// <summary>Options and rules read, profile plan, options to change (activation, policies set and different) and version read.</summary>
-    private async Task<(GuestFirewallProfileRead Read, string? Digest)> ReadForProfilesAsync(GuestContext context, IReadOnlyList<FirewallProfileResolved> profiles,
+    /// <summary>Options and rules read, profile plan, options to change (activation, policies set and different), version of the configuration read.</summary>
+    private async Task<(GuestFirewallProfileRead Read, IReadOnlyList<FirewallRuleDto> Rules, string? ConfigDigest)> ReadForProfilesAsync(GuestContext context, IReadOnlyList<FirewallProfileResolved> profiles,
         CancellationToken ct)
     {
         var reader = clients.CreateReader(context.Datacenter);
         var optionsTask = reader.GetAsync<JsonElement>($"{context.Path}/firewall/options", ct: ct);
         var configTask = reader.GetAsync<JsonElement>($"{context.Path}/config", ct: ct);
-        var rulesJson = await reader.GetAsync<JsonElement>($"{context.Path}/firewall/rules", ct: ct);
+        var rules = ClusterFirewallParsers.Rules(await reader.GetAsync<JsonElement>($"{context.Path}/firewall/rules", ct: ct));
         var optionsJson = await optionsTask;
-        var nics = NicEditRules.WithoutFirewall(PveJson.TextMap(await configTask));
+        var config = PveJson.TextMap(await configTask);
+        var nics = NicEditRules.WithoutFirewall(config);
         var (enabled, policyIn, policyOut) = ClusterFirewallParsers.Options(optionsJson);
-        var plan = FirewallProfileRules.Plan(ClusterFirewallParsers.Rules(rulesJson), profiles);
+        var plan = FirewallProfileRules.Plan(rules, profiles);
         var options = new List<KeyValuePair<string, string?>>();
         if (profiles.Any(p => p.EnableFirewall) && !enabled)
             options.Add(new("enable", "1"));
@@ -135,6 +147,7 @@ internal sealed partial class GuestOperationsService
             options.Add(new("policy_in", wantIn));
         if (FirewallProfileRules.PolicyOut(profiles) is { } wantOut && wantOut != policyOut)
             options.Add(new("policy_out", wantOut));
-        return (new GuestFirewallProfileRead(context.Guest.Name, enabled, policyIn, policyOut, plan, options, nics), ClusterFirewallParsers.Digest(rulesJson, optionsJson));
+        return (new GuestFirewallProfileRead(context.Guest.Name, enabled, policyIn, policyOut, plan, options, nics), rules,
+            config.GetValueOrDefault("digest"));
     }
 }

@@ -1,0 +1,13 @@
+.mdl-text-actions { display: flex; gap: 0.5rem; }
+
+.mdl-text {
+    margin: 0;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-6);
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}

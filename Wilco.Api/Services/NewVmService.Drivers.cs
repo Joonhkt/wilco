@@ -21,7 +21,7 @@ internal sealed partial class NewVmService
     private async Task<string?> DownloadDriversAsync(DatacenterRecord datacenter, string node, DriversDownload drivers, AppUser user, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
-        var context = new AuditContext { EntityName = drivers.FileName, Datacenter = datacenter, Detail = $"{drivers.Url} → {drivers.Storage} ({node})" };
+        var context = new AuditContext { EntityName = drivers.FileName, Datacenter = datacenter, Detail = $"{IsoRules.ForAudit(drivers.Url)} → {drivers.Storage} ({node})" };
         try
         {
             var upid = await clients.CreateWriter(datacenter, user).PostAsync($"nodes/{Uri.EscapeDataString(node)}/storage/{Uri.EscapeDataString(drivers.Storage)}/download-url",

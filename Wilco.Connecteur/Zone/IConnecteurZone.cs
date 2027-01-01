@@ -39,8 +39,9 @@ public interface IConnecteurZone
     /// <summary>
     ///     Opens a stream (body <see cref="OuvrirFlux" />): console, terminal or shell (WebSocket to the datacenter's entry node),
     ///     download of a backup file. The connector judges the order (signature, number, expiry), only accepts the exact
-    ///     shape of the target (<see cref="ReglesFlux" />) and opens the upstream socket itself: the core opens none. Never any arming
-    ///     here: the single-use session (ticket) comes from a POST that already passed the veto. An impossible connection throws
+    ///     shape of the target (<see cref="ReglesFlux" />) and opens the upstream socket itself: the core opens none. A screen, a terminal or a
+    ///     backup file that must be signed is judged here too (<see cref="Veto.FluxAsync" />); otherwise no arming: the single-use session
+    ///     (ticket) comes from a POST that already passed the veto. An impossible connection throws
     ///     <see cref="System.Net.WebSockets.WebSocketException" />, a Proxmox error <see cref="ProxmoxTransportException" />.
     /// </summary>
     Task<FluxOuvert> OuvrirFluxAsync(EnveloppeSignee enveloppe, CancellationToken ct);
@@ -112,6 +113,9 @@ public interface IArmementZone
     ///     the veto goes through <see cref="VerifierAsync" /> (arming).
     /// </summary>
     Task<RefusArmement?> CommandeLibreAsync(Ordre ordre, string empreinte, string? invite, CancellationToken ct);
+
+    /// <summary>End of the signed scope that covers an accepted stream, null if none is known: a screen closes then.</summary>
+    DateTimeOffset? FinDe(Ordre ordre) => ordre.Preuve?.Fin;
 
     /// <summary>
     ///     Scope revocation received from the core (signed order already verified): only the remote connector keeps it; elsewhere there is nothing to do

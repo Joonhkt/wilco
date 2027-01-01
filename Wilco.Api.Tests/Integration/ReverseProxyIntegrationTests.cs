@@ -199,6 +199,143 @@ public sealed class ReverseProxyIntegrationTests
         });
     }
 
+    /// <summary>Armed when asked, disarmed while it waited for another write on the same proxy: the site is not written.</summary>
+    [Test]
+    public async Task Sites_WhenDisarmedDuringTheWaitForAnotherWrite_ShouldWriteNothing()
+    {
+        var proxy = await SendAsync<ReverseProxyDto>(HttpMethod.Post, "/api/reverse-proxies", new ReverseProxyRequest
+        {
+            Name = "Traefik busy", Kind = ReverseProxyKind.Traefik, Address = ServicesUrl + "/traefik"
+        });
+        var sites = $"/api/reverse-proxies/{proxy.Id}/sites";
+        const string key = "/api/settings/interface.reverse-proxy.attente-ecriture";
+        using var set = await _Client.PutAsJsonAsync(key, new SettingUpdateRequest { Value = "5" }, ApiFactory.Json);
+        var production = (await ApiFactory.CreateDatacenterAsync(_Client)).Id;
+        await _Client.ArmAsync(production);
+        async Task<HttpResponseMessage> ApplyAsync(ReverseProxySiteRequest request)
+        {
+            var preview = await SendAsync<ReverseProxySitePreviewDto>(HttpMethod.Post, sites + "/preview", request);
+            return await _Client.PostAsJsonAsync(sites + "/apply", new ReverseProxySiteApplyRequest { PreviewId = preview.PreviewId }, ApiFactory.Json);
+        }
+
+        static ReverseProxySiteRequest Add(string host) => new()
+        {
+            Change = ReverseProxySiteChange.Add, Hosts = [host], Target = "172.21.0.63:80", EntryPoint = "websecure", Tls = ReverseProxySiteTls.ProxyCertificate
+        };
+        var remove = new ReverseProxySiteRequest { Change = ReverseProxySiteChange.Remove, Site = "busy-app_example_com" };
+        using var added = await ApplyAsync(Add("busy-app.example.com"));
+        HttpResponseMessage waited;
+        try
+        {
+            // Traefik goes on serving it: this write lasts as long as the setting, and holds the proxy.
+            FakeReverseProxies.FrozenSite = remove.Site;
+            var holding = ApplyAsync(remove);
+            await Task.Delay(1000);
+            var waiting = ApplyAsync(Add("late-app.example.com"));
+            await Task.Delay(1500);
+            Assert.That((holding.IsCompleted, waiting.IsCompleted), Is.EqualTo((false, false)));
+            using var disarmed = await _Client.DeleteAsync(ArmingHttp.DatacenterArming(production));
+            (await holding).Dispose();
+            waited = await waiting;
+        }
+        finally
+        {
+            FakeReverseProxies.FrozenSite = null;
+        }
+
+        var read = await SendAsync<ReverseProxyReadingDto>(HttpMethod.Post, $"/api/reverse-proxies/{proxy.Id}/read", null);
+        await _Client.ArmAsync(production);
+        using var removed = await ApplyAsync(remove);
+        using var reset = await _Client.DeleteAsync(key);
+        await SendAsync<bool>(HttpMethod.Delete, $"/api/reverse-proxies/{proxy.Id}", null);
+        using var disarmedAgain = await _Client.DeleteAsync(ArmingHttp.DatacenterArming(production));
+
+        using (waited)
+            Assert.Multiple(() =>
+            {
+                Assert.That(added.IsSuccessStatusCode && removed.IsSuccessStatusCode, Is.True);
+                Assert.That(waited.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(read.Sites.Any(s => s.Host == "late-app.example.com"), Is.False);
+            });
+    }
+
+    /// <summary>Removed file but Traefik still serves the site (directory not watched): the file is put back, and the message says why.</summary>
+    [Test]
+    public async Task Sites_WhenTraefikStillServesARemovedSite_ShouldPutTheFileBackAndSaySo()
+    {
+        var proxy = await SendAsync<ReverseProxyDto>(HttpMethod.Post, "/api/reverse-proxies", new ReverseProxyRequest
+        {
+            Name = "Traefik figé", Kind = ReverseProxyKind.Traefik, Address = ServicesUrl + "/traefik"
+        });
+        var sites = $"/api/reverse-proxies/{proxy.Id}/sites";
+        const string key = "/api/settings/interface.reverse-proxy.attente-ecriture";
+        using var set = await _Client.PutAsJsonAsync(key, new SettingUpdateRequest { Value = "5" }, ApiFactory.Json);
+        var production = (await ApiFactory.CreateDatacenterAsync(_Client)).Id;
+        await _Client.ArmAsync(production);
+        async Task<ReverseProxySiteResultDto> ApplyAsync(ReverseProxySiteRequest request) => await SendAsync<ReverseProxySiteResultDto>(HttpMethod.Post, sites + "/apply",
+            new ReverseProxySiteApplyRequest { PreviewId = (await SendAsync<ReverseProxySitePreviewDto>(HttpMethod.Post, sites + "/preview", request)).PreviewId });
+        await ApplyAsync(new ReverseProxySiteRequest
+        {
+            Change = ReverseProxySiteChange.Add, Hosts = ["frozen-app.example.com"], Target = "172.21.0.62:80", EntryPoint = "websecure", Tls = ReverseProxySiteTls.ProxyCertificate
+        });
+        var remove = new ReverseProxySiteRequest { Change = ReverseProxySiteChange.Remove, Site = "frozen-app_example_com" };
+        FakeReverseProxies.FrozenSite = "frozen-app_example_com";
+        ReverseProxySiteResultDto kept;
+        try
+        {
+            kept = await ApplyAsync(remove);
+        }
+        finally
+        {
+            FakeReverseProxies.FrozenSite = null;
+        }
+
+        var removed = await ApplyAsync(remove);
+        using var reset = await _Client.DeleteAsync(key);
+        await SendAsync<bool>(HttpMethod.Delete, $"/api/reverse-proxies/{proxy.Id}", null);
+        using var disarmed = await _Client.DeleteAsync(ArmingHttp.DatacenterArming(production));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(kept is { Applied: false, RolledBack: true }, Is.True, kept.Message);
+            Assert.That(kept.Message, Does.Contain("routeur encore servi après 5 s"));
+            Assert.That(removed.Applied, Is.True, removed.Message);
+        });
+    }
+
+    /// <summary>
+    ///     HAProxy connected by an earlier version (script without <c>status</c>), or stopped: the page still reads its sites; a change is refused
+    ///     from the preview, before anything is touched, with what to do. Stopped, the dialog stays open to a removal of the write access.
+    /// </summary>
+    [TestCase("haproxy-ancien.demo.local", false, "refaites « Connecter »")]
+    [TestCase("haproxy-arret.demo.local", true, "HAProxy est arrêté sur le proxy")]
+    public async Task Haproxy_WhenItsScriptIsOldOrItIsStopped_ShouldStillBeReadAndSayWhatToDoBeforeAWrite(string address, bool writable, string message)
+    {
+        var proxy = await SendAsync<ReverseProxyDto>(HttpMethod.Post, "/api/reverse-proxies", new ReverseProxyRequest
+        {
+            Name = address, Kind = ReverseProxyKind.HaProxy, Address = address, Username = FakeReverseProxies.HaProxyUser, ConfigPath = FakeReverseProxies.HaProxyConfigPath
+        });
+        var read = await SendAsync<ReverseProxyReadingDto>(HttpMethod.Post, $"/api/reverse-proxies/{proxy.Id}/read", null);
+        var sites = $"/api/reverse-proxies/{proxy.Id}/sites";
+        var options = await SendAsync<ReverseProxyEditOptionsDto>(HttpMethod.Get, sites + "/options", null);
+        using var preview = await _Client.PostAsJsonAsync(sites + "/preview", new ReverseProxySiteRequest
+        {
+            Change = ReverseProxySiteChange.Add, Hosts = ["ancien-app.example.com"], Target = "10.0.100.70:80", EntryPoint = "https_in", Tls = ReverseProxySiteTls.ProxyCertificate
+        }, ApiFactory.Json);
+        var body = await preview.Content.ReadFromJsonAsync<ApiResponse<ReverseProxySitePreviewDto>>(ApiFactory.Json);
+        await SendAsync<bool>(HttpMethod.Delete, $"/api/reverse-proxies/{proxy.Id}", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((read.State, read.Sites.Count > 0), Is.EqualTo((ReverseProxyReadState.Read, true)), "la lecture continue");
+            Assert.That((options.Writable, options.OfferAccountInstall), Is.EqualTo((writable, !writable)), options.WhyNot);
+            if (!writable)
+                Assert.That(options.WhyNot, Does.Contain(message));
+            Assert.That(preview.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(body?.Error?.Message, Does.Contain(message));
+        });
+    }
+
     [Test]
     public async Task Sites_WhenTheProxyRefusesTheWriteAccount_ShouldSaySoInsteadOfAnInternalError()
     {
@@ -383,7 +520,7 @@ public sealed class ReverseProxyIntegrationTests
             Assert.That(previewId, Is.Not.Empty);
             Assert.That(crossed.IsError, Is.True, "aperçu d'un autre outil : refusé");
             Assert.That(ReverseProxyView.Rows(read).Any(r => r.Host == "self-guard.example.com"), Is.True, "rien n'est retiré");
-            Assert.That(removed, Does.Not.Contain("confirmName"), "nom affiché accepté (la suite est l'accord d'armement de la clé)");
+            Assert.That(removed, Does.StartWith("Rien n'est fait : ce geste demande l'armement"), "nom affiché accepté (la suite est l'accord d'armement de la clé)");
         });
     }
 
@@ -471,7 +608,15 @@ public sealed class ReverseProxyIntegrationTests
                 fake.Config.Remove("ostype");
         });
         var status = fake.Status;
-        var stopped = await RefusedAsync(() => fake.Status = "stopped", () => fake.Status = status);
+        // The inventory is read again on both sides: it knows the VM stopped, then started, whatever the time the steps take.
+        var inventory = factory.Services.GetRequiredService<Wilco.Api.Services.IInventoryService>();
+        void SetStatus(string value)
+        {
+            fake.Status = value;
+            inventory.Invalidate(ready.DatacenterId!);
+        }
+
+        var stopped = await RefusedAsync(() => SetStatus("stopped"), () => SetStatus(status));
         string? Refusal(ReverseProxyAgentRefusal refusal) => ReverseProxyAgentRules.Reason(refusal, proxy.Name, ready.VmName, "wilco");
         await client.ArmAsync(ready.DatacenterId!);
         using var changed = await client.PostAsJsonAsync(url, Run(ready, ready.Command + " ; id"), ApiFactory.Json);
@@ -569,6 +714,16 @@ public sealed class ReverseProxyIntegrationTests
         var bothProbe = await SendAsync<ReverseProxyAccountProbeDto>(client, HttpMethod.Get, bothUrl, null);
         var both = await SendAsync<ReverseProxyAccountResultDto>(client, HttpMethod.Post, bothUrl, Run(bothProbe));
         var bothScript = scripts.GetValueOrDefault(ready.VmId);
+        // Another line with the same key left in authorized_keys: the account obeys any order; installed, but said, for each account.
+        var free = new List<string?>();
+        foreach (var (account, url, probe) in new[] { ("wilco", bothUrl, bothProbe), (FakeReverseProxies.HaProxyUser, bothUrl, bothProbe), (FakeReverseProxies.HaProxyUser, readUrl, readProbe) })
+        {
+            var who = (ReverseProxySites.Host(proxy.Address), account);
+            FakeReverseProxies.FreeKeys[who] = true;
+            free.Add((await SendAsync<ReverseProxyAccountResultDto>(client, HttpMethod.Post, url, Run(probe))).Error);
+            FakeReverseProxies.FreeKeys.TryRemove(who, out _);
+        }
+
         var removeUrl = $"/api/reverse-proxies/{proxy.Id}/write-account/remove";
         var removeProbe = await SendAsync<ReverseProxyAccountProbeDto>(client, HttpMethod.Get, removeUrl, null);
         var removed = await SendAsync<ReverseProxyAccountResultDto>(client, HttpMethod.Post, removeUrl, Run(removeProbe));
@@ -603,11 +758,12 @@ public sealed class ReverseProxyIntegrationTests
             // Shown as one command, run in two (read then write, each under the length of a command in the VM): the last one received is the write one.
             Assert.That((both.Error, bothProbe.Command!.EndsWith("\n" + bothScript, StringComparison.Ordinal), bothScript!.Split('\n')[1].StartsWith("wp=", StringComparison.Ordinal)),
                 Is.EqualTo(((string?)null, true, false)), "lecture puis écriture, essayées");
+            Assert.That(free, Has.Count.EqualTo(3).And.All.Contains("la clé de wilco y ouvre plus que ses ordres"), "un ordre refusé essayé sur chaque compte");
             Assert.That(removeProbe.Command, Is.EqualTo(ReverseProxyAgentRules.RemoveWriteCommand("wilco", key, ReverseProxyAgentRules.InstanceTag(proxy.Id))));
             Assert.That((removed.Error, removeScript), Is.EqualTo(((string?)null, removeProbe.Command)), "écriture retirée");
             Assert.That((traefikProbe.ApiRead, traefikProbe.Ready, traefikProbe.Command, traefikProbe.VmId), Is.EqualTo((true, false, (string?)null, 0)), "Traefik : son API");
             Assert.That((traefikRun.StatusCode, traefikScript), Is.EqualTo((HttpStatusCode.BadRequest, before)), "Traefik : rien de lancé");
-            Assert.That(audits, Is.EquivalentTo(new[] { false, false, true, true, true, false }),
+            Assert.That(audits, Is.EquivalentTo(new[] { false, false, true, true, true, false, false, false, false }),
                 "4455 (sans identité, autre VM : refus audités), 4456, 4457 audités ; Traefik en lecture : refus audité, rien lancé");
         };
     }

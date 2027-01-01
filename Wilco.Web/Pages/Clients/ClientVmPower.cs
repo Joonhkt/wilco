@@ -30,7 +30,8 @@ internal static class ClientVmPower
             : "";
         return await runner.RunAsync(
             new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Power_Title, label, vm.Name), message, label, Danger: restart,
-                Target: new OperationTarget(detail.Datacenter, $"VM {vm.VmId} « {vm.Name} » · {detail.Client.Name}", Client: detail.Client.Code),
+                Target: new OperationTarget(detail.Datacenter, $"VM {vm.VmId} « {vm.Name} » · {detail.Client.Name}", Client: detail.Client.Code,
+                    Passkey: PasskeyPlan.ForPower(action, vm.Type, vm.VmId)),
                 Icon: CommandIcons.Power(action), Tone: ActionTones.Of(action), Notice: notice),
             () => api.ClientPowerAsync(detail.Client.Code, vm.VmId, action),
             $"{label} — {vm.Name}");

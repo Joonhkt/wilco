@@ -61,7 +61,7 @@ public static class HaStartCauseRules
         var sentence = Sentence(Classify(lines));
         if (sentence.Length > 0)
             return sentence;
-        var last = LastLine(lines);
+        var last = ErrorText.Short(LastLine(lines));
         return last.Length == 0 ? "" : string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Ha_StartOther, last);
     }
 }

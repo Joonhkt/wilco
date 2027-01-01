@@ -95,9 +95,11 @@
     {
         (_Reading, _Options, _Writes, _Write, _Chosen) = (reading, null, CanWrite ? null : false, false, false);
         _Opened++;
+        var opened = _Opened;
         await _Dialog.ShowAsync();
         StateHasChanged();
-        await ReadLevelAsync();
+        if (opened == _Opened)
+            await ReadLevelAsync();
     }
 
     private void Choose(bool write) => (_Write, _Chosen) = (write, true);
@@ -106,7 +108,11 @@
     {
         if (_Reading is null || !CanWrite)
             return;
+        var opened = _Opened;
         var options = await _Api.GetReverseProxySiteOptionsAsync(_Reading.Proxy.Id, null);
+        // Another proxy opened during the reading: the level of the old one is not shown under the new one.
+        if (opened != _Opened)
+            return;
         _Options = options?.Data ?? new ReverseProxyEditOptionsDto { WhyNot = options?.Error?.Message };
         _Writes = _Options.Writable;
         if (!_Chosen)
@@ -119,11 +125,15 @@
     {
         if (_Reading is null)
             return;
-        var id = _Reading.Proxy.Id;
+        var (id, opened) = (_Reading.Proxy.Id, _Opened);
         _Chosen = false;
-        if (CanRead && (await _Api.ReadReverseProxyAsync(id)).Data is { } reading)
-            _Reading = reading;
-        await ReadLevelAsync();
+        var reading = CanRead ? (await _Api.ReadReverseProxyAsync(id)).Data : null;
+        if (opened == _Opened)
+        {
+            _Reading = reading ?? _Reading;
+            await ReadLevelAsync();
+        }
+
         await OnChanged.InvokeAsync(id);
     }
 }

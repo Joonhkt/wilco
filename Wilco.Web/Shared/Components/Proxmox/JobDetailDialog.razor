@@ -13,7 +13,7 @@
         {
             <div class="task-log-meta">
                 <OperationNo Number="@job.OperationNumber"/>
-                <JobStateBadge State="job.State" Failed="job.Failed"/>
+                <JobStateBadge State="job.State" Failed="job.Failed" Passed="JobRules.OnlyPassed(job)"/>
                 <span title="@T("Outil")"><i class="bi bi-tools"></i> @ToolName(job.Tool)</span>
                 <span title="Datacenter"><i class="bi bi-buildings"></i> @job.DatacenterName</span>
                 <span title="@T("Demandeur")"><i class="bi bi-person"></i> @Requester(job.RequestedBy)</span>
@@ -22,7 +22,7 @@
                 <span title="@T("Étapes menées en parallèle")"><i class="bi bi-diagram-3"></i> @T("{0} à la fois", job.Parallelism)</span>
             </div>
             <div class="job-detail-summary">
-                <span>@job.Done / @Words.N(job.StepTotal, T("étape terminée"), T("étapes terminées"))@(job.Failed > 0 ? T(", dont {0} en échec", job.Failed) : "")</span>
+                <span>@(job.Done - JobRules.Passed(job)) / @Words.N(job.StepTotal, T("étape terminée"), T("étapes terminées"))@(job.Failed > 0 ? T(", dont {0} en échec", job.Failed) : "")</span>
                 <a href="@JobRules.PagePath(job.Id)" @onclick="CloseAsync" title="@T("Page de l'opération, à adresse stable (à partager, à rouvrir)")">@T("Page de l'opération") <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
                 @if (job.Origin is { } origin)
                 {
@@ -124,7 +124,7 @@
     private Task CloseAsync() => _Dialog.CloseAsync();
 
     // Computed on click: a running job advances through SignalR.
-    private string CopyText() => _Job is null ? "" : ClipboardText.Job(_Job, ToolName(_Job.Tool), JobStateBadge.Text, DateTimeOffset.UtcNow);
+    private string CopyText() => _Job is null ? "" : JobStateBadge.CopyText(_Job);
 
     // Displayed job still running: each step arrives through SignalR.
     private void OnJobUpdated(JobDto job) => _ = InvokeAsync(() =>

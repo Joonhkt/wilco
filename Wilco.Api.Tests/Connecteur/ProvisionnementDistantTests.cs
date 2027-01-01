@@ -65,10 +65,18 @@ public sealed class ProvisionnementDistantTests
     public async Task EntreeAsync_WhenSignedLengthCompared_ShouldGiveTheInputOnlyIfItMatches(int? longueur, string envoye, string? attendu)
     {
         var entree = await ConnecteurLocal.EntreeAsync(() => new ByteArrayContent(Encoding.UTF8.GetBytes(envoye)),
-            new ContenuEnvoye(3, "text/plain; charset=utf-8", longueur), CancellationToken.None);
+            new ContenuEnvoye(3, "text/plain; charset=utf-8", longueur), 64, CancellationToken.None);
 
         Assert.That(entree, Is.EqualTo(attendu));
     }
+
+    [Test]
+    public void EntreeMax_WhenCommandGiven_ShouldBeLargerForTheScriptOnly() =>
+        Assert.Multiple(() =>
+        {
+            Assert.That(ConnecteurLocal.EntreeMax(NodeSshCommand.SelfUpdate), Is.EqualTo(1024 * 1024));
+            Assert.That(Enum.GetValues<NodeSshCommand>().Where(c => c != NodeSshCommand.SelfUpdate).Select(ConnecteurLocal.EntreeMax), Is.All.EqualTo(256 * 1024));
+        });
 
     [Test]
     public async Task EntreeAsync_WhenSignedLengthAboveTheLimit_ShouldRefuseWithoutReading()
@@ -79,7 +87,7 @@ public sealed class ProvisionnementDistantTests
                 lu = true;
                 return new ByteArrayContent([]);
             },
-            new ContenuEnvoye(3, "text/plain", ConnecteurLocal.EntreeMaxOctets + 1L), CancellationToken.None);
+            new ContenuEnvoye(3, "text/plain", 65), 64, CancellationToken.None);
 
         Assert.Multiple(() =>
         {

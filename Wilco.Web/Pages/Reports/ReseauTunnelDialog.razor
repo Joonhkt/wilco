@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 
 @* IPsec VPN tunnel declared by hand: two ends (name or address) and the networks on each side, which place it between two datacenters. *@
 <DetailDialog @ref="_Dialog" Form="true" TitleIcon="bi-shield-lock" Title="@(_Existing is null ? T("Déclarer un tunnel") : T("Tunnel « {0} »", _Existing.Name))" CloseLabel="Annuler">
@@ -49,6 +50,9 @@
     private bool _ConfirmDelete;
     private DetailDialog _Dialog = null!;
     private NetworkTunnelRecordDto? _Existing;
+
+    /// <summary>Changes at each opening: the answer for the tunnel shown before never closes the window opened since.</summary>
+    private int _Opening;
     private string _Name = "";
     private string _EndpointA = "";
     private string _EndpointB = "";
@@ -63,6 +67,7 @@
 
     public async Task ShowAsync(NetworkTunnelRecordDto? existing)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Name = existing?.Name ?? "";
@@ -91,7 +96,10 @@
             return;
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveNetworkTunnelAsync(_Existing?.Id, request);
+        if (await IsReplacedAsync(opening, response.Success, response.Error, T("Enregistrement impossible."), request.Name))
+            return;
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -118,7 +126,10 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.DeleteNetworkTunnelAsync(tunnel.Id);
+        if (await IsReplacedAsync(opening, response.Success, response.Error, T("Suppression impossible."), tunnel.Name))
+            return;
         _Busy = false;
         if (!response.Success)
         {
@@ -128,6 +139,18 @@
 
         await CloseAsync();
         await OnSaved.InvokeAsync();
+    }
+
+    /// <summary>Window opened since on something else: it stays as it is, the result is said beside it.</summary>
+    private async Task<bool> IsReplacedAsync(int opening, bool success, ErrorDetail? error, string failure, string name)
+    {
+        if (opening == _Opening)
+            return false;
+        if (success)
+            await OnSaved.InvokeAsync();
+        else
+            _Toasts.ShowError(error, failure, name);
+        return true;
     }
 
     private Task CloseAsync() => _Dialog.CloseAsync();

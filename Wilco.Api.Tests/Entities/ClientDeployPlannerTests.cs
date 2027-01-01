@@ -43,6 +43,7 @@ public sealed class ClientDeployPlannerTests
             ("Plan_WhenNoSlotIsFree_ShouldSayIt", Plan_WhenNoSlotIsFree_ShouldSayIt),
             ("Plan_WhenTheNextVmIdsPassTheProxmoxMaximum_ShouldSayIt", Plan_WhenTheNextVmIdsPassTheProxmoxMaximum_ShouldSayIt),
             ("ReservedVmIds_WhenTheTargetEnvironmentIsListed_ShouldIgnoreItsOwnVms", ReservedVmIds_WhenTheTargetEnvironmentIsListed_ShouldIgnoreItsOwnVms),
+            ("TakenVmIds_WhenAMachineOutsideThePoolHasTheNumber_ShouldListIt", TakenVmIds_WhenAMachineOutsideThePoolHasTheNumber_ShouldListIt),
             ("Expand_WhenPatternHasCodeAndRole_ShouldReplaceBoth", Expand_WhenPatternHasCodeAndRole_ShouldReplaceBoth));
 
         void Plan_WhenSlotIsFree_ShouldWriteTheClientEnvironmentVariablesWithoutSecrets()
@@ -201,6 +202,19 @@ public sealed class ClientDeployPlannerTests
                 Assert.That(plan.Collisions.Select(c => c.Kind), Is.EqualTo(new[] { ClientCollisionKind.VmId }));
                 Assert.That(plan.Collisions.Single().Message, Does.Contain(ClientDeployPlanner.MaxVmId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 Assert.That(plan.Vms.Select(v => v.VmId), Has.All.LessThanOrEqualTo(ClientDeployPlanner.MaxVmId));
+            });
+        }
+
+        void TakenVmIds_WhenAMachineOutsideThePoolHasTheNumber_ShouldListIt()
+        {
+            static GuestSummary Guest(int id, string? pool) => new() { DatacenterId = "dc", DatacenterName = "dc", VmId = id, Name = $"vm-{id}", Node = "n", Status = "running", Pool = pool };
+            static SemaphoreEnvironmentDto Kept(string vars) => new() { Id = 1, Name = "acme", ExtraVarsJson = vars };
+            GuestSummary[] guests = [Guest(2100, "ACME"), Guest(2101, "other"), Guest(2102, null), Guest(2110, null)];
+            Assert.Multiple(() =>
+            {
+                Assert.That(ClientDeployPlanner.TakenVmIds(Kept("""{"vms":[{"vmid":2100},{"vmid":2101},{"vmid":2102},{"vmid":2103}]}"""), "acme", guests), Is.EqualTo(new[] { 2101, 2102 }));
+                Assert.That(ClientDeployPlanner.TakenVmIds(Kept("{}"), "acme", guests), Is.Empty);
+                Assert.That(() => ClientDeployPlanner.TakenVmIds(Kept("[1"), "acme", guests), Throws.InstanceOf<System.Text.Json.JsonException>());
             });
         }
 

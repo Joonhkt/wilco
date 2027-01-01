@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -225,6 +226,98 @@ public sealed class CloudInitIntegrationTests
             Assert.That(after, Is.Empty, "éjectée partout");
             Assert.That(nothing.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "plus rien à éjecter");
         });
+    }
+
+    /// <summary>The new SCSI drive is refused once the IDE one is removed: the IDE one is put back, the VM is not left without cloud-init.</summary>
+    [Test]
+    public async Task MoveToScsi_WhenTheNewDriveIsRefused_ShouldPutTheIdeDriveBack()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var node = (string)_Factory.FakePveState.Resources().First(r => r["type"] is "qemu" && r["vmid"] is 108)["node"]!;
+        var fake = _Factory.FakePveState.Guest(node, "qemu", 108);
+        var ide = fake.Config.Single(c => c.Key.StartsWith("ide", StringComparison.Ordinal) && c.Value.Contains("cloudinit", StringComparison.Ordinal)).Key;
+        var puts = 0;
+        _Factory.FakePveState.OnWrite = (method, path) =>
+            method == "PUT" && path.EndsWith("/qemu/108/config", StringComparison.Ordinal) && Interlocked.Increment(ref puts) == 2
+                ? Wilco.FakePve.WriteFault.Refused
+                : Wilco.FakePve.WriteFault.None;
+
+        var started = await _Client.PostDataAsync<JobDto>($"/api/datacenters/{dc.Id}/tools/{ToolIds.CloudInit}/apply",
+            new ToolApplyRequest { Items = [new ToolTarget { VmId = 108 }] });
+        var job = await _Client.PollJobAsync(started.Id, 90);
+        _Factory.FakePveState.OnWrite = null;
+
+        Assert.Multiple(() =>
+        {
+            var said = string.Join(" | ", job.Steps.Select(s => $"{s.Label} : {s.Message}"));
+            Assert.That(fake.Config.GetValueOrDefault(ide) ?? "", Does.Contain("cloudinit"), said);
+            Assert.That(fake.Config.Where(c => c.Key.StartsWith("scsi", StringComparison.Ordinal)).Select(c => c.Value), Has.None.Contains("cloudinit"));
+            Assert.That(job.State, Is.EqualTo(JobState.Error), said);
+        });
+    }
+
+    /// <summary>Drive moved, start failed: the step says that the VM is off, and Health keeps it.</summary>
+    [Test]
+    public async Task MoveToScsi_WhenTheVmDoesNotStartAgain_ShouldSayItIsOffAndNoteIt()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        _Factory.FakePveState.StartTaskFailures.Add(108);
+        JobDto job;
+        try
+        {
+            job = await MoveToScsiAsync(dc.Id);
+        }
+        finally
+        {
+            _Factory.FakePveState.StartTaskFailures.Remove(108);
+        }
+
+        var notes = await _Factory.Services.GetRequiredService<Wilco.Api.Data.IGuestStopStore>().PendingAsync(CancellationToken.None);
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Error));
+            Assert.That(job.Steps.Single().Message, Does.Contain("passé en SCSI").And.Contain("n'a pas pu être redémarrée"));
+            Assert.That(notes.Select(n => n.VmId), Is.EqualTo(new[] { 108 }));
+        });
+    }
+
+    /// <summary>Under HA, the shutdown task only forwards the request: the drive waits for the VM to be seen off.</summary>
+    [Test]
+    public async Task MoveToScsi_WhenTheVmIsUnderHa_ShouldOnlyChangeTheDriveOnceItIsOff()
+    {
+        await using var factory = new ApiFactory();
+        await factory.InitializeFakePveAsync(o => o with { HaStopAfter = TimeSpan.FromSeconds(2) });
+        using var client = factory.CreateClient();
+        (await client.PutAsJsonAsync($"/api/settings/{MaintenanceSettings.PollSeconds.Key}", new SettingUpdateRequest { Value = "1" })).EnsureSuccessStatusCode();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var state = factory.FakePveState;
+        var node = (string)state.Resources().First(r => r["type"] is "qemu" && r["vmid"] is 108)["node"]!;
+        var fake = state.Guest(node, "qemu", 108);
+        state.SetHa(fake.Sid, "started", null, create: true);
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        state.OnWrite = (method, path) =>
+        {
+            if (method == "PUT" && path.EndsWith("/qemu/108/config", StringComparison.Ordinal))
+                seen.Enqueue(fake.Status);
+            return Wilco.FakePve.WriteFault.None;
+        };
+
+        var job = await MoveToScsiAsync(dc.Id, client);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => s.Message)));
+            Assert.That(seen, Is.Not.Empty.And.All.EqualTo("stopped"));
+            Assert.That(fake.Status, Is.EqualTo("running"));
+        });
+    }
+
+    private async Task<JobDto> MoveToScsiAsync(string datacenterId, HttpClient? client = null)
+    {
+        var api = client ?? _Client;
+        var started = await api.PostDataAsync<JobDto>($"/api/datacenters/{datacenterId}/tools/{ToolIds.CloudInit}/apply",
+            new ToolApplyRequest { Items = [new ToolTarget { VmId = 108 }] });
+        return await api.PollJobAsync(started.Id, 90);
     }
 
     [Test]

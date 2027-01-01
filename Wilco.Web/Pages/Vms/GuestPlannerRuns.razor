@@ -48,6 +48,9 @@
         ActionPassageState.Failed => ("bi-x-circle-fill", "error", T("Échec")),
         ActionPassageState.Warning => ("bi-exclamation-triangle-fill", "warning", T("Avertissement")),
         ActionPassageState.Succeeded => ("bi-check-circle-fill", "ok", T("Réussi")),
+        ActionPassageState.Interrupted => ("bi-stop-circle-fill", "warning", T("Interrompue")),
+        ActionPassageState.Waiting => ("bi-person-raised-hand", "warning", T("Action attendue")),
+        ActionPassageState.Started => ("bi-play-circle", "planned", T("Lancée")),
         _ => ("bi-arrow-repeat", "running", T("En cours"))
     };
 }

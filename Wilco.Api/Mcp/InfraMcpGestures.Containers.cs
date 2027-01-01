@@ -43,13 +43,7 @@ internal sealed partial class InfraMcpGestures
             await gate.CheckAsync(Mirror(), new McpTarget(dc.Id), Tool(), true, ct);
             if (string.IsNullOrWhiteSpace(template) == string.IsNullOrWhiteSpace(appliance))
                 throw new McpException(Messages.Error_Mcp_CtSourceMissing);
-            // Network: a VNet (with its octet) or a bridge of the node, never both; input checked before arming, bridge re-read on the node afterwards.
-            var onBridge = !string.IsNullOrWhiteSpace(bridge);
-            if (onBridge == !string.IsNullOrWhiteSpace(vnet)
-                || (onBridge ? octet is not null : octet is null || vlan is not null || ip is not null || gateway is not null))
-                throw new McpException(Messages.Error_Mcp_CtNetworkMissing);
-            if (onBridge && Entities.Validation.ProxmoxValidator.NewLxcBridge(bridge!.Trim(), vlan, ip, gateway) is { } bridgeError)
-                throw new McpException(bridgeError);
+            var onBridge = EnsureOneNetwork(vnet, octet, bridge, vlan, ip, gateway);
             var record = await inventory.GetDatacenterAsync(dc.Id, ct);
             var request = new NewLxcRequest
             {
@@ -65,4 +59,19 @@ internal sealed partial class InfraMcpGestures
             return await gate.RunArmedAsync([new McpGesture(record, TokenArmingRules.Create, null, request.Name)], async () =>
                 InfraMcpRules.Job(string.Format(C, Messages.Mcp_What_Create, request.Name), await newVms.CreateContainerAsync(dc.Id, request, gate.User, ct)), ct);
         });
+
+    /// <summary>
+    ///     Network of a creation: a VNet (with its octet) or a bridge of the node (true), never both; input checked before arming, bridge re-read on
+    ///     the node afterwards.
+    /// </summary>
+    private static bool EnsureOneNetwork(string? vnet, int? octet, string? bridge, int? vlan, string? ip, string? gateway)
+    {
+        var onBridge = !string.IsNullOrWhiteSpace(bridge);
+        if (onBridge == !string.IsNullOrWhiteSpace(vnet)
+            || (onBridge ? octet is not null : octet is null || vlan is not null || ip is not null || gateway is not null))
+            throw new McpException(Messages.Error_Mcp_CtNetworkMissing);
+        if (onBridge && Entities.Validation.ProxmoxValidator.NewLxcBridge(bridge!.Trim(), vlan, ip, gateway) is { } bridgeError)
+            throw new McpException(bridgeError);
+        return onBridge;
+    }
 }

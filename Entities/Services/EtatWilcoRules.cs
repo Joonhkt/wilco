@@ -62,9 +62,10 @@ public static partial class EtatWilcoRules
     /// <param name="portalMuteAfter">Threshold of the portal silence; null: no "silent portal" alert.</param>
     /// <param name="coreStart">Core startup, from which the silence of a never reached portal is counted.</param>
     /// <param name="outboundLoopback">"Loopback allowed" startup option active: warning at the top.</param>
+    /// <param name="auditFailedAt">Last line of the audit log that could not be written; null: none.</param>
     public static IReadOnlyList<EtatAlerteDto> Alerts(IReadOnlyList<EtatPieceDto> pieces, IReadOnlyList<string> prodWithoutIsolation, EtatChaine? chain,
         DateTimeOffset now, TimeSpan muteAfter, long certificateDays, IReadOnlyList<string>? portalTrimmed = null, IReadOnlyList<string>? portalDropped = null,
-        TimeSpan? portalMuteAfter = null, DateTimeOffset? coreStart = null, bool outboundLoopback = false)
+        TimeSpan? portalMuteAfter = null, DateTimeOffset? coreStart = null, bool outboundLoopback = false, DateTimeOffset? auditFailedAt = null)
     {
         var alerts = new List<EtatAlerteDto>();
         if (outboundLoopback)
@@ -124,6 +125,8 @@ public static partial class EtatWilcoRules
             alerts.Add(new EtatAlerteDto { Kind = EtatAlerteKind.AuditKeyChanged, Severity = HealthSeverity.Critical });
         if (chain is { Intact: false, OtherBreaks: true })
             alerts.Add(new EtatAlerteDto { Kind = EtatAlerteKind.AuditChainBroken, Severity = HealthSeverity.Critical, Value = chain.BreakLine });
+        if (auditFailedAt is { } failed)
+            alerts.Add(new EtatAlerteDto { Kind = EtatAlerteKind.AuditNotWritten, Severity = HealthSeverity.Critical, At = failed });
         return alerts;
     }
 

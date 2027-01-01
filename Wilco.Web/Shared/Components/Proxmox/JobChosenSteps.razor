@@ -15,7 +15,7 @@
                 JobState.Running => "running",
                 _ => "todo"
             };
-            <li class="jcs-step jcs-@tone" title="@($"{MaintenancePlanner.Label(step.Operation)} : {JobStateBadge.Text(step.State)}")">
+            <li class="jcs-step jcs-@tone" title="@($"{MaintenancePlanner.Label(step.Operation)} : {(step.Passed ? T("Passée") : JobStateBadge.StepText(step.State))}")">
                 @* The step icon stays, even when done (also during the operation); done: the tick as a badge. *@
                 <span class="jcs-dot">
                     <i class="bi @MaintenanceWizardLabelRules.StepIcon(step.Operation)" aria-hidden="true"></i>

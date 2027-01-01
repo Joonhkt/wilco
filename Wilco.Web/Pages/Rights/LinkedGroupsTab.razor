@@ -398,7 +398,8 @@
 
     /// <summary>"Link" allowed: a group chosen, no role refusal (states ④ ⑤), and not already linked for the clients' directory (state ③).</summary>
     private bool CanLink => _Form is { } f && ClientDirectoryGroupRules.Refusal(f.Directory, f.Profile) == GroupLinkRefusal.None
-                            && (f.Directory == GroupDirectory.Clients ? f.ClientGroup is { } g && LinkOf(g.Id) is null && ParsePortalScope(f.Scope) is not null : f.Group is not null);
+                            && (f.Directory == GroupDirectory.Clients ? f.ClientGroup is { } g && LinkOf(g.Id) is null && ParsePortalScope(f.Scope) is not null
+                                : f.Group is not null && (_LinkPreview is not null || _LinkPreviewError is not null));
 
     protected override async Task OnParametersSetAsync()
     {
@@ -755,7 +756,7 @@
         var fromScope = first is null ? ScopeKey(ScopeType.All, null) : ScopeKey(first.ScopeType, first.ScopeId);
         if (string.IsNullOrEmpty(profile) || _ChangeDialog is null || _Pending is not null || (profile == first?.Profile && scope == fromScope && group.Assignments.Count == 1))
             return;
-        var request = Request(group.Key, group.Name, group.Source, profile, scope);
+        var request = Request(group.Key, group.Name, group.Source, profile, scope) with { SeenAssignmentIds = [.. group.Assignments.Select(a => a.Id)] };
         _Pending = new LinkedGroupChangeDialog.LinkedGroupChange(group, scopeChanged && profile == first?.Profile, first?.Profile ?? "", ScopeLabel(fromScope),
             first?.ScopeType ?? ScopeType.All, profile, ScopeLabel(scope), request);
         await _ChangeDialog.OpenAsync(_Pending);

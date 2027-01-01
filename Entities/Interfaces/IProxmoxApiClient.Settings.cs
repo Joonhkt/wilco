@@ -6,7 +6,15 @@ public partial interface IProxmoxApiClient
 {
     // --- Settings ---
     Task<ApiResponse<IReadOnlyList<SettingDto>>> GetSettingsAsync(CancellationToken ct = default);
-    Task<ApiResponse<SettingDto>> SaveSettingAsync(string key, string value, string? expected = null, CancellationToken ct = default);
+    Task<ApiResponse<SettingDto>> SaveSettingAsync(string key, string value, string? expected = null, PasskeyResponseRequest? signature = null,
+        CancellationToken ct = default);
+
+    /// <summary>Challenge to sign with an administrator passkey to switch off "Production arming by passkey".</summary>
+    Task<ApiResponse<PasskeyChallengeDto>> ProductionPasskeyOffChallengeAsync(CancellationToken ct = default);
+
+    /// <summary>Schedules that go on, and those to sign, once "Production arming by passkey" is on.</summary>
+    Task<ApiResponse<PasskeySchedulesDto>> ProductionPasskeySchedulesAsync(CancellationToken ct = default);
+
     Task<ApiResponse<SettingDto>> ResetSettingAsync(string key, CancellationToken ct = default);
 
     // Management group only, for the "Set the costs" function (without "Adjust settings").

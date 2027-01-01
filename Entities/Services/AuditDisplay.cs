@@ -16,9 +16,12 @@ public enum AuditEntryStatus
     /// <summary>Proxmox task finished with warnings ("WARNINGS: n").</summary>
     Warning,
 
-    /// <summary>Proxmox task stopped on request ("interrupted by signal"): neither successful nor failed.</summary>
+    /// <summary>Proxmox task stopped on request ("interrupted by signal"), or job stopped on request or cut by a restart: neither successful nor failed.</summary>
     Interrupted,
-    Error
+    Error,
+
+    /// <summary>End of a job where a person skipped everything: nothing failed, nothing was done.</summary>
+    Passed
 }
 
 /// <summary>Tint of an entry's action: green (creation, start), orange (clean shutdown, migration), red (deletion, refusal), blue.</summary>
@@ -52,16 +55,35 @@ public static class AuditDisplay
     /// <summary>In progress (task started, not finished yet), OK, warnings or error (action refused, failed, or failed task).</summary>
     public static AuditEntryStatus Status(AuditEntryDto entry)
     {
+        if (IsJobEnd(entry))
+            return JobEndStatus(entry);
         if (!entry.Success)
-            return AuditEntryStatus.Error;
+            return TaskExitRules.IsInterrupted(entry.TaskStatus) ? AuditEntryStatus.Interrupted : AuditEntryStatus.Error;
         if (string.Equals(entry.TaskStatus, "Running", StringComparison.Ordinal))
             return AuditEntryStatus.Running;
+        // End of a step or of a subtask that a person skipped: written as successful, its detail says it.
+        if (entry is { Action: AuditActions.RunTool, EntityType: AuditEntityTypes.Job }
+            && entry.DetailParts?.Contains($"\"{nameof(Messages.AuditText_JobState_Passed)}\"", StringComparison.Ordinal) == true)
+            return AuditEntryStatus.Passed;
         return TaskExitRules.Of(entry.TaskStatus) switch
         {
             TaskExit.Interrupted => AuditEntryStatus.Interrupted,
             TaskExit.Warnings => AuditEntryStatus.Warning,
             _ => AuditEntryStatus.Ok
         };
+    }
+
+    /// <summary>
+    ///     Status of the end of a job, the same as in Tasks and in the planner: read from its text ("interrompu par le redémarrage…", "échecs
+    ///     partiels"), whichever version wrote it. "Success" alone only says that no step failed and that nothing cut the job.
+    /// </summary>
+    private static AuditEntryStatus JobEndStatus(AuditEntryDto entry)
+    {
+        bool Ended(string how) => entry.Details!.Contains(JobEndMark + how, StringComparison.Ordinal);
+        return Ended("interrompu ") ? AuditEntryStatus.Interrupted
+            : Ended("avec avertissements") || Ended("échecs partiels") ? AuditEntryStatus.Warning
+            : Ended("passée") ? AuditEntryStatus.Passed
+            : entry.Success ? AuditEntryStatus.Ok : AuditEntryStatus.Error;
     }
 
     /// <summary>Bootstrap icon of an entry's status.</summary>
@@ -71,22 +93,28 @@ public static class AuditDisplay
         AuditEntryStatus.Warning => "bi-exclamation-triangle-fill",
         AuditEntryStatus.Interrupted => "bi-stop-circle-fill",
         AuditEntryStatus.Error => "bi-x-circle-fill",
+        AuditEntryStatus.Passed => "bi-skip-forward-fill",
         _ => "bi-check-circle-fill"
     };
 
-    /// <summary>Status in plain words: "In progress", "OK", "Warnings", "Interrupted", "Error".</summary>
+    /// <summary>Status in plain words: "In progress", "OK", "Warnings", "Interrupted", "Error", "Skipped".</summary>
     public static string StatusLabel(AuditEntryStatus status) => status switch
     {
         AuditEntryStatus.Running => Localization.Text.T("En cours"),
         AuditEntryStatus.Warning => Localization.Text.T("Avertissements"),
         AuditEntryStatus.Interrupted => Localization.Text.T("Interrompue"),
         AuditEntryStatus.Error => Localization.Text.T("Erreur"),
+        AuditEntryStatus.Passed => Localization.Text.T("Passée"),
         _ => "OK"
     };
 
     /// <summary>Status tooltip: the outcome of the Proxmox task when there is one ("OK", "WARNINGS: 2", error message).</summary>
     public static string StatusTitle(AuditEntryDto entry, AuditEntryStatus status) =>
-        entry.TaskStatus is { } issue && issue != "Running" ? Localization.Text.T("{0} : {1}", StatusLabel(status), issue) : StatusLabel(status);
+        entry.TaskStatus is { } issue && issue != "Running" ? Localization.Text.T("{0} : {1}", StatusLabel(status), InWords(entry, issue)) : StatusLabel(status);
+
+    /// <summary>"received interrupt" of a clean shutdown: cut before the VM was off (delay over, or forced stop); any other text as Proxmox wrote it.</summary>
+    private static string InWords(AuditEntryDto entry, string issue) =>
+        entry.Action == AuditActions.Shutdown && issue.Contains("received interrupt", StringComparison.OrdinalIgnoreCase) ? Messages.Audit_ShutdownCut : issue;
 
     /// <summary>
     ///     Error message of a failed entry: the outcome of its Proxmox task ("VM is locked (backup)") when that is what failed;
@@ -94,7 +122,7 @@ public static class AuditDisplay
     /// </summary>
     public static string? TaskError(AuditEntryDto entry) =>
         Status(entry) == AuditEntryStatus.Error && !string.IsNullOrWhiteSpace(entry.TaskStatus) && entry.TaskStatus is not ("OK" or "Running")
-            ? entry.TaskStatus
+            ? InWords(entry, entry.TaskStatus)
             : null;
 
     /// <summary>Bootstrap icon of the action: the command's one when the action is a command (<see cref="CommandIcons" />), otherwise an icon of its family.</summary>
@@ -252,6 +280,7 @@ public static class AuditDisplay
         AuditActions.StoragePurge => "bi-scissors",
         AuditActions.StorageDirCreate => "bi-folder-plus",
         AuditActions.RunTool or AuditActions.JobCancel or AuditActions.ClientRun or AuditActions.ClientOperation => "bi-tools",
+        AuditActions.ActionScheduleRun => "bi-calendar-check",
         AuditActions.ClientRunEnd => "bi-flag-fill",
         AuditActions.ClientDeploy => CommandIcons.Deploy,
         AuditActions.ClientDeployRetry => CommandIcons.Relaunch,
@@ -340,9 +369,21 @@ public static class AuditDisplay
     /// </summary>
     public static string LaunchLine(string action, string? entityName, string? details)
     {
+        // "Configuration checked": the name of the entry would say it twice.
+        if (IsConfigurationCheck(action, details))
+            return Messages.Audit_Action_ConfigurationCheck;
         var line = $"{ActionLabel(action)} {entityName}".Trim();
         return action == AuditActions.Firewall && !string.IsNullOrWhiteSpace(details) ? $"{line} : {details.Trim()}" : line;
     }
+
+    /// <summary>Import only checked (nothing written): same action as the import, only its detail tells them apart.</summary>
+    private static bool IsConfigurationCheck(string action, string? details) =>
+        action == AuditActions.ConfigurationImport && details is not null
+        && Localization.LanguageScope.InAnyLanguage(() => details.StartsWith(Messages.AuditText_Configuration_Check.TrimEnd(), StringComparison.Ordinal));
+
+    /// <summary>Label of the action of an entry: a configuration that was only checked was not imported.</summary>
+    public static string ActionLabel(AuditEntryDto entry) =>
+        IsConfigurationCheck(entry.Action, entry.Details) ? Messages.Audit_Action_ConfigurationCheck : ActionLabel(entry.Action);
 
     /// <summary>Short French label of the action ("Démarrage", "Alerte ignorée"); the technical code if it is unknown.</summary>
     public static string ActionLabel(string action) =>
@@ -449,8 +490,9 @@ public static class AuditDisplay
     /// </summary>
     public static string EntryLabel(AuditEntryDto entry) =>
         IsJobEnd(entry) ? Messages.Audit_JobEnded
+        : IsJobGesture(entry) ? Messages.Audit_JobGesture
         : RoleOf(entry) is { } role ? string.Format(_Culture, entry.Action == AuditActions.RightGrant ? Messages.Audit_Action_RightGrantRole : Messages.Audit_Action_RightRevokeRole, role)
-        : FailedLabel(entry) ?? ActionLabel(entry.Action);
+        : FailedLabel(entry) ?? ActionLabel(entry);
 
     /// <summary>
     ///     Label of a refused or failed entry when the action has a separate one ("Creation token refused" instead of "set": the success
@@ -499,10 +541,21 @@ public static class AuditDisplay
         return $"{role} sur {where}";
     }
 
+    private const string JobEndMark = " : fin du job, ";
+
     /// <summary>End entry of a job ("outil : fin du job, OK (…)", written by the job engine).</summary>
     public static bool IsJobEnd(AuditEntryDto entry) =>
         entry is { Action: AuditActions.RunTool, EntityType: AuditEntityTypes.Job, Details: { } details }
         && details.Contains(" : fin du job", StringComparison.Ordinal);
+
+    /// <summary>State of a job read from its end entry (<see cref="IsJobEnd" />), for the badge of a job that is no longer kept.</summary>
+    public static JobState JobEndState(AuditEntryDto end) => Status(end) switch
+    {
+        AuditEntryStatus.Error => JobState.Error,
+        AuditEntryStatus.Warning => JobState.Warning,
+        AuditEntryStatus.Interrupted => end.Details!.Contains(JobEndMark + "interrompu à la demande", StringComparison.Ordinal) ? JobState.Cancelled : JobState.Interrupted,
+        _ => JobState.Ok
+    };
 
     /// <summary>Launch entry of a job ("Tool started", OK status as long as the job runs): not the outcome of the operation, not an action.</summary>
     public static bool IsJobStart(AuditEntryDto entry) =>
@@ -694,6 +747,30 @@ public static class AuditDisplay
     /// </summary>
     public static string Counter(int loaded, int rows, long? total, bool capped) =>
         Counter(rows, total is { } count ? Math.Max(rows, count - Math.Max(0, loaded - rows)) : null, capped);
+
+    /// <summary>
+    ///     Time the Proxmox task of the entry ended, or the time of the entry without one. Its duration runs from the start written in the UPID, not
+    ///     from the entry: a failure may be written once the task is over (last try of a migration), its end is then before the entry.
+    /// </summary>
+    public static DateTimeOffset EndOf(AuditEntryDto entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (TaskOf(entry) is null)
+            return entry.Timestamp;
+        var parts = entry.Upid!.Split(':');
+        var end = long.TryParse(parts[parts.Length >= 10 ? 5 : 4], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var start) && start is > 0 and <= uint.MaxValue
+            ? DateTimeOffset.FromUnixTimeSeconds(start).AddMilliseconds(entry.DurationMs)
+            : entry.Timestamp.AddMilliseconds(entry.DurationMs);
+        // Outcome known: the duration is that of the task, its end is exact. Otherwise it is that of the call, over when the entry was written.
+        var known = entry.DurationMs > 0 && entry.TaskStatus is { Length: > 0 } status && status != "Running";
+        return known || end > entry.Timestamp ? end : entry.Timestamp;
+    }
+
+    /// <summary>
+    ///     Time the action of the entry was launched: its own, or the start of its task when it was written once that task was over
+    ///     (<see cref="EndOf" />).
+    /// </summary>
+    public static DateTimeOffset LaunchOf(AuditEntryDto entry) => EndOf(entry) is var end && end < entry.Timestamp ? end.AddMilliseconds(-entry.DurationMs) : entry.Timestamp;
 
     /// <summary>
     ///     Proxmox (or PBS) task of the entry, to open its log: node, type and target read from the UPID

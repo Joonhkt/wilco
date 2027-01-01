@@ -49,6 +49,7 @@ public sealed class BackupsDesignRulesTests
             ("TempStorageForm_WhenBuilt_ShouldCopyTheServerWithoutTheKeyOnTheNodeOnly", TempStorageForm_WhenBuilt_ShouldCopyTheServerWithoutTheKeyOnTheNodeOnly),
             ("TempStorage_WhenNamed_ShouldCarryTheVmNumberAndRewriteTheVolume", TempStorage_WhenNamed_ShouldCarryTheVmNumberAndRewriteTheVolume),
             ("IsHalfRestored_WhenARestoreFailed_ShouldOnlyTakeItsOwnVmLockedCreate", IsHalfRestored_WhenARestoreFailed_ShouldOnlyTakeItsOwnVmLockedCreate),
+            ("IsOwnRestore_WhenAnotherTaskTookTheNumber_ShouldNotBeOwn", IsOwnRestore_WhenAnotherTaskTookTheNumber_ShouldNotBeOwn),
             ("Removed_WhenTheRetentionKeepsNothing_ShouldRemoveNothing", Removed_WhenTheRetentionKeepsNothing_ShouldRemoveNothing),
             ("""Covers_WhenNamespaceAndDepth_ShouldFollowPbs ("", null, "pve-paris/sub", true)""", () => Covers_WhenNamespaceAndDepth_ShouldFollowPbs("", null, "pve-paris/sub", true)),
             ("""Covers_WhenNamespaceAndDepth_ShouldFollowPbs ("pve-paris", 0, "pve-paris/sub", false)""", () => Covers_WhenNamespaceAndDepth_ShouldFollowPbs("pve-paris", 0, "pve-paris/sub", false)),
@@ -309,6 +310,20 @@ public sealed class BackupsDesignRulesTests
             Assert.That(PbsRestoreRules.TempStorageVmId("pbs"), Is.Null);
             Assert.That(PbsRestoreRules.OnStorage("pbs:backup/vm/104/2026-10-02T12:40:13Z", "wilco-tmp-200"), Is.EqualTo("wilco-tmp-200:backup/vm/104/2026-10-02T12:40:13Z"));
         });
+
+        void IsOwnRestore_WhenAnotherTaskTookTheNumber_ShouldNotBeOwn()
+        {
+            static (string?, string?, string?) Task(string type, int start, string id = "120") => (type, id, Upid(type, start, id));
+            static string Upid(string type, int start, string id = "120") => $"UPID:pve1:00000001:00000007:{start:X8}:{type}:{id}:root@pam:";
+            var mine = Upid("qmrestore", 1000);
+            Assert.Multiple(() =>
+            {
+                Assert.That(PbsRestoreRules.IsOwnRestore(mine, [Task("qmrestore", 1000), Task("qmdestroy", 900), Task("qmcreate", 1100, "121"), Task("qmstart", 1100)], 120), Is.True);
+                Assert.That(PbsRestoreRules.IsOwnRestore(mine, [Task("qmrestore", 1000), Task("qmcreate", 1100)], 120), Is.False, "numéro repris");
+                Assert.That(PbsRestoreRules.IsOwnRestore(null, [], 120), Is.False, "aucune tâche acceptée");
+                Assert.That(PbsRestoreRules.IsOwnRestore(mine, null, 120), Is.Null, "tâches illisibles");
+            });
+        }
 
         void IsHalfRestored_WhenARestoreFailed_ShouldOnlyTakeItsOwnVmLockedCreate() => Assert.Multiple(() =>
         {

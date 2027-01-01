@@ -153,11 +153,8 @@ internal sealed partial class ClientsService : IClientOperationsService
         var variables = ClientOperationRules.Variables(operation.Parameters, client.Code, client.Name, request.Values, request.ConfirmCode);
         var task = await StartAsync(user, client, datacenter, AuditActions.ClientRun, operation, environment, variables, values, null, CancellationToken.None);
         var run = await RecordRunAsync(client, datacenter, ClientRunKind.Operation, operation, task, environment, user, values, null, CancellationToken.None);
-        await RememberNumberAsync(run, await audit.LogAsync(user, AuditActions.ClientRun, AuditEntityTypes.Client, client.Code, new AuditContext
-        {
-            EntityName = client.Name, Datacenter = datacenter,
-            Detail = RunDetail(nameof(Messages.ClientOps_Audit_Launched), operation.Label, operation.TemplateName, task.Id, values)
-        }));
+        await TraceLaunchAsync(user, AuditActions.ClientRun, client, datacenter, operation.TemplateName, task, run,
+            RunDetail(nameof(Messages.ClientOps_Audit_Launched), operation.Label, operation.TemplateName, task.Id, values));
         return run.ToDto(canStop: true);
     }
 
@@ -193,17 +190,54 @@ internal sealed partial class ClientsService : IClientOperationsService
         using var reservation = await ReserveAsync(user, client, datacenter, AuditActions.ClientDestroy, operation.Label, ct);
 
         var reason = request.Reason!.Trim();
+        try
+        {
+            await EnsureOwnNumbersAsync(client, datacenter, project, environment, ct);
+        }
+        catch (ApiException refusal)
+        {
+            await audit.LogAsync(user, AuditActions.ClientDestroy, AuditEntityTypes.Client, client.Code, new AuditContext
+            {
+                EntityName = client.Name, Datacenter = datacenter, Success = false,
+                Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_OpRefused), operation.Label, refusal.Message)
+                         + AuditDetail.Of(nameof(Messages.AuditText_Client_ReasonSuffix), reason)
+            });
+            throw;
+        }
+
         var values = ClientOperationRules.Display(operation.Parameters, defaults);
         var variables = ClientOperationRules.Variables(operation.Parameters, client.Code, client.Name, defaults, request.ConfirmCode, reason);
         var task = await StartAsync(user, client, datacenter, AuditActions.ClientDestroy, operation, environment, variables, values, reason, CancellationToken.None);
         var run = await RecordRunAsync(client, datacenter, ClientRunKind.Destroy, operation, task, environment, user, values, reason, CancellationToken.None);
-        await RememberNumberAsync(run, await audit.LogAsync(user, AuditActions.ClientDestroy, AuditEntityTypes.Client, client.Code, new AuditContext
-        {
-            EntityName = client.Name, Datacenter = datacenter,
-            Detail = RunDetail(nameof(Messages.ClientOps_Audit_Launched), operation.Label, operation.TemplateName, task.Id, values)
-                     + AuditDetail.Of(nameof(Messages.AuditText_Client_ReasonSuffix), reason)
-        }));
+        await TraceLaunchAsync(user, AuditActions.ClientDestroy, client, datacenter, operation.TemplateName, task, run,
+            RunDetail(nameof(Messages.ClientOps_Audit_Launched), operation.Label, operation.TemplateName, task.Id, values)
+            + AuditDetail.Of(nameof(Messages.AuditText_Client_ReasonSuffix), reason));
         return run.ToDto(canStop: true);
+    }
+
+    /// <summary>
+    ///     The template acts on the VM numbers kept by the environment of the client, chosen at the first deployment. Read again right before: each
+    ///     one is free, or a machine of its pool; otherwise 409, and an error when nobody can tell. An environment that is gone is refused by the
+    ///     launch itself.
+    /// </summary>
+    private async Task EnsureOwnNumbersAsync(ClientDto client, DatacenterRecord datacenter, int project, int environment, CancellationToken ct)
+    {
+        if ((await semaphore.GetEnvironmentsAsync(project, ct)).FirstOrDefault(e => e.Id == environment) is not { } kept)
+            return;
+        inventory.Invalidate(datacenter.Id);
+        var guests = await inventory.GetGuestsAsync(datacenter, ct);
+        IReadOnlyList<int> taken;
+        try
+        {
+            taken = ClientDeployPlanner.TakenVmIds(kept, client.Pool, guests);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
+        {
+            throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_NumbersUnread, kept.Name));
+        }
+
+        if (taken.Count > 0)
+            throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_NumbersTaken, kept.Name, client.Pool, ObjectList.Block(taken)));
     }
 
     /// <summary>Semaphore environment and project of the client, otherwise the reason (400): Semaphore not set up, client destroyed, environment
@@ -256,6 +290,7 @@ internal sealed partial class ClientsService : IClientOperationsService
     /// propagates.</summary>
     // Called with CancellationToken.None, like the tracking write that follows: an abandoned request (closed tab) never leaves a
     // Semaphore task started without a tracking row (neither end audited, nor record destroyed, nor deployment relaunchable).
+    // Answer lost: the task may be running, it is given back without its number (see UnknownTask) and the row that tracks it looks for it.
     private async Task<SemaphoreTaskDto> StartAsync(AppUser user, ClientDto client, DatacenterRecord? datacenter, string action, ClientOperationDto operation,
         int environment, string variables, IReadOnlyList<ClientRunValue> values, string? reason, CancellationToken ct)
     {
@@ -263,7 +298,7 @@ internal sealed partial class ClientsService : IClientOperationsService
         {
             // Secret parameters: "secret" field of the task, never in the variables read back in clear.
             var (extra, secrets) = ClientOperationRules.SplitSecrets(operation.Parameters, variables);
-            return await semaphore.StartTaskAsync(operation.ProjectId, operation.TemplateId, environment, extra, ct, secrets);
+            return await StartTaskAsync(operation.ProjectId, operation.TemplateId, environment, extra, secrets, ct);
         }
         catch (ApiException ex)
         {
@@ -278,6 +313,41 @@ internal sealed partial class ClientsService : IClientOperationsService
         }
     }
 
+    /// <summary>
+    ///     Task launched in Semaphore; answer lost: a stand-in with a negative number, the time before the launch and the reason as its message
+    ///     (<see cref="ClientRunRow.LaunchUnknown" />).
+    /// </summary>
+    private async Task<SemaphoreTaskDto> StartTaskAsync(int project, int template, int environment, string? variables, string? secrets, CancellationToken ct)
+    {
+        var before = time.GetUtcNow();
+        try
+        {
+            return await semaphore.StartTaskAsync(project, template, environment, variables, ct, secrets);
+        }
+        catch (SemaphoreLaunchUnknownException ex)
+        {
+            // Distinct number: project and task are unique together among the launched tasks.
+            return new SemaphoreTaskDto
+            {
+                Id = -Random.Shared.Next(1, int.MaxValue), ProjectId = project, TemplateId = template, EnvironmentId = environment,
+                Status = SemaphoreTaskStatus.Waiting, Created = before, Message = ex.Message
+            };
+        }
+    }
+
+    /// <summary>Launch recorded in the client's name, its no. kept with the task; without a clear answer from Semaphore, it is not a success.</summary>
+    private async Task TraceLaunchAsync(AppUser user, string action, ClientDto client, DatacenterRecord? datacenter, string template, SemaphoreTaskDto task,
+        ClientRunRow run, AuditDetail launched) =>
+        await RememberNumberAsync(run, await audit.LogAsync(user, action, AuditEntityTypes.Client, client.Code, new AuditContext
+        {
+            EntityName = client.Name, Datacenter = datacenter, Success = !run.LaunchUnknown,
+            Detail = run.LaunchUnknown
+                ? AuditDetail.Of(nameof(Messages.AuditText_Client_RunUnknown), run.Label, template, task.Message ?? "")
+                  + (run.Values.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + ClientOperationRules.DisplayLine(run.Values))
+                  + (run.Reason is null ? null : AuditDetail.Of(nameof(Messages.AuditText_Client_ReasonSuffix), run.Reason))
+                : launched
+        }));
+
     private async Task<ClientRunRow> RecordRunAsync(ClientDto client, DatacenterRecord? datacenter, ClientRunKind kind, ClientOperationDto operation,
         SemaphoreTaskDto task, int? environment, AppUser user, IReadOnlyList<ClientRunValue> values, string? reason, CancellationToken ct)
     {
@@ -287,7 +357,7 @@ internal sealed partial class ClientsService : IClientOperationsService
             Label = operation.Label, Category = operation.Category, Capability = operation.Capability,
             ProjectId = operation.ProjectId, TemplateId = operation.TemplateId, TaskId = task.Id, EnvironmentId = environment,
             Status = task.IsFinished ? SemaphoreTaskStatus.Running : task.Status, StartedAt = task.Created ?? time.GetUtcNow(), UserId = user.Id,
-            UserEmail = user.Email, Values = values, Reason = reason
+            UserEmail = user.Email, Values = values, Reason = reason, Message = task.Id < 0 ? Messages.ClientOps_Run_Unknown : null
         };
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
@@ -310,7 +380,7 @@ internal sealed partial class ClientsService : IClientOperationsService
         try
         {
             var semaphoreSettings = await integrations.GetAsync(IntegrationType.Semaphore, CancellationToken.None);
-            var log = semaphoreSettings.IsReady
+            var log = semaphoreSettings.IsReady && !run.LaunchUnknown
                 ? ClientAccessLinks.SemaphoreTask(ClientAccessLinks.BrowserBase(semaphoreSettings.Url, semaphoreSettings.Options.PublicUrl), run.ProjectId, run.TaskId)
                 : null;
             var step = new JobStep(Messages.ClientRunJob_Step, (context, token) => WaitRunAsync(run.Id, log, context, token));
@@ -399,12 +469,21 @@ internal sealed partial class ClientsService : IClientOperationsService
         try
         {
             if (row.EndedAt is null)
-                row = await RefreshAsync(row, await semaphore.GetTaskAsync(row.ProjectId, row.TaskId, ct), ct);
-            output = await semaphore.GetTaskOutputAsync(row.ProjectId, row.TaskId, ct);
+                row = await ReadAsync(row, ct);
+            if (!row.LaunchUnknown)
+                output = await semaphore.GetTaskOutputAsync(row.ProjectId, row.TaskId, ct);
         }
-        catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound && row.EndedAt is null)
+        catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound && row is { EndedAt: null, LaunchUnknown: false })
         {
-            row = await FinishMissingAsync(row, ex.Message, ct);
+            try
+            {
+                row = await FinishMissingAsync(row, ct);
+            }
+            catch (ApiException unread)
+            {
+                logger.LogDebug("Tâche Semaphore {Task} du client {Client} toujours suivie : {Message}", row.TaskId, row.ClientCode, ex.Message);
+                error = unread.Message;
+            }
         }
         catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound)
         {
@@ -445,9 +524,24 @@ internal sealed partial class ClientsService : IClientOperationsService
 
         if (row.EndedAt is not null)
             throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_RunFinished, row.Label));
+        // Launched without an answer: nothing to stop as long as its task is not found.
+        if (row.LaunchUnknown && (row = await LocateAsync(row, ct)).LaunchUnknown)
+            throw ApiException.Conflict(row.Message ?? Messages.ClientOps_Run_Unknown);
         try
         {
-            await semaphore.StopTaskAsync(row.ProjectId, row.TaskId, ct);
+            // The real state, not the recorded one: Semaphore also stops a task that is over, whose success would become a stop.
+            var task = await semaphore.GetTaskAsync(row.ProjectId, row.TaskId, ct);
+            if (task.IsFinished)
+            {
+                await RefreshAsync(row, task, ct);
+                throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_RunFinished, row.Label));
+            }
+
+            // A plan that waits is rejected: stopped, it would stay "stopping" for ever.
+            if (task.AwaitsConfirmation)
+                await semaphore.DecideTaskAsync(row.ProjectId, row.TaskId, confirm: false, ct);
+            else
+                await semaphore.StopTaskAsync(row.ProjectId, row.TaskId, ct);
         }
         catch (ApiException ex)
         {
@@ -489,13 +583,8 @@ internal sealed partial class ClientsService : IClientOperationsService
         {
             try
             {
-                if ((await RefreshAsync(row, await semaphore.GetTaskAsync(row.ProjectId, row.TaskId, ct), ct)).EndedAt is not null)
+                if ((await ReadOrFinishAsync(row, ct)).EndedAt is not null)
                     finished++;
-            }
-            catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound)
-            {
-                await FinishMissingAsync(row, ex.Message, ct);
-                finished++;
             }
             catch (ApiException ex)
             {
@@ -514,6 +603,80 @@ internal sealed partial class ClientsService : IClientOperationsService
 
     private static ApiException RunNotFound(long runId) =>
         ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_RunNotFound, runId));
+
+    /// <summary>Unfinished task read again in Semaphore; launched without an answer, it is looked for first.</summary>
+    private async Task<ClientRunRow> ReadAsync(ClientRunRow row, CancellationToken ct)
+    {
+        if (row.LaunchUnknown)
+            row = await LocateAsync(row, ct);
+        return row.LaunchUnknown || row.EndedAt is not null ? row : await RefreshAsync(row, await semaphore.GetTaskAsync(row.ProjectId, row.TaskId, ct), ct);
+    }
+
+    /// <summary>Same reading; a task that Semaphore does not know is closed (<see cref="FinishMissingAsync" />).</summary>
+    private async Task<ClientRunRow> ReadOrFinishAsync(ClientRunRow row, CancellationToken ct)
+    {
+        try
+        {
+            return await ReadAsync(row, ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound && !row.LaunchUnknown)
+        {
+            return await FinishMissingAsync(row, ct);
+        }
+    }
+
+    /// <summary>
+    ///     Task launched without an answer, looked for among those of its template: found, the row takes its number; never seen once it can no longer
+    ///     appear, the row is closed as "unknown" and a person decides; otherwise the row is given back unchanged.
+    /// </summary>
+    private async Task<ClientRunRow> LocateAsync(ClientRunRow row, CancellationToken ct)
+    {
+        IReadOnlyList<SemaphoreTaskDto> tasks;
+        try
+        {
+            tasks = await semaphore.GetTasksAsync(row.ProjectId, row.TemplateId, SemaphoreLaunchRules.Searched, ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound)
+        {
+            tasks = [];
+        }
+
+        var client = await registry.FindAsync(row.ClientCode, ct);
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        var known = await db.ClientRuns.Where(r => r.ProjectId == row.ProjectId && r.TaskId > 0).Select(r => r.TaskId).ToListAsync(ct);
+        var found = client is null ? null : SemaphoreLaunchRules.Find(tasks, row.TemplateId, row.StartedAt, known.ToHashSet(), t => ClientRules.BelongsTo(t, client));
+        if (found is null)
+        {
+            return SemaphoreLaunchRules.MayAppear(row.StartedAt, time.GetUtcNow())
+                ? row
+                : await FinishAsync(row, SemaphoreTaskStatus.Unknown, time.GetUtcNow(), Messages.ClientOps_Run_NeverFound, ct);
+        }
+
+        int taken;
+        try
+        {
+            taken = await db.ClientRuns.Where(r => r.Id == row.Id && r.TaskId == row.TaskId && r.EndedAt == null)
+                .ExecuteUpdateAsync(u => u.SetProperty(r => r.TaskId, found.Id).SetProperty(r => r.Message, (string?)null), ct);
+        }
+        catch (Exception ex) when (UniqueViolation.Is(ex))
+        {
+            // Taken by another launch in the meantime: looked for again at the next reading.
+            return row;
+        }
+
+        // The page and the background tracking read together: only one of them records it.
+        if (taken == 1)
+        {
+            await audit.LogAsync(new AppUser(row.UserId, row.UserEmail, [], null, null) { Automated = true }, AuditActions.ClientRun, AuditEntityTypes.Client,
+                row.ClientCode, new AuditContext
+                {
+                    EntityName = row.ClientName, Datacenter = row.DatacenterId is null ? null : await datacenters.GetAsync(row.DatacenterId, CancellationToken.None),
+                    OperationNumber = row.OperationNumber, Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_RunFound), row.Label, found.Id)
+                });
+        }
+
+        return await db.ClientRuns.AsNoTracking().FirstOrDefaultAsync(r => r.Id == row.Id, ct) ?? row;
+    }
 
     /// <summary>
     ///     Carries over the status read in Semaphore. Task finished: the row is closed only once (conditional update), and only whoever
@@ -538,9 +701,27 @@ internal sealed partial class ClientsService : IClientOperationsService
         return await FinishAsync(row, task.Status, task.End ?? time.GetUtcNow(), string.IsNullOrWhiteSpace(task.Message) ? null : task.Message, ct);
     }
 
-    /// <summary>Task not found in Semaphore (deleted, other server): closed as "unknown", end recorded as failure.</summary>
-    private Task<ClientRunRow> FinishMissingAsync(ClientRunRow row, string message, CancellationToken ct) =>
-        FinishAsync(row, SemaphoreTaskStatus.Unknown, time.GetUtcNow(), string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_TaskMissing, row.TaskId, message), ct);
+    /// <summary>
+    ///     Task not found in Semaphore (deleted, other server): closed as "unknown", end recorded as failure. A proxy also answers 404 while
+    ///     Semaphore restarts, and so does the log of a task that has none yet: the task itself is read again once Semaphore has answered for
+    ///     itself; otherwise an error, and the task still counts as running.
+    /// </summary>
+    private async Task<ClientRunRow> FinishMissingAsync(ClientRunRow row, CancellationToken ct)
+    {
+        await semaphore.GetProjectsAsync(ct);
+        SemaphoreTaskDto task;
+        try
+        {
+            task = await semaphore.GetTaskAsync(row.ProjectId, row.TaskId, ct);
+        }
+        catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound)
+        {
+            return await FinishAsync(row, SemaphoreTaskStatus.Unknown, time.GetUtcNow(),
+                string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_TaskMissing, row.TaskId, ex.Message), ct);
+        }
+
+        return await RefreshAsync(row, task, ct);
+    }
 
     private async Task<ClientRunRow> FinishAsync(ClientRunRow row, SemaphoreTaskStatus status, DateTimeOffset end, string? message, CancellationToken ct)
     {
@@ -614,7 +795,7 @@ internal sealed partial class ClientsService : IClientOperationsService
         await audit.LogAsync(launcher, AuditActions.ClientRunEnd, AuditEntityTypes.Client, row.ClientCode, new AuditContext
         {
             EntityName = row.ClientName, Datacenter = datacenter, Success = success, Duration = end - row.StartedAt, OperationNumber = row.OperationNumber,
-            Detail = AuditDetail.Of(nameof(Messages.ClientOps_Audit_Finished), row.Label, row.TaskId, ConnectorText.TaskStatus(status),
+            Detail = AuditDetail.Of(nameof(Messages.ClientOps_Audit_Finished), row.Label, row.ShownTaskId, ConnectorText.TaskStatus(status),
                          JobRules.Elapsed(row.StartedAt, end, end))
                      + (message is null ? null : " : " + message) + (outcome is null ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + outcome)
         });

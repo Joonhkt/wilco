@@ -61,6 +61,23 @@ public sealed class AiExplainServiceTests
         new() { Text = text, Check = "storage-full", Kind = "Stockage", Names = ["local-lvm"] };
 
     [Test]
+    public async Task ExplainAsync_WhenTheTextsCannotBeStoredAsIs_ShouldKeepAConversationTheDatabaseAccepts()
+    {
+        _Keys.GetAsync(Arg.Any<CancellationToken>()).Returns("sk-ant-saved-key-0123456789");
+
+        await Service().ExplainAsync(Request("disque\0plein") with { Subject = "disque\0", FullLog = "ligne\0coupée", Target = new AiTargetRef("a", "a", 101, "app", new string('n', 62) + "\U0001F600") }, _User, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var text in new[] { _Saved!.Subject, _Saved.Sent, _Saved.FullLog!, _Saved.Rounds, _Saved.TargetNode! })
+            {
+                Assert.That(text, Does.Not.Contain('\0'));
+                Assert.That(() => new System.Text.UTF8Encoding(false, true).GetBytes(text), Throws.Nothing, "caractère coupé en deux");
+            }
+        });
+    }
+
+    [Test]
     public async Task AllRules()
     {
         await Scenarios.RunEachAsync(

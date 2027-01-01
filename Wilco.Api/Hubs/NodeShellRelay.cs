@@ -198,7 +198,8 @@ internal static class NodeShellRelay
             var ping = PingAsync(ToProxmoxAsync, time, stop.Token);
             var watchdog = watch(stop.Token);
             var done = await Task.WhenAny(output, input, watchdog);
-            reason = done == watchdog ? await watchdog : done == input ? await Quietly(input) : null;
+            reason = done == watchdog ? await watchdog : done == input ? await Quietly(input)
+                : proxmox.CloseStatusDescription == WebSocketRelay.SignatureEndedReason ? WebSocketRelay.SignatureEndedReason : null;
             await stop.CancelAsync();
             await Quietly(output);
             await Quietly(ping);

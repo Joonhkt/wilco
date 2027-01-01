@@ -74,6 +74,9 @@
     private bool _Open;
     private bool _Busy;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     /// <summary>Job launched: the page reads again (the VM page, or the inventory whose selection is cleared).</summary>
     [Parameter]
     public EventCallback<JobDto> OnLaunched { get; set; }
@@ -125,6 +128,7 @@
     /// <summary>Opens the window on the VMs of a datacenter; the plan (latest snapshot of each) is read again on opening.</summary>
     public async Task ShowAsync(DatacenterRef datacenter, IReadOnlyList<GuestTarget> targets, SnapshotLastAction action)
     {
+        _Openings.Next();
         _Busy = false;
         (_Datacenter, _Targets, _Action, _Plan, _Error, _Ready, _Busy, _Open) = (datacenter, targets, action, null, null, false, false, true);
         StateHasChanged();
@@ -146,13 +150,16 @@
         if (_Plan is not { Items.Count: > 0 } plan)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         var request = new BulkSnapshotLastRequest { Targets = [.. plan.Items.Select(i => new GuestTarget { DatacenterId = i.DatacenterId, VmId = i.VmId, Name = i.Name })], Action = _Action, Confirm = _TargetCard?.Typed ?? "", Seen = plan.Items };
         var label = plan.Items.Count == 1 ? $"{ButtonLabel} — {plan.Items[0].Name}" : Title;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.BulkSnapshotLastJobAsync(request), label, null, error => _Error = error);
-        _Busy = false;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.BulkSnapshotLastJobAsync(request), label, null, error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (job is null)
             return;
-        await _Dialog.CloseAsync();
+        if (_Openings.IsCurrent(opening))
+            await _Dialog.CloseAsync();
         await OnLaunched.InvokeAsync(job);
     }
 

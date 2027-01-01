@@ -55,7 +55,7 @@
                 }
                 <p class="text-muted small mb-0">@T("Les vérifications sont refaites à l'heure dite : si l'une échoue, rien n'est lancé, la raison reste dans Tâches.")</p>
             }
-            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, TargetName, Passkey: PasskeyPlan.ForCodes([OperationCodes.MaintenanceNow, OperationCodes.MaintenanceScheduled, OperationCodes.FirmwareUpdate]), PasskeyJob: _Later || _WhenClear ? "maintenance" : null))" ReadyChanged="@(ready => _Ready = ready)"/>
+            <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(Datacenter, TargetName, Passkey: PasskeyPlan.ForMaintenance(), PasskeyJob: _Later || _WhenClear ? "maintenance" : null))" ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </ChildContent>
     <Footer>

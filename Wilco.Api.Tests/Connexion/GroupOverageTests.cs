@@ -118,6 +118,19 @@ public sealed class GroupOverageTests
     }
 
     [Test]
+    public async Task GroupPeopleAsync_WhenAskedAfresh_ShouldReadAgainWithinTheCacheTime()
+    {
+        var handler = new GraphHandler();
+        var client = Client(handler, out var provider);
+        await client.GroupPeopleAsync(provider, "grp-1", CancellationToken.None);
+        var before = handler.GraphCalls.Count;
+
+        await client.GroupPeopleAsync(provider, "grp-1", CancellationToken.None, fresh: true);
+
+        Assert.That(handler.GraphCalls, Has.Count.GreaterThan(before));
+    }
+
+    [Test]
     public async Task GroupMemberCountAsync_WhenPermissionMissing_ShouldThrowPermissionAndKeepNothing()
     {
         var handler = new GraphHandler { Fail = true };
@@ -128,6 +141,14 @@ public sealed class GroupOverageTests
         handler.Fail = false;
 
         Assert.That(await client.GroupMemberCountAsync(provider, "grp-1", CancellationToken.None), Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task GroupMemberCountAsync_WhenTheAnswerIsNotANumber_ShouldFailInsteadOfSayingZero()
+    {
+        var client = Client(new GraphHandler(), out var provider);
+
+        await Assert.ThatAsync(async () => await client.GroupMemberCountAsync(provider, "grp-unknown", CancellationToken.None), Throws.TypeOf<OidcUnavailableException>());
     }
 
     private static GraphClient Client(GraphHandler handler, out OidcProvider provider)

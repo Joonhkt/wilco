@@ -45,7 +45,7 @@ An account limited to pools or VMs ([Permissions](droits.md#perimetre-vm)) only 
 
 ## Capacity in case of failure {#capacite-et-n1}
 
-This report simulates the loss of a node and says whether its VMs restart elsewhere. Each datacenter gets a verdict: **Everything restarts**, **Partial**, **Known risks**, **Quorum at risk** (one more node would lose it) or **Quorum lost**.
+This report simulates the loss of a node and says whether its VMs restart elsewhere. Each datacenter gets a verdict: **Everything restarts**, **Partial**, **Known risks**, **Quorum uncertain** (quorum unreadable: nothing is claimed), **Quorum at risk** (one more node would lose it) or **Quorum lost**.
 
 1. Open the **Capacity on failure** tile: one block per datacenter, folded by its title.
 
@@ -104,7 +104,8 @@ This report says which service runs on which VM, on which port, and who uses it.
 ### Reading the list {#services-liste}
 
 - **Cards / List** changes the layout. In the list, services stay grouped by VM, even when you sort.
-- The **Vulnerabilities** badge gives the worst severity of the service. A click opens the [Vulnerabilities](#failles) report filtered on the VM.
+- The **High vulnerability** badge (or critical, medium, low, **End of support**) gives the worst vulnerability of the service. A click opens the window that updates this software on the VM. If there is nothing to update from here (no fix yet, software outside the packages, missing right), it opens its detail in the **Software** tab of the VM.
+- **Vulnerability severity**, at the top, shows the severity or not: without it, the badge only says **Vulnerability**. {app} remembers the choice.
 - **Monitored** means that an Uptime Kuma probe targets the VM. The probe is recognised by the VM's IP, or by its exact name in the probe's name or address.
 - The **Client** filter (`?client=acme`) keeps only the VMs of the client's pool.
 - The [Network](reseau.md) report compares these services with the open ports of the firewall.
@@ -220,13 +221,26 @@ This report lists the VMs' software at end of support or with a known vulnerabil
 
    ![The Vulnerabilities report](../images/rapports-6-en.png)
 
-2. Choose **By software** (default) or **By VM**, a datacenter (tabs next to the title, with the number of vulnerable machines), the **OS** list (several possible) or a search (VM, software, CVE). Nodes are read too (“VM / Nodes” filter).
+2. Choose **By software** (default) or **By VM**, a datacenter (tabs next to the title, with the number of vulnerable machines), the **OS** list (several possible) or a search (VM, software, CVE). Hosts are read too: **All**, **VM** or **Hosts** filters them in one click.
 
 3. Sort by **Severity** (default) or **Real risk**: first the vulnerabilities with **known attacks** (CISA KEV list), then **exposed** software, then the rest, by exploitation probability (EPSS).
 
 4. Click a row: the detail opens below (known attacks with **Fix**, short list of CVEs, **fixed in**, OSV and NVD links, distribution advisory, then **What to do** with the command to copy).
 
-5. Fix: **Update** on a row, or tick rows (by software) or VMs (by VM) then **Update packages**: [the window](fiche-vm.md#mettre-a-jour-les-paquets), VM by VM, snapshot first.
+5. Fix: **Update** on a row, or tick rows (by software) or VMs (by VM) then **Update packages**: [the window](fiche-vm.md#mettre-a-jour-les-paquets), VM by VM, snapshot first. A host has its own window ([below](#failles-hote)), and the VMs go first.
+
+### Updating a host {#failles-hote}
+
+From this report, or from the **Vulnerabilities** tab of a node, **Update** opens the window of the host.
+
+1. Choose **Only** the package of the vulnerability (with those of the same source), or **Update everything**.
+2. If a package needs a restart (kernel, microcode), the window names it and recommends **Go through maintenance**, which moves the VMs to safety first. **Update anyway** stays possible.
+3. Arm the datacenter, then launch. The VMs stay on the host and nothing restarts; a restart that is needed is said at the end.
+
+- With several hosts, each has its line, and you launch them one at a time: the next one waits until the previous one has succeeded.
+- If updating a single package would remove another one, nothing is installed and the operation says so.
+- **Only** is greyed out if the host's [SSH key script](datacenters.md#script-de-la-cle-ssh) is old: nothing is then chosen in advance. Update the script, or choose **Update everything**.
+- You need the “Node maintenance” right on the datacenter.
 
 ### Reading the report {#failles-lire}
 

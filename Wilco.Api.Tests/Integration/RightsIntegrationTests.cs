@@ -70,6 +70,30 @@ public sealed class RightsIntegrationTests
         });
     }
 
+    [Test]
+    public async Task SetGroupMembers_WhenSavedFromAnOldPage_ShouldNotGiveBackTheRightsOfARemovedMember()
+    {
+        var removed = await CreateUserAsync("ancien.membre", "Ancien Membre");
+        var added = await CreateUserAsync("nouveau.membre", "Nouveau Membre");
+        var group = await SendAsync<GroupDto>(HttpMethod.Post, "/api/rights/groups", new GroupUpsertRequest { Name = "Page ancienne" });
+        var url = $"/api/rights/groups/{group.Id}/members";
+        await SendAsync<GroupDto>(HttpMethod.Put, url, new GroupMembersRequest { UserIds = [removed.Id] });
+        await GrantAsync(PrincipalType.Group, group.Id, Profiles.SupportClient);
+        await SendAsync<GroupDto>(HttpMethod.Put, url, new GroupMembersRequest { UserIds = [] });
+
+        // The page still shows the removed member: the person only adds somebody.
+        await SendAsync<GroupDto>(HttpMethod.Put, url, new GroupMembersRequest { UserIds = [removed.Id, added.Id], SeenUserIds = [removed.Id] });
+        var before = await GetAsync<EffectiveAccessDto>($"/api/rights/access/user:{removed.Id}");
+        var now = await GetAsync<EffectiveAccessDto>($"/api/rights/access/user:{added.Id}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before.GroupIds, Does.Not.Contain(group.Id));
+            Assert.That(before.Profiles, Is.Empty);
+            Assert.That(now.GroupIds, Does.Contain(group.Id));
+        });
+    }
+
     // A new right goes on "all" or an object group; direct datacenter, pool or VM refused.
     [Test]
     public async Task Grant_WhenTheScopeIsAnOldDirectOne_ShouldAnswerValidationErrorAndKeepTheExistingOnes()

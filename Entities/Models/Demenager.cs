@@ -134,6 +134,9 @@ public sealed record RelocationGuestDto
     /// <summary>Reason not to move it (template, local resource, lock), null otherwise.</summary>
     public string? Refusal { get; init; }
 
+    /// <summary>Changes that wait for its next start and that the direct link leaves behind (names of the settings); empty: none.</summary>
+    public IReadOnlyList<string> PendingLeft { get; init; } = [];
+
     /// <summary>Its number is already taken at the destination: another one is chosen (first free one, or derived from the IP).</summary>
     public bool VmIdTaken { get; init; }
 

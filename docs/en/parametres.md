@@ -59,7 +59,7 @@ Here you will find the limits of the actions on VMs, of the inventory's bulk act
 | Parallel moves (maximum) | `operations.migrations.parallele-max` | 10 at a time | 1 to 50 | Ceiling of simultaneous moves in one operation. |
 | VMs at most in a bulk action | `operations.actions-groupees.max-vm` | 50 VMs | 1 to 500 | VMs that can be selected at most for an inventory bulk action. |
 | Parallel bulk actions | `operations.actions-groupees.parallele` | 5 at a time | 1 to 20 | VMs handled at the same time by a bulk action. |
-| Clean VM shutdown: timeout | `operations.arret.delai` | 180 s | 10 to 3600 | Time given to a VM to shut down cleanly; beyond that, the task fails and the VM stays on. |
+| Clean VM shutdown: timeout | `operations.arret.delai` | 180 s | 10 to 3600 | Time given to a VM to shut down cleanly; beyond that, the task fails and the VM stays on. Same time to see it running again after a restart. |
 | VM IP addresses read: timeout | `operations.agent.delai` | 5 s | 1 to 60 | Time given to the QEMU agent to give a VM's IPs when its page opens. |
 | VM backup list: timeout per storage | `operations.sauvegardes.delai-liste` | 120 s | 10 to 900 | Time given to Proxmox to list a backup storage (Backups tab). |
 | VM backup list: kept for | `operations.sauvegardes.cache-liste` | 30 s | 0 to 600 | How long the backup list (and the folders of a browsed backup) read from Proxmox is reused: one read serves the VM page, its tabs and other people. Cleared after a backup, restore or delete. 0: read on every display. |
@@ -123,6 +123,7 @@ Here you will find the limits of the actions on VMs, of the inventory's bulk act
 | Services: datacenters read | `operations.services.datacenters` | `*` | 400 characters at most | Datacenters whose VM services are read (names separated by commas, * for all, empty: none). |
 | Services: re-read | `operations.services.intervalle` | 24 h | 1 to 168 | Interval of the read of all VMs, in the background; a new VM is read as soon as it appears. |
 | Packages: pending updates | `operations.paquets.en-attente` | 24 h | 1 to 720 | Interval of the read of each VM's pending updates (apt list --upgradable, dnf check-update), done with its software. |
+| Packages: cut accepted during an update | `operations.paquets.suivi.coupure` | 15 min | 1 to 240 | Time without being able to read the output of an update (node or tunnel cut, QEMU agent restarting) before the follow-up stops; the update itself goes on in the VM. |
 | Windows Update: agent wait | `operations.paquets.windows.attente-agent` | 20 min | 1 to 120 | After a reboot asked by Windows, wait for the QEMU agent at most; beyond that, the follow-up stops and says so (nothing is undone). |
 | Windows Update: reboots at most | `operations.paquets.windows.redemarrages` | 3 reboots | 0 to 10 | Reboots done at most by a Windows update (“Restart at the end if needed” ticked), before leaving the rest. |
 | Windows Update: total duration | `operations.paquets.windows.duree` | 3 h | 1 to 24 | Duration at most of a Windows update, reboots included; beyond that, the follow-up stops and says so. |
@@ -279,6 +280,7 @@ Here you will find the limits of the actions on VMs, of the inventory's bulk act
 | SDN: unapplied changes reported after | `sdn.sante.non-applique` | 24 h | 1 to 720 | Delay after which SDN changes saved but not applied raise an alert in Health. |
 | SDN: free IPs below which a subnet turns orange | `sdn.sous-reseaux.libres-seuil` | 10 % | 0 to 100 | Share of free addresses in a subnet (Subnets tab) below which the Free column turns orange. |
 | Storage: wait for access from each node | `stockage.ajout.attente` | 60 s | 5 to 900 | Delay for an added storage to be active on each node, then the node's check fails. |
+| Storage: how long a generated encryption key is kept | `stockage.ajout.cle` | 30 min | 5 to 1440 | Time during which the person who added the storage can receive the key again if the answer was lost; the key is then erased from the vault. |
 | Storage: validity of a prune preview | `stockage.purge.apercu` | 15 min | 1 to 240 | How long a prune preview can be launched; after that the window must be reopened to read the backups again. |
 | New VM: vCPU step | `operations.nouvelle-vm.pas-vcpu` | 2 vCPUs | 1 to 16 | vCPUs added or removed by a VM's + / − arrows (1 for an LXC). |
 | New VM: one-click RAM | `operations.nouvelle-vm.ram-choix` | `2,4,8,16,32,64,128` | 100 characters at most | RAM sizes offered as chips for a VM, in GB, separated by commas (free input next to them). |
@@ -420,6 +422,7 @@ If a datacenter or a PBS answers slowly, start here. This group sets the call de
 | Wait for a datacenter before calling it slow | `proxmox.delai.lent` | 10 s | 1 to 300 | Reads of several datacenters at once (home, Inventory, reports, MCP): beyond it, the datacenter is shown as “slow, not read” and the others are shown without waiting for it. A write is never cut. |
 | Proxmox call logged as slow | `proxmox.journal.appel-lent` | 5 s | 1 to 300 | Beyond it, the call (path, entry node, duration) is written as a warning in the API log. |
 | Connection test timeout | `proxmox.delai.test` | 15 s | 2 to 120 | Time given to a datacenter's or PBS's Test button. |
+| Proxmox added: another {app} active | `proxmox.ajout.autre-wilco` | 24 h | 1 to 720 | Another {app} acted there less than this long ago: adding it asks for a confirmation. Beyond that, a warning. |
 | Token permissions: read timeout | `proxmox.droits.delai` | 6 s | 2 to 60 | Time given to each read of "Check rights"; beyond it, the permission shows as "Not checked" without blocking the others. |
 | Token permissions: parallel reads | `proxmox.droits.lectures-paralleles` | 4 reads | 1 to 16 | Paths read at the same time by "Check rights" (a Proxmox node answers with only a few processes). |
 | Token permissions: deep paths read | `proxmox.droits.chemins-max` | 40 paths | 0 to 500 | Paths deeper than nodes and storages (VMs, SDN zones, pools) with an ACL, read by "Check rights". |
@@ -459,6 +462,7 @@ This group protects access and sensitive actions: arming ([Security](securite.md
 | Code to copy to arm | `securite.armement.code` | Enabled | — | 4-digit code to copy to arm production. Disabled: a simple click. |
 | Arming code validity | `securite.armement.code-validite` | 120 s | 30 to 900 | Time to copy the code; beyond that, or after too many errors, a new code shows. |
 | Mistakes allowed on the arming code | `securite.armement.code-essais` | 3 attempts | 1 to 10 | Wrong codes accepted before a new code is drawn. |
+| Wrong arming codes per key and per day | `securite.armement.code-essais-jour` | 10 attempts | 1 to 100 | Wrong codes accepted over 24 h for one MCP key, even if a right code is entered in between; beyond that, only the link of the request arms. |
 | Effective permissions cache | `securite.droits.cache` | 30 s | 1 to 600 | Memory of a person's computed rights (groups from the provider). |
 | Admin removal request validity | `securite.droits.retrait-admin` | 24 h | 1 to 168 | Time left to another admin to confirm the removal of an admin role; after that, the request expires and the role stays. An access request does not expire: only its mail link stops working. |
 | VMs read by the rights assistant | `securite.droits.assistant-vm` | 40 | 1 to 500 | Number of VMs of a pool whose configuration the « Give rights » assistant reads (storages, networks, ISOs) to suggest what it needs; the others are ignored. |
@@ -478,6 +482,7 @@ This group protects access and sensitive actions: arming ([Security](securite.md
 | Maximum console duration | `securite.console.duree-max` | 480 min | 1 to 1440 | A VM console closes after this time (opening it again is enough). Applies to consoles opened afterwards. |
 | Permissions re-check during a console | `securite.console.reverification` | 300 s | 1 to 3600 | Interval at which rights are checked again during a console; a removal closes it. |
 | Console opening validity | `securite.console.validite-ouverture` | 60 s | 10 to 300 | Time given to the browser to connect to the requested console (single-use, personal session). |
+| Signed consoles and files: duration | `securite.console.passkey-minutes` | 60 min | 1 to 480 | One signature lets you reopen the same screen, terminal or files for this time; then the screen and the terminal close. |
 | Node shell: input size | `securite.shell.saisie` | 64 KB | 4 to 1024 | Maximum size of a message from the browser to a node's shell (paste); beyond that, the session is closed. |
 | Node shell: close without input | `securite.shell.inactivite` | 30 min | 1 to 1440 | A shell opened with the maintenance key closes after this time without any input. |
 | Node shell: sessions per person | `securite.shell.simultanes` | 3 sessions | 1 to 20 | Shells open at the same time with the maintenance key, per person; beyond that, opening is refused. |
@@ -523,7 +528,7 @@ This group protects access and sensitive actions: arming ([Security](securite.md
 | Wait for a key's arming request | `securite.jetons.armement-attente` | 10 min | 1 to 240 | Without an answer within this delay, the request lapses and the agent sees it. |
 | Duration of an arming granted to a key | `securite.jetons.armement-duree` | 15 min | 1 to 240 | Maximum duration of the approval, for this key and its own actions only; a shorter requested duration is kept. |
 | Proposed duration of a key mandate | `securite.jetons.mandat-duree` | 30 days | 1 to 3650 | Duration proposed in “Give a mandate” (My account › API/MCP keys). |
-| Maximum duration of a key mandate | `securite.jetons.mandat-duree-max` | 90 days | 1 to 3650 | A mandate never lasts longer; it is renewed with the code. |
+| Maximum duration of a key mandate | `securite.jetons.mandat-duree-max` | 90 days | 1 to 3650 | A mandate never lasts longer; it is renewed with the passkey. |
 | Reminder before a mandate ends | `securite.jetons.mandat-rappel` | 3 days | 1 to 60 | The key's owner is told once, this long before the end (bell, and mail per their choices). |
 | Maximum size of an imported configuration file | `securite.configuration.import-max` | 50 MB | 1 to 2048 | Beyond this, the file is refused before any reading; each file of the package is also capped once decompressed. |
 | Automatic backups kept before a database import | `securite.configuration.sauvegardes-gardees` | 3 | 1 to 50 | A backup of the whole database is made before each replacement; beyond this number, the oldest ones are deleted. |
@@ -535,11 +540,11 @@ This group protects access and sensitive actions: arming ([Security](securite.md
 | Tolerated clock skew | `securite.zone.decalage-horloge` | 5 s | 0 to 60 | How far ahead the core's clock may be of the connector's. **Restart required.** |
 | Maximum size of an order | `securite.zone.charge-max` | 256 KB | 16 to 4096 | A larger order is refused by the connector. **Restart required.** |
 | Order numbers kept | `securite.zone.numeros-max` | 100000 numbers | 1000 to 1000000 | Numbers kept by the connector against replay; beyond that, it refuses rather than forgets. **Restart required.** |
-| Console in production: daily passkey | `securite.zone.console-passkey` | Off | — | The console of a production VM is no longer exempt from arming (passkey touched once a day); off, it stays without arming. |
+| Consoles and files in production: passkey | `securite.zone.console-passkey` | Enabled | — | Opening the screen or the terminal of a production VM, or the files of one of its backups, is signed with a passkey. No effect while "Production arming by passkey" is off. |
 | Push to the portal | `securite.portail.poussee` | 2 s | 1 to 60 | Interval between two sends of the clients' view to the portal; client requests come back at the same pace. |
 | Full view to the portal | `securite.portail.vue-complete` | 10 min | 1 to 1440 | Even without change, the whole view goes again to the portal at the latest after this delay ("On for" stays up to date). |
 | Validity of a portal request | `securite.portail.validite-demande` | 10 min | 1 to 1440 | An older client request (link cut too long) is refused rather than run late. |
-| Gestures allowed to clients | `securite.portail.gestes` | Start, Stop, Reboot | — | Gestures a client can request from the portal; nothing ticked: none. The connector rereads its own. |
+| Gestures allowed to clients | `securite.portail.gestes` | Start, Stop, Reboot | — | Gestures a client can request from the portal; nothing ticked: none. A remote connector reads its own, empty by default. |
 | Backups shown to clients | `securite.portail.sauvegardes` | 5 | 1 to 20 | Number of recent backups of each server that the portal shows (and the client can restore). |
 | Server capacity reread | `securite.portail.capacite` | 60 min | 10 to 1440 | CPU max and RAM max over 24 h and 30 days of each server shown on the portal: reread at most at this pace, never at each view. |
 | Server creation date reread | `securite.portail.creation` | 30 min | 5 to 1440 | The portal only offers backups made since the server was created (VM number reused): date reread at most at this pace, and as soon as the server changes name or pool. |
@@ -567,7 +572,7 @@ This group protects access and sensitive actions: arming ([Security](securite.md
 | Audit chain check | `securite.etat.chaine` | 10 min | 1 to 1440 | The audit chain is read again at most at this interval (the page and Health read the last result). |
 | Status page refresh | `securite.etat.rafraichir` | 10 s | 2 to 300 | The {app} status page refreshes itself at this interval. |
 | Production arming by passkey | `securite.zone.armement-passkey` | Off | — | Arming a production datacenter is signed with a passkey, for a precise scope (actions, count, 30 min); the 4-digit code stays for test and lab. |
-| Passkey scope of a schedule | `securite.zone.passkey-programmation-jours` | 30 d | 1 to 365 | Longest period a passkey can sign for a scheduled job, a recurrence or an API/MCP key (bounded series); beyond it, sign again. |
+| Passkey scope of a schedule | `securite.zone.passkey-programmation-jours` | 30 d | 1 to 365 | Longest period a passkey can sign for an API/MCP key, or for a schedule behind a remote connector; beyond it, sign again. The other schedules have no end. |
 | Remote connector outage | `securite.zone.passkey-hors-ligne-minutes` | 60 min | 5 to 10080 | After a longer tunnel outage, the remote connector refuses the passkey scopes seen before: they must be signed again. |
 | Writes per key or job operation | `securite.zone.passkey-ordres-par-operation` | 200 writes | 1 to 10000 | The remote connector counts by itself the writes of each operation of an API/MCP key or job run under passkey; beyond, refused. |
 | Services that can be restarted in a VM | `securite.zone.services-vm` | (empty) | 1000 characters at most | Services a gesture can restart in a VM: key=Linux service|Windows service, separated by “;” (application=myservice|MyService); empty: none. |
@@ -1186,7 +1191,7 @@ This group sets how often pages refresh, how long lists are and the display thre
 
 ### Observability {#observabilite}
 
-This group links {app} to Loki, Prometheus and Grafana ([Metrics and Prometheus](metriques.md)). Three cards come before the settings: Loki (secret and test), Prometheus (scrape token) and Grafana (push of the four provided dashboards). The Loki secret and the Grafana token go to the connector vault, never into a setting or an API response.
+This group links {app} to Loki, Prometheus and Grafana ([Metrics and Prometheus](metriques.md)). Three cards come before the settings: Loki (secret and test), Prometheus (scrape token) and Grafana (push of the four provided dashboards). The Loki secret and the Grafana token go to the connector vault, never into a setting or an API response. Changing the address of Loki, Prometheus or Grafana erases the secret typed for the old one.
 
 | Setting | Key | Default | Bounds | Effect |
 |---|---|---|---|---|

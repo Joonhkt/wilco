@@ -156,6 +156,7 @@ public sealed class WallsController(IWallService walls, IWallLinkService links, 
     /// <response code="200">Link revoked.</response>
     /// <response code="404">Wall or link not found, or link already revoked.</response>
     [HttpDelete("{name}/links/{id:long}")]
+    [AllowedWithoutAudit]
     [Authorize(Roles = UserRoles.ManageDashboards)]
     [Function(Capabilities.SettingsManage)]
     [EnableRateLimiting("strict")]

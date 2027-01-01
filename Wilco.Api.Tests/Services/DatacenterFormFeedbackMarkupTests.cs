@@ -27,6 +27,24 @@ public sealed class DatacenterFormFeedbackMarkupTests
         });
     }
 
+    /// <summary>Another wilco at work: the warning of the test holds what confirms, once; the wizard leaves the test step as soon as it succeeds.</summary>
+    [Test]
+    public void Form_WhenAnotherWilcoIsActive_ShouldWarnOnTheLastStepAndAskThereForWhatConfirms()
+    {
+        var form = Form();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(form, Does.Contain("private ConnectionTestResult? ShownTest => Show(2) || (_Step == 3 && _Test is { Warnings.Count: > 0, PbsAccess: null }) ? _Test : null;"));
+            Assert.That(form, Does.Contain("var warnings = IsWarned ? [_SaveError!.Message] : test.Warnings;"), "the refusal takes the place of the warning");
+            Assert.That(form, Does.Contain("<ApiErrorAlert Error=\"@(IsWarned ? null : _SaveError)\""), "never said twice");
+            Assert.That(form, Does.Contain("@T(\"Tapez {0} pour confirmer\", code)").And.Contain("id=\"dc-confirm-name\""), "code to copy");
+            Assert.That(form, Does.Contain("<OperationTargetCard Target=\"target\"/>"), "production to arm, in the same window");
+            Assert.That(form, Does.Contain("ModuleSigning.SendAsync(_Api, _Js, () => _Api.CreateDatacenterAsync(request))"), "signed, then sent again");
+            Assert.That(form, Does.Contain("ConfirmName = TextRules.NullIfBlank(_ConfirmName)"));
+        });
+    }
+
     [Test]
     public void Form_WhenPveAndPbsFormsShareThePage_ShouldUseOneAnchorEach()
     {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Entities.Models;
 using Entities.Resources;
@@ -53,6 +54,9 @@ public interface IIsoService
     ///     storage), refused if in a drive; partial failure: one line per copy. Failure of all copies: error.
     /// </summary>
     Task<IsoRenameResultDto> RenameAsync(string datacenterId, IsoRenameRequest request, AppUser user, CancellationToken ct);
+
+    /// <summary>Refused (409) while a VM of another datacenter that sees this storage has the ISO in its drive, or may.</summary>
+    Task EnsureUnusedElsewhereAsync(DatacenterRecord datacenter, IsoFileDto file, CancellationToken ct);
 
     /// <summary>
     ///     "Move to": the original of a copied and verified ISO removed through the API (veto, "ISO deleted" audit naming the
@@ -146,10 +150,57 @@ internal sealed class IsoService(
     ISettingsService settings,
     IDbContextFactory<WilcoDbContext> contexts,
     IIsoRenameShell renamer,
+    IPbsWriterService writers,
+    IDatacenterRepository datacenters,
     TimeProvider time,
     ILogger<IsoService> logger) : IIsoService
 {
     private readonly IsoContentCache _Contents = new();
+
+    /// <summary>Names being sent ("datacenter|storage|node|name"), until the end of their Proxmox task: the storage does not list them yet.</summary>
+    private readonly ConcurrentDictionary<string, byte> _Sending = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     One sending at a time under a name: a second one would overwrite the first (409). The name is given back at the end of the Proxmox task, at
+    ///     once if nothing started.
+    /// </summary>
+    private async Task<OperationResult> SendAsync(DatacenterRecord datacenter, IsoLibraryDto library, string target, string fileName, Func<Task<OperationResult>> send)
+    {
+        var key = $"{datacenter.Id}|{library.Storage}|{(library.Shared ? "" : target)}|{fileName}";
+        if (!_Sending.TryAdd(key, 0))
+            throw ApiException.Conflict(F(Messages.Iso_BeingSent, fileName, library.Storage));
+        string? upid = null;
+        try
+        {
+            var result = await send();
+            upid = result.Upid;
+            return result;
+        }
+        finally
+        {
+            if (upid is null)
+                _Sending.TryRemove(key, out _);
+            else
+                _ = GiveBackAsync(key, upid);
+        }
+    }
+
+    private async Task GiveBackAsync(string key, string upid)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(Math.Max(1, settings.GetInteger(IsoSettings.UploadMinutes))));
+            await tracker.WaitAsync(upid, limit.Token);
+        }
+        catch (Exception ex) when (ex is ApiException or OperationCanceledException)
+        {
+            logger.LogInformation("Fin de l'envoi d'ISO {Upid} non suivie : {Message}", upid, ex.Message);
+        }
+        finally
+        {
+            _Sending.TryRemove(key, out _);
+        }
+    }
 
     public async Task<IsoLibraryDto> GetLibraryAsync(string datacenterId, CancellationToken ct, bool kept = false)
     {
@@ -182,7 +233,8 @@ internal sealed class IsoService(
     private void ForgetContents(string datacenterId) => _Contents.Forget(datacenterId);
 
     public async Task<IReadOnlyList<IsoFileDto>> ForNodeAsync(DatacenterRecord datacenter, string node, CancellationToken ct) =>
-        await ReadAsync(datacenter, [.. (await IsoStoragesAsync(datacenter, ct)).Where(s => s.Node == node)], ct);
+        // Without the answer ISOs of the Windows installations (administrator password): only their own job mounts them.
+        [.. (await ReadAsync(datacenter, [.. (await IsoStoragesAsync(datacenter, ct)).Where(s => s.Node == node)], ct)).Where(f => !ReadyTemplateRules.IsAnswerIso(f.VolId))];
 
     public async Task<string> CheckUploadAsync(string datacenterId, string fileName, string? node, long length, CancellationToken ct) =>
         (await PrepareUploadAsync(datacenterId, fileName, node, length, ct)).Library.Storage!;
@@ -192,11 +244,11 @@ internal sealed class IsoService(
     {
         var (datacenter, library, target) = await PrepareUploadAsync(datacenterId, fileName, node, length, ct);
         var timeout = TimeSpan.FromMinutes(settings.GetInteger(IsoSettings.UploadMinutes));
-        var uploaded = await WriteAsync(datacenter, user, AuditActions.IsoUpload, fileName,
+        var uploaded = await SendAsync(datacenter, library, target, fileName, () => WriteAsync(datacenter, user, AuditActions.IsoUpload, fileName,
             $"{fileName} ({DisplayFormat.Bytes(length)}) → {library.Storage}{(library.Shared ? "" : $" ({target})")}",
             F(Messages.Task_IsoUpload, fileName, library.Storage),
             writer => writer.UploadAsync($"nodes/{target}/storage/{Uri.EscapeDataString(library.Storage!)}/upload", [new("content", "iso")], "filename",
-                fileName, content, length, timeout, ct));
+                fileName, content, length, timeout, ct)));
         await ForgetSourceAsync(datacenter.Id, IsoRules.VolId(library.Storage!, fileName), ct);
         return uploaded;
     }
@@ -209,10 +261,10 @@ internal sealed class IsoService(
         var library = await LibraryAsync(datacenter, ct, usage: false);
         var target = Target(library, request.Node, request.FileName);
         await EnsureTemplateRightAsync(datacenter, library.Storage!, ct);
-        var result = await WriteAsync(datacenter, user, AuditActions.IsoUpload, request.FileName,
+        var result = await SendAsync(datacenter, library, target, request.FileName, () => WriteAsync(datacenter, user, AuditActions.IsoUpload, request.FileName,
             $"{IsoRules.ForAudit(request.Url)} → {library.Storage}{(library.Shared ? "" : $" ({target})")}",
             F(Messages.Task_IsoDownload, request.FileName, library.Storage),
-            writer => writer.PostAsync($"nodes/{target}/storage/{Uri.EscapeDataString(library.Storage!)}/download-url", DownloadFields(request), ct));
+            writer => writer.PostAsync($"nodes/{target}/storage/{Uri.EscapeDataString(library.Storage!)}/download-url", DownloadFields(request), ct)));
         await KeepSourceAsync(datacenter.Id, IsoRules.VolId(library.Storage!, request.FileName), request, ct);
         return result;
     }
@@ -299,7 +351,11 @@ internal sealed class IsoService(
         if (ProxmoxValidator.IsoVolume(volId) is { } error)
             throw ApiException.Validation(error);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var library = await LibraryAsync(datacenter, ct);
+        var unread = new List<(string Node, string Name)>();
+        var library = await LibraryAsync(datacenter, ct, unread: unread);
+        // Local storage with several copies: the node is said, never guessed.
+        if (string.IsNullOrEmpty(node) && library.Files.Where(f => f.VolId == volId && !f.Shared).Select(f => f.Node).Distinct(StringComparer.Ordinal).Count() > 1)
+            throw ApiException.Validation(F(Messages.Iso_NodeRequired, volId[..volId.IndexOf(':', StringComparison.Ordinal)]));
         var file = library.Files.FirstOrDefault(f => f.VolId == volId && (f.Shared || string.IsNullOrEmpty(node) || f.Node == node))
                    ?? throw ApiException.NotFound(F(Messages.Iso_NotFound, volId));
         // An ISO in a VM drive: deleting it would prevent the VM from booting; eject it first.
@@ -309,6 +365,8 @@ internal sealed class IsoService(
                 ObjectList.Block(file.UsedBy.Select(v => v.Name))));
         }
 
+        EnsureUsageRead(file, unread);
+        await EnsureUnusedElsewhereAsync(datacenter, file, ct);
         // Without Datastore.Allocate on the storage, Proxmox refuses: say so beforehand.
         if (library.DeletableStorages is { } deletable && !deletable.Contains(file.Storage, StringComparer.Ordinal))
             throw ApiException.InvalidState(F(Messages.Iso_MissingDeleteRight, datacenter.Name, $"/storage/{file.Storage}"));
@@ -328,7 +386,8 @@ internal sealed class IsoService(
             throw ApiException.Validation(error);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         // Only the ISO's storage is re-read (its copies, the VM drives of the nodes that see it), not the library.
-        var files = await StorageFilesAsync(datacenter, request.VolId[..request.VolId.IndexOf(':', StringComparison.Ordinal)], ct);
+        var unread = new List<(string Node, string Name)>();
+        var files = await StorageFilesAsync(datacenter, request.VolId[..request.VolId.IndexOf(':', StringComparison.Ordinal)], unread, ct);
         var all = files.Where(f => f.VolId == request.VolId).ToList();
         var copies = all.Where(f => f.Shared || string.IsNullOrEmpty(request.Node) || f.Node == request.Node).Take(all.Any(f => f.Shared) ? 1 : int.MaxValue).ToList();
         if (copies.Count == 0)
@@ -339,6 +398,9 @@ internal sealed class IsoService(
         // In a VM drive (on any copy): renaming it would break its drive, like deleting it.
         if (all.SelectMany(f => f.UsedBy).DistinctBy(v => v.VmId).ToList() is { Count: > 0 } used)
             throw ApiException.InvalidState(F(Messages.Iso_RenameInUse, file.Name, ObjectList.Block(used.Select(v => v.Name))));
+        foreach (var copy in copies)
+            EnsureUsageRead(copy, unread);
+        await EnsureUnusedElsewhereAsync(datacenter, file, ct);
         // Name taken: said before sending anything (on each targeted node for a local storage).
         if (files.Any(f => f.Storage == file.Storage && f.Name.Equals(request.NewName, StringComparison.OrdinalIgnoreCase) && (f.Shared || copies.Any(c => c.Node == f.Node))))
             throw ApiException.Conflict(F(Messages.Iso_AlreadyExists, request.NewName, file.Storage));
@@ -363,6 +425,10 @@ internal sealed class IsoService(
 
     public async Task RemoveMovedAsync(DatacenterRecord datacenter, IsoFileDto source, string targetVolId, bool lastCopy, AppUser user, CancellationToken ct)
     {
+        var unread = new List<(string Node, string Name)>();
+        await UsageAsync(datacenter, ct, unread: unread);
+        EnsureUsageRead(source, unread);
+        await EnsureUnusedElsewhereAsync(datacenter, source, ct);
         await WriteAsync(datacenter, user, AuditActions.IsoDelete, source.Name, $"{(source.Shared ? source.VolId : $"{source.VolId} ({source.Node})")} → {targetVolId}",
             F(Messages.Task_IsoDelete, source.Name),
             writer => writer.DeleteAsync($"nodes/{source.Node}/storage/{Uri.EscapeDataString(source.Storage)}/content/{Uri.EscapeDataString(source.VolId)}", ct: ct));
@@ -470,7 +536,8 @@ internal sealed class IsoService(
     ///     <c>usage</c> set to false for an upload or a download: they do not read "in the drive of", and save themselves reading the
     ///     configuration of each VM of the datacenter (one per VM, twice per upload).
     /// </remarks>
-    private async Task<IsoLibraryDto> LibraryAsync(DatacenterRecord datacenter, CancellationToken ct, bool usage = true, bool kept = false)
+    private async Task<IsoLibraryDto> LibraryAsync(DatacenterRecord datacenter, CancellationToken ct, bool usage = true, bool kept = false,
+        List<(string Node, string Name)>? unread = null)
     {
         var storages = await IsoStoragesAsync(datacenter, ct);
         var files = await ContentsAsync(datacenter, storages, kept, ct);
@@ -478,7 +545,7 @@ internal sealed class IsoService(
         var (storage, source) = IsoRules.ChooseStorage(candidates, files, settings.GetText(IsoSettings.Storage));
         var target = storages.Where(s => s.Storage == storage).ToList();
         var drivers = settings.GetText(IsoSettings.DriversUrl);
-        files = IsoRules.WithSources(IsoRules.WithUsage(files, usage ? await UsageAsync(datacenter, ct) : []), await SourcesAsync(datacenter.Id, ct));
+        files = IsoRules.WithSources(IsoRules.WithUsage(files, usage ? await UsageAsync(datacenter, ct, unread: unread) : []), await SourcesAsync(datacenter.Id, ct));
         var deletable = await DeletableStoragesAsync(datacenter, files.Select(f => f.Storage), ct);
         return new IsoLibraryDto
         {
@@ -552,15 +619,59 @@ internal sealed class IsoService(
         return target;
     }
 
+    /// <summary>Before an ISO is removed or renamed: a VM that may have it in its drive but could not be read refuses the action (409, named).</summary>
+    private static void EnsureUsageRead(IsoFileDto file, IEnumerable<(string Node, string Name)> unread)
+    {
+        if (unread.Where(v => file.Shared || v.Node == file.Node).Select(v => v.Name).ToList() is { Count: > 0 } names)
+            throw ApiException.InvalidState(F(Messages.Iso_UsageUnread, file.Name, ObjectList.Block(names)));
+    }
+
     /// <summary>
-    ///     ISOs in a CD drive of each VM (configurations read a few at a time): volume, VM node, VM. An unreadable
-    ///     configuration is skipped (the VM does not count).
+    ///     The same in the drives of the other datacenters that see this storage, or may; their VMs are not named, the person may not see them. One that
+    ///     does not answer: refused.
+    /// </summary>
+    public async Task EnsureUnusedElsewhereAsync(DatacenterRecord datacenter, IsoFileDto file, CancellationToken ct)
+    {
+        var sharing = await writers.BackupStorageSharingAsync(datacenter, file.Storage, ct);
+        if (sharing.Alone)
+            return;
+        var others = (await datacenters.GetAllAsync(ct)).Where(d => d.Id != datacenter.Id && sharing.Others.Contains(d.Id, StringComparer.Ordinal)).ToList();
+        if (others.Count == 0)
+            throw Unread(datacenter.Name);
+        foreach (var other in others)
+        {
+            var volumes = sharing.OtherStorages.Where(s => s.DatacenterId == other.Id).Select(s => IsoRules.VolId(s.Storage, file.Name)).ToHashSet(StringComparer.Ordinal);
+            var unread = new List<(string Node, string Name)>();
+            IReadOnlyList<(string VolId, string Node, IsoUseDto Vm)> loaded;
+            try
+            {
+                loaded = await UsageAsync(other, ct, unread: unread);
+            }
+            catch (ApiException ex)
+            {
+                logger.LogInformation("ISO {Name}: the drives of {Datacenter} cannot be read ({Message})", file.Name, other.Name, ex.Message);
+                throw Unread(other.Name);
+            }
+
+            if (loaded.Any(l => volumes.Contains(l.VolId)))
+                throw ApiException.InvalidState(F(Messages.Iso_InUseElsewhere, file.Name, other.Name));
+            if (volumes.Count == 0 || unread.Count > 0)
+                throw Unread(other.Name);
+        }
+
+        ApiException Unread(string name) => ApiException.InvalidState(F(Messages.Iso_ElsewhereUnread, file.Name, name));
+    }
+
+    /// <summary>
+    ///     ISOs in a CD drive of each VM and template (configurations read a few at a time): volume, VM node, VM. An unreadable
+    ///     configuration does not count in the drive; it is added to <paramref name="unread" />.
     /// </summary>
     private async Task<IReadOnlyList<(string VolId, string Node, IsoUseDto Vm)>> UsageAsync(DatacenterRecord datacenter, CancellationToken ct,
-        IReadOnlySet<string>? nodes = null)
+        IReadOnlySet<string>? nodes = null, List<(string Node, string Name)>? unread = null)
     {
         var reader = clients.CreateReader(datacenter);
-        var vms = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g is { Type: GuestType.Qemu, IsTemplate: false } && (nodes is null || nodes.Contains(g.Node)))
+        var silent = new ConcurrentBag<(string Node, string Name)>();
+        var vms = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g.Type == GuestType.Qemu && (nodes is null || nodes.Contains(g.Node)))
             .ToList();
         using var gate = new SemaphoreSlim(8);
         var loaded = await Task.WhenAll(vms.Select(async g =>
@@ -575,6 +686,7 @@ internal sealed class IsoService(
             catch (ApiException ex)
             {
                 logger.LogDebug("ISO : configuration de {Guest} illisible ({Message})", g.Name, ex.Message);
+                silent.Add((g.Node, g.Name));
                 return [];
             }
             finally
@@ -582,17 +694,20 @@ internal sealed class IsoService(
                 gate.Release();
             }
         }));
+        unread?.AddRange(silent.OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase));
         return [.. loaded.SelectMany(l => l)];
     }
 
     /// <summary>ISOs of a single storage (each node that sees it), with the VMs that have them in a drive: renaming.</summary>
-    private async Task<IReadOnlyList<IsoFileDto>> StorageFilesAsync(DatacenterRecord datacenter, string storage, CancellationToken ct)
+    private async Task<IReadOnlyList<IsoFileDto>> StorageFilesAsync(DatacenterRecord datacenter, string storage, List<(string Node, string Name)> unread,
+        CancellationToken ct)
     {
         var storages = (await IsoStoragesAsync(datacenter, ct)).Where(s => string.Equals(s.Storage, storage, StringComparison.Ordinal)).ToList();
         if (storages.Count == 0)
             return [];
         var files = await ReadAsync(datacenter, storages, ct);
-        return IsoRules.WithUsage(files, await UsageAsync(datacenter, ct, storages.Select(s => s.Node).ToHashSet(StringComparer.Ordinal)));
+        return IsoRules.WithUsage(files, await UsageAsync(datacenter, ct,
+            storages.Any(s => s.Shared) ? null : storages.Select(s => s.Node).ToHashSet(StringComparer.Ordinal), unread));
     }
 
     /// <summary>Active storages that accept ISOs, on the online nodes.</summary>

@@ -85,11 +85,15 @@ internal sealed class HostBackupService(
         if (target is null)
             return dto with { Nights = HostBackupRules.Nights([], time.GetUtcNow(), time.LocalTimeZone, NightTime, Keep) };
 
+        dto = dto with { NightHeld = await NightHeldAsync(datacenter, target.Server, ct) };
         try
         {
-            var copies = (await CopiesAsync(target, datacenter, node, ct)).Select(c => c.Copy).ToList();
+            var (read, isPartial) = await CopiesAsync(target, datacenter, node, ct);
+            var copies = read.Select(c => c.Copy).ToList();
             return dto with
             {
+                ReadError = isPartial ? F(Messages.HostBackup_CopiesUnreadable, target.Server.Name, Messages.PbsOps_GroupNotWhole)
+                    : target.Server.TokenSecret.Length == 0 ? SecretProblem(target.Server) : null,
                 Copies = copies, Nights = HostBackupRules.Nights([.. copies.Select(c => c.Time)], time.GetUtcNow(), time.LocalTimeZone, NightTime, Keep)
             };
         }
@@ -101,6 +105,15 @@ internal sealed class HostBackupService(
                 Nights = HostBackupRules.Nights([], time.GetUtcNow(), time.LocalTimeZone, NightTime, Keep)
             };
         }
+    }
+
+    /// <summary>What keeps <see cref="RunNightlyAsync" /> from saving the hosts of this datacenter on this PBS. "Back up now" does not depend on it.</summary>
+    private async Task<string?> NightHeldAsync(DatacenterRecord datacenter, DatacenterRecord server, CancellationToken ct)
+    {
+        if (!settings.GetBoolean(SauvegardeHoteSettings.Nightly))
+            return null;
+        var waits = await datacenters.GetAutomaticWaitsAsync(ct);
+        return new[] { datacenter, server }.FirstOrDefault(p => waits.ContainsKey(p.Id)) is { } point ? F(Messages.HostBackup_NightNotAllowed, point.Name) : null;
     }
 
     public async Task<HostBackupDto> BackupAsync(string datacenterId, string node, AppUser user, CancellationToken ct)
@@ -133,13 +146,14 @@ internal sealed class HostBackupService(
 
         var copy = DateTimeOffset.FromUnixTimeSeconds(request.BackupTime);
         // Copy of the stable id, or old one (id drawn from the datacenter name): restored from its own group.
-        if ((await CopiesAsync(target, datacenter, node, ct)).FirstOrDefault(c => c.Copy.Time == copy) is not { Id: { } group })
-            throw ApiException.NotFound(F(Messages.HostRestore_CopyGone, TimeZoneInfo.ConvertTime(copy, time.LocalTimeZone).ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)));
+        var (copies, isPartial) = await CopiesAsync(target, datacenter, node, ct);
+        if (copies.FirstOrDefault(c => c.Copy.Time == copy) is not { Id: { } group })
+            throw isPartial ? ApiException.InvalidState(F(Messages.HostBackup_CopiesUnreadable, target.Server.Name, Messages.PbsOps_GroupNotWhole)) : ApiException.NotFound(F(Messages.HostRestore_CopyGone, TimeZoneInfo.ConvertTime(copy, time.LocalTimeZone).ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)));
         var argument = HostBackupRules.RestoreArgument(request.BackupTime, request.Parts, HostBackupRules.Stamp(copy, time.LocalTimeZone),
                            group, target.Namespace, target.Repository)
                        ?? throw ApiException.InvalidState(F(Messages.HostBackup_BadRepository, target.Server.Name));
         var input = HostBackupRules.Input(target.Server.TokenSecret, target.Fingerprint)
-                    ?? throw ApiException.InvalidState(F(Messages.HostBackup_BadSecret, target.Server.Name));
+                    ?? throw ApiException.InvalidState(SecretProblem(target.Server));
 
         // Arming veto, audit (success and failure) and output: NodeSshService, like any command that modifies the node.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -166,7 +180,7 @@ internal sealed class HostBackupService(
         if (!settings.GetBoolean(SauvegardeHoteSettings.Nightly) || !await ssh.IsReadyAsync(ct))
             return;
         var slot = HostBackupRules.LatestSlot(time.GetUtcNow(), time.LocalTimeZone, NightTime);
-        foreach (var datacenter in await datacenters.GetAllAsync(ct))
+        foreach (var datacenter in await datacenters.GetAutomaticAsync(ct))
         {
             var joined = await ssh.JoinedAsync(datacenter.Id, ct);
             if (joined.Count == 0)
@@ -175,6 +189,13 @@ internal sealed class HostBackupService(
             if (target is null)
             {
                 logger.LogDebug("Sauvegarde des hôtes de {Datacenter} sautée : {Problem}", datacenter.Name, problem);
+                continue;
+            }
+
+            // The copies are written there.
+            if ((await pbsServers.GetAutomaticWaitsAsync(ct)).ContainsKey(target.Server.Id))
+            {
+                logger.LogWarning("Backup of the hosts of {Datacenter} skipped: {Pbs} not allowed yet", datacenter.Name, target.Server.Name);
                 continue;
             }
 
@@ -204,7 +225,7 @@ internal sealed class HostBackupService(
                 try
                 {
                     // Already a copy since the slot ("Back up now", API restart): nothing to redo this night.
-                    if ((await CopiesAsync(target, datacenter, node, ct)).Any(c => c.Copy.Time >= slot))
+                    if ((await CopiesAsync(target, datacenter, node, ct)).Copies.Any(c => c.Copy.Time >= slot))
                     {
                         _Attempted[key] = slot;
                         continue;
@@ -235,7 +256,7 @@ internal sealed class HostBackupService(
         var input = HostBackupRules.Input(target.Server.TokenSecret, target.Fingerprint);
         if (argument is null || input is null)
         {
-            run = new NodeSshRun(false, F(argument is null ? Messages.HostBackup_BadRepository : Messages.HostBackup_BadSecret, target.Server.Name), null);
+            run = new NodeSshRun(false, argument is null ? F(Messages.HostBackup_BadRepository, target.Server.Name) : SecretProblem(target.Server), null);
             await audit.LogAsync(user, AuditActions.NodeHostBackup, AuditEntityTypes.Node, node, new AuditContext
             {
                 EntityName = node, Datacenter = datacenter, Success = false, Detail = AuditDetail.Failure(details, run.Error)
@@ -269,9 +290,10 @@ internal sealed class HostBackupService(
     ///     Copies of the host in the PBS, most recent first, with the group of each: host/dc&lt;n&gt;-&lt;nœud&gt; (stable id), then
     ///     the old ones under host/&lt;nom du datacenter&gt;-&lt;nœud&gt;, read again to be shown and restored (never purged).
     /// </summary>
-    private async Task<IReadOnlyList<(HostBackupCopyDto Copy, string Id)>> CopiesAsync(HostBackupTarget target, DatacenterRecord datacenter, string node,
-        CancellationToken ct)
+    private async Task<(IReadOnlyList<(HostBackupCopyDto Copy, string Id)> Copies, bool IsPartial)> CopiesAsync(HostBackupTarget target, DatacenterRecord datacenter,
+        string node, CancellationToken ct)
     {
+        var isPartial = false;
         var ids = new[] { HostBackupRules.BackupId(datacenter.Number, node), HostBackupRules.LegacyBackupId(datacenter.Name, node) }
             .OfType<string>().Distinct(StringComparer.Ordinal).ToList();
         var copies = new List<(HostBackupCopyDto Copy, string Id)>();
@@ -280,14 +302,19 @@ internal sealed class HostBackupService(
             var query = new Dictionary<string, string?> { ["backup-type"] = "host", ["backup-id"] = id };
             if (!string.IsNullOrEmpty(target.Namespace))
                 query["ns"] = target.Namespace;
-            var snapshots = await clients.CreateReader(target.Server)
-                .GetAsync<List<PbsSnapshot>>($"admin/datastore/{Uri.EscapeDataString(target.Datastore)}/snapshots", query, ct);
+            var (snapshots, isCut) = await clients.CreateReader(target.Server)
+                .GetListAsync<List<PbsSnapshot>>($"admin/datastore/{Uri.EscapeDataString(target.Datastore)}/snapshots", query, null, ct);
+            isPartial |= isCut;
             copies.AddRange(snapshots.Where(s => s.BackupType == "host" && s.BackupId == id)
-                .Select(s => (new HostBackupCopyDto { Time = DateTimeOffset.FromUnixTimeSeconds(s.BackupTime), Size = s.Size ?? 0 }, id)));
+                .Select(s => (new HostBackupCopyDto { Time = PbsUnixTime.FromSeconds(s.BackupTime), Size = s.Size ?? 0 }, id)));
         }
 
-        return [.. copies.OrderByDescending(c => c.Copy.Time)];
+        return ([.. copies.OrderByDescending(c => c.Copy.Time)], isPartial);
     }
+
+    /// <summary>The node sends its copy with the secret of wilco: a module that keeps the PBS does not give its own.</summary>
+    private static string SecretProblem(DatacenterRecord server) =>
+        F(server.TokenSecret.Length == 0 ? Messages.Error_Proxmox_NoSecret : Messages.HostBackup_BadSecret, server.Name);
 
     /// <summary>No key, node not reached or script too old for "host-backup": the reason, otherwise null.</summary>
     private async Task<string?> SshProblemAsync(DatacenterRecord datacenter, string node, CancellationToken ct)

@@ -84,9 +84,10 @@ internal sealed record McpTarget(string DatacenterId, int? VmId = null, string? 
 ///     Action that requires arming on a production datacenter: its identifier (TokenArmingRules), the VM or the name, the target node.
 ///     On a PBS server (<see cref="TokenArmingTarget.Pbs" />): <see cref="Datacenter" /> is the server, armed as on screen; on a client
 ///     (<see cref="TokenArmingTarget.Client" />): the client's datacenter, and <see cref="TargetId" /> its code.
+///     <see cref="Content" />: exact command of a free command; its approval covers it alone, once.
 /// </summary>
 internal sealed record McpGesture(DatacenterRecord Datacenter, string Gesture, int? VmId, string? Name = null, string? TargetNode = null,
-    TokenArmingTarget Kind = TokenArmingTarget.Datacenter, string? TargetId = null);
+    TokenArmingTarget Kind = TokenArmingTarget.Datacenter, string? TargetId = null, string? Content = null);
 
 /// <summary>The tool did nothing: the arming is requested, or already pending; the text gives the link to have clicked.</summary>
 internal sealed class McpArmingNeededException(string message) : Exception(message);
@@ -120,9 +121,8 @@ internal sealed class InfraMcpGate(
     public async Task<DatacenterDto?> FindDatacenterAsync(string datacenter, CancellationToken ct) =>
         InfraMcpRules.FindDatacenter(await datacenters.GetAllAsync(User, ct), datacenter);
 
-    /// <summary>Does the call's key open commands in the guest ("commands" right explicitly ticked)? Without a key: yes.</summary>
-    public bool OpensCommands =>
-        ApiTokenScopes.OpensCommands(http.HttpContext is { } context && PersonalTokenAuthenticationHandler.IsTokenRequest(context), ApiTokenScopeMap.Grants(http.HttpContext));
+    /// <summary>Refusal of what opens a VM, without the right of a free command there (<see cref="GuestCommandRight" />); null: the right is held.</summary>
+    public ApiException? GuestCommandRefusal(IAccessContext access, GuestContext guest) => access.GuestCommandRefusal(http.HttpContext, guest);
 
     /// <summary>
     ///     Datacenter visible to the person, by identifier, name or number ("1"): a datacenter outside their scope is unknown to them,
@@ -236,30 +236,34 @@ internal sealed class InfraMcpGate(
 
     /// <summary>
     ///     Arming of the actions before acting: all open (test datacenter, person armed, current approval of this token) → the approvals to
-    ///     carry during the action; otherwise nothing is done and the link of each request (created, or already pending) is returned.
+    ///     carry during the action; otherwise nothing is done and the link of each request (created, or already pending) is returned. An approval
+    ///     is used up here, for this call. <paramref name="refused" />: after a refusal of the veto on an action exempt from arming, whose mandate has
+    ///     already been read there.
     /// </summary>
-    private async Task<IReadOnlyList<(DatacenterRecord Datacenter, DateTimeOffset Until)>> ArmAsync(IReadOnlyList<McpGesture> gestures, CancellationToken ct)
+    private async Task<IReadOnlyList<(DatacenterRecord Datacenter, DateTimeOffset Until)>> ArmAsync(IReadOnlyList<McpGesture> gestures, CancellationToken ct,
+        bool refused = false)
     {
         var granted = new List<(DatacenterRecord, DateTimeOffset)>();
         var waiting = new List<TokenArmingRequestDto>();
         var missing = new List<McpGesture>();
         var byMandate = new List<McpGesture>();
+        var once = new List<(McpGesture Gesture, long Request, DateTimeOffset Until)>();
         foreach (var gesture in gestures)
         {
             var user = User;
             if (arming.IsArmed(user.ArmingId, gesture.Datacenter))
                 continue;
             var found = await requests.FindForToolAsync(gesture.Datacenter, gesture.Gesture, gesture.VmId, gesture.Name, gesture.TargetNode, user, ct,
-                gesture.Kind, gesture.TargetId);
+                gesture.Kind, gesture.TargetId, gesture.Content);
             if (found is { State: TokenArmingState.Granted, GrantedUntil: { } until })
             {
-                granted.Add((gesture.Datacenter, until));
+                once.Add((gesture, found.Id, until));
                 continue;
             }
 
             // Current mandate of the key on this action and this target: this single call goes through without asking anything. Only decided here: the
             // mandate is only counted and audited (with its number) if no other action of the call remains to be armed.
-            if (gesture.Kind == TokenArmingTarget.Datacenter && mandates is not null
+            if (!refused && gesture.Kind == TokenArmingTarget.Datacenter && mandates is not null
                                                               && await mandates.CoversAsync(user, gesture.Datacenter, gesture.Gesture, gesture.VmId, ct))
             {
                 byMandate.Add(gesture);
@@ -272,6 +276,15 @@ internal sealed class InfraMcpGate(
                 missing.Add(gesture);
         }
 
+        // Approval used up right here, before the action runs (one approval may cover several VMs of this call); used by a simultaneous call in the
+        // meantime, the action is requested again.
+        if (waiting.Count == 0 && missing.Count == 0)
+            foreach (var request in once.GroupBy(o => o.Request))
+                if (await requests.UseOnceAsync(request.Key, User, ct))
+                    granted.AddRange(request.Select(o => (o.Gesture.Datacenter, o.Until)));
+                else
+                    missing.AddRange(request.Select(o => o.Gesture));
+
         if (waiting.Count == 0 && missing.Count == 0)
             foreach (var gesture in byMandate)
                 if (await mandates!.UseAsync(User, gesture.Datacenter, gesture.Gesture, gesture.VmId, ct) is not null)
@@ -281,7 +294,7 @@ internal sealed class InfraMcpGate(
                     missing.Add(gesture);
 
         // Same action on several VMs of a datacenter (create_snapshots): a single request, a single link, for all these VMs.
-        foreach (var group in missing.GroupBy(g => (g.Datacenter.Id, g.Gesture, g.TargetNode, OnVm: g.VmId is not null, g.Kind, g.TargetId)))
+        foreach (var group in missing.GroupBy(g => (g.Datacenter.Id, g.Gesture, g.TargetNode, OnVm: g.VmId is not null, g.Kind, g.TargetId, g.Content)))
             waiting.Add(await RequestAsync([.. group], ct));
 
         if (waiting.Count > 0 && McpArmingCall.Current is { } call)
@@ -296,21 +309,26 @@ internal sealed class InfraMcpGate(
 
     /// <summary>
     ///     Action armed then run, under the approvals found (set right here: a context set in a called asynchronous method would not come back
-    ///     to the caller). An arming refusal raised anyway by the veto (backup exemption that does not apply, approval expired in the meantime)
-    ///     becomes the arming request of this action, and nothing is done.
+    ///     to the caller). An approval covers this exact call (<see cref="McpArmingCall.Content" />), once. Action exempt from arming on screen
+    ///     (<paramref name="armFirst" /> false): under its approval if it has one; otherwise a refusal of the veto on its first write becomes its arming
+    ///     request, nothing is done. Refusal once an armed action has started (approval ended in the meantime): returned as is, part of the action
+    ///     may be done and its preview is not given back.
     /// </summary>
     public async Task<T> RunArmedAsync<T>(IReadOnlyList<McpGesture> gestures, Func<Task<T>> action, CancellationToken ct, bool armFirst = true)
     {
-        var grants = armFirst ? await ArmAsync(gestures, ct) : [];
+        gestures = [.. gestures.Select(g => g with { Content = g.Content ?? McpArmingCall.Current?.Content })];
+        var grants = armFirst || await AllGrantedAsync(gestures, ct) ? await ArmAsync(gestures, ct) : [];
         var user = User;
         var scopes = grants.Select(g => arming.EnterToolGrant(user.ArmingId, g.Datacenter, g.Until)).ToList();
         try
         {
+            McpPreviewRules.StartCurrent();
             return await action();
         }
         catch (ApiException ex) when (ex.Code == ApiErrorCodes.DatacenterLocked && gestures.Count > 0)
         {
-            await ArmAsync(gestures, ct);
+            if (!armFirst && grants.Count == 0)
+                await ArmAsync(gestures, ct, refused: true);
             throw new McpException(ex.Message, ex);
         }
         finally
@@ -318,6 +336,21 @@ internal sealed class InfraMcpGate(
             for (var i = scopes.Count - 1; i >= 0; i--)
                 scopes[i].Dispose();
         }
+    }
+
+    /// <summary>Does each action that still needs arming have its approval, not used yet?</summary>
+    private async Task<bool> AllGrantedAsync(IReadOnlyList<McpGesture> gestures, CancellationToken ct)
+    {
+        var found = false;
+        foreach (var gesture in gestures.Where(g => !arming.IsArmed(User.ArmingId, g.Datacenter)))
+        {
+            if (await requests.FindForToolAsync(gesture.Datacenter, gesture.Gesture, gesture.VmId, gesture.Name, gesture.TargetNode, User, ct, gesture.Kind,
+                    gesture.TargetId, gesture.Content) is not { State: TokenArmingState.Granted })
+                return false;
+            found = true;
+        }
+
+        return found;
     }
 
     /// <summary>VM of the target (re-read: the node changes after a migration), 404 outside the scope as in the API.</summary>
@@ -331,8 +364,9 @@ internal sealed class InfraMcpGate(
     {
         var gesture = same[0];
         // Datacenter: roles and function of the request in the API. PBS or client: the tool has already passed the check of its action on this
-        // target; whoever approves must be able to arm this server or this client (TokenArmingService).
-        if (gesture.Kind == TokenArmingTarget.Datacenter)
+        // target; whoever approves must be able to arm this server or this client (TokenArmingService). New client: the same, a client operator
+        // may deploy without being able to arm the datacenter themselves.
+        if (gesture.Kind == TokenArmingTarget.Datacenter && gesture.Gesture != TokenArmingRules.ClientDeploy)
         {
             var mirror = new McpMirrorAttribute(typeof(TokenArmingController), nameof(TokenArmingController.CreateAsync));
             await CheckAsync(mirror, new McpTarget(gesture.Datacenter.Id), "request_arming", false, ct);
@@ -342,8 +376,9 @@ internal sealed class InfraMcpGate(
         {
             Gestures = [gesture.Gesture],
             VmIds = [.. same.Select(g => g.VmId).OfType<int>().Distinct()],
-            Names = [.. same.Where(g => g.VmId is null || TokenArmingRules.FindGesture(g.Gesture)?.Named == true).Select(g => g.Name).OfType<string>().Where(n => n.Length > 0).Distinct(StringComparer.Ordinal)],
-            TargetNode = gesture.Gesture == TokenArmingRules.Migrate ? gesture.TargetNode : null
+            Names = [.. same.Where(g => g.VmId is null || TokenArmingRules.FindGesture(g.Gesture) is { Named: true } or { WithContent: true }).Select(g => g.Name).OfType<string>().Where(n => n.Length > 0).Distinct(StringComparer.Ordinal)],
+            TargetNode = gesture.Gesture == TokenArmingRules.Migrate ? gesture.TargetNode : null,
+            Content = gesture.Content
         }, User, ct, gesture.Kind, gesture.TargetId);
     }
 

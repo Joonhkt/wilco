@@ -19,7 +19,7 @@ using static Entities.Localization.Text;
 namespace Wilco.Api.Controllers;
 
 /// <summary>
-///     "Add a production": enrollment token, linking (6-digit code then the admin's passkey, or their arming when the passkey
+///     "Add a production": enrollment token, linking (code compared then the admin's passkey, or their arming when the passkey
 ///     setting is off), removal of a connector; and the VM's two anonymous calls (request, pickup), judged on the single-use token and the
 ///     pickup ticket.
 /// </summary>
@@ -76,6 +76,8 @@ public sealed class ConnecteursController(
     public async Task<ActionResult<ApiResponse<AjouterProdDto>>> AddAsync([FromBody] AjouterProdRequest request, [FromQuery] string? coeur,
         CancellationToken ct)
     {
+        var adresse = CommandeEnrolement.AdresseCoeur(coeur) ?? CommandeEnrolement.AdresseCoeur($"https://{Request.Host}")
+            ?? throw ApiException.Validation(Messages.Error_Validation_Data);
         var noms = (await datacenters.GetAllAsync(ct)).ToDictionary(d => d.Id, d => d.Name, StringComparer.Ordinal);
         var choisis = (request.Datacenters ?? []).Where(noms.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
         if (enrolements.Creer(request.Nom ?? "", choisis, users.Current.Email, out var remplaces) is not var (enrolement, jeton))
@@ -94,17 +96,15 @@ public sealed class ConnecteursController(
         {
             EntityName = enrolement.Nom, Detail = AuditDetail.Of(nameof(Messages.AuditText_Connecteur_Added), enrolement.Nom)
         });
-        var adresse = Uri.TryCreate(coeur, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
-            ? uri.GetLeftPart(UriPartial.Authority)
-            : $"https://{Request.Host}";
         var image = string.IsNullOrWhiteSpace(options.Value.ConnecteurImage)
             ? CommandeEnrolement.ImageParDefaut(typeof(ConnecteursController).Assembly.GetName().Version)
             : options.Value.ConnecteurImage.Trim();
+        var surParole = !settings.GetBoolean(ZoneSettings.ProductionPasskey);
         return Ok(ApiResponse<AjouterProdDto>.Ok(new AjouterProdDto
         {
             Id = enrolement.Id, Expire = enrolement.Expire,
-            Commande = CommandeEnrolement.Construire(image, adresse, jeton, enrolements.Ac.Empreinte),
-            CommandeLxc = CommandeEnrolement.ConstruireLxc(settings.GetText(ZoneSettings.ConnecteurLxcScript), adresse, jeton, enrolements.Ac.Empreinte)
+            Commande = CommandeEnrolement.Construire(image, adresse, jeton, enrolements.Ac.Empreinte, surParole),
+            CommandeLxc = CommandeEnrolement.ConstruireLxc(settings.GetText(ZoneSettings.ConnecteurLxcScript), adresse, jeton, enrolements.Ac.Empreinte, surParole)
         }));
     }
 
@@ -169,10 +169,20 @@ public sealed class ConnecteursController(
     public async Task<ActionResult<ApiResponse<ConnecteurDto>>> RemoveAsync(string id, CancellationToken ct)
     {
         // Removing a linked connector cuts off a production: arming required on each of its datacenters (passkey when the setting is on, n° 16).
-        if (enrolements.Trouver(id) is { Etat: EtatEnrolement.Lie } lie)
+        var lie = enrolements.Trouver(id) is { Etat: EtatEnrolement.Lie } trouve ? trouve : null;
+        if (lie is not null)
             await ExigerArmesAsync(lie.Datacenters, Messages.Error_Enrolement_UnarmedRemove, ct);
 
-        var fini = enrolements.Revoquer(id) ?? throw ApiException.NotFound(Messages.Error_Enrolement_NotPending);
+        var fini = enrolements.Revoquer(id, lieAdmis: lie is not null);
+        if (fini is null && lie is null && enrolements.Trouver(id) is { Etat: EtatEnrolement.Lie } lieDepuis)
+        {
+            // Linked since the check: a production now, with the same arming as any other.
+            await ExigerArmesAsync(lieDepuis.Datacenters, Messages.Error_Enrolement_UnarmedRemove, ct);
+            fini = enrolements.Revoquer(id);
+        }
+
+        if (fini is null)
+            throw ApiException.NotFound(Messages.Error_Enrolement_NotPending);
         if (fini.Etat == EtatEnrolement.Revoque)
         {
             await distants.Obtenir(id).FermerAsync("Connecteur sorti");
@@ -319,7 +329,7 @@ public sealed class ConnecteursController(
         var lie = enrolements.Lier(id, users.Current.Email) ?? throw ApiException.Validation(Messages.Error_Enrolement_NotPending);
         foreach (var dc in lie.Datacenters)
             clients.Evict(dc);
-        await audit.LogAsync(users.Current, AuditActions.Update, AuditEntityTypes.Security, id, new AuditContext
+        await audit.LogAsync(users.Current, AuditActions.Update, AuditEntityTypes.Security, lie.Id, new AuditContext
         {
             EntityName = lie.Nom, Detail = AuditDetail.Of(nameof(Messages.AuditText_Connecteur_Linked), lie.Nom)
         });

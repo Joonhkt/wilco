@@ -247,6 +247,9 @@ throughput in the tooltip. *@
     [Parameter]
     public int DeepKey { get; set; }
 
+    /// <summary>Datacenter of the background readings.</summary>
+    private string? _DeepFor;
+
     private int _PeakHours = (int)SettingRules.DefaultInteger(InterfaceSettings.PeakHours);
     private int _AverageMinutes = 5;
     private int _SparkMinutes = 2;
@@ -283,9 +286,13 @@ throughput in the tooltip. *@
     {
         var target = LiveTarget.ForDatacenter(Overview.Datacenter.Id);
         _LiveTargets = Overview.Partial || !Overview.Health.Reachable ? [] : _LiveTargets is [var current] && current == target ? _LiveTargets : [target];
-        if (_DeepRead == DeepKey)
+        var changed = _DeepFor != Overview.Datacenter.Id;
+        if (_DeepRead == DeepKey && !changed)
             return;
-        _DeepRead = DeepKey;
+        (_DeepRead, _DeepFor) = (DeepKey, Overview.Datacenter.Id);
+        // Another datacenter: the network and the schedules of the previous one leave with it.
+        if (changed)
+            (_Sdn, _Upcoming) = (null, null);
         var generation = ++_Generation;
         _PeakHours = (int)await _Settings.GetIntegerAsync(InterfaceSettings.PeakHours);
         _AverageMinutes = LiveAverage.Minutes(await _Settings.GetIntegerAsync(DirectSettings.AverageMinutes));
@@ -300,7 +307,7 @@ throughput in the tooltip. *@
             _TileDetails = tiles.ShowDetails;
         }
         _UpcomingDays = (int)Math.Max(1, await _Settings.GetIntegerAsync(FicheDatacenterSettings.UpcomingDays));
-        if (Overview.Partial)
+        if (Overview.Partial || generation != _Generation)
             return;
 
         // Nothing is awaited here: the view is displayed right away, each card is completed when its node status arrives.

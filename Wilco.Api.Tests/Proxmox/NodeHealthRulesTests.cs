@@ -162,6 +162,7 @@ public sealed class NodeHealthRulesTests
             {
                 Assert.That(NodeHealthRules.Replication(jobs, _Now, _DefaultLateHours).Late, Is.Empty, "7 h : pas en retard au seuil par défaut (24 h)");
                 Assert.That(NodeHealthRules.Replication(jobs, _Now, lateHours: 6).Late.Select(j => j.Id), Is.EqualTo(new[] { "101-0" }));
+                Assert.That(NodeHealthRules.Replication([jobs[0] with { RemoveJob = "full" }], _Now, lateHours: 6).Late, Is.Empty, "marquée à retirer : plus attendue");
             });
         }
 

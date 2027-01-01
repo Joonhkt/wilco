@@ -16,8 +16,8 @@ internal sealed partial class GuestOperationsService
     ///     through the unit operation (refusals, waiting for a locked VM, audit no. 42 then 43); the VM name counts as confirmation, the
     ///     dialog input having already been checked.
     /// </summary>
-    private List<JobStep> SnapshotLastSteps(string datacenterId, int vmId, string vmName, string snapshot, bool startAfter, SnapshotLastAction action, AppUser user,
-        IGuestGate gate)
+    private List<JobStep> SnapshotLastSteps(string datacenterId, int vmId, string vmName, string snapshot, DateTimeOffset? created, bool startAfter, SnapshotLastAction action,
+        AppUser user, IGuestGate gate)
     {
         var steps = new List<JobStep>();
         // Common identity gate right before each action (rerun included): another machine under the number, nothing is done.
@@ -32,11 +32,17 @@ internal sealed partial class GuestOperationsService
                     if (await SnapshotIdentityAsync(datacenterId, vmId, snapshot, token) is { } then)
                         gate.Expect(shown, then);
                     var upid = (await RollbackSnapshotAsync(datacenterId, vmId, snapshot,
-                        new SnapshotRollbackRequest { ConfirmName = vmName, StartAfter = startAfter }, user, token)).Upid;
+                        new SnapshotRollbackRequest { ConfirmName = vmName, StartAfter = startAfter, Created = created }, user, token)).Upid;
                     // The rollback by wilco puts back the snapshot config (name then, MAC then, new vmgenid): the deletion judges the VM from it.
                     gate.Own(shown, upid);
                     return upid;
-                }) { Guard = true });
+                })
+            {
+                Guard = true,
+                Explain = async (message, token) => startAfter
+                    ? SaidIfOff(await StatusNowAsync(datacenterId, vmId, token), Messages.Error_SnapshotRollback_LeftOff, vmName, message)
+                    : null
+            });
         }
 
         if (SnapshotLastRules.Deletes(action))
@@ -44,7 +50,7 @@ internal sealed partial class GuestOperationsService
             steps.Add(new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Task_SnapshotDelete, vmName, snapshot),
                 async token => (await PassedAsync(gate, shown, token) ?? await DeleteSnapshotAsync(datacenterId, vmId, snapshot,
                     // After a rollback that puts back the name of then, the displayed name is no longer the VM's: the gate proved the identity, the number confirms.
-                    vmId.ToString(CultureInfo.InvariantCulture), user, token)).Upid) { Guard = true });
+                    vmId.ToString(CultureInfo.InvariantCulture), user, token, created)).Upid) { Guard = true });
         }
 
         return steps;
@@ -100,7 +106,7 @@ internal sealed partial class GuestOperationsService
         // One subtask per VM: its rollback then its deletion; a failing VM does not stop the others.
         var phases = plan.Items.Select(i => JobPhase.Of(
             string.Format(CultureInfo.CurrentCulture, Messages.Snapshot_Last_Step, $"{i.Name} ({i.VmId})", i.Snapshot),
-            SnapshotLastSteps(i.DatacenterId, i.VmId, i.Name, i.Snapshot, i.Running && !i.IncludesRam, request.Action, user, gate),
+            SnapshotLastSteps(i.DatacenterId, i.VmId, i.Name, i.Snapshot, i.Created, i.Running && !i.IncludesRam, request.Action, user, gate),
             blocking: false)).ToList();
         var title = string.Format(CultureInfo.CurrentCulture, request.Action switch
         {

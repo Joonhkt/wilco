@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Resources;
+using Entities.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.FakePve;
 
@@ -83,6 +86,25 @@ public sealed class RestoreIntegrationTests
         });
     }
 
+    [Test]
+    public async Task Restore_WhenItFailsOnceTheOldVmIsErased_ShouldSayItAndWhichBackupToRestoreAgain()
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" }));
+        var backup = (await GetAsync<GuestBackupsDto>($"{guests}/backups")).Backups.First(b => b.Storage == "nfs-backup");
+        var guest = (await GetAsync<GuestDetailDto>(guests)).Summary;
+        _Factory.FakePveState.FailNextRestoreHalfway();
+
+        var restored = await PostAsync<OperationResult>($"{guests}/backups/restore",
+            new RestoreRequest { VolId = backup.VolId, ConfirmName = guest.Name, StartAfter = true, StopFirst = true });
+        var job = await WaitJobAsync(restored.Job!.Id);
+
+        var step = job.Steps.Single(s => s.State == JobState.Error);
+        Assert.That(step.Message, Does.StartWith(string.Format(CultureInfo.CurrentCulture, Messages.Error_Restore_Erased, guest.Name, DisplayFormat.DateTime(backup.Created), "")));
+    }
+
     /// <summary>
     ///     Three VMs of the same node restored together on the same storage (Proxmox: "can't lock file '/var/lock/pve-manager/pve-storage-…'
     ///     - got timeout"): only one at a time, the others queued with their rank (the VM is only stopped on its turn), all succeed.
@@ -117,23 +139,19 @@ public sealed class RestoreIntegrationTests
             results.Add(body!.Data!);
         }
 
-        var queued = results.Where(r => r.Job is not null).ToList();
+        Assert.That(results.All(r => r.Job is not null), Is.True, "chaque restauration est un job");
         var jobs = new List<JobDto>();
-        foreach (var job in queued)
-            jobs.Add(await WaitJobAsync(job.Job!.Id));
-        var direct = results.Where(r => r.Job is null).ToList();
-        var tasks = new List<TaskDto>();
-        foreach (var result in direct)
-            tasks.Add(await WaitAsync(result));
+        foreach (var result in results)
+            jobs.Add(await WaitJobAsync(result.Job!.Id));
+        var queued = results.Where(r => r.Waiting is not null).ToList();
         var audit = (await GetAsync<AuditPage>($"/api/audit?datacenterId={dc.Id}&action={AuditActions.Restore}&pageSize=200")).Items;
 
         Assert.Multiple(() =>
         {
-            Assert.That(direct, Has.Count.EqualTo(1), "une seule part tout de suite");
-            Assert.That(queued.All(r => r.Waiting?.Contains("rang", StringComparison.Ordinal) == true), Is.True, "les autres : en file, avec leur rang");
-            Assert.That(jobs.Select(j => j.State), Is.All.EqualTo(JobState.Ok), "restaurations en file réussies");
-            Assert.That(jobs.All(j => j.Steps[0].State == JobState.Ok), Is.True, "première étape : l'attente du tour");
-            Assert.That(tasks.Select(t => t.State), Is.All.EqualTo(TaskState.Ok));
+            Assert.That(queued, Has.Count.EqualTo(2), "une seule part tout de suite");
+            Assert.That(queued.All(r => r.Waiting!.Contains("rang", StringComparison.Ordinal)), Is.True, "les autres : en file, avec leur rang");
+            Assert.That(jobs.Select(j => j.State), Is.All.EqualTo(JobState.Ok), "restaurations réussies");
+            Assert.That(jobs.Count(j => j.Steps.Count == 2), Is.EqualTo(2), "en file : première étape, l'attente du tour");
             Assert.That(audit.Count(e => e.Success), Is.EqualTo(3), "trois restaurations auditées, aucune en échec de verrou");
         });
     }
@@ -152,9 +170,83 @@ public sealed class RestoreIntegrationTests
 
         var restored = await PostAsync<OperationResult>($"{guests}/backups/restore",
             new RestoreRequest { VolId = backup.VolId, ConfirmName = guest.Name, StopFirst = true });
-        var task = await WaitAsync(restored);
+        var job = await WaitJobAsync(restored.Job!.Id);
 
-        Assert.That(task.ExitStatus, Is.EqualTo("OK"), "restauré sur le stockage de son rootfs, pas sur « local »");
+        Assert.That(job.State, Is.EqualTo(JobState.Ok), "restauré sur le stockage de son rootfs, pas sur « local »");
+    }
+
+    [Test]
+    public async Task Restore_WhenAContainerVolumeIsNotInTheBackup_ShouldRefuseBeforeStoppingItAndNameTheVolume()
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        const int ctId = 200;
+        var guests = $"/api/datacenters/{dc.Id}/guests/{ctId}";
+        var before = (await GetAsync<GuestDetailDto>(guests)).Summary;
+        _Factory.FakePveState.Guest(before.Node, "lxc", ctId).Config["mp0"] = "ceph-vm:vm-200-disk-7,mp=/srv/data,size=8G";
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" }));
+        var backup = (await GetAsync<GuestBackupsDto>($"{guests}/backups")).Backups.First(b => b.Storage == "nfs-backup");
+
+        var response = await _Client.PostAsJsonAsync($"{guests}/backups/restore", new RestoreRequest { VolId = backup.VolId, ConfirmName = before.Name, StopFirst = true });
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(body!.Error?.Message, Does.Contain("mp0 (/srv/data)"));
+            Assert.That(_Factory.FakePveState.Guest(before.Node, "lxc", ctId).Status, Is.EqualTo(before.Status), "rien n'est arrêté");
+        });
+    }
+
+    [Test]
+    public async Task Backup_WhenTheVmHasJustChangedNode_ShouldFailInsteadOfAnnouncingABackup()
+    {
+        // Proxmox answers "OK" without a task for a VM that is no longer on the node asked.
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        var node = (await GetAsync<GuestDetailDto>(guests)).Summary.Node;
+        var state = _Factory.FakePveState;
+        var guest = state.Guest(node, "qemu", VmId);
+        state.OnWrite = (_, path) =>
+        {
+            if (path.Contains("vzdump", StringComparison.Ordinal))
+                guest.Node = state.NodeStates().Select(n => n.Name).First(n => n != node);
+            return default;
+        };
+
+        var response = await _Client.PostAsJsonAsync($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" });
+
+        var audit = (await GetAsync<AuditPage>($"/api/audit?datacenterId={dc.Id}&action={AuditActions.Backup}")).Items;
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(audit.Select(e => e.Success), Is.EqualTo(new[] { false }));
+        });
+    }
+
+    [Test]
+    public async Task Rollback_WhenTheSnapshotOfTheCurrentStateIsStopped_ShouldNotGoBack()
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        var guest = (await GetAsync<GuestDetailDto>(guests)).Summary;
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/snapshots", new SnapshotCreateRequest { Name = "repere" }));
+        var state = _Factory.FakePveState;
+        List<string> Tasks(string type) => [.. state.Tasks(guest.Node, VmId, 50, type, null, 0, null, "all").Select(t => (string)t["upid"]!)];
+        var first = Tasks("qmsnapshot");
+
+        var rollback = _Client.PostAsJsonAsync($"{guests}/snapshots/repere/rollback", new SnapshotRollbackRequest { ConfirmName = guest.Name, KeepCurrent = true });
+        await ApiCalls.WaitUntilAsync(() => Task.FromResult(Tasks("qmsnapshot").Count > first.Count), 15 * ApiFactory.SlowMachineFactor, "snapshot de l'état actuel jamais lancé");
+        state.StopTask(guest.Node, Tasks("qmsnapshot").Except(first).Single());
+        var response = await rollback;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(Tasks("qmrollback"), Is.Empty, "l'état actuel n'est pas gardé : aucun retour");
+        });
     }
 
     [Test]
@@ -235,13 +327,48 @@ public sealed class RestoreIntegrationTests
         var withoutConsent = await _Client.PostAsJsonAsync($"{guests}/backups/restore", new RestoreRequest { VolId = backup.VolId, ConfirmName = guest.Name });
         var restored = await PostAsync<OperationResult>($"{guests}/backups/restore",
             new RestoreRequest { VolId = backup.VolId, ConfirmName = guest.Name, StopFirst = true });
-        var task = await WaitAsync(restored);
+        var job = await WaitJobAsync(restored.Job!.Id);
 
         Assert.Multiple(() =>
         {
             Assert.That(detail.QmpStatus, Is.EqualTo("paused"), "VM en pause avant la restauration");
             Assert.That(withoutConsent.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "en pause : à arrêter d'abord, comme en marche");
-            Assert.That(task.State, Is.EqualTo(TaskState.Ok), "arrêt forcé puis restauration");
+            Assert.That(job.State, Is.EqualTo(JobState.Ok), "arrêt forcé puis restauration");
+        });
+    }
+
+    /// <summary>
+    ///     Proxmox refuses the restore once the VM is stopped: the VM is started again, the job says so. The stop itself is a step of a job,
+    ///     never done before it exists (wilco restarting in between would leave the VM off without a trace).
+    /// </summary>
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task Restore_WhenProxmoxRefusesItAfterTheStop_ShouldStartTheVmAgainAndSayIt(bool startAfter, bool locked)
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" }));
+        var backup = (await GetAsync<GuestBackupsDto>($"{guests}/backups")).Backups.First(b => b.Storage == "nfs-backup");
+        var name = (await GetAsync<GuestDetailDto>(guests)).Summary.Name;
+        var state = _Factory.FakePveState;
+        state.OnWrite = (method, path) => method == "POST" && path.EndsWith("/qemu", StringComparison.Ordinal) ? locked ? WriteFault.Locked : WriteFault.Refused : WriteFault.None;
+
+        using var response = await _Client.PostAsJsonAsync($"{guests}/backups/restore",
+            new RestoreRequest { VolId = backup.VolId, ConfirmName = name, StopFirst = true, StartAfter = startAfter });
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
+        var job = body?.Data?.Job is { } started ? await WaitJobAsync(started.Id) : null;
+        state.OnWrite = null;
+        _Factory.Services.GetRequiredService<Wilco.Api.Services.IInventoryService>().Invalidate(dc.Id);
+        var after = (await GetAsync<GuestDetailDto>(guests)).Summary;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.Status, Is.EqualTo("running"), "VM laissée éteinte après une restauration refusée");
+            Assert.That(job, Is.Not.Null, "l'arrêt est une étape d'un job");
+            Assert.That(job?.State, Is.EqualTo(JobState.Error));
+            Assert.That(job?.Steps[0].Message, Does.Contain(name).And.Contain(locked ? "sauvegarde" : "got timeout"), "la raison, et la VM redémarrée");
         });
     }
 
@@ -296,6 +423,75 @@ public sealed class RestoreIntegrationTests
     private Task<T> GetAsync<T>(string url) => _Client.GetDataAsync<T>(url);
 
     private Task<JobDto> WaitJobAsync(string id) => _Client.WaitJobAsync(id, 60);
+
+    [Test]
+    public async Task Restore_WhenItStopsARunningVm_ShouldNoteItBeforeTheStopAndForgetItOnceStarted()
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" }));
+        var backup = (await GetAsync<GuestBackupsDto>($"{guests}/backups")).Backups.First(b => b.Storage == "nfs-backup");
+        var name = (await GetAsync<GuestDetailDto>(guests)).Summary.Name;
+        var stops = _Factory.Services.GetRequiredService<Wilco.Api.Data.IGuestStopStore>();
+        IReadOnlyList<Wilco.Api.Data.GuestStopRecord>? atTheStop = null;
+        var state = _Factory.FakePveState;
+        // What the database holds when Proxmox receives the stop: all that is left if wilco restarts right after.
+        state.OnWrite = (_, path) =>
+        {
+            if (path.EndsWith("/status/shutdown", StringComparison.Ordinal))
+                atTheStop ??= Task.Run(() => stops.PendingAsync(CancellationToken.None)).GetAwaiter().GetResult();
+            return WriteFault.None;
+        };
+
+        var restored = await PostAsync<OperationResult>($"{guests}/backups/restore",
+            new RestoreRequest { VolId = backup.VolId, ConfirmName = name, StopFirst = true, StartAfter = true });
+        var job = await WaitJobAsync(restored.Job!.Id);
+        state.OnWrite = null;
+        var afterwards = await stops.PendingAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Ok));
+            Assert.That(atTheStop?.Select(s => (s.DatacenterId, s.VmId, s.Name, s.JobId)), Is.EqualTo(new[] { (dc.Id, VmId, name, restored.Job.Id) }),
+                "notée avant l'arrêt, avec son job");
+            Assert.That(afterwards, Is.Empty, "redémarrée : plus rien à en dire");
+        });
+    }
+
+    /// <summary>At its turn in the queue, what may have changed is read again before the stop: protection set, backup gone.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Restore_WhenTheVmIsProtectedOrTheBackupGoneDuringTheWait_ShouldRefuseWithoutStoppingIt(bool protect)
+    {
+        await StartAsync();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var guests = $"/api/datacenters/{dc.Id}/guests/{VmId}";
+        await WaitAsync(await PostAsync<OperationResult>($"{guests}/backups", new BackupRequest { Storage = "nfs-backup" }));
+        var backup = (await GetAsync<GuestBackupsDto>($"{guests}/backups")).Backups.First(b => b.Storage == "nfs-backup");
+        var guest = (await GetAsync<GuestDetailDto>(guests)).Summary;
+        var line = _Factory.Services.GetRequiredService<Wilco.Api.Services.IRestoreLine>();
+        var ahead = line.Enter(dc.Id, guest.Node, [null]);
+
+        var queued = await PostAsync<OperationResult>($"{guests}/backups/restore",
+            new RestoreRequest { VolId = backup.VolId, ConfirmName = guest.Name, StopFirst = true });
+        if (protect)
+            (await _Client.PutAsJsonAsync($"{guests}/protection", new GuestProtectionRequest { Protected = true })).EnsureSuccessStatusCode();
+        else
+            _Factory.FakePveState.ForgetBackup(backup.VolId);
+        line.Release(ahead);
+        var job = await WaitJobAsync(queued.Job!.Id);
+        var after = (await GetAsync<GuestDetailDto>(guests)).Summary;
+        var shutdowns = (await GetAsync<AuditPage>($"/api/audit?datacenterId={dc.Id}&action={AuditActions.FromPower(PowerAction.Shutdown)}")).Items;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(queued.Waiting, Is.Not.Null, "en file");
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok));
+            Assert.That(after.Status, Is.EqualTo("running"));
+            Assert.That(shutdowns, Is.Empty, "aucun arrêt");
+        });
+    }
 
     private async Task<TaskDto> WaitAsync(OperationResult result)
     {

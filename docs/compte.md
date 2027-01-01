@@ -59,7 +59,7 @@ Cette section décrit chaque bloc de la page : ce qu'il règle et ce qu'il chang
 - L'en-tête montre votre nom, votre identifiant et la nature du compte : local, Entra ID, configuration du serveur ou mode Dev.
 - **Mes droits** donne vos rôles, puis une tuile par fonction avec son périmètre. Pour un droit de plus, demandez à un administrateur : il s'applique sans reconnexion ([Droits](droits.md)).
 - Avec un compte local, vous pouvez changer votre **nom affiché**. Seul un administrateur peut changer l'identifiant.
-- L'**adresse mail** d'un compte local doit être vérifiée. **Envoyer un code** vous envoie un code valable 15 minutes, pour 5 essais. Tant que l'adresse n'est pas vérifiée, un bandeau le rappelle sans rien bloquer.
+- L'**adresse mail** d'un compte local doit être vérifiée. **Envoyer un code** vous envoie un code valable 15 minutes, pour 5 essais. Tant que l'adresse n'est pas vérifiée, un bandeau le rappelle sans rien bloquer. Quand elle change, l'ancienne adresse reçoit un mail.
 
 ### Apparence et préférences {#preferences}
 
@@ -100,14 +100,14 @@ Une clé sert à appeler l'API ou à connecter un assistant comme Claude Code ([
 ### Gérer ses clés {#gerer-ses-cles}
 
 - La liste montre la création, la dernière utilisation, l'expiration et les appels des dernières 24 heures.
-- **Droits** change les droits d'une clé, **Renouveler** lui donne un nouveau secret et **Révoquer** la coupe. Après un renouvellement, l'ancien secret est refusé aussitôt.
+- **Droits** change les droits d'une clé, **Renouveler** lui donne un nouveau secret et **Révoquer** la coupe. Après un renouvellement, l'ancien secret est refusé aussitôt. Une opération lancée par une clé **révoquée** s'arrête à sa prochaine écriture, mais remet en état ce qu'elle avait changé (`noout`, maintenance HA). Une clé renouvelée ou expirée laisse finir l'opération déjà lancée.
 
 ### Écrire en production {#armement-d-une-cle}
 
 - Une clé ne peut pas armer un datacenter : elle demande l'armement, et une personne l'accorde ou le refuse.
 - La demande n'est visible que par les personnes dont l'armement couvre toutes les VM concernées. Sans réponse en 10 minutes, elle tombe.
 - L'accord vaut pour cette clé et ces gestes seulement, 15 minutes par défaut.
-- Dans Teams, la carte porte **Autoriser** et **Refuser**. Le bouton ouvre la page de la demande, où un clic confirme : elle doit donc être joignable depuis votre téléphone.
+- Dans Teams, la carte porte **Autoriser** et **Refuser**. Le bouton ouvre la page de la demande, où vous confirmez, avec votre passkey si l'armement de la prod par passkey est activé : elle doit donc être joignable depuis votre téléphone.
 - Par le serveur MCP, l'outil fait la demande lui-même et rend le lien à cliquer ([Armement](labo-mcp.md#armement)). Par l'API, utilisez `POST /api/datacenters/{id}/arming-requests`, puis lisez la réponse avec `GET …/arming-requests/{n°}`.
 
 ## Appeler l'API avec une clé {#appeler-l-api}
@@ -115,7 +115,7 @@ Une clé sert à appeler l'API ou à connecter un assistant comme Claude Code ([
 Cette section s'adresse à ceux qui écrivent un script : d'où la clé est acceptée, ce qu'elle ne peut pas ouvrir, et un exemple d'appel.
 
 - **Adresses permises** limite la clé à des adresses IP ou à des réseaux (`10.0.0.0/8, 192.168.1.20`). Laissez vide pour l'accepter de partout.
-- Une clé n'ouvre jamais de console, de terminal Docker ni de shell de nœud.
+- Une clé n'ouvre jamais de console, de terminal Docker ni de shell de nœud. Elle ne change ni votre compte, ni votre adresse mail, ni votre mot de passe, ni vos destinations de notification.
 - L'API ne croit l'en-tête `X-Forwarded-For` que s'il vient de l'interface, sur le réseau interne de la stack. Si vous publiez l'API, mettez la seule adresse de l'interface dans « Proxys de confiance de l'API » (`securite.proxys-de-confiance`, redémarrage requis).
 
 ```sh
@@ -129,11 +129,13 @@ curl -s http://<serveur>:5078/api/me/tokens -H "Authorization: Bearer $WILCO_TOK
 Un mandat permet à une clé d'agir **seule** en production, sans redemander d'accord. Vous verrez ici comment le donner, ce qui le limite et ce qui y met fin.
 
 1. Cliquez **Donner un mandat**, puis choisissez les **gestes**, le **groupe d'objets** et la **durée** (30 jours d'office).
-2. Vérifiez le résumé, puis tapez le **code à 4 chiffres** reçu par mail et dans votre cloche.
+2. Vérifiez le résumé, puis tapez le **code à 4 chiffres** reçu par mail et dans votre cloche. Il vaut pour ce mandat exact, une seule fois.
 
+- Les gestes qui ouvrent l'accès root (commande, script, fichiers Docker, application, cloud-init, mot de passe, fichier restauré) ne se confient jamais à un mandat, même ancien : une personne les accorde à chaque fois.
+- Une production armée par [passkey](#passkeys) n'accepte aucun mandat, et un mandat déjà donné n'y arme plus rien.
 - Un mandat ne dépasse jamais les droits de la clé, ni les vôtres. Une clé ne peut pas se donner de mandat.
 - Il tombe si la clé est révoquée, renouvelée ou réduite, si vous perdez un des droits concernés, ou si le groupe disparaît. La raison s'affiche en rouge.
-- **Retirer** y met fin tout de suite, sans code. Un rappel arrive 3 jours avant la fin, et **Renouveler** rouvre la fenêtre déjà remplie.
+- **Retirer** y met fin tout de suite, sans code, et coupe le geste ou le job déjà ouvert par ce mandat. Un rappel arrive 3 jours avant la fin, et **Renouveler** rouvre la fenêtre déjà remplie.
 - Si votre armement ne couvre pas le groupe, une personne qui le couvre peut donner le mandat depuis la page de la demande d'armement.
 - Chaque usage est tracé. **Derniers usages** les liste, avec un lien vers l'audit.
 
@@ -170,11 +172,15 @@ Une phrase de passe convient bien, par exemple `Bleu horizon 2026 !`. Après 5 e
 Une passkey (Touch ID, Windows Hello, clé de sécurité) remplace le code à 4 chiffres pour armer une production, si le réglage **Armement de la prod par passkey** est activé. Le test et le labo ne changent pas. Cette section explique ce que vous signez et comment gérer vos passkeys.
 
 - **Ce que vous signez** : le datacenter, les gestes permis, leur nombre et la durée (30 minutes). Rien d'autre n'est permis. Un geste critique, comme supprimer une VM, se signe à part et ne sert qu'une fois.
-- **Au moment d'agir** : la fenêtre dit ce qui va être signé. **Signer avec ma passkey** arme, puis le bouton de l'action agit.
-- **Console en production** : si l'option est activée, une passkey par jour ouvre les consoles.
+- **Au moment d'agir** : la fenêtre dit ce qui va être signé. **Signer avec ma passkey** arme, puis le bouton de l'action agit. Une signature couvre 100 objets au plus.
+- **Consoles et fichiers en production** : ouvrir l'écran ou le terminal d'une VM, ou télécharger les fichiers d'une sauvegarde, se signe aussi. La signature vaut pour cette VM ou ces fichiers, 60 minutes ([réglable](parametres.md)), et n'arme rien. **Consoles et fichiers en prod : passkey** le désactive.
 - **Clé API/MCP qui écrit** : signez sa portée à sa création, une fois par production. Supprimer une VM ou retirer un nœud n'en fait jamais partie.
+- **Demande d'une clé API/MCP** : en production, **Autoriser** se signe aussi avec votre passkey. La signature vaut pour cette demande seulement.
 - **Nouvelle passkey** : elle attend qu'un administrateur la contresigne avec la sienne. La toute première passkey d'administrateur sert tout de suite.
-- **Retirer une passkey** : cliquez la corbeille. La dernière passkey active ne peut pas être retirée.
+- **Sortir un datacenter ou un PBS de la production** : avec l'armement par passkey, l'enregistrement de sa fiche se signe pour ce changement seulement. Une autre signature n'y suffit pas, et une clé API ou un import de configuration ne peut pas le faire.
+- **Désactiver l'armement par passkey** : un administrateur signe avec sa passkey, pour cette fois seulement. Sans aucune passkey d'administrateur active, ajoutez-en une ici d'abord. Une clé API ou un import de configuration ne peut pas le désactiver.
+- **Passkey perdue** : ajoutez-en une autre, qu'un administrateur contresigne. S'il n'y a plus aucune passkey d'administrateur utilisable, ou si {app} change d'adresse, renommez `passkeys.json` dans le dossier de données du serveur (`/app/data`) : la prochaine passkey d'administrateur sert tout de suite, et chacun rajoute la sienne.
+- **Retirer une passkey** : cliquez la corbeille. La dernière passkey active ne peut pas être retirée. Tant que l'armement par passkey est activé, retirer celle d'un autre administrateur (par l'API) se signe avec la vôtre.
 - **Adresse** : une passkey est liée à l'adresse HTTPS de {app}. Une adresse IP ne convient pas.
 
 Dans la démo, la passkey est simulée.

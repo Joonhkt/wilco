@@ -26,6 +26,10 @@ public static partial class InfraMcpRules
         return full[..(TokenArmingRules.MaxObjectName - McpPreviewRules.Length - 1)].TrimEnd() + " " + hash;
     }
 
+    /// <summary>Silence of a datacenter, named in the request: its duration, and the critical events when they are cut too.</summary>
+    public static string SilenceName(string datacenter, NotificationSilenceChoice choice, bool allowCritical) =>
+        ArmingName($"{datacenter} : {choice}{(allowCritical ? "" : " allowCritical=false")}");
+
     /// <summary>Addresses of a corosync link written "node=address": node → address; null if an entry is unreadable or duplicated.</summary>
     public static IReadOnlyDictionary<string, string>? CorosyncAddresses(IEnumerable<string>? entries)
     {

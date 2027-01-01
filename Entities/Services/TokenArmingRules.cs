@@ -13,10 +13,11 @@ namespace Entities.Services;
 ///     <paramref name="OnDatacenter" />: on the datacenter (VM to create or receive, node whose cards are pinned, designated by its name),
 ///     not on an existing VM; <paramref name="Named" />: targets a named element of the VM (Docker container), named in the request and the approval.
 ///     <paramref name="FreeName" />: action on the datacenter whose object is not a VM name (HA rule, ISO, job, fingerprint): free name
-///     without comma (<see cref="TokenArmingRules.IsObjectName" />), not the rule of a VM name.
+///     without comma (<see cref="TokenArmingRules.IsObjectName" />), not the rule of a VM name. <paramref name="WithContent" />: the request
+///     carries the exact content to run (free command) and its approval covers this content alone, once.
 /// </summary>
 public sealed record TokenArmingGesture(string Id, int Function, string Label, bool McpOnly = false, bool OnDatacenter = false, bool Named = false,
-    bool FreeName = false);
+    bool FreeName = false, bool WithContent = false);
 
 /// <summary>Write to Proxmox recognized as an action on a VM (arming veto).</summary>
 public sealed record TokenArmingWrite(string Gesture, int VmId, string? TargetNode);
@@ -53,7 +54,7 @@ public static partial class TokenArmingRules
     /// <summary>Update the packages of a VM (MCP tool update_guest_packages, 81).</summary>
     public const string Packages = "packages";
 
-    /// <summary>Run a command in a VM or a container (MCP tool run_guest_command, 92).</summary>
+    /// <summary>Run a command in a VM or a container (MCP tools run_guest_command and run_docker_command, 92): this exact command, once.</summary>
     public const string Command = "command";
 
     /// <summary>Restart a Docker container of a VM (MCP tool restart_container, 13): never counts for a reboot of the VM.</summary>
@@ -112,7 +113,7 @@ public static partial class TokenArmingRules
         new(Acme, 55, Messages.TokenArming_Gesture_Acme, McpOnly: true, OnDatacenter: true),
         new(HealthFix, 80, Messages.TokenArming_Gesture_HealthFix, McpOnly: true, OnDatacenter: true),
         new(Packages, 81, Messages.TokenArming_Gesture_Packages, McpOnly: true),
-        new(Command, 92, Messages.TokenArming_Gesture_Command, McpOnly: true),
+        new(Command, 92, Messages.TokenArming_Gesture_Command, McpOnly: true, WithContent: true),
         .. EcrInfraGestures(),
         // MCP tools: write actions on a VM, each under its on-screen number.
         .. EcrVmGestures(),
@@ -142,6 +143,8 @@ public static partial class TokenArmingRules
         .. ProxySiteGestures(),
         // Application templates, under the on-screen number (1788).
         .. AppGestures(),
+        // MCP tools that only write in the application, on a production: connection, keys, jobs, schedules, notifications.
+        .. WilcoGestures(),
     ]);
 
     public static TokenArmingGesture? FindGesture(string? id) => Gestures.FirstOrDefault(g => string.Equals(g.Id, id, StringComparison.Ordinal));
@@ -161,14 +164,24 @@ public static partial class TokenArmingRules
         Command => Capabilities.VmCommand,
         Create or Clone or Delete => Capabilities.VmCreate,
         _ => EcrInfraCapability(gesture) ?? EcrVmCapability(gesture) ?? EcrSanteCapability(gesture) ?? SStockageCapability(gesture) ?? SPbsCapability(gesture) ?? SParefeuCapability(gesture) ?? SMasseCapability(gesture) ?? SReseauCapability(gesture) ?? SNoeudsCapability(gesture) ?? SDockerCapability(gesture) ?? SMaintenanceCapability(gesture) ?? SClientsCapability(gesture)
-             ?? SMaintenanceCapability(gesture) ?? TrousCapability(gesture) ?? ProxySiteCapability(gesture) ?? AppCapability(gesture)
+             ?? SMaintenanceCapability(gesture) ?? TrousCapability(gesture) ?? ProxySiteCapability(gesture) ?? AppCapability(gesture) ?? WilcoCapability(gesture)
     };
+
+    /// <summary>
+    ///     Does this action let whoever does it run what they want as root, in a VM or on a node (free command, script, Docker files, application,
+    ///     cloud-init data, password, file put back)? Never under a mandate: a person approves each one, with its content.
+    /// </summary>
+    public static bool OpensRoot(string gesture) =>
+        Capability(gesture) == Capabilities.VmCommand
+        || gesture is GuestCloudInit or GuestDockerKey or UserPassword or FileRestore or HostRestore or AppInstall or HelperScript or ClusterScripts or NodeScriptUpdate
+            or ReadyTemplate or ReadySnippets or CloudModel or DockerStackCopy or DockerRevert;
 
     /// <summary>
     ///     Does the approval of a request (its actions, its VMs, its names, its target node) cover this action of an MCP tool? Action on a VM: the
     ///     VM is part of the request; action on the datacenter (create, receive): the VM name is part of it; migration with an imposed target
     ///     node: that node. Action on a named element of the VM (Docker container, apply_tool tool): its name too, looked up after the
-    ///     VM names (a VM named like the element does not cover it). Approval without this name: does not cover.
+    ///     VM names (a VM named like the element does not cover it). Approval without this name: does not cover. Free command: in the same
+    ///     Docker container, or in the VM itself for both (its content is compared by the caller).
     /// </summary>
     public static bool CoversTool(IReadOnlyCollection<string> gestures, IReadOnlyCollection<int> vmIds, IReadOnlyCollection<string> names, string? targetNode,
         string gesture, int? vmId, string? name, string? target) =>
@@ -176,7 +189,12 @@ public static partial class TokenArmingRules
         && (FindGesture(gesture) is { OnDatacenter: true }
             ? name is { Length: > 0 } && names.Contains(name, StringComparer.Ordinal)
             : vmId is { } id && vmIds.Contains(id)
-              && (FindGesture(gesture) is not { Named: true } || (name is { Length: > 0 } && names.Skip(vmIds.Count).Contains(name, StringComparer.Ordinal))))
+              && FindGesture(gesture) switch
+              {
+                  { Named: true } => name is { Length: > 0 } && names.Skip(vmIds.Count).Contains(name, StringComparer.Ordinal),
+                  { WithContent: true } => string.Equals(names.Skip(vmIds.Count).FirstOrDefault(), name, StringComparison.Ordinal),
+                  _ => true
+              })
         && (gesture != Migrate || string.IsNullOrEmpty(targetNode) || string.Equals(target, targetNode, StringComparison.Ordinal));
 
     /// <summary>
@@ -282,6 +300,15 @@ public static partial class TokenArmingRules
             return Describe(gestures, names, targetNode);
         return $"{Describe(gestures, [.. names.Take(vmIds.Count)], targetNode)} ({string.Join(", ", names.Skip(vmIds.Count))})";
     }
+
+    /// <summary>
+    ///     Sentence of a request that carries a command or a tool call: what it does, the whole content (<see cref="GuestCommandRules.Readable" />)
+    ///     and its fingerprint; without the content (<paramref name="full" /> false) in a message sent to a shared channel, it may hold a secret.
+    /// </summary>
+    public static string DescribeContent(string sentence, string content, bool full, bool command = true) => full
+        ? string.Format(CultureInfo.CurrentCulture, command ? Messages.TokenArming_Describe_Content : Messages.TokenArming_Describe_Call, sentence,
+            GuestCommandRules.Readable(content), GuestCommandRules.Fingerprint(content))
+        : string.Format(CultureInfo.CurrentCulture, Messages.TokenArming_Describe_Fingerprint, sentence, GuestCommandRules.Fingerprint(content));
 
     /// <summary>
     ///     Wanted pinning, as one request name: "pve1 : enp1s0 → nic0 / enp2s0 → nic1" (never a comma: the name list is

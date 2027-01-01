@@ -70,6 +70,27 @@ public sealed class WilcoOptions
     /// </summary>
     public bool VaultBackToDatabase { get; set; }
 
+    /// <summary>
+    ///     Identifier of the place of the host that runs wilco, as a module declares it: always a production. Empty: not known, every place of a module is
+    ///     then a production.
+    /// </summary>
+    public string? HostPlace { get; set; }
+
+    /// <summary>
+    ///     Opens the linked modules (<see cref="Entities.Services.OpenModules" />). False by default: their routes answer 404, their port does not listen,
+    ///     <see cref="FirstLinks" /> is not read and the tunnel refuses them.
+    /// </summary>
+    public bool ModulesOpen { get; set; }
+
+    /// <summary>Folder with <c>docker</c>, <c>proxmox</c> and <c>pbs</c>, for the first link of the modules installed with wilco. Empty: nothing is read.</summary>
+    public string? FirstLinks { get; set; }
+
+    /// <summary>
+    ///     Address of the tunnel for these modules, e.g. <c>wss://api:7425/tunnel</c>: they are on a network of the core. Its name goes into the core
+    ///     certificate, and its port listens even when that of the productions is closed.
+    /// </summary>
+    public string? FirstLinksTunnel { get; set; }
+
     /// <summary>Folder of the vault retained (<see cref="VaultDirectory" />, otherwise "coffre" in the data folder).</summary>
     public string VaultPath => Path.GetFullPath(string.IsNullOrWhiteSpace(VaultDirectory) ? Path.Combine(DataDirectory, "coffre") : VaultDirectory);
 }

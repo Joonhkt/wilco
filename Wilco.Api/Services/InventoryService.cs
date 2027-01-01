@@ -34,6 +34,9 @@ public interface IInventoryService
     /// <summary>Last known name of a VM, even deleted since (failed tasks); null if never seen.</summary>
     string? KnownGuestName(string datacenterId, int vmId) => null;
 
+    /// <summary>VM or container, as last read with this name; null if never seen.</summary>
+    GuestType? KnownGuestType(string datacenterId, int vmId) => null;
+
     /// <summary>Names the VMs of the datacenter have had since startup (deleted, renamed, reused IDs included), with their last ID.</summary>
     IReadOnlyList<(int VmId, string Name)> PastGuestNames(string datacenterId) => [];
 
@@ -86,6 +89,9 @@ public interface IInventoryService
 
     /// <summary>Names of the datacenters, nodes, VMs and pools of the last kept reading (no call to Proxmox): masked before the AI.</summary>
     IReadOnlyList<string> CachedNames();
+
+    /// <summary>True when another datacenter has a node of this name, according to the last kept readings (no call to Proxmox).</summary>
+    bool NodeNameElsewhere(string datacenterId, string node);
 }
 
 /// <summary>Multi-datacenter inventory, read from /cluster/resources (one call per datacenter for all its VMs).</summary>
@@ -111,6 +117,8 @@ internal sealed class InventoryService(
     private readonly KnownGuestNames _Names = new(time, () => TimeSpan.FromMinutes(Math.Max(1, settings.GetInteger(InventaireSettings.TemplatedGraceMinutes))));
 
     public string? KnownGuestName(string datacenterId, int vmId) => _Names.Known(datacenterId, vmId);
+
+    public GuestType? KnownGuestType(string datacenterId, int vmId) => _Names.KnownType(datacenterId, vmId);
 
     public IReadOnlyList<(int VmId, string Name)> PastGuestNames(string datacenterId) => _Names.Past(datacenterId);
 
@@ -383,8 +391,10 @@ internal sealed class InventoryService(
     /// </summary>
     private static DatacenterSnapshot Restrict(DatacenterSnapshot snapshot, DatacenterRecord datacenter, AccessScope scope)
     {
-        if (scope.CoversDatacenter(datacenter.Id) || !snapshot.Health.Reachable)
+        if (scope.CoversDatacenter(datacenter.Id))
             return snapshot;
+        if (!snapshot.Health.Reachable)
+            return snapshot with { Health = WithoutDetails(snapshot.Health) };
         var guests = scope.Filter(snapshot.Guests);
         var names = NodeMemberRules.Nodes(scope, datacenter.Id, snapshot.Nodes.Select(n => n.Name)).ToHashSet(StringComparer.Ordinal);
         var nodes = snapshot.Nodes.Where(n => names.Contains(n.Name)).ToList();
@@ -393,6 +403,10 @@ internal sealed class InventoryService(
         return new DatacenterSnapshot(snapshot.Health with { CpuPeak = null, MemPeak = null }, InventoryMapper.Totals(nodes, guests, storages), nodes, guests,
             storages);
     }
+
+    /// <summary>State of a datacenter not read, for a person who does not see it in full: the message, without the technical detail (addresses).</summary>
+    internal static DatacenterHealth WithoutDetails(DatacenterHealth health) =>
+        health with { Error = health.Error is { } error ? error with { TechnicalDetails = null, Context = null } : null };
 
     /// <summary>View of a datacenter for a person who only sees a pool or some VMs: identity, state and totals of their VMs; no nodes, storages or
     /// HA.</summary>
@@ -491,7 +505,7 @@ internal sealed class InventoryService(
 
             var mapped = GuestsOf(datacenter, resources);
             // Finished VMs (ID absent or of another type): what wilco kept of them is forgotten, without waiting.
-            _ = services.GetService<GuestLives>()?.ObserveAsync(datacenter.Id, mapped);
+            _ = services.GetService<GuestLives>()?.ObserveAsync(datacenter.Id, mapped, (vmId, token) => VmIds.IsFreeAsync(clients.CreateReader(datacenter), vmId, token));
             var nodes = peaks.Nodes(datacenter.Id, InventoryMapper.Nodes(datacenter, resources, status, mapped));
             downClock.Observe(datacenter.Id, nodes);
             var guests = peaks.Guests(datacenter.Id, mapped);
@@ -593,6 +607,9 @@ internal sealed class InventoryService(
         .. _Latest.Values().SelectMany(l => l.Snapshot.Nodes.SelectMany(n => new[] { n.Name, n.DatacenterName })
             .Concat(l.Snapshot.Guests.SelectMany(g => new[] { g.Name, g.Node, g.Pool ?? "" })))
     ];
+
+    public bool NodeNameElsewhere(string datacenterId, string node) =>
+        _Latest.Values().Any(l => l.Snapshot.Nodes.Any(n => n.DatacenterId != datacenterId && string.Equals(n.Name, node, StringComparison.OrdinalIgnoreCase)));
 
     private sealed record DatacenterSnapshot(
         DatacenterHealth Health,

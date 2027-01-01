@@ -105,6 +105,37 @@ public sealed class ClientsIntegrationTests
         await _Services.DisposeAsync();
     }
 
+    [Test]
+    public async Task Detail_WhenOnlyOneVmIsSeen_ShouldHideThePeopleTheNotesAndTheVersions()
+    {
+        var before = (await GetAsync<IReadOnlyList<ClientDto>>(_Admin, "/api/clients-registry")).Single(c => c.Code == "acme");
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.Clients.Where(c => c.Code == "acme").ExecuteUpdateAsync(s => s.SetProperty(c => c.Contact, "Ada, 555 0100").SetProperty(c => c.Notes, "En renouvellement"));
+        try
+        {
+            async Task<string?[]> SeenAsync(HttpClient person)
+            {
+                var choice = (await GetAsync<IReadOnlyList<ClientChoiceDto>>(person, "/api/clients")).Single(c => c.Code == "acme");
+                var home = (await GetAsync<AccueilClientsDto>(person, "/api/clients/accueil")).Clients.Single(c => c.Code == "acme");
+                var page = (await GetAsync<ClientDetailDto>(person, "/api/clients/acme")).Client;
+                return [choice.Contact, home.AppVersion, page.Contact, page.Notes, page.AppVersion];
+            }
+
+            var (whole, one) = (await SeenAsync(_SupportAcme), await SeenAsync(_ConsultantVm));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(whole, Has.None.Null, "seen with a right on the client");
+                Assert.That(one, Is.All.Null, "a right on one of its VMs says nothing of the whole client");
+            });
+        }
+        finally
+        {
+            await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+            await db.Clients.Where(c => c.Code == "acme").ExecuteUpdateAsync(s => s.SetProperty(c => c.Contact, before.Contact).SetProperty(c => c.Notes, before.Notes));
+        }
+    }
+
     // ------------------------------------------------------------------------------------------- Registre
 
     [Test]
@@ -614,6 +645,50 @@ public sealed class ClientsIntegrationTests
             Assert.That(stopped.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "VM arrêtée : rien à voir");
             Assert.That((await ErrorAsync(stopped))?.Message, Does.Contain("delta-web-01 est arrêtée"));
         });
+    }
+
+    [Test]
+    public async Task ConsolePasskey_WhenAClientVmIsSigned_ShouldOpenThatScreenAndCheckTheRightAgainAtTheAnswer()
+    {
+        const string door = "/api/clients/acme/vms/5001/console/passkey";
+        var person = await PersonAsync("passkey.acme", "Paule Acme", Profiles.SupportClient, ScopeType.Client, "acme");
+        var oid = new JsonWebToken(person.DefaultRequestHeaders.Authorization!.Parameter).Subject;
+        await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, true);
+        await ProductionPasskeyTestSetup.AddAsync(_Factory.Services, oid, "Y2xlLWFjbWU");
+        try
+        {
+            async Task<HttpResponseMessage> AnswerAsync(string url)
+            {
+                var defi = await SendAsync<PasskeyChallengeDto>(person, HttpMethod.Post, door + "/challenge", null);
+                return await person.PostAsJsonAsync(url, ProductionPasskeyTestSetup.Answer(defi, "Y2xlLWFjbWU"));
+            }
+
+            var unsigned = await person.PostAsync("/api/clients/acme/vms/5001/console", null);
+            var otherVm = await person.PostAsync("/api/clients/acme/vms/5011/console/passkey/challenge", null);
+            var otherVmAnswer = await AnswerAsync("/api/clients/acme/vms/5011/console/passkey");
+            var signed = await AnswerAsync(door);
+            var opened = await person.PostAsync("/api/clients/acme/vms/5001/console", null);
+            var neighbour = await person.PostAsync("/api/clients/acme/vms/5000/console", null);
+            var late = await SendAsync<PasskeyChallengeDto?>(person, HttpMethod.Post, "/api/clients/acme/vms/5000/console/passkey/challenge", null);
+            var right = (await GetAsync<IReadOnlyList<AssignmentDto>>(_Admin, "/api/rights/assignments")).Single(a => oid.EndsWith(a.PrincipalId, StringComparison.Ordinal));
+            await _Admin.DeleteAsync($"/api/rights/assignments/{right.Id}");
+            var withdrawn = await person.PostAsJsonAsync("/api/clients/acme/vms/5000/console/passkey", ProductionPasskeyTestSetup.Answer(late!, "Y2xlLWFjbWU"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unsigned.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(otherVm.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "VM hors du pool du client");
+                Assert.That(otherVmAnswer.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "vérifié de nouveau à la réponse");
+                Assert.That(signed.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(opened.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(neighbour.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "autre VM du même client");
+                Assert.That(withdrawn.IsSuccessStatusCode, Is.False, "droit retiré entre la demande et la réponse");
+            });
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
     }
 
     [Test]

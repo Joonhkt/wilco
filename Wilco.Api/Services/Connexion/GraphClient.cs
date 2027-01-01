@@ -227,18 +227,20 @@ internal sealed class GraphClient(OidcClient oidc, IHttpClientFactory factory, T
         var configuration = await oidc.DiscoverAsync(provider.Authority, ct);
         using var document = await GetAsync(provider, configuration, $"/groups/{Uri.EscapeDataString(groupId)}/transitiveMembers/microsoft.graph.user/$count", ct,
             eventual: true);
-        var count = document.RootElement.ValueKind == JsonValueKind.Number && document.RootElement.TryGetInt32(out var value) ? value : 0;
+        var count = document.RootElement.ValueKind == JsonValueKind.Number && document.RootElement.TryGetInt32(out var value)
+            ? value
+            : throw new OidcUnavailableException("Microsoft Graph: $count");
         _CountCache.Set(provider.Id + "|" + groupId, count, TimeSpan.FromMinutes(oidc.GraphMembersCacheMinutes));
         return count;
     }
 
     /// <summary>
     ///     People in the group, nested groups included, all pages (<c>@odata.nextLink</c>, 999 per page): name, mail and UPN; kept
-    ///     <see cref="ConnexionSettings.GraphMembersCacheMinutes" />. A failure propagates and is not kept.
+    ///     <see cref="ConnexionSettings.GraphMembersCacheMinutes" /> (<paramref name="fresh" />: read again whatever is kept). A failure propagates and is not kept.
     /// </summary>
-    public async Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct)
+    public async Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct, bool fresh = false)
     {
-        if (_PeopleCache.TryGet(provider.Id + "|" + groupId, out var cached))
+        if (!fresh && _PeopleCache.TryGet(provider.Id + "|" + groupId, out var cached))
             return cached;
         var configuration = await oidc.DiscoverAsync(provider.Authority, ct);
         var first = $"{Base}/groups/{Uri.EscapeDataString(groupId)}/transitiveMembers/microsoft.graph.user?$select=id,displayName,mail,userPrincipalName&$top=999";

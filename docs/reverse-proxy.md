@@ -56,8 +56,8 @@ Vous pouvez publier une VM sous un nom de site sans ouvrir la configuration du p
 
 ### Ce qui est écrit sur le proxy {#fichiers-ecrits}
 
-- **Traefik** : chaque site a son fichier, `wilco-site-<site>.yml`, dans le dossier du fournisseur `file`. {app} attend que Traefik prenne le routeur. En cas d'erreur, le nouveau fichier est retiré, ou l'ancien remis.
-- **HAProxy** : les sites sont des blocs marqués `# wilco begin <site>` … `# wilco end <site>` dans `haproxy.cfg`. `haproxy -c` vérifie le fichier avant tout rechargement. L'ancien est gardé dans `haproxy.cfg.wilco-prev`, et remis si le rechargement échoue.
+- **Traefik** : chaque site a son fichier, `wilco-site-<site>.yml`, dans le dossier du fournisseur `file`. {app} attend que Traefik prenne le routeur, ou ne le serve plus après un retrait. Sinon, le nouveau fichier est retiré, ou l'ancien remis.
+- **HAProxy** : les sites sont des blocs marqués `# wilco begin <site>` … `# wilco end <site>` dans `haproxy.cfg`. `haproxy -c` vérifie le fichier avant tout rechargement. {app} s'assure ensuite que HAProxy tourne avec le nouveau fichier. L'ancien est gardé dans `haproxy.cfg.wilco-prev`, et remis sinon.
 
 ### Plusieurs sites à la fois {#plusieurs-sites}
 
@@ -78,19 +78,26 @@ wilco ALL=(root) NOPASSWD: /usr/local/lib/wilco/proxy-<étiquette>
 
 - L'**étiquette** (12 chiffres hexadécimaux) est propre à chaque instance de {app}. Sa clé, son script et son fichier `/etc/sudoers.d/wilco-proxy-<étiquette>` ne touchent jamais ceux d'une autre.
 - Le script n'accepte que lire, écrire et retirer les sites de {app}. Les chemins du proxy sont écrits dedans.
+- La **clé** ne donne accès qu'à ce script, sans shell ni redirection de port. Sa ligne dans `authorized_keys` commence par `restrict,command="/usr/local/lib/wilco/proxy-<étiquette> gate"`.
 - **Le dossier du proxy** et ses parents doivent être à root, sans écriture pour le groupe ni les autres (`chown root:root`, `chmod 755`). C'est contrôlé à la pose et à chaque écriture.
 - **Traefik** : son API doit répondre à {app}. Sa configuration statique doit être en YAML et contenir `providers.file.directory`, un dossier sous `/etc/traefik/`. Le TOML n'est pas pris en charge. Si ce dossier change, refaites **Connecter**.
 - **HAProxy** : le script n'écrit que les lignes des sites de {app}, après les `use_backend` écrits à la main. Il refuse de toucher ou de déplacer les autres lignes.
-- Une connexion HAProxy faite par une ancienne version de {app} est à refaire par **Connecter**.
+- **Connexion faite par une ancienne version de {app}** : la lecture continue.
+  - **HAProxy** : l'écriture attend que vous refassiez **Connecter** › **Lecture et écriture**.
+  - **Traefik** : l'écriture continue. Pour limiter la clé, faites **Retirer l'écriture**, puis **Lecture et écriture**.
+  - Si vous le faites à la main, remplacez le script **avant** la ligne de la clé : l'ancien script refuserait tout.
 
 Quand le script refuse, rien n'est changé et le code dit pourquoi :
 
 | Code | Raison |
 |---|---|
+| 2, 13 | Le script ne connaît pas cet ordre : refaites **Connecter**. |
 | 4 | `haproxy.cfg` est un lien, n'est pas à root, ou s'ouvre en écriture au groupe ou aux autres. |
 | 8 | Le fichier dépasse le réglage « Reverse proxy : taille d'un fichier écrit ». |
 | 9 | Une ligne ne vient pas de {app} ou n'est pas à sa place, le nom est déjà servi par une ligne écrite à la main, ou l'adresse est interdite (boucle locale, lien local, multidiffusion). |
 | 10 | La configuration a changé entre-temps : relisez-la. |
+| 11 | Une autre écriture est en cours : réessayez. |
+| 12 | HAProxy est arrêté : démarrez-le d'abord. |
 | 48 | À la pose, le dossier du proxy n'est pas fermé comme demandé. |
 
 **Protégez la clé de {app} comme un accès d'administration du proxy.** Le compte d'écriture peut router n'importe quel trafic, et écrire `haproxy.cfg` revient à tout pouvoir sur ce serveur. Réservez ce compte à {app}.
@@ -125,7 +132,7 @@ Vous donnez ici à {app} l'accès à un proxy, ou vous le réduisez. Le cadre de
 - **Lecture seule, Traefik** : il n'y a rien à poser, {app} lit son API.
   - Si l'API ne répond pas, ouvrez-la [à la main](#api-ouverte) : {app} ne touche jamais la configuration statique.
   - Si elle demande un compte, créez-en un en lecture dans Traefik (basicAuth), puis enregistrez-le dans [la déclaration du proxy](#declarer).
-- **Lecture et écriture** : {app} ajoute le compte d'écriture, sa clé et sa règle sudo, puis essaie la lecture et l'écriture. Une autre instance qui utilisait une ancienne clé `wilco-maintenance` doit refaire **Connecter**.
+- **Lecture et écriture** : {app} ajoute le compte d'écriture, sa clé et sa règle sudo, puis essaie la lecture et l'écriture, et vérifie que chaque clé refuse tout autre ordre. Une autre instance qui utilisait une ancienne clé `wilco-maintenance` doit refaire **Connecter**.
 - **Retirer l'écriture** : cette action s'affiche quand vous choisissez **Lecture seule** sur un proxy **Lu et écrit**. Elle retire la règle sudo, le script et les clés de cette instance. Le compte et ses autres clés restent.
 
 Si la fenêtre d'un site est refusée par le compte, elle propose aussi **Installer le compte d'écriture**.
@@ -177,5 +184,5 @@ Ces réglages sont dans la page [Paramètres](parametres.md). Les valeurs d'offi
 | Reverse proxy : groupes repliés au-delà de | 12 | Au-delà, les sites d'une même application se replient en une ligne. |
 | Reverse proxy : compte d'écriture | `wilco` | Compte SSH qui écrit les sites ; vide : modification coupée. |
 | Reverse proxy : configuration de Traefik | /etc/traefik/traefik.yml | Fichier statique lu pour trouver le dossier des fichiers : un `.yml` ou `.yaml` sous `/etc/traefik/`. |
-| Reverse proxy : attente d'un changement | 20 s | Attente du routeur après écriture ; au-delà, l'ancien fichier est remis. |
+| Reverse proxy : attente d'un changement | 20 s | Attente du routeur après écriture, ou de sa disparition après un retrait ; au-delà, l'ancien fichier est remis. |
 | Reverse proxy : taille d'un fichier écrit | 1024 Ko | Au-delà, le script refuse d'écrire ; pris en compte au prochain **Connecter**. |

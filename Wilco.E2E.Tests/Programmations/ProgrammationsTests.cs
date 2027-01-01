@@ -27,13 +27,9 @@ public sealed class ProgrammationsTests : Support.E2EPageTest
     {
         try
         {
-            using var list = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-            var dc = list.RootElement.GetProperty("data").EnumerateArray()
-                .FirstOrDefault(d => d.GetProperty("protection").GetString() == "Production" && d.GetProperty("kind").GetString() == "Pve");
-            if (dc.ValueKind != JsonValueKind.Object)
-                throw new IgnoreException("aucun datacenter Proxmox de production sur la pile locale.");
-            _Dc = dc.GetProperty("id").GetString()!;
-            _DcName = dc.GetProperty("name").GetString()!;
+            var main = await Support.StackApi.MainAsync();
+            _Dc = main.Id;
+            _DcName = main.Name;
         }
         catch (HttpRequestException)
         {
@@ -152,6 +148,21 @@ public sealed class ProgrammationsTests : Support.E2EPageTest
         using var empty = await _Http.GetAsync($"action-planner/agenda?from={at}&to={at}");
         Assert.That((int)empty.StatusCode, Is.EqualTo(400));
         Assert.That(await empty.Content.ReadAsStringAsync(), Does.Contain("La fin doit suivre le début."));
+    }
+
+    [Test]
+    public async Task Schedule_WhenPaused_ShouldSayOnItsPageThatItDoesNotRun()
+    {
+        await ArmAsync();
+        var id = await CreateAsync("e2e-paused-" + Guid.NewGuid().ToString("N")[..6], new { repeat = 1, time = "03:15:00" });
+        await GotoAsync($"/tools/action-planner/{id}");
+        await Expect(Page.GetByText("Prochaine exécution :")).ToBeVisibleAsync();
+
+        using var paused = await _Http.PostAsync($"action-planner/{id}/pause", null);
+        paused.EnsureSuccessStatusCode();
+        await GotoAsync($"/tools/action-planner/{id}");
+        await Expect(Page.GetByText("En pause : elle ne part pas")).ToBeVisibleAsync();
+        await Expect(Page.GetByText("Prochaine exécution :")).ToHaveCountAsync(0);
     }
 
     private object Request(string name, object when) => new

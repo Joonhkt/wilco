@@ -579,15 +579,15 @@ else
         new(T("Namespaces"), d => ObjectList.Values(d.Namespaces.Select(PbsContentRules.NamespaceLabel)))
     ]);
 
-    private OperationTarget Target(string store) =>
-        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("datastore {0}", store), EndpointKind.Pbs);
+    private OperationTarget Target(string store, PasskeyPlan plan) =>
+        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("datastore {0}", store), EndpointKind.Pbs, Passkey: plan);
 
     private async Task GcAsync(string store)
     {
         if (_Overview is null)
             return;
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Nettoyer « {0} » ?", store),
-                T("Nettoyage (garbage collection) : rend la place des sauvegardes supprimées ou purgées. Sans risque pour les sauvegardes existantes, mais long et gourmand en E/S sur un gros datastore."), T("Nettoyer"), Target: Target(store), Icon: CommandIcons.GarbageCollect, Tone: ActionTone.Green),
+                T("Nettoyage (garbage collection) : rend la place des sauvegardes supprimées ou purgées. Sans risque pour les sauvegardes existantes, mais long et gourmand en E/S sur un gros datastore."), T("Nettoyer"), Target: Target(store, PasskeyPlan.ForAudit(AuditActions.PbsGarbageCollect, kind: EndpointKind.Pbs)), Icon: CommandIcons.GarbageCollect, Tone: ActionTone.Green),
             () => _Api.PbsGarbageCollectAsync(Id, store), T("nettoyage {0}", store));
         await AfterAsync(result);
     }
@@ -600,7 +600,8 @@ else
         var simulation = (await _Api.SimulatePrunePbsAsync(Id, store)).Data;
         // "Show the list": what the prune will remove, in the same window, read from the same simulation.
         RenderFragment list = @<PbsPruneList Simulation="simulation" Store="@store"/>;
-        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Purger « {0} » ?", store), PruneMessage(simulation), T("Purger"), Target: Target(store),
+        var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Purger « {0} » ?", store), PruneMessage(simulation), T("Purger"),
+                Target: Target(store, PasskeyPlan.ForTool(ToolIds.PbsGroups, kind: EndpointKind.Pbs)),
                 Icon: "bi-scissors", Tone: ActionTone.Yellow, Notice: list),
             () => _Api.PrunePbsAsync(Id, store), T("purge {0}", store));
         await AfterAsync(result);
@@ -633,8 +634,8 @@ else
         r.KeepYearly is > 0 ? Words.N(r.KeepYearly.Value, T("an"), T("ans")) : null
     }.OfType<string>());
 
-    private OperationTarget ServerTarget() =>
-        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("serveur"), EndpointKind.Pbs);
+    private OperationTarget ServerTarget(PasskeyPlan plan) =>
+        new(new DatacenterRef(_Overview!.Server.Id, _Overview.Server.Name, _Overview.Server.Protection), T("serveur"), EndpointKind.Pbs, Passkey: plan);
 
     private async Task PowerAsync(PbsPowerCommand command)
     {
@@ -644,7 +645,8 @@ else
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(reboot ? T("Redémarrer « {0} » ?", name) : T("Éteindre « {0} » ?", name),
                 reboot ? T("Redémarrage propre : les tâches en cours sont coupées, le PBS revient seul.")
                     : T("Arrêt propre : le PBS revient seulement rallumé à la main ou par son IPMI."),
-                reboot ? T("Redémarrer") : T("Éteindre"), Target: ServerTarget(), Icon: reboot ? CommandIcons.Reboot : CommandIcons.Shutdown,
+                reboot ? T("Redémarrer") : T("Éteindre"),
+                Target: ServerTarget(PasskeyPlan.ForAudit(reboot ? AuditActions.NodeReboot : AuditActions.NodeShutdown, kind: EndpointKind.Pbs)), Icon: reboot ? CommandIcons.Reboot : CommandIcons.Shutdown,
                 Tone: reboot ? ActionTone.Yellow : ActionTone.Red),
             () => _Api.PbsPowerAsync(Id, command), reboot ? T("redémarrage {0}", name) : T("arrêt {0}", name));
         await AfterAsync(result);
@@ -656,7 +658,8 @@ else
             return;
         var name = _Overview.Server.Name;
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Mettre à jour « {0} » ?", name),
-                T("Paquets du serveur par la clé SSH (apt full-upgrade) ; un job suit la sortie."), T("Mettre à jour"), Target: ServerTarget(),
+                T("Paquets du serveur par la clé SSH (apt full-upgrade) ; un job suit la sortie."), T("Mettre à jour"),
+                Target: ServerTarget(PasskeyPlan.ForTool(ToolIds.PbsUpgrade, kind: EndpointKind.Pbs)),
                 Icon: CommandIcons.UpdatePackages, Tone: ActionTone.Blue),
             () => _Api.PbsUpgradeAsync(Id), T("mise à jour {0}", name));
         await AfterAsync(result);
@@ -668,7 +671,7 @@ else
             return;
         var result = await _Runner.RunAsync(new ConfirmDialogRequest(T("Vérifier « {0} » ?", store),
                 T("Relit et contrôle les sauvegardes jamais vérifiées (celles déjà vérifiées, même en échec, sont ignorées : les revérifier par groupe). Gourmand en E/S."),
-                T("Vérifier"), Target: Target(store), Icon: CommandIcons.Verify, Tone: ActionTone.Blue),
+                T("Vérifier"), Target: Target(store, PasskeyPlan.ForAudit(AuditActions.PbsVerify, kind: EndpointKind.Pbs)), Icon: CommandIcons.Verify, Tone: ActionTone.Blue),
             () => _Api.PbsVerifyAsync(Id, store, new PbsDatastoreActionRequest { IgnoreVerified = true }), T("vérification {0}", store));
         await AfterAsync(result);
     }

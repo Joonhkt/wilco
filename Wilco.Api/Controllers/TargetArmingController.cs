@@ -2,6 +2,7 @@ using Entities.Constants;
 using Entities.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
@@ -37,10 +38,10 @@ public sealed class PbsArmingRequestsController(ITokenArmingService requests, IC
     [Function(Capabilities.PbsOperate, Check = FunctionCheck.InPbs)]
     [ProducesResponseType(typeof(ApiResponse<TokenArmingRequestDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> GrantAsync(string id, long requestId, [FromQuery(Name = "lien")] string? link,
-        CancellationToken ct) =>
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PasskeyResponseRequest? signature, CancellationToken ct) =>
         Ok(ApiResponse<TokenArmingRequestDto>.Ok(link is null
-            ? await requests.DecideAsync(id, requestId, true, users.Current, TokenArmingTarget.Pbs, ct)
-            : await requests.DecideByLinkAsync(id, requestId, true, link, users.Current, TokenArmingTarget.Pbs, ct)));
+            ? await requests.DecideAsync(id, requestId, true, users.Current, TokenArmingTarget.Pbs, ct, signature)
+            : await requests.DecideByLinkAsync(id, requestId, true, link, users.Current, TokenArmingTarget.Pbs, ct, signature)));
 
     /// <summary>Rejects the request: nothing is armed.</summary>
     /// <response code="200">Request rejected.</response>
@@ -88,7 +89,8 @@ public sealed class ClientArmingRequestsController(ITokenArmingService requests,
     [Function(Capabilities.ClientsOperate)]
     [ProducesResponseType(typeof(ApiResponse<TokenArmingRequestDto>), StatusCodes.Status200OK)]
     public Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> GrantAsync(string code, long requestId, [FromQuery(Name = "lien")] string? link,
-        CancellationToken ct) => DecideAsync(code, requestId, true, link, ct);
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PasskeyResponseRequest? signature, CancellationToken ct) =>
+        DecideAsync(code, requestId, true, link, ct, signature);
 
     /// <summary>Rejects the request: nothing is armed.</summary>
     /// <response code="200">Request rejected.</response>
@@ -102,11 +104,12 @@ public sealed class ClientArmingRequestsController(ITokenArmingService requests,
     public Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> RefuseAsync(string code, long requestId, [FromQuery(Name = "lien")] string? link,
         CancellationToken ct) => DecideAsync(code, requestId, false, link, ct);
 
-    private async Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> DecideAsync(string code, long requestId, bool grant, string? link, CancellationToken ct)
+    private async Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> DecideAsync(string code, long requestId, bool grant, string? link, CancellationToken ct,
+        PasskeyResponseRequest? signature = null)
     {
         var datacenterId = await requests.ClientRequestDatacenterAsync(code, requestId, ct);
         return Ok(ApiResponse<TokenArmingRequestDto>.Ok(link is null
-            ? await requests.DecideAsync(datacenterId, requestId, grant, users.Current, TokenArmingTarget.Client, ct)
-            : await requests.DecideByLinkAsync(datacenterId, requestId, grant, link, users.Current, TokenArmingTarget.Client, ct)));
+            ? await requests.DecideAsync(datacenterId, requestId, grant, users.Current, TokenArmingTarget.Client, ct, signature)
+            : await requests.DecideByLinkAsync(datacenterId, requestId, grant, link, users.Current, TokenArmingTarget.Client, ct, signature)));
     }
 }

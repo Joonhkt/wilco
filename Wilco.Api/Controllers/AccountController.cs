@@ -1,4 +1,5 @@
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -34,6 +35,8 @@ public sealed class AccountController(IAccountService accounts, IAccessContext a
     /// <response code="403">Entra ID account, server configuration account or Dev mode account: managed elsewhere.</response>
     /// <response code="409">Temporary password not yet changed.</response>
     [HttpPut("account")]
+    // The verified address receives a temporary password: a key moves neither it nor the account.
+    [NotByToken(nameof(Messages.Error_ApiToken_NoAccounts))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<MyAccountDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<MyAccountDto>>> UpdateAsync([FromBody] MyAccountUpdateRequest request, CancellationToken ct) =>
@@ -48,6 +51,7 @@ public sealed class AccountController(IAccountService accounts, IAccessContext a
     /// <response code="403">Entra ID account, server configuration account or Dev mode account, or disabled account.</response>
     /// <response code="429">Too many attempts with a wrong current password: blocked for 5 minutes.</response>
     [HttpPost("password")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoAccounts))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> ChangePasswordAsync([FromBody] PasswordChangeRequest request, CancellationToken ct)
@@ -62,6 +66,7 @@ public sealed class AccountController(IAccountService accounts, IAccessContext a
     /// <response code="403">Account managed elsewhere (Entra ID, OpenID, directory, configuration, demo).</response>
     /// <response code="409">Code not sent (mail not set up, server unreachable), or temporary password not yet changed.</response>
     [HttpPost("email/code")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoAccounts))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<EmailCodeSentDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<EmailCodeSentDto>>> SendEmailCodeAsync([FromBody] EmailCodeRequest request, CancellationToken ct) =>
@@ -71,6 +76,7 @@ public sealed class AccountController(IAccountService accounts, IAccessContext a
     /// <response code="200">Address verified.</response>
     /// <response code="400">Wrong code (attempts left), expired, out of attempts, or no pending code.</response>
     [HttpPost("email/verify")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoAccounts))]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<MyAccountDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<MyAccountDto>>> VerifyEmailAsync([FromBody] EmailVerifyRequest request, CancellationToken ct) =>

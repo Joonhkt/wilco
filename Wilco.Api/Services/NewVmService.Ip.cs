@@ -1,3 +1,4 @@
+using System.Globalization;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
@@ -5,6 +6,7 @@ using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -53,8 +55,9 @@ internal sealed partial class NewVmService
         NewVmDefaultsDto defaults, AppUser user, CancellationToken ct, NewVmVnetDto? outside = null, int? vmId = null)
     {
         var first = await CheckIpAsync(datacenter, vnetName, octet, defaults, ct, outside);
-        if (await AnswersPingAsync(datacenter, node, NewVmRules.Ip(first.Prefix, octet), user, ct))
-            throw ApiException.Conflict(Messages.NewVm_Ip_AnswersPing);
+        var wanted = NewVmRules.Ip(first.Prefix, octet);
+        if (await AnswersPingAsync(datacenter, node, wanted, user, ct))
+            throw ApiException.Conflict($"{wanted} : {Messages.NewVm_Ip_AnswersPing}");
         await _Gate.WaitAsync(ct);
         try
         {
@@ -74,6 +77,68 @@ internal sealed partial class NewVmService
         finally
         {
             _Gate.Release();
+        }
+    }
+
+    /// <summary>
+    ///     On a bridge of the node: next free number of the cluster (neither reserved here, nor kept by the backups of a PBS), one creation at a
+    ///     time. Fixed address: refused if somebody holds it or answers ping from the node, then reserved too under the number it gives, like a
+    ///     clone with its own number, until the next network reading.
+    /// </summary>
+    private async Task<(int VmId, int? AddressNumber)> ReserveOnBridgeAsync(DatacenterRecord datacenter, string? ip, string node, AppUser user, CancellationToken ct)
+    {
+        var address = FixedAddress(ip)?.Split('/')[0];
+        if (address is not null)
+        {
+            await EnsureAddressesFreeAsync(datacenter, [address], ct);
+            if (await AnswersPingAsync(datacenter, node, address, user, ct))
+                throw ApiException.Conflict($"{address} : {Messages.NewVm_Ip_AnswersPing}");
+        }
+
+        var reader = clients.CreateReader(datacenter);
+        var kept = await pbs.GetBackupGroupIdsAsync(datacenter.Id, ct);
+        await _Gate.WaitAsync(ct);
+        try
+        {
+            var vmId = await VmIds.NextAsync(reader, ct);
+            while (_Reserved.ContainsKey((datacenter.Id, vmId)) || kept.Contains(vmId) || !await VmIds.IsFreeAsync(reader, vmId, ct))
+                vmId++;
+            // 10.0.0.5 gives no VM number: its last one (below 100, never a VM) holds its place.
+            var number = address is null ? null : NewVmRules.OwnAddressNumber(vmId, NewVmRules.VmIdFromIp(address)
+                                                                                     ?? int.Parse(address.Split('.')[^1], CultureInfo.InvariantCulture));
+            if (number is { } held && !_Reserved.TryAdd((datacenter.Id, held), 0))
+                throw ApiException.Conflict($"{address} : {Messages.NewVm_Ip_Taken}");
+            _Reserved[(datacenter.Id, vmId)] = 0;
+            return (vmId, number);
+        }
+        finally
+        {
+            _Gate.Release();
+        }
+    }
+
+    /// <summary>Fixed address (CIDR) asked on a bridge; null: DHCP.</summary>
+    private static string? FixedAddress(string? ip) => string.IsNullOrWhiteSpace(ip) || ip.Trim() == "dhcp" ? null : ip.Trim();
+
+    /// <summary>Numbers held by a creation: that of the machine and, with a fixed address on a bridge, the one of this address.</summary>
+    private static int[] Numbers(int vmId, int? addressNumber) => addressNumber is { } own ? [vmId, own] : [vmId];
+
+    /// <summary>Address set by a launched job: its number is given back only after the network has been read again.</summary>
+    private void KeepUntilNetworkRead(DatacenterRecord datacenter, int? addressNumber)
+    {
+        if (addressNumber is { } held)
+            _AfterNetworkRead[(datacenter.Id, held)] = datacenter;
+    }
+
+    /// <summary>Refuses (409) an address that a VM, a node or a known device already holds, saying who.</summary>
+    private async Task EnsureAddressesFreeAsync(DatacenterRecord datacenter, IEnumerable<string> ips, CancellationToken ct, int? exceptVmId = null)
+    {
+        var all = await inventory.GetGuestsAsync(datacenter, ct);
+        var owners = await OwnersAsync(datacenter, await network.GetSureFactsAsync(datacenter, ct), all, ct, exceptVmId);
+        foreach (var ip in ips)
+        {
+            if (owners.TryGetValue(ip, out var owner))
+                throw ApiException.Conflict($"{ip} : {owner}");
         }
     }
 

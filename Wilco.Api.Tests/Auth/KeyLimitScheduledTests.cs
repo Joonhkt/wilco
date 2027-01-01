@@ -62,10 +62,10 @@ public sealed class KeyLimitScheduledTests
             Assert.That(ApiTokenScopeMap.AllowedFunctions(["updates:w"]), Does.Contain(Capabilities.VmConfig).And.Contain(Capabilities.VmSnapshotsDelete));
             Assert.That(Source("Services", "SnapshotExpiryService.cs"), Does.Contain("AccessScope.Of(rights.Grants, Capabilities.VmSnapshotsDelete)"));
             // Action schedule: each action reviewed (RequireSteps) at creation, at modification (CheckAsync) and on resume,
-            // with the same function as the run (ActionScheduleRules.Capability).
+            // with the same function as the run (ActionScheduleRules.Functions).
             var planner = Source("Services", "ActionPlannerService.cs");
             Assert.That(planner.Split("RequireSteps(").Length - 1, Is.GreaterThanOrEqualTo(3), "définition, CheckAsync, reprise");
-            Assert.That(Source("Services", "ActionPlanRunner.cs"), Does.Contain("ActionScheduleRules.Capability(s.Kind)"));
+            Assert.That(Source("Services", "ActionPlanRunner.cs"), Does.Contain("ActionScheduleRules.Functions(s.Kind)"));
         });
     }
 }

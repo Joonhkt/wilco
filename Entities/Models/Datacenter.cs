@@ -24,7 +24,7 @@ public sealed record DatacenterDto
 
     public bool HasTokenSecret { get; init; }
 
-    /// <summary>Verify the TLS certificate with the system authorities.</summary>
+    /// <summary>False: saved with "do not verify" before 1.0.0-beta.4, its certificate is still verified and has to be accepted (fingerprint or CA).</summary>
     public bool VerifyTls { get; init; } = true;
 
     /// <summary>Pinned SHA-256 fingerprint of the certificate (Proxmox self-signed certificate). Takes precedence over VerifyTls.</summary>
@@ -50,6 +50,9 @@ public sealed record DatacenterDto
     ///     VerifyTls: any certificate it signed is accepted (any node, renewed certificate). Public, not a secret.
     /// </summary>
     public string? TlsCaCertificate { get; init; }
+
+    /// <summary>Added without its automatic tasks: wilco does nothing there by itself until a person allows them.</summary>
+    public bool AutomaticWaiting { get; init; }
 
     /// <summary>Entry nodes as seen by the API (active URL, URLs down), in order: main then fallbacks. Empty if unknown.</summary>
     public IReadOnlyList<EntryPointStatusDto> EntryPoints { get; init; } = [];
@@ -105,6 +108,15 @@ public sealed record DatacenterUpsertRequest
 
     /// <summary>Own RAM thresholds (PVE datacenter). Null: unchanged when changing, those of the Settings when creating.</summary>
     public HealthThresholdsDto? HealthThresholds { get; init; }
+
+    /// <summary>Production armed by passkey: signature of "no longer in production" for this datacenter; null for any other change.</summary>
+    public PasskeyResponseRequest? Signature { get; init; }
+
+    /// <summary>New PVE datacenter where another {app} is active, without a production to arm: the code of the refusal, copied.</summary>
+    public string? ConfirmName { get; init; }
+
+    /// <summary>New PBS: the module that keeps it, see <see cref="PlaceOfferDto" />.</summary>
+    public string? Module { get; init; }
 
     /// <summary>The token secret is never shown, not even in a log: only whether it is present.</summary>
     public override string ToString() =>

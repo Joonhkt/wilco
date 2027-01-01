@@ -1,4 +1,6 @@
-﻿namespace Entities.Models;
+﻿using System.Text.Json.Serialization;
+
+namespace Entities.Models;
 
 /// <summary>State of the connection to a Docker host: never tried, reached, or last attempt failed.</summary>
 public enum DockerHostState
@@ -96,6 +98,10 @@ public sealed record DockerHostDto
     /// <summary>Host key fingerprint remembered at the first connection (null: not yet).</summary>
     public string? HostKey { get; init; }
 
+    /// <summary>Nobody has compared this fingerprint yet: the host is only read. Absent once confirmed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HostKeyUnconfirmed { get; init; }
+
     public DockerHostState State { get; init; }
 
     /// <summary>Level set by "Connect": "Read" (fixed read script, outside the docker group) or "Read and written" (docker group).</summary>
@@ -161,11 +167,17 @@ public sealed record DockerHostRequest
     /// <summary>Fingerprint seen by "Try" (<see cref="DockerTryDto.HostKey" />): remembered when saving, then required.</summary>
     public string? HostKey { get; init; }
 
+    /// <summary>The person compared <see cref="HostKey" /> with the machine: the actions may go. Never taken from an API key.</summary>
+    public bool HostKeyConfirmed { get; init; }
+
     /// <summary>
     ///     Level set on the host ("Try" reads it with the read-only read script); null: the saved one. "Save" never raises it without proof
     ///     (<see cref="Services.DockerAgentRules.SavedLevel" />).
     /// </summary>
     public DockerAccessLevel? Access { get; init; }
+
+    /// <summary>New host: the module that keeps it, see <see cref="PlaceOfferDto" />.</summary>
+    public string? Module { get; init; }
 }
 
 /// <summary>"Try" a connection before saving it: Docker version, stacks, host fingerprint, or the reason for a failure.</summary>
@@ -268,6 +280,10 @@ public sealed record DockerContainerDto
     public DateTimeOffset? ImageCreatedAt { get; init; }
 
     public bool IsRunning => State == "running";
+
+    /// <summary>Container of wilco itself (<see cref="Services.DockerOutput.Containers" />): no terminal nor command inside. Never sent to the page.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsWilco { get; init; }
 }
 
 /// <summary>Port of a container: published on the host (HostPort) or internal only.</summary>
@@ -356,6 +372,7 @@ public sealed record DockerAppliedDto
 /// <summary>
 ///     Action on a stack or a container; <see cref="Confirm" />: the name copied again, required to delete. <see cref="Names" />: several
 ///     containers of the same host (bulk action: one reading of the host, one job); to delete them, their number copied again.
+///     <see cref="WithFolder" />: which deletion of a stack was confirmed.
 /// </summary>
 public sealed record DockerActionRequest
 {
@@ -364,6 +381,9 @@ public sealed record DockerActionRequest
     public DockerAction Action { get; init; }
     public string? Confirm { get; init; }
     public IReadOnlyList<string>? Names { get; init; }
+
+    /// <summary>Stack to delete: true, its whole folder (stack without containers); false, its containers only. Absent: never the folder.</summary>
+    public bool? WithFolder { get; init; }
 }
 
 /// <summary>compose.yaml and .env of a stack.</summary>

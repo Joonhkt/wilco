@@ -23,8 +23,8 @@ internal sealed partial class GuestOperationsService
     {
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         var (reading, memoryMb, _) = await ReadBalloonAsync(context, ct);
-        // Given back without a target (Health "Give the balloons back"): the assigned RAM read again now.
-        if (restore && targetMb <= 0)
+        // Given back without a target (Health "Give the balloons back"), or RAM of the VM lowered since: the assigned RAM read again now.
+        if (restore && (targetMb <= 0 || targetMb > memoryMb))
             targetMb = memoryMb;
         if (!context.Guest.IsRunning)
             throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.RamReclaim_NotRunning, context.Guest.Name));

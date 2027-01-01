@@ -134,9 +134,10 @@
         Name = _Name.Trim(), Description = _Description, Members = [.. _Members.Select(m => m with { NotFound = false })]
     };
 
-    private async Task SaveAsync()
+    private async Task SaveAsync(MouseEventArgs click)
     {
-        if (_Busy)
+        // Second click of a double click: "What it changes" has just been shown, it is read before saving.
+        if (_Busy || (_Review is not null && click.Detail > 1))
             return;
         _Error = null;
         var request = Request();

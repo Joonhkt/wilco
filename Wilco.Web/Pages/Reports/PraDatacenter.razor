@@ -17,6 +17,7 @@
         PraStatus.QuorumLost => (T("Quorum perdu"), "bad"),
         PraStatus.QuorumAtRisk => (T("Quorum fragile"), "bad"),
         PraStatus.Partial => (T("Partielle"), "warn"),
+        PraStatus.Unknown => (T("Quorum incertain"), "warn"),
         PraStatus.KnownRisks => (T("Risques connus"), "muted"),
         PraStatus.AllRestart => (T("Tout repart"), "ok"),
         _ => (Error is null ? T("lecture en cours") : T("illisible"), Error is null ? "muted" : "bad")
@@ -334,13 +335,19 @@
         _Busy = true;
         var response = await _Api.IgnorePraRiskAsync(request);
         _Busy = false;
+        // Form of another VM opened during the call: it stays as it is.
+        var shown = _IgnoreVm == guest.VmId;
         if (!response.Success)
         {
-            _FormError = response.Error?.Message ?? T("Décision non enregistrée.");
+            if (shown)
+                _FormError = response.Error?.Message ?? T("Décision non enregistrée.");
+            else
+                _Toasts.ShowError(response.Error, T("Décision non enregistrée."), guest.Name);
             return;
         }
 
-        _IgnoreVm = null;
+        if (shown)
+            _IgnoreVm = null;
         _Toasts.ShowSuccess(request.Days is { } d ? T("{0} : risque connu pour {1}.", guest.Name, Words.N(d, T("jour"), T("jours"))) : T("{0} : risque connu.", guest.Name));
         await OnDecided.InvokeAsync();
     }

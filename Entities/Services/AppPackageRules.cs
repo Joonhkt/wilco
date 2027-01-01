@@ -42,11 +42,32 @@ public static partial class AppPackageRules
         return Sha256Regex().IsMatch(sha) ? sha : null;
     }
 
-    /// <summary>Download address: absolute http or https; null if valid.</summary>
+    /// <summary>Download address: absolute http or https, without a template marker (the playbook receives it); null if valid.</summary>
     public static string? UrlError(string? url) =>
-        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp) && uri.UserInfo.Length == 0
+        ClientOperationRules.TemplateMarker(url) is { } marker ? F(Messages.ClientOps_Validation_JinjaMarker, marker)
+        : Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp) && uri.UserInfo.Length == 0
             ? null
             : Messages.AppPackage_Validation_Url;
+
+    /// <summary>
+    ///     Text of the manifest that Ansible would run as a template once on its server ("{{ lookup(…) }}"): refused when the package is added,
+    ///     and at launch for a package saved before this check. Null if there is none.
+    /// </summary>
+    private static string? TemplateError(AppPackageManifest manifest)
+    {
+        var fields = new List<(string Field, string? Text)>
+        {
+            ("name", manifest.Name), ("version", manifest.Version), ("install", manifest.Install), ("update", manifest.Update)
+        };
+        fields.AddRange(manifest.Parameters.SelectMany(p => new (string, string?)[] { (p.Name, p.Label), (p.Name, p.Default) }));
+        foreach (var (field, text) in fields)
+        {
+            if (ClientOperationRules.TemplateMarker(text) is { } marker)
+                return F(Messages.ClientOps_Validation_JinjaMarkerField, field, marker);
+        }
+
+        return null;
+    }
 
     /// <summary>Reason that prevents adding a package (address then checksum); null if both are valid.</summary>
     public static string? AddError(string? url, string? sha) =>
@@ -104,6 +125,8 @@ public static partial class AppPackageRules
                 return F(Messages.AppPackage_Manifest_Field, field);
         }
 
+        if (TemplateError(manifest) is { } template)
+            return template;
         if (manifest.Systems.Count == 0)
             return F(Messages.AppPackage_Manifest_Field, "systems");
         if (manifest.Parameters.FirstOrDefault(p => !ParameterRegex().IsMatch(p.Name) || BuiltIns.Contains(p.Name)) is { } bad)
@@ -133,7 +156,9 @@ public static partial class AppPackageRules
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(values);
         ArgumentNullException.ThrowIfNull(machine);
-        error = null;
+        error = TemplateError(manifest);
+        if (error is not null)
+            return null;
         var command = new Dictionary<string, string>(StringComparer.Ordinal) { ["machine"] = machine.Name, ["address"] = machine.Address };
         var shown = new Dictionary<string, string>(command, StringComparer.Ordinal);
         var secrets = new List<string>();

@@ -31,9 +31,13 @@ public interface ISettingsService : IConnecteurSettings
     /// <summary>Values of the public parameters (useful to the interface of any signed-in person).</summary>
     IReadOnlyDictionary<string, string> PublicValues();
 
-    Task<SettingDto> SetAsync(string key, string value, AppUser user, CancellationToken ct);
+    /// <summary>
+    ///     Saves a value. <paramref name="signature" />: answer of an administrator passkey, required to switch off the arming of prod by
+    ///     passkey only (<see cref="ProductionPasskeyGuard" />).
+    /// </summary>
+    Task<SettingDto> SetAsync(string key, string value, AppUser user, CancellationToken ct, PasskeyResponseRequest? signature = null);
 
-    /// <summary>Forgets the saved value: back to the default.</summary>
+    /// <summary>Forgets the saved value: back to the default. Never signed: the arming of prod by passkey is switched off with <see cref="SetAsync" />.</summary>
     Task<SettingDto> ResetAsync(string key, AppUser user, CancellationToken ct);
 
     Task ReloadAsync(CancellationToken ct);
@@ -90,7 +94,7 @@ internal sealed class SettingsService(
     public IReadOnlyDictionary<string, string> PublicValues() =>
         SettingsCatalog.All.Where(d => d.Public).ToDictionary(d => d.Key, d => Current(d).Value, StringComparer.Ordinal);
 
-    public async Task<SettingDto> SetAsync(string key, string value, AppUser user, CancellationToken ct)
+    public async Task<SettingDto> SetAsync(string key, string value, AppUser user, CancellationToken ct, PasskeyResponseRequest? signature = null)
     {
         var definition = Find(key);
         RefuseSecurityByToken(definition, user);
@@ -105,6 +109,7 @@ internal sealed class SettingsService(
         {
             // Checks under the lock: two simultaneous saves of the pair never cross it.
             await RefuseCrossedAsync(definition, normalized!, ct);
+            await RefuseUnsignedAsync(definition, normalized!, signature, user, ct);
             before = Current(definition).Value;
             // Saved without change: nothing written, nothing traced in the audit.
             // A value equal to the default is never kept in the database ("Modified" and "Default x · revert" stay consistent): the row is deleted.
@@ -122,6 +127,9 @@ internal sealed class SettingsService(
             }
 
             row = new SettingRow { Key = key, Value = normalized!, UpdatedAt = time.GetUtcNow(), UpdatedBy = user.Email };
+            // Before the new address: at no moment does the previous secret stand beside it.
+            ct.ThrowIfCancellationRequested();
+            await ForgetBoundSecretsAsync(definition, before, row.Value);
             await using var db = await contexts.CreateDbContextAsync(ct);
             if (toDefault)
             {
@@ -149,9 +157,10 @@ internal sealed class SettingsService(
             _Writes.Release();
         }
 
+        // Switched off: it went through only because it was signed (RefuseUnsignedAsync).
+        var signed = ProductionPasskeyGuard.SwitchesOff(definition, row.Value, SettingRules.AsBoolean(before)) ? " " + AuditDetail.Of(nameof(Messages.Settings_Audit_Signed)) : "";
         await audit.LogAsync(user, AuditActions.SettingUpdate, AuditEntityTypes.Setting, key,
-            new AuditContext { EntityName = definition.Label, Detail = Show(definition, before) + " → " + Show(definition, row.Value) });
-        await ForgetBoundSecretsAsync(definition, before, row.Value);
+            new AuditContext { EntityName = definition.Label, Detail = Show(definition, before) + " → " + Show(definition, row.Value) + signed });
         Raise(definition);
         return ToDto(definition);
     }
@@ -166,7 +175,7 @@ internal sealed class SettingsService(
             return;
         foreach (var secret in services.GetServices<AddressBoundSecret>().Where(s => s.Address.Key == definition.Key))
         {
-            // Value already written: forgetting the tied secret goes to completion even if the request is cancelled, otherwise it would stay orphaned.
+            // Goes to completion even if the request is cancelled: never one of several secrets left.
             await secret.ForgetAsync(CancellationToken.None);
             logger.LogInformation("Adresse {Key} changée : {Secret} effacé", definition.Key, secret.Label);
         }
@@ -203,6 +212,9 @@ internal sealed class SettingsService(
                 return ToDto(definition);
             // Same checks as on save, on the default value.
             await RefuseCrossedAsync(definition, definition.Default, ct);
+            await RefuseUnsignedAsync(definition, definition.Default, null, user, ct);
+            ct.ThrowIfCancellationRequested();
+            await ForgetBoundSecretsAsync(definition, before, definition.Default);
             await using (var db = await contexts.CreateDbContextAsync(ct))
                 await db.AppSettings.Where(s => s.Key == key).ExecuteDeleteAsync(ct);
 
@@ -215,7 +227,6 @@ internal sealed class SettingsService(
 
         await audit.LogAsync(user, AuditActions.SettingUpdate, AuditEntityTypes.Setting, key,
             new AuditContext { EntityName = definition.Label, Detail = Show(definition, before) + " → " + Show(definition, Current(definition).Value) + " " + AuditDetail.Of(nameof(Messages.Settings_Audit_Reset)) });
-        await ForgetBoundSecretsAsync(definition, before, Current(definition).Value);
         Raise(definition);
         return ToDto(definition);
     }
@@ -238,6 +249,13 @@ internal sealed class SettingsService(
             throw ApiException.Validation(notReady);
         if (passkeyGuard.OriginRefusal(definition, value, GetBoolean(ZoneSettings.ProductionPasskey)) is { } originInUse)
             throw ApiException.Validation(originInUse);
+    }
+
+    /// <summary>Arming of prod by passkey switched off: refused without the signature of an administrator passkey, taken under the write lock.</summary>
+    private async Task RefuseUnsignedAsync(SettingDefinition definition, string value, PasskeyResponseRequest? signature, AppUser user, CancellationToken ct)
+    {
+        if (await passkeyGuard.SwitchOffRefusalAsync(definition, value, GetBoolean(ZoneSettings.ProductionPasskey), signature, user, ct) is { } unsigned)
+            throw ApiException.Forbidden(unsigned);
     }
 
     public async Task ReloadAsync(CancellationToken ct)
@@ -384,7 +402,7 @@ internal sealed class SettingsService(
         {
             var origin = FunctionCatalog.BuiltInOrigin(role.Id)!;
             var row = await db.Roles.FirstOrDefaultAsync(r => r.Id == role.Id, ct);
-            if (await db.Roles.AnyAsync(r => r.Name == role.Name && r.Id != role.Id, ct))
+            if (await db.Roles.AnyAsync(r => r.Name == role.Name && r.Id != role.Id, ct) || db.Roles.Local.Any(r => r.Name == role.Name && r.Id != role.Id))
                 logger.LogWarning("Préréglages : nom « {Name} » déjà pris par un autre rôle, {Role} garde le sien", role.Name, role.Id);
             else if (row is null)
             {

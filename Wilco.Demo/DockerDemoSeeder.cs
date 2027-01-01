@@ -1,7 +1,9 @@
 using Entities.Models;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Wilco.Api.Auth;
 using Wilco.Api.Configuration;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 
 using Wilco.Api.Services;
@@ -13,7 +15,8 @@ namespace Wilco.Demo;
 ///     of them (from two datacenters if possible) are connected as the administrator would do, account "wilco", folder
 ///     /opt/stacks; the others stay "to connect". Nothing if a host is already connected. Inactive outside the demo.
 /// </summary>
-internal sealed class DockerDemoSeeder(IDockerService docker, IOptions<WilcoOptions> options, TimeProvider time, ILogger<DockerDemoSeeder> logger)
+internal sealed class DockerDemoSeeder(IDockerService docker, IDbContextFactory<WilcoDbContext> contexts, IOptions<WilcoOptions> options, TimeProvider time,
+    ILogger<DockerDemoSeeder> logger)
     : BackgroundService
 {
     /// <summary>Hosts connected by the demo.</summary>
@@ -51,6 +54,10 @@ internal sealed class DockerDemoSeeder(IDockerService docker, IOptions<WilcoOpti
                 await docker.SaveHostAsync(candidate.DatacenterId, candidate.VmId,
                     new DockerHostRequest { Address = candidate.Address, Port = 22, User = "wilco", StacksDir = overview.StacksDir }, AppUser.System, ct);
             }
+
+            // As if the administrator had compared the fingerprints of the fake hosts.
+            await using var db = await contexts.CreateDbContextAsync(ct);
+            await db.AppSettings.Where(s => s.Key.StartsWith(HostKeys.Dockers)).ExecuteDeleteAsync(ct);
 
             logger.LogInformation("Démo : {Count} hôte(s) Docker connecté(s)", picked.Count);
             return true;

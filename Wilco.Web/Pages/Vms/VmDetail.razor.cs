@@ -10,6 +10,7 @@ using Wilco.Pages.Docker;
 using Wilco.Pages.Stats;
 using Wilco.Services;
 using Wilco.Shared.Components;
+using Wilco.Shared.Components.Dialog;
 using Wilco.Shared.Components.Proxmox;
 using static Entities.Localization.Text;
 
@@ -52,14 +53,8 @@ public sealed partial class VmDetail
 
     /// <summary>Why "Update the packages" is greyed out: the API's reason, or the state not read; never greyed out without a bubble.</summary>
     private string? PackagesBlocked => _Packages is { } packages ? packages.Blocked : _PackagesError ?? T("Mises à jour de la VM pas encore lues");
-    private GuestDisksMoveDialog? _DisksDialog;
-    private GuestAddDiskDialog? _AddDiskDialog;
-    private GuestAddNetworkDialog? _AddNetworkDialog;
-    private GuestEditDiskDialog? _EditDiskDialog;
-    private GuestDetachDiskDialog? _DetachDiskDialog;
-    private GuestAttachDiskDialog? _AttachDiskDialog;
-    private GuestBootOrderDialog? _BootOrderDialog;
-    private GuestCloudInitDriveDialog? _CloudInitDriveDialog;
+    private GuestDisksDialog? _DisksDialog;
+    private GuestNetworksDialog? _NetworksDialog;
     private GuestCloneDialog? _CloneDialog;
     private GuestHaDialog? _HaDialog;
     private TaskLogDialog? _LogDialog;
@@ -240,6 +235,21 @@ public sealed partial class VmDetail
     /// <summary>Displayed tab: the one of the address if it exists, otherwise the summary (an old Migration or HA address too).</summary>
     private string CurrentTab => VmDetailTabRules.Current(Embedded ? _EmbeddedTab : Tab);
 
+    /// <summary>Why the actions are greyed out by a lock that no task holds; null: a task does.</summary>
+    private string? StaleReason => _LockInfo is not { Stale: true } ? null
+        : RestoreCut ? RestoreCutReason
+        : _Relocated is not { } relocated ? T("Verrou resté sans tâche : voir sa cause, débloquer")
+        : relocated.KeptOnSource ? T("Déménagée à {0}, gardée arrêtée ici : « Supprimer ou ramener », en haut", relocated.DestinationName)
+        : T("Revenue à {0}, copie gardée arrêtée ici : « Supprimer la copie », en haut", relocated.SourceName);
+
+    /// <summary>The last restore of this VM did not finish: what is left of it does not start.</summary>
+    private bool RestoreCut => _Guest is not null && GuestGoneRestoreRules.LeftUnusable(_Guest, _RecentTasks);
+
+    /// <summary>Off and unlocked after a rollback that did not finish: "Start" says it and asks, even on a test datacenter.</summary>
+    private bool RollbackHalfway => _Guest?.Summary is { IsStopped: true, IsTemplate: false } && !Locked && GuestTaskHistory.RollbackHalfway(_RecentTasks);
+
+    private static string RestoreCutReason => T("Sa restauration n'est pas allée au bout : restaurer de nouveau une sauvegarde, onglet Sauvegardes");
+
     /// <summary>Locked VM: Proxmox lock (backup, migration, snapshot…) or task in progress that keeps it busy (disk move).</summary>
     private bool Locked => GuestLockRules.IsBusyLock(_Guest?.Summary.Lock) || _LockTask is not null;
 
@@ -384,11 +394,11 @@ public sealed partial class VmDetail
             else if (pending == "ha")
                 await OpenHaAsync();
             else if (pending == "disks" && GuestSheetRules.CanMoveDisks(_Guest))
-                await OpenDisksMoveAsync();
+                await OpenDisksAsync(new WindowPanel(GuestDisksDialog.Move));
             // "Force stop" of the toast of a failed clean shutdown: its confirmation, if the VM is still running.
             // Readable address "/paris/vm/compta2?shutdown": the confirmation of the same button, if the action is allowed.
             else if (VmDetailTabRules.PendingPower.TryGetValue(pending, out var power) && _Guest.Allows(Capabilities.VmPower) && _Guest.AllowedActions.Contains(power))
-                await PowerAsync(power);
+                await PowerAsync(power, fromAddress: true);
         }
     }
 
@@ -408,8 +418,13 @@ public sealed partial class VmDetail
     /// <summary>Background re-reading (datacenter inventory, live state contradicted): the page only.</summary>
     private Task ReloadQuietlyAsync() => LoadSheetAsync();
 
+    // Readings of the page (event of the hub, action, Refresh): one asked before the reading already shown is dropped.
+    private readonly RequestSequence _SheetReads = new();
+    private long _SheetShown;
+
     private async Task LoadSheetAsync()
     {
+        var reading = _SheetReads.Next();
         _Loading = true;
         // Package update finished: its green bar disappears at this refresh.
         if (_PackageBar is { IsFinished: true })
@@ -427,11 +442,13 @@ public sealed partial class VmDetail
         var dcTask = _Api.GetDatacenterAsync(DatacenterId);
         var guest = await guestTask;
         var dc = await dcTask;
-        _Loading = false;
-        _DatacenterUnknown = false;
-        // Response of a reading that left before moving to another VM: the page is already that of the new one.
-        if (key != (DatacenterId, VmId))
+        if (_SheetReads.IsCurrent(reading))
+            _Loading = false;
+        // Response of a reading that left before moving to another VM, or before the one already shown: the page is more recent than it.
+        if (key != (DatacenterId, VmId) || reading < _SheetShown)
             return;
+        _SheetShown = reading;
+        _DatacenterUnknown = false;
 
         if (!guest.Success && dc.Error?.Code == ApiErrorCodes.NotFound)
         {
@@ -509,6 +526,8 @@ public sealed partial class VmDetail
             }
 
             _ = InvokeAsync(LoadEvacuatedAsync);
+            if (first && guest.Data.Summary is { IsStopped: true, IsTemplate: false, Lock: null })
+                _ = InvokeAsync(LoadRelocatedAsync);
 
             // IP card: those of the configuration right away, those of the agent as soon as it answers (a slow agent does not delay the page).
             var g = guest.Data.Summary;
@@ -628,6 +647,8 @@ public sealed partial class VmDetail
     /// <summary>"Last errors": a confirmation (target, arming), the reading by the agent, then the output in a window with Copy.</summary>
     private async Task ReadErrorsAsync()
     {
+        if (_ReadingErrors)
+            return;
         var g = _Guest!.Summary;
         _ReadingErrors = true;
         try
@@ -781,6 +802,16 @@ public sealed partial class VmDetail
     /// <summary>Why the original node cannot take this VM back (node down, not enough RAM…); null: it can come back.</summary>
     private string? _ReturnRefusal;
 
+    /// <summary>Stopped VM without a lock: the copy left after a way back has none, only the list of kept VMs tells it.</summary>
+    private async Task LoadRelocatedAsync()
+    {
+        var key = (DatacenterId, VmId);
+        if (await _Api.GetKeptRelocationsAsync() is not { Success: true, Data: { } kept } || key != (DatacenterId, VmId))
+            return;
+        _Relocated = RelocationRules.KeptCopy(kept, DatacenterId, VmId);
+        StateHasChanged();
+    }
+
     private async Task LoadEvacuatedAsync()
     {
         var key = (DatacenterId, VmId);
@@ -814,7 +845,7 @@ public sealed partial class VmDetail
             new ConfirmDialogRequest(T("Ramener {0} sur {1}", g.Name, note.SourceNode),
                 T("La VM repart de {0} vers {1}, d'où une maintenance l'avait évacuée.", note.CurrentNode, note.SourceNode),
                 T("Ramener"), Icon: CommandIcons.Start,
-                Target: new OperationTarget(_DatacenterRef, Scope(g), Passkey: PasskeyPlan.ForTool(ToolIds.ReturnGuests, [PasskeyPlan.GuestTarget(g.Type, g.VmId)]))),
+                Target: new OperationTarget(_DatacenterRef, Scope(g), Passkey: PasskeyPlan.ForGuestsTool(ToolIds.ReturnGuests, [(g.Type, g.VmId)]).WithHa([g]))),
             () => _Api.ApplyToolAsync(DatacenterId, ToolIds.ReturnGuests,
                 new ToolApplyRequest { Items = [new ToolTarget { VmId = VmId }], Choice = note.SourceNode }),
             T("Ramener — {0}", g.Name));
@@ -1131,55 +1162,10 @@ public sealed partial class VmDetail
             await _RelocationDialog.ShowAsync();
     }
 
-    private async Task OpenDisksMoveAsync()
-    {
-        if (_DisksDialog is not null)
-            await _DisksDialog.ShowAsync();
-    }
+    /// <summary>Disks tile: the window of everything that changes there, unfolded on the action of the clicked button; null: the list alone.</summary>
+    private Task OpenDisksAsync(WindowPanel? panel) => _DisksDialog?.OpenAsync(panel) ?? Task.CompletedTask;
 
-    /// <summary>Pencil of a card: the "Edit the card" window, where it is also removed.</summary>
-    private async Task OpenEditNetworkAsync(GuestNetwork network)
-    {
-        if (_AddNetworkDialog is not null)
-            await _AddNetworkDialog.ShowAsync(network);
-    }
-
-    private async Task OpenAddNetworkAsync()
-    {
-        if (_AddNetworkDialog is not null)
-            await _AddNetworkDialog.ShowAsync();
-    }
-
-    /// <summary>
-    ///     "Delete the disk": detached then deleted in one action, a single window (datacenter, arming, disk name retyped);
-    ///     an unused volume (unusedN) is destroyed without detaching. The page is read again afterwards.
-    /// </summary>
-    private async Task RemoveDiskAsync(string disk)
-    {
-        if (_Guest is null)
-            return;
-        var g = _Guest.Summary;
-        // Unused volume (unusedN): same action, without detaching; the text says it is destroyed for good.
-        var unused = _Guest.Disks.FirstOrDefault(d => d.IsUnused && d.Key == disk);
-        var result = await _Runner.RunAsync(
-            new ConfirmDialogRequest(unused is null ? T("Supprimer le disque {0}", disk) : T("Supprimer le volume inutilisé {0}", disk),
-                unused is null
-                    ? T("Le disque {0} de {1} est détaché puis supprimé avec son contenu : cela ne se défait pas. Tapez son nom pour confirmer.", disk, g.Name)
-                    : T("Le volume inutilisé {0} de {1} est détruit pour de bon sur {2}, avec son contenu : cela ne se défait pas. Tapez son nom pour confirmer.",
-                        disk, g.Name, unused.Storage ?? "—"),
-                unused is null ? T("Supprimer le disque") : T("Supprimer le volume"), Danger: true, HeavyTargetName: disk, Target: new OperationTarget(_DatacenterRef, Scope(g), Passkey: Passkey(g, AuditActions.RemoveDisk)), Icon: CommandIcons.Delete,
-                Tone: ActionTone.Red),
-            () => _Api.RemoveDiskAsync(_DatacenterRef.Id, g.VmId, new RemoveDiskRequest { Disk = disk, ConfirmName = disk }),
-            unused is null ? T("Supprimer le disque {0} — {1}", disk, g.Name) : T("Supprimer le volume inutilisé {0} — {1}", disk, g.Name));
-        if (result is not null)
-            await LoadAsync();
-    }
-
-    private async Task OpenAddDiskAsync()
-    {
-        if (_AddDiskDialog is not null)
-            await _AddDiskDialog.ShowAsync();
-    }
+    private Task OpenNetworksAsync(WindowPanel? panel) => _NetworksDialog?.OpenAsync(panel) ?? Task.CompletedTask;
 
     /// <summary>New name shown right away (header, breadcrumb), even if the page read again still gives the old one.</summary>
     private void ApplyName(string name)
@@ -1278,8 +1264,11 @@ public sealed partial class VmDetail
     private HaExpectation? _HaPending;
     private readonly CtsSlot _HaWait = new();
 
-    private Task WaitHaAsync(HaExpectation expected)
+    private Task WaitHaAsync((string Datacenter, int VmId) sheet, HaExpectation expected)
     {
+        // Change made on the VM shown before: it says nothing of this one.
+        if (sheet != (DatacenterId, VmId))
+            return Task.CompletedTask;
         var wait = _HaWait.Renew();
         _HaPending = expected;
         StateHasChanged();
@@ -1335,9 +1324,11 @@ public sealed partial class VmDetail
 
     private static string StateTitle(GuestSummary g, string? status, string? lockLabel) => VmDetailLabelRules.StateTitle(g, status, lockLabel);
 
-    private string? PowerTitle(PowerAction action) => VmDetailLabelRules.PowerTitle(action, Locked, PowerShown?.Type, _Access.IsViewingAs, _Guest);
+    private string? PowerTitle(PowerAction action) => (Locked ? StaleReason : RestoreCut && action == PowerAction.Start ? RestoreCutReason : null) ?? VmDetailLabelRules.PowerTitle(action, Locked, PowerShown?.Type, _Access.IsViewingAs, _Guest);
 
-    private async Task PowerAsync(PowerAction action)
+    private Task PowerAsync(PowerAction action) => PowerAsync(action, fromAddress: false);
+
+    private async Task PowerAsync(PowerAction action, bool fromAddress)
     {
         if (_Guest is null)
             return;
@@ -1351,7 +1342,8 @@ public sealed partial class VmDetail
         _Busy = true;
         try
         {
-            await RunPowerAsync(_Runner, _Api, _DatacenterRef, _Guest.Summary, action);
+            await RunPowerAsync(_Runner, _Api, _DatacenterRef, _Guest.Summary, action, fromAddress: fromAddress,
+                warning: action == PowerAction.Start && RollbackHalfway ? Messages.Guest_RollbackHalfway : null);
         }
         finally
         {
@@ -1363,18 +1355,22 @@ public sealed partial class VmDetail
     ///     A power action on a VM (page, inventory row, console window): confirmation (name to retype for a
     ///     forced stop or a reset), arming, call, toast and task follow-up. Null if nothing was launched.
     /// </summary>
-    /// <remarks><paramref name="retryOf" />: "Retry" of the page of a failed operation, the relaunched no., noted in the audit.</remarks>
+    /// <remarks>
+    ///     <paramref name="retryOf" />: "Retry" of the page of a failed operation, the relaunched no., noted in the audit.
+    ///     <paramref name="fromAddress" />: action asked by the address of the page, always confirmed.
+    ///     <paramref name="warning" />: what to know before this action, always confirmed too.
+    /// </remarks>
     internal static Task<OperationResult?> RunPowerAsync(GuestActionRunner runner, IProxmoxApiClient api, DatacenterRef datacenter, GuestSummary g,
-        PowerAction action, string? retryOf = null)
+        PowerAction action, string? retryOf = null, bool fromAddress = false, string? warning = null)
     {
         var label = ActionWords.Of(action);
         // Test datacenter: Start goes in one click, toast and banner only.
-        if (GuestPowerRules.StartsInOneClick(action, datacenter.Protection))
+        if (warning is null && GuestPowerRules.StartsInOneClick(action, datacenter.Protection, fromAddress))
             return runner.RunNowAsync(() => api.PowerAsync(datacenter.Id, g.VmId, action, null, retryOf), $"{label} — {g.Name}");
         // A single window template: the title already says "Start compta2", no repeat below; only the warnings remain.
         return runner.RunAsync(
             new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Power_Title, label, g.Name),
-                action == PowerAction.Shutdown ? Messages.Ui_Power_ShutdownChoiceInfo : ActionWords.Warning(action), label,
+                action == PowerAction.Shutdown ? Messages.Ui_Power_ShutdownChoiceInfo : warning ?? ActionWords.Warning(action), label,
                 Danger: ActionWords.Danger(action),
                 Target: new OperationTarget(datacenter, Scope(g), Passkey: PasskeyPlan.ForPower(action, g.Type, g.VmId)), Icon: ActionWords.Icon(action),
                 Tone: ActionWords.Tone(action), ShutdownChoice: action == PowerAction.Shutdown),

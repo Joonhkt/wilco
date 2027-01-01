@@ -26,7 +26,7 @@ public sealed partial class InfraMcpIntegrationTests
         var still = await DatacenterAsync("DC MCP neuf");
         var refused = await reader.CallToolAsync("set_datacenter_color", new Dictionary<string, object?> { ["datacenter"] = dc.Id, ["color"] = "#EC4899" });
         var address = await reader.CallToolAsync("test_public_address", new Dictionary<string, object?> { ["url"] = "http://127.0.0.1:9" });
-        await TextAsync(mcp, "delete_datacenter", new() { ["datacenter"] = dc.Id, ["confirmName"] = dc.Name });
+        (await _Client.DeleteAsync($"/api/datacenters/{dc.Id}")).EnsureSuccessStatusCode();
 
         var audit = await AuditAsync();
         Assert.Multiple(() =>
@@ -52,7 +52,7 @@ public sealed partial class InfraMcpIntegrationTests
         const string wrongSecret = "Mauvais-Secret-Mcp-dc";
         await using var mcp = await ConnectAsync(_Token);
 
-        var created = await TextAsync(mcp, "create_datacenter", Datacenter("DC secret MCP"));
+        var created = await TextAsync(mcp, "create_datacenter", Datacenter("DC secret MCP", "Test"));
         var tested = await TextAsync(mcp, "test_datacenter", new()
         {
             ["apiUrl"] = ApiFactory.FakeDatacenter().ApiUrl, ["apiAccount"] = ApiFactory.FakeToken, ["tokenSecret"] = ApiFactory.FakeSecret

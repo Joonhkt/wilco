@@ -15,7 +15,7 @@ namespace Wilco.Api.Services.Connexion;
 /// <summary>Members of an Entra ID group read from Microsoft Graph (nested groups included); replaced by a fake in the tests.</summary>
 internal interface IEntraGroupMembers
 {
-    Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct);
+    Task<IReadOnlyList<GraphUser>> GroupPeopleAsync(OidcProvider provider, string groupId, CancellationToken ct, bool fresh = false);
 }
 
 /// <summary>Person who already came through Entra ID, as the database keeps them: identifier (Entra object) and groups, keys and names in the same order.</summary>
@@ -222,7 +222,7 @@ internal sealed class LinkedGroupSyncService(
             {
                 try
                 {
-                    var found = await graph.GroupPeopleAsync(provider, key, ct);
+                    var found = await graph.GroupPeopleAsync(provider, key, ct, fresh: onlyGroup is not null);
                     members = LinkedGroupSyncRules.MemberIds(found);
                     readPeople[group.Id] = found;
                     break;

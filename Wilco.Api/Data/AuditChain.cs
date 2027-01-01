@@ -107,18 +107,22 @@ internal sealed class AuditChainCheck(IReadOnlyList<byte>? knownHead, byte[]? ke
             _From = null;
             if (row.Id != from.Id || row.Hash is null || !row.Hash.AsSpan().SequenceEqual(from.Hash))
                 Add(AuditChainBreak.KnownHeadMissing, row.Id, row.At);
-            if (row.Hash is not null)
-            {
+            if (row.Hash is { Length: AuditChain.HashLength })
                 Accept(row);
-                return;
-            }
+            else
+                (_Previous, _PreviousId) = (from.Hash, from.Id);
+            return;
         }
 
         if (row.Hash is null)
         {
             if (_Previous is null)
             {
-                _Before++;
+                // The numbers of PostgreSQL start at 1: a row below was never written by wilco.
+                if (row.Id <= 0)
+                    Add(AuditChainBreak.Unchained, row.Id, row.At);
+                else
+                    _Before++;
                 return;
             }
 
@@ -127,6 +131,14 @@ internal sealed class AuditChainCheck(IReadOnlyList<byte>? knownHead, byte[]? ke
             _GapAt ??= row.At;
             _GapLast = row.Id;
             _GapCount++;
+            return;
+        }
+
+        if (row.Hash.Length != AuditChain.HashLength)
+        {
+            // Not a hash: the row was damaged. The next one follows the last true hash (writes do the same).
+            CloseRun();
+            Add(AuditChainBreak.Modified, row.Id, row.At);
             return;
         }
 
@@ -144,7 +156,7 @@ internal sealed class AuditChainCheck(IReadOnlyList<byte>? knownHead, byte[]? ke
         // Broken link: the row before is not the one this row knew (row deleted or inserted between the two).
         var linked = row.PreviousHash is not null && row.PreviousHash.AsSpan().SequenceEqual(expectedPrevious);
         var signed = false;
-        if (row.PreviousHash is not null)
+        if (row.PreviousHash is { Length: AuditChain.HashLength })
         {
             if (key is not null && row.Hash.AsSpan().SequenceEqual(AuditChain.Link(row.PreviousHash, row.Canonical, key)))
                 signed = _Keyed = true;

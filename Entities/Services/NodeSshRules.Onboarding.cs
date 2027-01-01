@@ -38,6 +38,19 @@ public static partial class NodeSshRules
     /// <summary>Network rollback: at most (bound of the script).</summary>
     public const int NetRevertMaxSeconds = 900;
 
+    /// <summary>"net-revert": another change of the network holds the node, whose timer goes on.</summary>
+    public const int NetBusyExit = 5;
+
+    /// <summary>"net-revert": the old file is back, the node does not run it yet.</summary>
+    public const int NetNotInServiceExit = 6;
+
+    /// <summary>"net-keep" refused only because the node has not finished applying the new network: to ask again.</summary>
+    public static bool NetStillApplying(int? exitCode, string said)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+        return exitCode == 3 && (said.Contains("en cours d'application", StringComparison.Ordinal) || said.Contains("pas encore appliqué", StringComparison.Ordinal));
+    }
+
     /// <summary>Maximum items of a list (bound of the script).</summary>
     public const int ListMax = 32;
 
@@ -47,7 +60,7 @@ public static partial class NodeSshRules
     /// <summary>Keys of the network API (/nodes/{node}/network) that "net-apply" accepts.</summary>
     public static IReadOnlySet<string> NetPlanKeys { get; } = new HashSet<string>(
         ["type", "slaves", "bond_mode", "bond_xmit_hash_policy", "bond-primary", "bridge_ports", "bridge_vlan_aware", "bridge_vids", "mtu", "cidr",
-            "gateway", "vlan-raw-device", "vlan-id", "autostart", "delete"], StringComparer.Ordinal);
+            "cidr6", "gateway", "vlan-raw-device", "vlan-id", "autostart", "delete"], StringComparer.Ordinal);
 
     /// <summary>
     ///     The standard input of the command may go to the demo's fake Proxmox: the new script, the network plan. Never a password

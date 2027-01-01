@@ -16,6 +16,14 @@ public sealed class AccueilTests : Support.E2EPageTest
     }
 
     [Test]
+    public async Task Icons_WhenOpened_ShouldBeDrawnWithTheFontOfWilco()
+    {
+        await GotoAsync("/");
+
+        await Page.WaitForFunctionAsync("() => [...document.fonts].some(f => f.family.includes('bootstrap-icons') && f.status === 'loaded')");
+    }
+
+    [Test]
     public async Task Inventory_WhenOpened_ShouldListGuestsFromFakePve()
     {
         await GotoAsync("/inventory");

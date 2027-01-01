@@ -11,12 +11,16 @@ namespace Entities.Services;
 public static class PackageListRules
 {
     /// <summary>
-    ///     Proxmox kernel package (proxmox-kernel-*, pve-kernel-*), excluding boot scripts (proxmox-kernel-helper, pve-kernel-helper:
+    ///     Kernel package (proxmox-kernel-*, pve-kernel-*, linux-image-*), excluding boot scripts (proxmox-kernel-helper, pve-kernel-helper:
     ///     proxmox-boot-tool, not a kernel to load).
     /// </summary>
     public static bool IsKernel(string package) =>
-        (package.StartsWith("proxmox-kernel-", StringComparison.Ordinal) || package.StartsWith("pve-kernel-", StringComparison.Ordinal))
+        (package.StartsWith("proxmox-kernel-", StringComparison.Ordinal) || package.StartsWith("pve-kernel-", StringComparison.Ordinal)
+         || package.StartsWith("linux-image-", StringComparison.Ordinal))
         && !package.EndsWith("-helper", StringComparison.Ordinal);
+
+    /// <summary>The package only takes effect after a restart of the host: a kernel, or the microcode of the processor.</summary>
+    public static bool NeedsRestart(string package) => IsKernel(package) || package is "proxmox-default-kernel" or "intel-microcode" or "amd64-microcode";
 
     /// <summary>The kernel first, then the security fixes, then the rest; by name within each group.</summary>
     public static IReadOnlyList<PackageUpdateDto> Ordered(IEnumerable<PackageUpdateDto> packages) =>

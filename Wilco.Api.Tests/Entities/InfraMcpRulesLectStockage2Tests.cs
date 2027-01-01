@@ -31,6 +31,23 @@ public sealed class InfraMcpRulesLectStockage2Tests
         });
     }
 
+    /// <summary>"Done" only means that it left: the state is that of its job, and "Started" when nothing is known about it.</summary>
+    [Test]
+    public void MaintenanceSchedules_WhenOneWasStarted_ShouldGiveTheStateOfItsJob()
+    {
+        static string Said(ScheduledMaintenanceState state, JobState? job, bool passed = false) => InfraMcpRules.MaintenanceSchedules(
+            [new ScheduledMaintenanceDto { Id = 1, DatacenterId = "dc", Node = "pve1", State = state, LastJobState = job, LastJobOnlyPassed = passed }], 50);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Said(ScheduledMaintenanceState.Done, JobState.Error), Does.Contain("État : Erreur").And.Not.Contain("Lancée"));
+            Assert.That(Said(ScheduledMaintenanceState.Done, JobState.Ok), Does.Contain("État : OK"));
+            Assert.That(Said(ScheduledMaintenanceState.Done, JobState.Ok, passed: true), Does.Not.Contain("OK"), "a person skipped everything");
+            Assert.That(Said(ScheduledMaintenanceState.Done, null), Does.Contain("État : Lancée").And.Not.Contain("Terminée"));
+            Assert.That(Said(ScheduledMaintenanceState.Pending, null), Does.Contain("État : En attente"));
+        });
+    }
+
     [Test]
     public void StorageDisabledItem_WhenListEmptyOrOverTheLimit_ShouldSayNoneOrCutAtTheLimit()
     {

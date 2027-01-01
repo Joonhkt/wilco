@@ -1,0 +1,370 @@
+@page "/modules/{Id}"
+@layout MainLayout
+@attribute [Authorize(Roles = UserRoles.ManageSettings)]
+@inject IProxmoxApiClient _Api
+@inject IJSRuntime _Js
+@inject NavigationManager _Navigation
+@inject IToastService _Toasts
+@inject UiState _Ui
+
+@* A module: what waits for a yes, its state and that of its services (two things), what it may do, then replace and remove. *@
+<PageTitle>@(_Module?.Name ?? T("Module")) - @AppIdentity.Name</PageTitle>
+
+<div class="page-header" data-row-fit="actions">
+    <div>
+        <h1>@(_Module?.Name ?? T("Module"))<span class="title-dot" aria-hidden="true">.</span></h1>
+        @if (_Module is { } titled)
+        {
+            <span class="page-subtitle">@ModuleProducts.Of(titled).Family · @(titled.Picked is null ? T("pas fait par {app}") : T("fait par {app}"))</span>
+        }
+    </div>
+</div>
+
+@if (_Failure is { } failure)
+{
+    <div class="mb-3" role="alert"><ApiErrorAlert Error="failure"/></div>
+}
+<SectionLoad Ready="@(_Module is not null)" Error="_Error" OnRetry="LoadAsync">
+    @if (_Module is { } module)
+    {
+        var link = ModuleRules.Link(module);
+        var accepted = ModuleRules.Accepted(module);
+        var waiting = ModuleRules.WaitingFunctions(module);
+        <ModuleProofNotice Module="module"/>
+        @if (module.State is ModuleState.AwaitsLink or ModuleState.AwaitsAcceptance)
+        {
+            <section class="card mb-3">
+                <ModuleLine Icon="bi-check-lg" Look="accent" Title="@T("Ce module attend votre accord")" Detail="@T("Il ne fait rien en attendant.")">
+                    <a class="btn btn-primary" href="@(Href)/accept"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Accepter")</a>
+                </ModuleLine>
+            </section>
+        }
+        else if (ModuleRules.Waiting(module) is { } news)
+        {
+            <section class="card mb-3">
+                <div class="section-header"><h2><i class="bi bi-stars" aria-hidden="true"></i> @news</h2></div>
+                @foreach (var function in waiting)
+                {
+                    var kind = ModuleRules.Kinds[(int)function.Kind];
+                    <ModuleLine @key="function.Digest" Icon="@kind.Icon" Look="@(function.Kind == ModuleKind.Danger ? "bad" : "accent")" Title="@function.Name" Detail="@Arrival(module, function, kind.Label)">
+                        <button type="button" class="btn btn-sm btn-secondary" disabled="@_Busy" aria-label="@T("Refuser {0}", function.Name)" @onclick="() => RefuseAsync(function)"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Refuser")</button>
+                        <button type="button" class="btn btn-sm btn-primary" disabled="@_Busy" aria-label="@T("Accepter {0}", function.Name)" @onclick="() => AcceptAsync(function)"><i class="bi bi-fingerprint" aria-hidden="true"></i> @T("Accepter")</button>
+                    </ModuleLine>
+                }
+                @foreach (var place in module.Places.Where(p => p is { DeclaredTest: true, Protection: ModuleProtection.Production }))
+                {
+                    <ModuleLine @key="place.Id" Icon="bi-eyedropper" Look="accent" Title="@place.Label" Detail="@T("Le module le dit de test ; protégé comme une production en attendant")">
+                        <a class="btn btn-sm btn-secondary" href="@(Href)/accept" aria-label="@T("Voir {0}", place.Label)"><i class="bi bi-eye" aria-hidden="true"></i> @T("Voir")</a>
+                    </ModuleLine>
+                }
+            </section>
+        }
+
+        <section class="card mb-3">
+            <div class="section-header">
+                <h2><i class="bi bi-activity" aria-hidden="true"></i> @T("État")</h2>
+                <button type="button" class="btn btn-sm btn-secondary" disabled="@_Asking" @onclick="AskHealthAsync">
+                    @if (_Asking)
+                    {
+                        <LoadingSpinner Inline="true"/>
+                    }
+                    else
+                    {
+                        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                    }
+                    @T("Revérifier")
+                </button>
+            </div>
+            <dl class="mdl-facts" aria-live="polite">
+                <div>
+                    <dt>@T("Module")</dt>
+                    <dd>
+                        <ModuleStateMark Status="link"/>
+                        @if (module.LastError is { Length: > 0 } said)
+                        {
+                            <small>@T("Dernière erreur : {0}", ModuleRules.Quote(said))</small>
+                        }
+                    </dd>
+                </div>
+                <div>
+                    <dt>@T("Service")</dt>
+                    <dd>
+                        @foreach (var place in module.Places)
+                        {
+                            <ModuleStateMark @key="place.Id" Status="ModuleRules.Service(place)"/>
+                        }
+                    </dd>
+                </div>
+                <div><dt>@T("Sur le serveur")</dt><dd>@(module.Server is { Length: > 0 } server ? server : T("non précisé"))</dd></div>
+                <div><dt>@T("Version")</dt><dd>@module.Version</dd></div>
+                <div>
+                    <dt>@T("Certificat")</dt>
+                    <dd>
+                        @if (module.CertificateEnd is { } end)
+                        {
+                            @DisplayFormat.Date(end)
+                            <small>@T("se renouvelle seul")</small>
+                        }
+                        else
+                        {
+                            @T("aucun")
+                        }
+                    </dd>
+                </div>
+                <div>
+                    <dt>@T("Protection")</dt>
+                    <dd>
+                        @if (module.Places.Select(p => p.Protection).Distinct().Count() > 1)
+                        {
+                            @foreach (var place in module.Places)
+                            {
+                                <span class="mdl-protection" @key="place.Id">@ModuleRules.Protection(place.Protection)<small>@place.Label</small></span>
+                            }
+                        }
+                        else if (module.Places.Count > 0)
+                        {
+                            @ModuleRules.Protection(module.Places[0].Protection)
+                        }
+                        @if (module.Server is { Length: > 0 } where)
+                        {
+                            <small>@T("réglée sur {0}", where)</small>
+                        }
+                    </dd>
+                </div>
+            </dl>
+        </section>
+
+        @if (module.Places.Where(p => p.Unused).ToList() is { Count: > 0 } unused)
+        {
+            <section class="card mb-3">
+                <div class="section-header"><h2><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("À relier à la main")</h2></div>
+                @foreach (var place in unused)
+                {
+                    <ModuleLine @key="place.Id" Icon="bi-link-45deg" Look="wait" Title="@place.Label" Detail="@T("aucun serveur de {app} ne l'utilise")">
+                        <button type="button" class="btn btn-sm btn-secondary" aria-label="@T("Relier {0}", place.Label)" @onclick="() => _Link!.OpenAsync(place)"><i class="bi bi-link-45deg" aria-hidden="true"></i> @T("Relier")</button>
+                    </ModuleLine>
+                }
+            </section>
+        }
+
+        @foreach (var place in module.Places.Where(p => p.Health is ModuleHealthDto.NeedsSecret))
+        {
+            var commands = ModuleInstall.SecretCommands(place, plan: null);
+            if (commands.Count > 0)
+            {
+                <ModuleText @key="place.Id" Title="@T("{0} : à taper sur son serveur, jamais ici", place.Label)" Text="@string.Join('\n', commands)">
+                    <p class="mdl-hint">@T("Dans le dossier du module.")</p>
+                </ModuleText>
+            }
+        }
+
+        @if (module.Passkeys is { Waiting.Count: > 0 } passkeys)
+        {
+            <section class="card mb-3">
+                <div class="section-header"><h2><i class="bi bi-fingerprint" aria-hidden="true"></i> @Words.N(passkeys.Waiting.Count, T("passkey en attente"), T("passkeys en attente"))</h2></div>
+                <p class="mdl-hint">
+                    @(passkeys.Fixed
+                        ? T("Un fichier du serveur du module décide : ajoutez-les dans ce fichier.")
+                        : T("À lancer sur le serveur du module, seulement pour une passkey que vous venez d'enregistrer vous-même."))
+                    @if (!passkeys.Fixed)
+                    {
+                        @(" " + T("Service du fichier compose : {0}.", ModuleInstall.ComposeService(module)))
+                    }
+                </p>
+                @foreach (var passkey in passkeys.Waiting)
+                {
+                    var command = $"passkey trust {passkey.Fingerprint}";
+                    <ModuleLine @key="passkey.Fingerprint" Icon="bi-fingerprint" Look="wait" Title="@($"{passkey.Person} · {passkey.Name}")" Detail="@(passkeys.Fixed ? passkey.Fingerprint : command)">
+                        @if (!passkeys.Fixed)
+                        {
+                            <CopyButton Text="@ModuleInstall.OnServer(module, command)" CssClass="btn-sm" Title="@T("Copier : {0}", command)"/>
+                        }
+                    </ModuleLine>
+                }
+            </section>
+        }
+
+        @if (accepted.Count > 0)
+        {
+            <section class="card mb-3">
+                <div class="section-header">
+                    <h2><i class="bi bi-list-check" aria-hidden="true"></i> @Words.N(accepted.Count, T("fonction acceptée"), T("fonctions acceptées"))</h2>
+                    <a class="btn btn-sm btn-secondary" href="@(Href)/accept"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Changer")</a>
+                </div>
+                <div class="mdl-kinds">
+                    @foreach (var kind in ModuleRules.Kinds)
+                    {
+                        var functions = accepted.Where(f => f.Kind == kind.Kind).ToList();
+                        if (functions.Count == 0)
+                            continue;
+                        <section>
+                            <h3 class="@(kind.Kind == ModuleKind.Danger ? "mdl-danger" : "")"><i class="bi @kind.Icon" aria-hidden="true"></i> @kind.Label</h3>
+                            <ul>
+                                @foreach (var function in functions)
+                                {
+                                    <li @key="function.Name">@function.Name</li>
+                                }
+                            </ul>
+                        </section>
+                    }
+                </div>
+            </section>
+        }
+
+        @if (module is { State: ModuleState.Reachable or ModuleState.Unreachable, Product: "pbs" or "docker" or "haproxy" or "traefik" } && module.Places.Any(p => !p.Unused))
+        {
+            <details class="card mb-3 mdl-back" @ontoggle="ReadWaysBackAsync">
+                <summary>@T("Rendre un serveur à {app}")</summary>
+                <p class="mdl-hint">@T("À taper sur le serveur de {app}, dans le dossier de son docker-compose.yml. {app} s'arrête le temps de la commande.")</p>
+                @if (_BackError is { } unread)
+                {
+                    <ApiErrorAlert Error="unread"/>
+                }
+                else if (_WaysBack is null)
+                {
+                    <LoadingSpinner/>
+                }
+                else if (_WaysBack.Count == 0)
+                {
+                    <p>@T("Ce module ne sert aucun serveur que vous pouvez modifier.")</p>
+                }
+                else
+                {
+                    @foreach (var way in _WaysBack)
+                    {
+                        <section @key="way.Commands">
+                            <h3>@way.Name</h3>
+                            <PlaceCopy Text="@way.Commands"/>
+                            <p>@(way.Left ?? T("Ensuite, rien à retaper."))</p>
+                        </section>
+                    }
+                }
+            </details>
+        }
+
+        <section class="card mb-3">
+            @if (module.State is ModuleState.Reachable or ModuleState.Unreachable)
+            {
+                <ModuleLine Icon="bi-arrow-repeat" Look="plain" Title="@T("Remplacer")" Detail="@T("Un nouveau conteneur prend sa place")">
+                    <a class="btn btn-secondary" href="/modules/add?replaces=@Uri.EscapeDataString(module.Id)" aria-label="@T("Remplacer {0}", module.Name)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @T("Remplacer")</a>
+                </ModuleLine>
+            }
+            <ModuleLine Icon="bi-trash" Look="plain" Title="@T("Retirer")" Detail="@T("Ses pages disparaissent, l'historique reste")">
+                <button type="button" class="btn btn-outline-danger" aria-label="@T("Retirer {0}", module.Name)" @onclick="() => _Remove!.OpenAsync()"><i class="bi bi-trash" aria-hidden="true"></i> @T("Retirer")</button>
+            </ModuleLine>
+        </section>
+        <ModuleRemoveDialog @ref="_Remove" Module="module" OnRemoved="Removed"/>
+        <ModuleLinkDialog @ref="_Link" Module="module" OnLinked="LoadAsync"/>
+    }
+</SectionLoad>
+
+@code {
+    private ModuleRemoveDialog? _Remove;
+    private ModuleLinkDialog? _Link;
+    private IReadOnlyList<ModuleWayBackDto>? _WaysBack;
+    private ErrorDetail? _BackError;
+    private ModuleDto? _Module;
+    private ErrorDetail? _Error;
+    private ErrorDetail? _Failure;
+    private string? _Read;
+    private bool _Busy;
+    private bool _Asking;
+
+    [Parameter]
+    public string Id { get; set; } = "";
+
+    private string Href => $"/modules/{Uri.EscapeDataString(Id)}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!RendererInfo.IsInteractive || _Read == Id)
+            return;
+        (_Read, _Module, _Error, _Failure, _Asking) = (Id, null, null, null, false);
+        (_WaysBack, _BackError) = (null, null);
+        await LoadAsync();
+        StateHasChanged();
+        if (_Module?.State == ModuleState.Reachable)
+            await AskHealthAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var asked = Id;
+        var answer = await _Api.GetLinkedModuleAsync(asked);
+        if (asked != Id)
+            return;
+        _Error = answer.Error;
+        Show(answer.Data);
+    }
+
+    /// <summary>Read each time it is opened: a server may have been linked meanwhile.</summary>
+    private async Task ReadWaysBackAsync()
+    {
+        var asked = Id;
+        var answer = await _Api.GetWaysBackAsync(asked);
+        if (asked == Id)
+            (_WaysBack, _BackError) = (answer.Data, answer.Error);
+    }
+
+    /// <summary>Asks the services: 10 s at most. The state known before stays shown meanwhile.</summary>
+    private async Task AskHealthAsync()
+    {
+        if (_Asking)
+            return;
+        _Asking = true;
+        var asked = Id;
+        var answer = await _Api.GetLinkedModuleHealthAsync(asked);
+        if (asked != Id)
+            return;
+        (_Asking, _Failure) = (false, answer.Error);
+        Show(answer.Data);
+    }
+
+    private void Show(ModuleDto? module)
+    {
+        if (module is null)
+            return;
+        _Module = module;
+        _Ui.SetPageTitle(Href, module.Name);
+    }
+
+    private static string Arrival(ModuleDto module, ModuleFunctionDto function, string kind) => function.Standing == ModuleStanding.Changed
+        ? T("{0} · changée par la version {1}, bloquée en attendant", kind, module.Version)
+        : T("{0} · arrivée avec la version {1}, bloquée en attendant", kind, module.Version);
+
+    private async Task AcceptAsync(ModuleFunctionDto function)
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Failure) = (true, null);
+        var module = _Module!;
+        var request = ModuleRules.AcceptOneMore(module, function);
+        var answer = await ModuleSigning.SendAsync(_Api, _Js, () => _Api.AcceptModuleAsync(module.Id, request));
+        await EndAsync(answer);
+    }
+
+    private async Task RefuseAsync(ModuleFunctionDto function)
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Failure) = (true, null);
+        var module = _Module!;
+        var request = new ModuleRefuseRequest { Functions = [new ModuleRefusedDto { Name = function.Name, Digest = function.Digest }] };
+        await EndAsync(await _Api.RefuseModuleFunctionsAsync(module.Id, request));
+    }
+
+    /// <summary>What was shown is not what the module says any more: it is read again.</summary>
+    private async Task EndAsync(ApiResponse<ModuleDto> answer)
+    {
+        if (answer.Error?.Code == ModuleErrorCodes.DeclarationChanged)
+            await LoadAsync();
+        (_Busy, _Failure) = (false, answer.Error);
+        Show(answer.Data);
+    }
+
+    private void Removed()
+    {
+        _Toasts.ShowSuccess(T("{0} retiré.", _Module?.Name ?? ""));
+        _Navigation.NavigateTo("/modules");
+    }
+}

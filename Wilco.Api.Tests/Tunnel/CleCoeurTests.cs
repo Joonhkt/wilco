@@ -380,6 +380,45 @@ public sealed class CleCoeurTests
     }
 
     [Test]
+    public void AppliquerRevocations_WhenAnotherCoreKeyIsStillActive_ShouldOnlyCutOnceTheLastOneIsRevoked()
+    {
+        using var cles = ClesCoeur.ChargerOuCreer(Coffre(), _Horloge);
+        var dossier = DossierVm();
+        var (kid, cle) = (cles.Kid, Convert.ToBase64String(cles.ClePublique));
+        var enMarche = TrousseauHote.Charger(dossier, Etat(), kid, cle, _Horloge, NullLogger.Instance);
+        enMarche.Recevoir(SerialisationContrat.Ecrire(cles.Renouveler(TimeSpan.FromHours(24))));
+
+        File.WriteAllText(Path.Combine(Etat(), TrousseauHote.NomRevocations), kid + "\n");
+        var ancienne = (enMarche.AppliquerRevocations(), enMarche.SansCle.IsCancellationRequested);
+        TrousseauHote.Revoquer(dossier, Etat(), kid, cle, TextWriter.Null, NullLogger.Instance);
+        var derniere = (enMarche.AppliquerRevocations(), enMarche.SansCle.IsCancellationRequested);
+        var redemarre = TrousseauHote.Charger(dossier, Etat(), kid, cle, _Horloge, NullLogger.Instance);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ancienne, Is.EqualTo((1, false)), "la clé neuve sert encore : rien ne se coupe");
+            Assert.That(derniere, Is.EqualTo((1, true)));
+            Assert.That(redemarre.SansCle.IsCancellationRequested, Is.True, "le tunnel ne se rouvre pas au redémarrage");
+        });
+    }
+
+    // The announcement of a new key may be what applies the revocation, before the 2 s watch.
+    [Test]
+    public void Recevoir_WhenTheLastCoreKeyWasJustRevoked_ShouldCutToo()
+    {
+        using var cles = ClesCoeur.ChargerOuCreer(Coffre(), _Horloge);
+        var dossier = DossierVm();
+        var (kid, cle) = (cles.Kid, Convert.ToBase64String(cles.ClePublique));
+        var enMarche = TrousseauHote.Charger(dossier, Etat(), kid, cle, _Horloge, NullLogger.Instance);
+        var avant = enMarche.SansCle.IsCancellationRequested;
+
+        TrousseauHote.Revoquer(dossier, Etat(), kid, cle, TextWriter.Null, NullLogger.Instance);
+        enMarche.Recevoir(SerialisationContrat.Ecrire(cles.Renouveler(TimeSpan.FromHours(24))));
+
+        Assert.That((avant, enMarche.SansCle.IsCancellationRequested), Is.EqualTo((false, true)));
+    }
+
+    [Test]
     public void Revoquer_WhenTheStateTrousseauIsUnreadable_ShouldStillRevokeAndRepairIt()
     {
         using var cles = ClesCoeur.ChargerOuCreer(Coffre(), _Horloge);

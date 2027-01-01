@@ -53,7 +53,9 @@ internal sealed partial class JobRunner
             throw;
         }
 
-        job.Replay = Task.Run(() => ReplayPhaseAsync(job, phase.Index, user));
+        // The rights of the person who started the job, as for a retried step: this request will be over, its steps must not read everything.
+        var launcher = job.Launcher ?? access?.Current;
+        job.Replay = Task.Run(() => AsLauncherAsync(launcher, () => ReplayPhaseAsync(job, phase.Index, user)));
         return job.Snapshot;
     }
 

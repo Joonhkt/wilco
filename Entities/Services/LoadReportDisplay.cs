@@ -203,7 +203,7 @@ public static partial class LoadReportDisplay
         if (!string.IsNullOrWhiteSpace(cpu.Model))
             lines.Add(cpu.Model.Trim());
         if (cpu.Sockets > 0 || cpu.Cores > 0 || cpu.Threads > 0)
-            lines.Add(T("{0} socket(s), {1} cœurs par socket, {2} threads", cpu.Sockets, cpu.Cores, cpu.Threads));
+            lines.Add(T("{0} socket(s), {1} cœurs, {2} threads", cpu.Sockets, cpu.Cores, cpu.Threads));
         if (cpu.NominalMhz is > 0)
             lines.Add(T("Fréquence nominale : {0} GHz", Fixed(cpu.NominalMhz / 1000, 2)));
         if (cpu.CurrentMhz is > 0)

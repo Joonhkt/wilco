@@ -80,9 +80,13 @@ internal sealed partial class HealthService
         var open = await ReconcileDecisionsAsync(ct);
         var decided = HealthAlertRules.Apply(visible, open, time.GetUtcNow());
         var visibleIds = visible.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-        var shown = decided.Sections.Concat(await PartialSectionsAsync(user, sections, hidden, open, ct)).ToList();
+        var (partial, unread) = await PartialSectionsAsync(user, sections, hidden, open, ct);
+        var shown = decided.Sections.Concat(partial).ToList();
         visible = [.. shown.Select(s => HealthTexts.InLanguage(s, language))];
-        var ignored = decided.Ignored.Select(i => i with { Findings = [.. i.Findings.Select(f => HealthTexts.InLanguage(f, language))] });
+        var ignored = decided.Ignored.Select(i => i with
+        {
+            Decision = HealthAlertRules.SeenBy(i.Decision, viewer is null), Findings = [.. i.Findings.Select(f => HealthTexts.InLanguage(f, language))]
+        });
         var status = StatusFor(viewer);
         return new HealthReportDto
         {
@@ -90,7 +94,7 @@ internal sealed partial class HealthService
             Findings = HealthResults.Flatten(visible, production),
             Skipped = visible.SelectMany(s => s.Skipped).ToList(),
             Sections = visible,
-            NotChecked = targets.Where(t => !sections.ContainsKey(t.Id)).ToList(),
+            NotChecked = targets.Where(t => !sections.ContainsKey(t.Id)).Concat(unread).ToList(),
             Status = status,
             // "Everywhere" only with at least one block seen (an account restricted to a VM saw the Ceph decision, its author and its comment).
             Ignored = ignored.Where(i => i.Decision.Scope == HealthIgnoreScope.Check ? visibleIds.Count > 0 : i.Decision.SectionId is { } id && visibleIds.Contains(id)).ToList()
@@ -261,19 +265,21 @@ internal sealed partial class HealthService
     /// <summary>
     ///     Account restricted to pools or VMs of a datacenter: the block of that datacenter reduced to the items of its VMs
     ///     (<see cref="HealthPerimeter" />), ignored alerts removed; no rerun, state or history of this block (counters of the whole block).
+    ///     A datacenter whose VMs cannot be read now is given apart: "not checked", never hidden.
     /// </summary>
-    private async Task<IReadOnlyList<HealthSectionDto>> PartialSectionsAsync(AppUser user, Dictionary<string, HealthSectionDto> sections,
+    private async Task<(IReadOnlyList<HealthSectionDto> Sections, IReadOnlyList<HealthTargetDto> Unread)> PartialSectionsAsync(AppUser user, Dictionary<string, HealthSectionDto> sections,
         IReadOnlySet<string> hidden, IReadOnlyList<HealthDecisionDto> open, CancellationToken ct)
     {
         var read = access.Scope(Capabilities.Infrastructure);
         if (read.IsEverything || read.IsEmpty)
-            return [];
+            return ([], []);
         var partial = (await TargetsAsync(ct)).Where(t => t.Target.Kind == HealthSectionKind.Datacenter && !read.CoversDatacenter(t.Target.Id)
                                                           && read.TouchesDatacenter(t.Target.Id) && sections.ContainsKey(t.Target.Id)).ToList();
         if (partial.Count == 0)
-            return [];
+            return ([], []);
         var max = MaxItems;
         var result = new List<HealthSectionDto>();
+        var unread = new List<HealthTargetDto>();
         foreach (var (target, record) in partial)
         {
             IReadOnlyList<GuestSummary> guests;
@@ -285,6 +291,7 @@ internal sealed partial class HealthService
             }
             catch (ApiException)
             {
+                unread.Add(target);
                 continue;
             }
 
@@ -300,7 +307,7 @@ internal sealed partial class HealthService
                 result.Add(reduced);
         }
 
-        return result;
+        return (result, unread);
     }
 
     /// <summary>
@@ -462,6 +469,12 @@ internal sealed partial class HealthService
         try
         {
             (findings, skipped) = target.Kind == HealthSectionKind.Pbs ? await CheckPbsServerAsync(record, ct) : await CheckDatacenterAsync(record, ct);
+            if (target.Kind != HealthSectionKind.Pbs && HealthUnreachableRules.LostDuring(findings, skipped.Select(s => s.ToString()), record.Name))
+            {
+                // Once more, from a fresh overview: "unreachable" if it is still down, complete if it is already back.
+                inventory.Invalidate(record.Id);
+                (findings, skipped) = await CheckDatacenterAsync(record, ct);
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

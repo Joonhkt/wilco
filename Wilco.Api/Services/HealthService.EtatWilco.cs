@@ -2,6 +2,7 @@ using Entities.Constants;
 using System.Globalization;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Wilco.Api.Data;
 
 namespace Wilco.Api.Services;
@@ -14,7 +15,8 @@ internal sealed partial class HealthService
     /// <summary>Checks taken from the State of wilco: shown only to whoever reads the State (<see cref="UserRoles.ReadWilcoState" />).</summary>
     internal static readonly string[] WilcoStateChecks =
     [
-        HealthCheckIds.ProdNoIsolation, HealthCheckIds.ConnectorSilent, HealthCheckIds.LinkCertificate, HealthCheckIds.AuditChainBroken, HealthCheckIds.AuditKeyChanged, HealthCheckIds.VaultRescueMissing,
+        HealthCheckIds.ProdNoIsolation, HealthCheckIds.ConnectorSilent, HealthCheckIds.LinkCertificate, HealthCheckIds.AuditChainBroken, HealthCheckIds.AuditKeyChanged,
+        HealthCheckIds.AuditNotWritten, HealthCheckIds.VaultRescueMissing,
         HealthCheckIds.TasksStoppedByDeparture, HealthCheckIds.PortalPushTooBig, HealthCheckIds.PortalSilent
     ];
 
@@ -48,6 +50,27 @@ internal sealed partial class HealthService
         if (!(await vaultRescue.EtatAsync(ct)).Exists)
             add(new(HealthCheckIds.VaultRescueMissing), HealthSeverity.Warning, () => Messages.Sante_Category_WilcoState, () => Messages.Health_VaultRescue_Missing,
                 () => Messages.Health_VaultRescue_Missing_Detail, WilcoStateLink);
+    }
+
+    /// <summary>
+    ///     wilco does nothing by itself on this datacenter or this PBS until a person allows it: a PBS added again no longer receives the copies of
+    ///     the hosts, whatever the cluster. The choice of an administrator, not a failure.
+    /// </summary>
+    private async Task<IReadOnlyList<HealthFindingDto>> CheckAutomaticTasksAsync(DatacenterRecord point, CancellationToken ct)
+    {
+        if (!(await datacenters.GetAutomaticWaitsAsync(ct)).ContainsKey(point.Id))
+            return [];
+        var isPbs = point.Kind == EndpointKind.Pbs;
+        return
+        [
+            HealthTexts.InEachLanguage(() => new HealthFindingDto
+            {
+                Severity = HealthSeverity.Info, Check = HealthCheckIds.AutomaticTasksWaiting, Category = Messages.Sante_Category_WilcoState,
+                Title = string.Format(CultureInfo.CurrentCulture, Messages.Health_AutomaticTasks, point.Name),
+                Detail = isPbs ? Messages.Health_AutomaticTasks_PbsDetail : Messages.Health_AutomaticTasks_Detail, DatacenterName = point.Name,
+                Link = isPbs ? "/infrastructure?tab=pbs" : "/infrastructure"
+            })
+        ];
     }
 
     /// <summary>
@@ -103,6 +126,11 @@ internal sealed partial class HealthService
             case EtatAlerteKind.AuditKeyChanged:
                 add(new(HealthCheckIds.AuditKeyChanged), alert.Severity, () => Messages.Sante_Category_WilcoState, () => Messages.Health_AuditKey_Changed,
                     () => Messages.Health_AuditKey_Changed_Detail, WilcoStateLink);
+                break;
+            case EtatAlerteKind.AuditNotWritten:
+                add(new(HealthCheckIds.AuditNotWritten), alert.Severity, () => Messages.Sante_Category_WilcoState, () => Messages.Health_Audit_NotWritten,
+                    () => string.Format(CultureInfo.CurrentCulture, Messages.Health_Audit_NotWritten_Detail, alert.At?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)),
+                    WilcoStateLink);
                 break;
             case EtatAlerteKind.PortalSilent:
                 add(new(HealthCheckIds.PortalSilent), alert.Severity, () => Messages.Sante_Category_WilcoState,

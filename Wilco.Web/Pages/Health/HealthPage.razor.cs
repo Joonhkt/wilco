@@ -442,8 +442,13 @@ public sealed partial class HealthPage
         // Production datacenters: their points go first at equal severity.
         _Production = [.. ((await _Api.GetDatacentersAsync()).Data ?? []).Where(d => d.Protection == DatacenterProtection.Production).Select(d => d.Name)];
         await LoadAsync();
+        if (_Ui.InAny(UserRoles.ManageSettings))
+            _Passkeys = (await _Api.GetMyPasskeysAsync()).Data;
         await LoadClientsFactAsync();
     }
+
+    /// <summary>For the invitation to arm production by passkey (administrators only).</summary>
+    private PasskeysDto? _Passkeys;
 
     private HashSet<string> _Production = new(StringComparer.Ordinal);
 

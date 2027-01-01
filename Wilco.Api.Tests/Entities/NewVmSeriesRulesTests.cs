@@ -18,6 +18,7 @@ public sealed class NewVmSeriesRulesTests
             ("NameRefusal_WhenTakenRepeatedOrEmpty_ShouldSayWhyOnTheRow", NameRefusal_WhenTakenRepeatedOrEmpty_ShouldSayWhyOnTheRow),
             ("Propose_WhenTheFirstNameHasNoCounter_ShouldNumberItLikeTheOthers", Propose_WhenTheFirstNameHasNoCounter_ShouldNumberItLikeTheOthers),
             ("Resize_WhenGrowing_ShouldKeepEditedRowsAndFollowTheLastOne", Resize_WhenGrowing_ShouldKeepEditedRowsAndFollowTheLastOne),
+            ("Rename_WhenTheFirstNameIsTypedAgain_ShouldMoveOnlyTheProposedRows", Rename_WhenTheFirstNameIsTypedAgain_ShouldMoveOnlyTheProposedRows),
             ("OctetSuggestions_WhenAnIpIsTaken_ShouldProposeTheFirstAfterTheSeriesNotRefused", OctetSuggestions_WhenAnIpIsTaken_ShouldProposeTheFirstAfterTheSeriesNotRefused),
             ("OctetRepeated_WhenTwoRowsHaveTheSameIp_ShouldFlagTheSecond", OctetRepeated_WhenTwoRowsHaveTheSameIp_ShouldFlagTheSecond),
             ("Blocker_WhenRowsAreWrong_ShouldCountThemAndNameEach", Blocker_WhenRowsAreWrong_ShouldCountThemAndNameEach),
@@ -64,6 +65,7 @@ public sealed class NewVmSeriesRulesTests
                 Assert.That(NewVmSeriesRules.Refusal(ok, 1), Is.EqualTo("De 2 à 2 VM d'un coup."), "au-delà du plafond");
                 Assert.That(NewVmSeriesRules.Refusal([ok[0], new("Web-01", 42)], 10), Is.EqualTo("« web-01 » est deux fois dans la liste."));
                 Assert.That(NewVmSeriesRules.Refusal([ok[0], new("web-02", 41)], 10), Is.EqualTo("Le dernier nombre 41 est deux fois dans la liste."));
+                Assert.That(NewVmSeriesRules.Refusal([new("web-01", 0), new("web-02", 0)], 10, onBridge: true), Is.Null, "sur un pont : pas de dernier nombre");
                 Assert.That(NewVmSeriesRules.Refusal([ok[0], new("web 02", 42)], 10), Is.Not.Null, "nom hors règle Proxmox");
             });
         }
@@ -94,6 +96,16 @@ public sealed class NewVmSeriesRulesTests
                 Assert.That(NewVmSeriesRules.Propose("web-1", null, 3, []).Select(i => i.Name), Is.EqualTo(new[] { "web-1", "web-2", "web-3" }), "un compteur saisi est gardé tel quel");
                 Assert.That(NewVmSeriesRules.Propose("web", null, 1, []).Single().Name, Is.EqualTo("web"), "une seule VM : le nom saisi");
             });
+        }
+
+        void Rename_WhenTheFirstNameIsTypedAgain_ShouldMoveOnlyTheProposedRows()
+        {
+            IReadOnlyList<NewVmSeriesItem> rows = [new("web-02", 51), new("web-03", 52), new("db", 53), new("web-05", 54)];
+            // Emptied, then typed letter by letter.
+            foreach (var typed in new[] { "", "a", "ap", "app" })
+                rows = NewVmSeriesRules.Rename(rows, typed, ["app-03"]);
+
+            Assert.That(rows.Select(r => (r.Name, r.Octet)), Is.EqualTo(new[] { ("app", 51), ("app-02", 52), ("db", 53), ("app-05", 54) }));
         }
 
         void Resize_WhenGrowing_ShouldKeepEditedRowsAndFollowTheLastOne()

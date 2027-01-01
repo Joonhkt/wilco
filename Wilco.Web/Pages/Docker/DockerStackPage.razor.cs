@@ -135,6 +135,8 @@ public sealed partial class DockerStackPage
             return;
         _RrdHost = (host.DatacenterId, host.VmId);
         var response = await _Api.GetGuestRrdAsync(host.DatacenterId, host.VmId, "hour");
+        if (_RrdHost is { } asked && asked != (host.DatacenterId, host.VmId))
+            return;
         _Rrd = response.Success ? response.Data : null;
         StateHasChanged();
     }
@@ -262,9 +264,18 @@ public sealed partial class DockerStackPage
             return;
         }
 
+        var page = Page;
         if (_Tab != DockerRules.TabCompose)
             await SetTabAsync(DockerRules.TabCompose);
-        _Applied ??= (await _Api.GetDockerAppliedAsync(DatacenterId, VmId, Stack)).Data;
+        if (page != Page)
+            return;
+        if (_Applied is null)
+        {
+            var applied = (await _Api.GetDockerAppliedAsync(DatacenterId, VmId, Stack)).Data;
+            if (page != Page)
+                return;
+            _Applied = applied;
+        }
         _ShowDiff = _Applied is { Compose.Length: > 0 } && _Files is not null;
     }
 
@@ -279,9 +290,12 @@ public sealed partial class DockerStackPage
 
         (_Applying, _SaveError, _ApplyJob, _ApplyEnd, _ConfirmRestore) = (true, null, null, null, false);
         var env = _Env;
+        var (page, label) = (Page, T("Appliquer {0}", Stack));
         var job = await _Runner.RunClientInFormAsync(
             () => _Api.ApplyDockerFilesAsync(DatacenterId, VmId, Stack, new DockerStackFilesRequest { Compose = compose, Env = env }),
-            T("Appliquer {0}", Stack), null, error => _SaveError = error ?? ErrorDetail.FromMessage("?"));
+            label, null, error => Refused(page, label, error));
+        if (page != Page)
+            return;
         _Applying = false;
         if (job is null)
             return;
@@ -292,6 +306,18 @@ public sealed partial class DockerStackPage
         {
             SetFiles(files with { Compose = DockerComposeRules.UnixText(compose), Env = DockerComposeRules.UnixText(env) });
         }
+    }
+
+    /// <summary>Stack shown by the page; compared after each answer: that of a stack left since never lands on this one.</summary>
+    private (string, int, string) Page => (DatacenterId, VmId, Stack);
+
+    /// <summary>Refusal of a save: under the editor of its own stack, or a toast once the page shows another one.</summary>
+    private void Refused((string, int, string) page, string label, ErrorDetail? error)
+    {
+        if (page == Page)
+            _SaveError = error ?? ErrorDetail.FromMessage("?");
+        else
+            _Toasts.ShowError(error, label);
     }
 
     private Task OnApplyFinishedAsync(JobDto job)
@@ -362,6 +388,7 @@ public sealed partial class DockerStackPage
         // .env values masked again for each stack: never in clear right away on the next stack.
         (_Error, _Files, _FilesError, _SaveError, _Previous, _StackUnknown, _EnvShown, _FilesReadAt) = (null, null, null, null, null, false, false, null);
         (_Applied, _ShowDiff, _ApplyJob, _ApplyEnd, _ConfirmRestore) = (null, false, null, null, false);
+        (_Saving, _Applying, _Compose, _Env) = (false, false, "", "");
         if (!sameHost)
         {
             var known = _SideHosts.FirstOrDefault(h => h.Host.DatacenterId == DatacenterId && h.Host.VmId == VmId);
@@ -389,6 +416,8 @@ public sealed partial class DockerStackPage
         // Stack absent from the last reading: read once again over SSH (it may have just been created), then "Page not found" if it is still missing.
         if (StackDto is null && _Read is { Error: null })
             await ReadAsync();
+        if (page != Page)
+            return;
         if (_Read is { Error: null } && StackDto is null)
         {
             _StackUnknown = true;
@@ -398,6 +427,8 @@ public sealed partial class DockerStackPage
         _Target = new OperationTarget(new DatacenterRef(host.DatacenterId, host.DatacenterName, host.Protection), $"{host.VmName} · {Stack}", Passkey: PasskeyPlan.ForTool(ToolIds.ComposeApply));
         _ = InvokeAsync(LoadSideAsync);
         await LoadPreviousAsync();
+        if (page != Page)
+            return;
         if (StackDto is { ComposeChanged: true } && CanConfigure)
         {
             var applied = (await _Api.GetDockerAppliedAsync(DatacenterId, VmId, Stack)).Data;
@@ -439,6 +470,7 @@ public sealed partial class DockerStackPage
         // No allowed tab: nothing to read (no files without "Configuration", no logs without "Console").
         if (StackDto is not { } stack || Tabs(stack).All(t => t.Tab != _Tab))
             return;
+        var page = Page;
         if (_Tab == DockerRules.TabContainers)
             return;
         if (_Tab == "")
@@ -447,7 +479,7 @@ public sealed partial class DockerStackPage
             // Summary: the compose feeds the volumes and networks of "Resources"; same reading and same cache (_Files) as the Compose tab.
             // An error is not kept: the card does without these lines, the Compose tab will retry.
             if (CanConfigure && _Files is null && stack.Editable
-                && (await _Api.GetDockerFilesAsync(DatacenterId, VmId, Stack)).Data is { } summaryFiles)
+                && (await _Api.GetDockerFilesAsync(DatacenterId, VmId, Stack)).Data is { } summaryFiles && page == Page)
                 SetFiles(summaryFiles);
             return;
         }
@@ -457,6 +489,8 @@ public sealed partial class DockerStackPage
             if (CanConfigure && _Files is null && _FilesError is null && stack.Editable)
             {
                 var response = await _Api.GetDockerFilesAsync(DatacenterId, VmId, Stack);
+                if (page != Page)
+                    return;
                 _FilesError = response.Error;
                 if (response.Data is { } files)
                     SetFiles(files);
@@ -504,8 +538,13 @@ public sealed partial class DockerStackPage
     }
 
     /// <summary>Images from before the last update: the "Roll back to the previous version" button only exists if there are any.</summary>
-    private async Task LoadPreviousAsync() =>
-        _Previous = CanConfigure ? (await _Api.GetDockerPreviousAsync(DatacenterId, VmId, Stack)).Data : null;
+    private async Task LoadPreviousAsync()
+    {
+        var page = Page;
+        var previous = CanConfigure ? (await _Api.GetDockerPreviousAsync(DatacenterId, VmId, Stack)).Data : null;
+        if (page == Page)
+            _Previous = previous;
+    }
 
     private async Task RevertAsync(DockerPreviousDto previous)
     {
@@ -557,9 +596,12 @@ public sealed partial class DockerStackPage
 
         _Saving = true;
         _SaveError = null;
+        var (page, label) = (Page, T("Enregistrer {0}", Stack));
         var saved = await _Runner.RunClientInFormAsync(
             () => _Api.SaveDockerFilesAsync(DatacenterId, VmId, Stack, new DockerStackFilesRequest { Compose = _Compose, Env = _Env }),
-            T("Enregistrer {0}", Stack), Messages.Docker_FilesSaved, error => _SaveError = error ?? ErrorDetail.FromMessage("?"));
+            label, Messages.Docker_FilesSaved, error => Refused(page, label, error));
+        if (page != Page)
+            return;
         _Saving = false;
         if (saved is not null)
             SetFiles(saved);
@@ -569,8 +611,12 @@ public sealed partial class DockerStackPage
         if (saved is not null)
         {
             await ReadAsync();
-            if (StackDto is { ComposeChanged: true })
-                _Applied = (await _Api.GetDockerAppliedAsync(DatacenterId, VmId, Stack)).Data;
+            if (page == Page && StackDto is { ComposeChanged: true })
+            {
+                var applied = (await _Api.GetDockerAppliedAsync(DatacenterId, VmId, Stack)).Data;
+                if (page == Page)
+                    _Applied = applied;
+            }
         }
     }
 

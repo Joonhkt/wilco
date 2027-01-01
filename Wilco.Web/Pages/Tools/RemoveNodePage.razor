@@ -102,7 +102,7 @@
                     {
                         <div class="rn-dead-note">
                             <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                            <span>@T("Nœud déjà mort : ses VM sur stockage partagé repartent sur un autre nœud ; une VM sur disque local est perdue et nommée ici.")</span>
+                            <span>@T("Nœud déjà mort : ses VM sur stockage partagé repartent sur un autre nœud ; une VM sur disque local sans copie est perdue et nommée ici.")</span>
                         </div>
                     }
                 }
@@ -138,7 +138,7 @@
                 <h2>@T("3. Lancer")</h2>
                 @if (_Datacenter is { } dc && shown.Ready && CanAct)
                 {
-                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), shown.Node, Passkey: PasskeyPlan.ForNodeRemove(shown.Node)))"
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), shown.Node, Passkey: PasskeyPlan.ForNodeRemove(shown)))"
                                          HeavyTargetName="@shown.Node" ReadyChanged="@(ready => _Ready = ready)"/>
                 }
                 <div class="rn-confirm-actions">
@@ -148,7 +148,7 @@
                     </button>
                 </div>
             </section>
-            <p class="rn-muted">@T("Une opération suivie au bandeau des tâches, arrêtée à la première erreur. Seuls refus : quorum perdu sans ce nœud, ou Ceph trop petit sans ses OSD.")</p>
+            <p class="rn-muted">@T("Une opération suivie au bandeau des tâches, arrêtée à la première erreur. Refus : nœud hors ligne qui répond encore, quorum perdu sans ce nœud, ou Ceph trop petit sans ses OSD.")</p>
         }
     }
 </div>
@@ -243,7 +243,7 @@
         _Busy = true;
         // The name as typed: the API compares it itself and re-reads the whole plan (a direct call does not bypass it).
         var typed = _TargetCard?.Typed ?? "";
-        var job = await _Runner.RunClientInFormAsync(() => _Api.RemoveNodeAsync(Dc, plan.Node, new NodeRemovalRequest { Confirm = typed }),
+        var job = await _Runner.RunClientInFormAsync(() => _Api.RemoveNodeAsync(Dc, plan.Node, new NodeRemovalRequest { Confirm = typed, PoweredOff = plan.OffUnproven }),
             T("Retirer {0} du cluster", plan.Node), null, error => _Error = error);
         _Busy = false;
         if (job is null)

@@ -48,7 +48,7 @@ public static class ActionPlannerScope
     public static bool TargetsWithin(Func<string, AccessScope> scopeOf, string datacenterId, IEnumerable<ActionStepDto> steps)
     {
         ArgumentNullException.ThrowIfNull(scopeOf);
-        return steps.All(s => Within(scopeOf(ActionScheduleRules.Capability(s.Kind)), datacenterId, s));
+        return steps.All(s => ActionScheduleRules.Functions(s.Kind).All(f => Within(scopeOf(f), datacenterId, s)));
     }
 
     /// <summary>The function of an action that is not allowed on every VM (no VM: the first one); null: everything is allowed.</summary>
@@ -65,7 +65,7 @@ public static class ActionPlannerScope
     {
         ArgumentNullException.ThrowIfNull(scopeOf);
         ArgumentNullException.ThrowIfNull(vmIds);
-        foreach (var function in steps.Select(s => ActionScheduleRules.Capability(s.Kind)).Distinct(StringComparer.Ordinal))
+        foreach (var function in steps.SelectMany(s => ActionScheduleRules.Functions(s.Kind)).Distinct(StringComparer.Ordinal))
         {
             if (vmIds.Count == 0)
                 return (function, null);

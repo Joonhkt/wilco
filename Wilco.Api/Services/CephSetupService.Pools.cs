@@ -37,7 +37,7 @@ internal sealed partial class CephSetupService
             await context.ReportAsync(F(Messages.Ceph_Scrub_Started, target, node));
             return null;
         });
-        var job = await jobs.StartAsync(ToolIds.CephScrub, title, datacenter, user, [step], 1, OriginPath(datacenter));
+        var job = await LaunchAsync(datacenter.Id, () => jobs.StartAsync(ToolIds.CephScrub, title, datacenter, user, [step], 1, OriginPath(datacenter)), ct);
         return new OperationResult { Job = job };
     }
 

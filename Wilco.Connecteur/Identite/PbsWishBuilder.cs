@@ -19,9 +19,7 @@ internal static class PbsWishBuilder
         var wishes = new List<ProxmoxIdentityWish>();
         foreach (var person in people)
         {
-            var own = assignments.Where(a =>
-                (a.PrincipalType == PrincipalType.Group && person.GroupIds.Contains(a.PrincipalId, StringComparer.Ordinal))
-                || (a.PrincipalType == PrincipalType.User && person.DirectPrincipalId is not null && a.PrincipalId == person.DirectPrincipalId)).ToList();
+            var own = assignments.Where(person.Holds).ToList();
             var acl = PbsIdentityRules.Acl(grantsOf(own), serverId, links);
             wishes.Add(new ProxmoxIdentityWish(person.Kind, person.ExternalId, person.Login, PbsIdentityRules.Format(acl), person.Active, person.DirectPrincipalId));
         }

@@ -110,20 +110,20 @@ public static class EntryDoorRules
     /// <summary>
     ///     Entry doors added by default: the address of each other member of the cluster, with the protocol and port of the main one, if no
     ///     entered door already targets this member and if its certificate can be verified without weakening the TLS policy of the datacenter:
-    ///     pinned cluster CA, fingerprint of this member learned through a trusted door (<paramref name="memberFingerprints" />, by address),
-    ///     or TLS verification disabled by the administrator. With the system authorities, nothing (the certificate does not carry the IP address).
+    ///     pinned cluster CA, or fingerprint of this member learned through a trusted door (<paramref name="memberFingerprints" />, by address).
+    ///     With the system authorities, nothing (the certificate does not carry the IP address).
     /// </summary>
     public static IReadOnlyList<string> MemberUrls(string primaryUrl, IReadOnlyList<string> configuredUrls, IEnumerable<(string Name, string Ip)> members,
-        bool caPinned, bool fingerprintPinned, bool verifyTls, IReadOnlyDictionary<string, string> memberFingerprints)
+        bool caPinned, bool fingerprintPinned, IReadOnlyDictionary<string, string> memberFingerprints)
     {
-        if (!fingerprintPinned && !caPinned && verifyTls)
+        if (!fingerprintPinned && !caPinned)
             return [];
         var urls = new List<string>();
         foreach (var (name, ip) in members)
         {
             if (urls.Count >= MaxMemberDoors)
                 break;
-            if (configuredUrls.Any(u => Targets(u, [name, ip])) || !caPinned && verifyTls && !memberFingerprints.ContainsKey(BareHost(ip)))
+            if (configuredUrls.Any(u => Targets(u, [name, ip])) || !caPinned && !memberFingerprints.ContainsKey(BareHost(ip)))
                 continue;
             if (SuggestFallback(primaryUrl, [ip]) is { } url && !urls.Contains(url, StringComparer.OrdinalIgnoreCase))
                 urls.Add(url);
@@ -161,13 +161,13 @@ public static class EntryDoorRules
     ///     Null if the node is not the entry node, or without another possible door.
     /// </summary>
     public static string? RerouteDoor(string primaryUrl, IReadOnlyList<string> fallbackUrls, IReadOnlyCollection<string> nodeIdentifiers,
-        IEnumerable<string?> otherAddresses, bool caPinned, bool fingerprintPinned, bool verifyTls, IReadOnlyCollection<string>? usableMembers = null)
+        IEnumerable<string?> otherAddresses, bool caPinned, bool fingerprintPinned, IReadOnlyCollection<string>? usableMembers = null)
     {
         if (!Targets(primaryUrl, nodeIdentifiers))
             return null;
         if (fallbackUrls.FirstOrDefault(u => !Targets(u, nodeIdentifiers)) is { } configured)
             return configured;
-        if (caPinned || !verifyTls)
+        if (caPinned)
             return SuggestFallback(primaryUrl, otherAddresses);
         if (!fingerprintPinned)
             return null;

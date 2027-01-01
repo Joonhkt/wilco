@@ -17,6 +17,15 @@ public sealed partial class FakePveState
     /// <summary>Nodes whose next network apply fails (tests: cancelling the pending changes).</summary>
     internal HashSet<string> FailNetworkApply { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Commands of the maintenance key that run but whose answer is lost, once: the connection breaks (tests).</summary>
+    internal HashSet<(string Node, string Verb)> LoseSshAnswer { get; } = [];
+
+    /// <summary>Nodes whose next network apply is accepted but its answer lost: the changes are still pending when read again (tests).</summary>
+    internal HashSet<string> LoseNetworkApplyAnswer { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Creations of a network interface of a node held until the test releases them (null: none).</summary>
+    internal FakeCorosyncHold? NetworkCreateHold { get; set; }
+
     /// <summary>Network read like Proxmox: the pending configuration if there is one, with "changes" (differences), otherwise the one in place.</summary>
     internal (List<Dictionary<string, object?>> Network, string? Changes) NetworkView(string node)
     {
@@ -67,6 +76,17 @@ public sealed partial class FakePveState
                         guest.Config[key] = string.Join(',', net.Split(',').Select(p => p == $"bridge={from}" ? $"bridge={to}" : p));
                 }
             }
+        }
+    }
+
+    /// <summary>Tests: a value of an interface of the node.</summary>
+    internal void SetNetworkForTest(string node, string iface, string key, object value)
+    {
+        var network = Network(node);
+        lock (_Lock)
+        {
+            network.Single(i => Equals(i["iface"], iface))[key] = value;
+            _LiveNetwork[node] = network;
         }
     }
 
@@ -137,8 +157,17 @@ public sealed partial class FakePveState
             var item = Pending(node).FirstOrDefault(i => Equals(i["iface"], iface)) ?? throw new FakePveException(500, $"interface '{iface}' does not exist");
             foreach (var key in (form.GetValueOrDefault("delete") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
                 item.Remove(key);
+            // Like Proxmox: the IPv6 address comes from the request alone (absent: "manual"), and the presence of the VLAN option is enough to turn it on.
+            if (!form.ContainsKey("cidr6"))
+                item.Remove("cidr6");
             foreach (var (key, value) in form.Where(kv => kv.Key is not ("delete" or "type")))
             {
+                if (key == "bridge_vlan_aware")
+                {
+                    item[key] = 1;
+                    continue;
+                }
+
                 item[key] = key is "mtu" or "bridge_vlan_aware" or "autostart" && int.TryParse(value, CultureInfo.InvariantCulture, out var number) ? number : value;
                 if (key == "cidr")
                     (item["method"], item["address"], item["netmask"]) = ("static", value.Split('/')[0], value.Split('/').ElementAtOrDefault(1));
@@ -162,6 +191,8 @@ public sealed partial class FakePveState
         lock (_Lock)
         {
             EnsureNode(node);
+            if (LoseNetworkApplyAnswer.Remove(node))
+                throw new FakePveException(596, "Connection timed out");
             Tick();
             // Like Proxmox: interfaces.new replaces interfaces, then ifreload; a failed reload leaves the file replaced.
             if (_PendingNetwork.Remove(node, out var pending))
@@ -192,6 +223,8 @@ internal static class FakePveReseauNoeudApi
     {
         api.MapPost("/nodes/{node}/network", async (string node, HttpRequest request) =>
         {
+            if (state.NetworkCreateHold is { } hold && hold.Node == node)
+                await hold.WaitAsync();
             state.NetworkCreate(node, await FakePveApp.FormAsync(request));
             return FakePveApp.Data(null);
         });

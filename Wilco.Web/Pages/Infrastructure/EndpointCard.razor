@@ -135,6 +135,13 @@
         </button>
         <TokenRightsDialog @ref="_Rights"/>
     }
+    @if (Endpoint.AutomaticWaiting)
+    {
+        <button type="button" class="btn btn-cmd infra-card-rights act-blue" @onclick="() => OnAllow.InvokeAsync(Endpoint)"
+                title="@T("Tant que vous n'avez pas cliqué, {app} n'y fait rien seul : ni comptes des personnes, ni sauvegarde de la configuration des nœuds, ni corrections sûres")">
+            <i class="bi bi-play-circle" aria-hidden="true"></i> @T("Autoriser les tâches automatiques")
+        </button>
+    }
 </article>
 
 @code {
@@ -159,6 +166,10 @@
 
     [Parameter]
     public EventCallback<DatacenterDto> OnDelete { get; set; }
+
+    /// <summary>"Allow the automatic tasks" on an access just added.</summary>
+    [Parameter]
+    public EventCallback<DatacenterDto> OnAllow { get; set; }
 
     /// <summary>"Check rights" (PVE datacenter): the window with the token rights.</summary>
     private async Task OpenRightsAsync()
@@ -203,6 +214,6 @@
             : T("CA épinglée : tout nœud qu'elle signe, certificat renouvelé compris"),
         TlsPolicy.FingerprintPinned => T("Empreinte SHA-256 épinglée : seul ce certificat est accepté ({0})", Endpoint.TlsFingerprint),
         TlsPolicy.SystemVerified => T("Certificat vérifié par les autorités du système"),
-        _ => T("Certificat accepté sans vérification")
+        _ => T("Certificat jamais accepté : refusé tant que son empreinte n'est pas épinglée")
     };
 }

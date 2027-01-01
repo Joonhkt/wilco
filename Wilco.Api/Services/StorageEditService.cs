@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
 using Entities.Localization;
 using Entities.Models;
@@ -128,7 +129,10 @@ internal sealed class StorageEditService(
         }
         catch (ApiException ex)
         {
-            var message = string.IsNullOrEmpty(request.Password) ? ex.Message : ex.Message.Replace(request.Password, "***", StringComparison.Ordinal);
+            var message = ex.Message;
+            // The error may quote the request: the password hidden as entered and as written in a URL.
+            foreach (var form in string.IsNullOrEmpty(request.Password) ? [] : new[] { request.Password, Uri.EscapeDataString(request.Password), WebUtility.UrlEncode(request.Password) })
+                message = message.Replace(form, "***", StringComparison.OrdinalIgnoreCase);
             throw ApiException.Validation(message);
         }
     }
@@ -144,9 +148,10 @@ internal sealed class StorageEditService(
         ArgumentNullException.ThrowIfNull(request);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var id = Id(storage);
-        await EnsureArmedAsync(datacenter, user, AuditActions.StorageEdit, id, ct);
+        // Edit, enable and disable are three actions: what is stored says which one is asked, and signed.
         var current = await ReadFormAsync(datacenter, id, ct);
         var action = StorageEditRules.AuditAction(current, request);
+        await EnsureArmedAsync(datacenter, user, action, id, ct);
         var label = $"{id} : {string.Join(',', request.Content)} ; {(request.Nodes.Count == 0 ? "*" : string.Join(',', request.Nodes))} ; "
                     + (request.Enabled ? "on" : "off");
         if (StorageEditRules.Validate(current, request) is { } error)
@@ -260,12 +265,12 @@ internal sealed class StorageEditService(
         return new OperationResult { OperationNumber = number };
     }
 
-    /// <summary>Arming checked first (veto read again): a refusal is audited, without reading anything.</summary>
+    /// <summary>Arming checked before any write (veto read again): a refusal is audited.</summary>
     private async Task EnsureArmedAsync(DatacenterRecord datacenter, AppUser user, string action, string id, CancellationToken ct)
     {
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(action, null), ct);
         }
         catch (ApiException ex)
         {

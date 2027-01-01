@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using Entities.Services;
+using Wilco.Api.Tests.Support;
+using Wilco.Connecteur.Flux;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -23,6 +25,23 @@ public sealed class WebSocketRelayTests
             using var _ = new CultureScope("en");
             Assert.That(WebSocketRelay.ReasonText(browser.ClosedDescription), Is.EqualTo("Connection interrupted"));
             Assert.That(WebSocketRelay.ReasonText("Durée maximale atteinte"), Is.EqualTo("Durée maximale atteinte"), "autre motif : tel quel");
+        });
+    }
+
+    [Test]
+    public async Task Close_WhenTheSignatureEnds_ShouldSayItInTheLanguageOfThePerson()
+    {
+        using var signed = new SocketSigne(new SilentSocket(), DateTimeOffset.UtcNow, TimeProvider.System);
+        using var browser = new ScriptedSocket(throwOnReceive: false);
+
+        await WebSocketRelay.RunAsync(signed, browser, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(browser.ClosedDescription, Is.EqualTo(WebSocketRelay.SignatureEndedReason));
+            Assert.That(WebSocketRelay.ReasonText(browser.ClosedDescription), Is.EqualTo("Durée signée écoulée : rouvrez pour signer à nouveau"));
+            using var _ = new CultureScope("en");
+            Assert.That(WebSocketRelay.ReasonText(browser.ClosedDescription), Is.EqualTo("Signed time is over: open it again to sign again"));
         });
     }
 

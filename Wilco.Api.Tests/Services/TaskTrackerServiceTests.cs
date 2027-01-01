@@ -53,6 +53,7 @@ public sealed class TaskTrackerServiceTests
             TearDown,
             ("PollAsync_WhenTheTaskEnds_ShouldCompleteTheAuditBeforeShowingItFinished", PollAsync_WhenTheTaskEnds_ShouldCompleteTheAuditBeforeShowingItFinished),
             ("PollAsync_WhenTheAuditFailsOnce_ShouldFinishTheTaskAtTheNextPoll", PollAsync_WhenTheAuditFailsOnce_ShouldFinishTheTaskAtTheNextPoll),
+            ("PollAsync_WhenTheAuditNeverAnswers_ShouldEndTheTaskAnyway", PollAsync_WhenTheAuditNeverAnswers_ShouldEndTheTaskAnyway),
             ("PollAsync_WhenReadingFailsWithAnUnexpectedError_ShouldGiveUpThatTaskWithoutBreakingThePoll", PollAsync_WhenReadingFailsWithAnUnexpectedError_ShouldGiveUpThatTaskWithoutBreakingThePoll),
             ("ReportLocalAsync_WhenCalledTwiceInsideTheInterval_ShouldPushTheFirstProgressOnly", ReportLocalAsync_WhenCalledTwiceInsideTheInterval_ShouldPushTheFirstProgressOnly),
             ("GetRecent_WhenAFinishedTaskIsTrackedAgain_ShouldListItOnce", GetRecent_WhenAFinishedTaskIsTrackedAgain_ShouldListItOnce),
@@ -62,8 +63,61 @@ public sealed class TaskTrackerServiceTests
             ("PollAsync_WhenADeleteOrConfigTaskEnds_ShouldSendInventoryChangedAtOnce", PollAsync_WhenADeleteOrConfigTaskEnds_ShouldSendInventoryChangedAtOnce),
             ("PollAsync_WhenAPowerTaskEnds_ShouldShowTheNewStateWithoutWaitingForProxmox", PollAsync_WhenAPowerTaskEnds_ShouldShowTheNewStateWithoutWaitingForProxmox),
             ("WaitAsync_WhenTheTaskIsAlreadyOver_ShouldAnswerAndKeepNoWaiter", WaitAsync_WhenTheTaskIsAlreadyOver_ShouldAnswerAndKeepNoWaiter),
+            ("WaitAsync_WhenTheTaskWasStopped_ShouldFailForTheWaiterAndStayInterruptedInTheList", WaitAsync_WhenTheTaskWasStopped_ShouldFailForTheWaiterAndStayInterruptedInTheList),
             ("WaitAsync_WhenTheTaskIsUnknown_ShouldRefuseAtOnceAndKeepNoWaiter", WaitAsync_WhenTheTaskIsUnknown_ShouldRefuseAtOnceAndKeepNoWaiter),
-            ("WaitAsync_WhenOneOfTwoWaitersIsCancelled_ShouldKeepTheOtherAndForgetTheLast", WaitAsync_WhenOneOfTwoWaitersIsCancelled_ShouldKeepTheOtherAndForgetTheLast));
+            ("WaitAsync_WhenOneOfTwoWaitersIsCancelled_ShouldKeepTheOtherAndForgetTheLast", WaitAsync_WhenOneOfTwoWaitersIsCancelled_ShouldKeepTheOtherAndForgetTheLast),
+            ("WaitAsync_WhenTwoServersGiveTheSameUpid_ShouldGiveEachJobItsOwnEnd", WaitAsync_WhenTwoServersGiveTheSameUpid_ShouldGiveEachJobItsOwnEnd),
+            ("PollAsync_WhenTheSameUpidComesFromAnotherServerMeanwhile_ShouldNotEndItToo", PollAsync_WhenTheSameUpidComesFromAnotherServerMeanwhile_ShouldNotEndItToo));
+
+        // <summary>Two PBS of the same name, copied from the same image and started together, number their tasks alike.</summary>
+        async Task WaitAsync_WhenTwoServersGiveTheSameUpid_ShouldGiveEachJobItsOwnEnd()
+        {
+            _Clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader("{\"data\":{\"status\":\"stopped\",\"exitstatus\":\"OK\"}}"));
+            var tracker = Tracker(maxFailures: 3, Substitute.For<IHubNotifier>());
+
+            // The first server was removed since, the second is there.
+            var removed = await InJobAsync(tracker, "removed", "dc0");
+            var kept = await InJobAsync(tracker, "kept", "dc1");
+            await tracker.PollAsync(CancellationToken.None);
+            var late = await InJobAsync(tracker, "removed", null);
+
+            var recent = tracker.GetRecent().Select(t => (t.DatacenterId, t.JobId, t.State));
+            Assert.Multiple(async () =>
+            {
+                Assert.That((await removed.End.WaitAsync(TimeSpan.FromSeconds(10))).State, Is.EqualTo(TaskState.Error));
+                Assert.That((await kept.End.WaitAsync(TimeSpan.FromSeconds(10))).State, Is.EqualTo(TaskState.Ok));
+                Assert.That((await late.End.WaitAsync(TimeSpan.FromSeconds(10))).State, Is.EqualTo(TaskState.Error), "asked once both are over");
+                Assert.That(recent, Is.EquivalentTo(new[] { ("dc0", (string?)"removed", TaskState.Error), ("dc1", "kept", TaskState.Ok) }));
+                Assert.That(tracker.PendingWaiters, Is.Zero);
+            });
+        }
+
+        async Task PollAsync_WhenTheSameUpidComesFromAnotherServerMeanwhile_ShouldNotEndItToo()
+        {
+            _Clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader("{\"data\":{\"status\":\"stopped\",\"exitstatus\":\"OK\"}}"));
+            var written = new TaskCompletionSource();
+            _Audit.CompleteTaskAsync(Upid, TaskState.Error, Arg.Any<string?>()).Returns(written.Task);
+            var tracker = Tracker(maxFailures: 3, Substitute.For<IHubNotifier>());
+
+            await InJobAsync(tracker, "removed", "dc0");
+            var ending = tracker.PollAsync(CancellationToken.None);
+            var kept = await InJobAsync(tracker, "kept", "dc1");
+            written.SetResult();
+            await ending;
+            await tracker.PollAsync(CancellationToken.None);
+
+            var end = await kept.End.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That((end.State, end.ExitStatus, end.DatacenterId), Is.EqualTo((TaskState.Ok, "OK", "dc1")));
+        }
+
+        // As a step of this job: what it starts on this server (null: nothing more), then its wait.
+        static async Task<(Task<TaskDto> End, string Job)> InJobAsync(TaskTrackerService tracker, string job, string? server)
+        {
+            OperationScope.Job = (job, job);
+            if (server is not null)
+                await tracker.TrackAsync(TestData.Datacenter(server), Upid, "Vérifier", _User);
+            return (tracker.WaitAsync(Upid, CancellationToken.None), job);
+        }
 
         // <summary>A wait on a task never followed stayed in memory and never ended (CancellationToken.None).</summary>
         Task WaitAsync_WhenTheTaskIsUnknown_ShouldRefuseAtOnceAndKeepNoWaiter()
@@ -102,6 +156,19 @@ public sealed class TaskTrackerServiceTests
                 Assert.That(oneLeft, Is.EqualTo(1), "l'autre attente garde l'entrée");
                 Assert.That(tracker.PendingWaiters, Is.Zero, "la dernière partie l'oublie");
             });
+        }
+
+        // <summary>A stopped copy was taken for a finished one: the original ISO was deleted after it.</summary>
+        async Task WaitAsync_WhenTheTaskWasStopped_ShouldFailForTheWaiterAndStayInterruptedInTheList()
+        {
+            _Clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader("{\"data\":{\"status\":\"stopped\",\"exitstatus\":\"interrupted by signal\"}}"));
+            var tracker = Tracker(maxFailures: 3, Substitute.For<IHubNotifier>());
+            await tracker.TrackAsync(TestData.Datacenter(), Upid, "Copie", _User);
+            var during = tracker.WaitAsync(Upid, CancellationToken.None);
+            await tracker.PollAsync(CancellationToken.None);
+
+            var states = new[] { (await during).State, (await tracker.WaitAsync(Upid, CancellationToken.None)).State, tracker.GetRecent().Single(t => t.Upid == Upid).State };
+            Assert.That(states, Is.EqualTo(new[] { TaskState.Error, TaskState.Error, TaskState.Warning }));
         }
 
         // <summary>A wait requested after the end (maintenance step that rereads a finished task) stayed in memory forever.</summary>
@@ -204,6 +271,24 @@ public sealed class TaskTrackerServiceTests
             {
                 Assert.That(afterFailure, Is.EqualTo(TaskState.Running), "fin pas encore écrite");
                 Assert.That(tracker.GetRecent().Single().State, Is.EqualTo(TaskState.Ok), "fin écrite au tour suivant");
+            });
+        }
+
+        async Task PollAsync_WhenTheAuditNeverAnswers_ShouldEndTheTaskAnyway()
+        {
+            _Clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader("{\"data\":{\"status\":\"stopped\",\"exitstatus\":\"OK\"}}"));
+            var tracker = Tracker(maxFailures: 2);
+            _Audit.CompleteTaskAsync(Upid, Arg.Any<TaskState>(), Arg.Any<string?>()).Returns(_ => Task.FromException(new InvalidOperationException("base indisponible")));
+            await tracker.TrackAsync(TestData.Datacenter(), Upid, "Démarrage de web-01", _User);
+
+            await tracker.PollAsync(CancellationToken.None);
+            var afterFirst = tracker.GetRecent().Single().State;
+            await tracker.PollAsync(CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(afterFirst, Is.EqualTo(TaskState.Running), "nouvel essai d'abord");
+                Assert.That(tracker.GetRecent().Single().State, Is.EqualTo(TaskState.Ok), "la tâche n'attend pas l'audit sans fin");
             });
         }
 

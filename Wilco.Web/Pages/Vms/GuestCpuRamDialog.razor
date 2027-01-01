@@ -2,26 +2,126 @@
 @inject GuestActionRunner _Runner
 
 @*
-    "CPU and RAM" window of a VM or container page (Resources card, pencil of the CPU and RAM tile): sockets, cores and memory,
-    nothing else (disks and network have their own pencils). The window says what applies hot or
-    at the next reboot. A single window per action (RunInFormAsync, target and arming in the window).
+    "CPU and RAM" window of a VM or container page (CPU and RAM tile; also opened from Health, ?action=balloon): sockets, cores, CPU type, memory, and
+    the dynamic RAM; "Advanced" unfolds the limit and the weight of the CPU, the minimum and the weight of the dynamic RAM. Everything typed goes in
+    one write; "Reclaim now" forces the balloon down to the minimum when the driver answers. The window says what applies hot or at the next start. Target and arming in the window (RunInFormAsync).
 *@
-<DetailDialog @ref="_Dialog" Title="@(T("CPU et RAM · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+<DetailDialog @ref="_Dialog" Title="@(T("CPU et RAM · {0}", Guest.Summary.Name))" TitleIcon="bi-cpu" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
     <ChildContent>
         <div class="vmx-section">
-            @if (!IsContainer)
+            <div class="vmcfg-fields @(_Options.Count > 0 ? "vmcfg-cpu" : null)">
+                @if (!IsContainer)
+                {
+                    <div>
+                        <label class="vmx-label" for="cpuram-sockets"><i class="bi bi-motherboard" aria-hidden="true"></i> @T("Sockets")</label>
+                        <input id="cpuram-sockets" type="number" min="1" max="4" class="form-control form-control-sm" @bind="_Sockets" @bind:event="oninput"/>
+                    </div>
+                }
+                <div>
+                    <label class="vmx-label" for="cpuram-cores"><i class="bi bi-grid-3x3-gap" aria-hidden="true"></i> @T("Cœurs")</label>
+                    <input id="cpuram-cores" type="number" min="1" max="256" class="form-control form-control-sm" @bind="_Cores" @bind:event="oninput"/>
+                </div>
+                @if (_Options.Count > 0)
+                {
+                    <div>
+                        <label class="vmx-label" for="cpuram-type"><i class="bi bi-cpu" aria-hidden="true"></i> @T("Type de CPU")</label>
+                        <SingleSelect TValue="string" Id="cpuram-type" Options="_Options" @bind-Value="_Type" Searchable="true" AriaLabel="@T("Type de CPU")"/>
+                    </div>
+                }
+            </div>
+            <div class="vmcfg-field">
+                <span class="text-muted small">@(IsContainer && _Cores <= 0 ? T("sans limite") : T("{0} vCPU", Sockets * _Cores)) · @ApplyLine</span>
+                @if (Cpu is { } cpu && _Options.Count > 0)
+                {
+                    @if (_Type == cpu.Current)
+                    {
+                        @if (cpu.Better is { } better)
+                        {
+                            <span class="text-muted small">@T("{0} possible", better)</span>
+                        }
+                    }
+                    else
+                    {
+                        @if (OsFamilies.Of(Guest.OsType) == OsFamily.Windows)
+                        {
+                            <span class="text-muted small">@(CpuTypeRules.AllowsVbs(_Type) ? T("{0} : Windows peut activer la VBS (Intégrité mémoire), plus lente.", _Type) : T("{0} : pas de VBS dans Windows, Intégrité mémoire écartée.", _Type))</span>
+                        }
+                        @if (CpuTypeRules.IsHost(_Type))
+                        {
+                            <span class="text-muted small">@T("host : la VM ne migre à chaud que vers un nœud au CPU identique.")</span>
+                        }
+                        <span class="text-muted small">@T("Pris au prochain démarrage à froid. Réversible : remettez l'ancien type ici.")</span>
+                    }
+                }
+            </div>
+            <div class="vmcfg-fields">
+                <div>
+                    <label class="vmx-label" for="cpuram-memory"><i class="bi bi-memory" aria-hidden="true"></i> @T("RAM (Go)")</label>
+                    <input id="cpuram-memory" type="number" min="0.125" step="any" class="form-control form-control-sm" @bind="_MemoryGb" @bind:event="oninput"/>
+                </div>
+                @if (HasBalloon)
+                {
+                    <label class="vmx-check"><input type="checkbox" checked="@_Dynamic" @onchange="e => SetDynamic(e.Value is true)"/> @T("RAM dynamique")</label>
+                }
+            </div>
+            <div>
+                <DiskAdvancedToggle Open="AdvancedShown" OnToggle="() => _AdvancedOpen = !AdvancedShown" Changes="Folded" AriaLabel="@T("Réglages avancés du CPU et de la RAM")"/>
+            </div>
+            @if (AdvancedShown)
             {
-                <label class="vmx-label" for="cpuram-sockets">@T("Sockets")</label>
-                <input id="cpuram-sockets" type="number" min="1" max="4" class="form-control form-control-sm" @bind="_Sockets" @bind:event="oninput"/>
+                <div class="vmcfg-fields">
+                    <div>
+                        <label class="vmx-label" for="cpuram-limit"><i class="bi bi-speedometer2" aria-hidden="true"></i> @T("Limite de CPU")</label>
+                        <input id="cpuram-limit" type="number" min="0" max="@ProxmoxValidator.MaxCpuLimit" step="0.5" class="form-control form-control-sm" @bind="_Limit" @bind:event="oninput"/>
+                        <small class="text-muted">@T("en cœurs, 0 = sans limite")</small>
+                    </div>
+                    <div>
+                        <label class="vmx-label" for="cpuram-units"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Poids CPU")</label>
+                        <input id="cpuram-units" type="number" min="1" max="@ProxmoxValidator.MaxCpuUnits" class="form-control form-control-sm" @bind="_Units" @bind:event="oninput"/>
+                        <small class="text-muted">@T("100 = normal")</small>
+                    </div>
+                </div>
+                @if (HasBalloon && _Dynamic)
+                {
+                    <div class="vmcfg-fields">
+                        <div>
+                            <label class="vmx-label" for="cpuram-minimum"><i class="bi bi-arrows-expand" aria-hidden="true"></i> @T("Mémoire minimale (Go)")</label>
+                            <input id="cpuram-minimum" type="number" min="0.25" step="any" class="form-control form-control-sm" @bind="_MinimumGb" @bind:event="oninput"/>
+                            <small class="text-muted">@T("jamais moins pour la VM")</small>
+                        </div>
+                        <div>
+                            <label class="vmx-label" for="cpuram-shares"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Poids RAM")</label>
+                            <input id="cpuram-shares" type="number" min="0" max="@BalloonRules.MaxShares" class="form-control form-control-sm" @bind="_Shares" @bind:event="oninput"/>
+                            <small class="text-muted">@T("1000 = normal, 0 = jamais réduite")</small>
+                        </div>
+                    </div>
+                }
             }
-            <label class="vmx-label" for="cpuram-cores">@T("Cœurs")</label>
-            <input id="cpuram-cores" type="number" min="1" max="256" class="form-control form-control-sm" @bind="_Cores" @bind:event="oninput"/>
-            <span class="text-muted small">@(IsContainer && _Cores <= 0 ? T("sans limite") : T("{0} vCPU", Sockets * _Cores))</span>
-        </div>
-        <div class="vmx-section">
-            <label class="vmx-label" for="cpuram-memory">@T("RAM (Go)")</label>
-            <input id="cpuram-memory" type="number" min="0.125" step="0.5" class="form-control form-control-sm" @bind="_MemoryGb" @bind:event="oninput"/>
-            <span class="text-muted small">@ApplyLine</span>
+            @if (HasBalloon)
+            {
+                @if (_Dynamic && Balloon is { } balloon)
+                {
+                    @if (balloon.State == BalloonState.NoDriver)
+                    {
+                        <span class="text-muted small">
+                            @(OsFamilies.Of(Guest.OsType) == OsFamily.Windows ? T("Installez le pilote VirtIO Balloon et le service Balloon dans Windows : ") : T("Le pilote du ballon ne répond pas dans la VM : "))
+                            <a href="@BalloonRules.DriverUrl" target="_blank" rel="noopener noreferrer">@T("pilotes VirtIO")</a>
+                        </span>
+                    }
+                    else if (balloon.ReclaimableBytes > 0)
+                    {
+                        <span class="text-muted small">@T("Estimation : {0} récupérables.", DisplayFormat.Bytes(balloon.ReclaimableBytes))</span>
+                    }
+                    <details class="text-muted small">
+                        <summary>@T("Comment ça marche")</summary>
+                        @T("Sans redémarrage. La RAM est rendue progressivement, seulement quand l'hôte dépasse ~80 %. Proxmox peut la rendre à la VM plus tard si l'hôte repasse sous ce seuil.")
+                    </details>
+                }
+            }
+            @if (_Result is not null)
+            {
+                <span class="text-success small">@_Result</span>
+            }
         </div>
         @if (Invalid is { } shown)
         {
@@ -36,10 +136,14 @@
             }
         }
         <ApiErrorAlert Error="_Error"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.UpdateConfig))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: CanReclaim ? VmDetail.PasskeyAny(Guest.Summary, AuditActions.UpdateConfig, AuditActions.BalloonNow) : VmDetail.Passkey(Guest.Summary, AuditActions.UpdateConfig))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
-        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Changes.Count == 0)" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer les modifications")</ArmedSubmit>
+        @if (CanReclaim)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Changes.Count > 0)" Title="@(Changes.Count > 0 ? T("Appliquez d'abord les changements") : null)" Tone="ActionTone.Yellow" CssClass="vm-dialog-secondary" OnClick="ReclaimAsync"><i class="bi bi-lightning" aria-hidden="true"></i> @T("Récupérer maintenant")</ArmedSubmit>
+        }
+        <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Invalid is not null || Changes.Count == 0)" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Appliquer au CPU et à la RAM")</ArmedSubmit>
     </Footer>
 </DetailDialog>
 
@@ -50,10 +154,28 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private int _Sockets;
     private int _Cores;
-    private double _MemoryGb;
+
+    // The typed text, never a number: a field written back while "1.5" is being typed loses its "1.".
+    private string? _MemoryGb;
+    private string _Type = "";
+    private bool _Dynamic;
+    private string? _MinimumGb;
+    private string? _Limit;
+    private string? _Units;
+    private string? _Shares;
+    private bool _AdvancedOpen;
+    private string? _Result;
     private ErrorDetail? _Error;
+
+    // The CPU type and the dynamic RAM are read apart from the page: their fields are filled when they arrive, once per opening.
+    private bool _CpuShown;
+    private bool _BalloonShown;
+    private IReadOnlyList<SelectOption<string>> _Options = [];
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -61,23 +183,97 @@
     [Parameter, EditorRequired]
     public DatacenterRef Datacenter { get; set; } = null!;
 
+    /// <summary>CPU type of the VM, and the best one common to the hosts; null: container, or not read.</summary>
+    [Parameter]
+    public GuestCpuTypeDto? Cpu { get; set; }
+
+    /// <summary>Dynamic RAM of the VM; null: container, or not read.</summary>
+    [Parameter]
+    public GuestBalloonDto? Balloon { get; set; }
+
     /// <summary>Resources applied: the page reads the VM again.</summary>
     [Parameter]
     public EventCallback OnChanged { get; set; }
 
     private bool IsContainer => Guest.Summary.Type == GuestType.Lxc;
     private int Sockets => IsContainer ? 1 : _Sockets;
-    private long MemoryMb => (long)Math.Round(_MemoryGb * 1024);
+    private bool HasBalloon => _BalloonShown && Balloon is { State: not BalloonState.Unknown };
+
+    /// <summary>The balloon is set and its driver answers: the RAM can be taken back right away.</summary>
+    private bool CanReclaim => _Dynamic && Balloon is { State: BalloonState.Active };
+
+    /// <summary>Unfolded by the person, or by a minimum that holds the changes back: it then stays open while the minimum is typed.</summary>
+    private bool AdvancedShown => _AdvancedOpen |= MinimumRefused is not null;
+
+    /// <summary>What "Advanced" holds when it is folded: only what is not the usual value.</summary>
+    private List<string> Folded
+    {
+        get
+        {
+            var list = new List<string>();
+            if (Limit is > 0 and var limit)
+                list.Add(T("limite de CPU {0}", Number(limit)));
+            if (Units != CpuBulkRules.DefaultUnits)
+                list.Add(T("poids CPU {0}", Units));
+            if (HasBalloon && _Dynamic && BalloonMb is { } minimum)
+                list.Add(T("{0} minimum", DisplayFormat.Bytes(minimum * Mib)));
+            if (HasBalloon && _Dynamic && Shares != BalloonRules.DefaultShares)
+                list.Add(T("poids RAM {0}", Shares));
+            return list;
+        }
+    }
+
+    /// <summary>Cores at most, 0 without a limit (an emptied field too); NaN while it is not a number.</summary>
+    private double Limit => string.IsNullOrWhiteSpace(_Limit) ? 0
+        : double.TryParse(_Limit, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var limit) ? limit : double.NaN;
+
+    private int Units => Weight(_Units, CpuBulkRules.DefaultUnits);
+    private int Shares => Weight(_Shares, BalloonRules.DefaultShares);
+
+    /// <summary>A weight as typed: the usual one when the field is emptied, -1 (refused) when it is not a whole number.</summary>
+    private static int Weight(string? typed, int usual) => string.IsNullOrWhiteSpace(typed) ? usual
+        : int.TryParse(typed, NumberStyles.None, CultureInfo.InvariantCulture, out var weight) ? weight : -1;
+
+    private static string Number(double value) => value.ToString("0.##", CultureInfo.CurrentCulture);
+
+    private long MemoryMb => Megabytes(_MemoryGb);
+
+    /// <summary>Minimum of the dynamic RAM, 0 when it is off; null: unknown, nothing is asked.</summary>
+    private long? BalloonMb => !HasBalloon ? null : _Dynamic ? Megabytes(_MinimumGb) : Follows ? MemoryMb : 0;
+
+    /// <summary>Minimum set in Proxmox as high as the RAM (no margin): it comes down with the RAM, which Proxmox would refuse otherwise.</summary>
+    private bool Follows => Balloon is { State: BalloonState.NoMargin, MinimumMb: { } minimum } && MemoryMb < minimum;
+
+    private static long Megabytes(string? typed) =>
+        double.TryParse(typed, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var gb) && gb <= int.MaxValue ? (long)Math.Round(gb * 1024) : 0;
+
+    private static string Gigabytes(long megabytes) => (megabytes / 1024.0).ToString(CultureInfo.InvariantCulture);
+
+    private static bool IsDynamic(GuestBalloonDto balloon) => balloon.State is BalloonState.Active or BalloonState.NoDriver;
+
+    // Values at the opening: a field left alone is not sent, even if the VM has been changed elsewhere meanwhile.
+    private (int Sockets, int Cores, long MemoryMb, double Limit, int Units, int Shares) _Opened;
+    private string _OpenedType = "";
+    private long? _OpenedBalloon;
 
     private GuestConfigUpdateRequest BuildRequest() => new()
     {
-        Sockets = !IsContainer && _Sockets != Guest.Sockets ? _Sockets : null,
-        Cores = _Cores != Guest.Cores ? _Cores : null,
-        MemoryMb = MemoryMb != Guest.MemoryMb ? MemoryMb : null
+        Sockets = !IsContainer && _Sockets != _Opened.Sockets && _Sockets != Guest.Sockets ? _Sockets : null,
+        Cores = _Cores != _Opened.Cores && _Cores != Guest.Cores ? _Cores : null,
+        CpuType = _CpuShown && _Type.Length > 0 && _Type != _OpenedType ? _Type : null,
+        MemoryMb = MemoryMb != _Opened.MemoryMb && MemoryMb != Guest.MemoryMb ? MemoryMb : null,
+        BalloonMb = BalloonMb != _OpenedBalloon ? BalloonMb : null,
+        CpuLimit = Limit != _Opened.Limit ? Limit : null,
+        CpuUnits = Units != _Opened.Units ? Units : null,
+        MemoryShares = HasBalloon && _Dynamic && Shares != _Opened.Shares ? Shares : null
     };
 
-    /// <summary>First typed number out of bounds: the shared validator's message, as soon as typed.</summary>
-    private string? Invalid => ProxmoxValidator.GuestConfig(BuildRequest());
+    private string? MinimumRefused => _Dynamic && BalloonMb is { } minimum && (minimum != _OpenedBalloon || minimum > MemoryMb) && !BalloonRules.IsValidMinimum(minimum, MemoryMb)
+        ? string.Format(CultureInfo.CurrentCulture, Messages.Balloon_MinimumRange, BalloonRules.MinimumFloorMb, MemoryMb)
+        : null;
+
+    /// <summary>First typed number out of bounds: the shared validator's message, as soon as typed. A minimum already set lower in Proxmox holds back no other change.</summary>
+    private string? Invalid => ProxmoxValidator.GuestConfig(BuildRequest() with { BalloonMb = null }) ?? MinimumRefused ?? ProxmoxValidator.GuestConfig(BuildRequest());
 
     /// <summary>Readable changes: "cores 2 → 4", "RAM 2 GB → 4 GB".</summary>
     private List<string> Changes
@@ -90,8 +286,18 @@
                 list.Add(T("sockets {0} → {1}", Guest.Sockets, sockets));
             if (request.Cores is { } cores)
                 list.Add(T("cœurs {0} → {1}", Guest.Cores > 0 ? Guest.Cores.ToString(CultureInfo.CurrentCulture) : T("sans limite"), cores));
+            if (request.CpuType is { } type)
+                list.Add(T("type de CPU {0} → {1}", _OpenedType, type));
             if (request.MemoryMb is { } memory)
                 list.Add(T("RAM {0} → {1}", DisplayFormat.Bytes(Guest.MemoryMb * Mib), DisplayFormat.Bytes(memory * Mib)));
+            if (request.BalloonMb is { } minimum && (_Dynamic || minimum == 0))
+                list.Add(minimum == 0 ? T("RAM dynamique désactivée") : T("RAM dynamique : {0} minimum", DisplayFormat.Bytes(minimum * Mib)));
+            if (request.CpuLimit is { } limit)
+                list.Add(limit > 0 ? T("limite de CPU {0}", Number(limit)) : T("sans limite de CPU"));
+            if (request.CpuUnits is { } units)
+                list.Add(T("poids CPU {0} → {1}", _Opened.Units, units));
+            if (request.MemoryShares is { } shares)
+                list.Add(T("poids RAM {0} → {1}", _Opened.Shares, shares));
             return list;
         }
     }
@@ -115,17 +321,66 @@
             var later = new List<string>();
             if (Guest.Summary.IsRunning && !Guest.CpuHotplug && (request.Sockets is not null || request.Cores is not null))
                 later.Add("CPU");
+            if (Guest.Summary.IsRunning && request.CpuType is not null)
+                later.Add(T("type de CPU"));
             if (Guest.Summary.IsRunning && !Guest.MemoryHotplug && request.MemoryMb is not null)
                 later.Add("RAM");
+            // Turned on or off: the device itself changes; another minimum is taken at once.
+            if (Guest.Summary.IsRunning && request.BalloonMb is { } minimum && (minimum == 0) != (Balloon?.MinimumMb == 0))
+                later.Add(T("RAM dynamique"));
             return later.Count == 0 ? null : string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_Restart, string.Join(", ", later));
         }
     }
 
-    /// <summary>Opens the window on the current values of the VM.</summary>
-    public async Task OpenAsync()
+    protected override void OnParametersSet() => Fill();
+
+    /// <summary>What was read apart from the page (CPU type, dynamic RAM): shown once per opening, never over what was typed since.</summary>
+    private void Fill()
     {
+        if (!_CpuShown && Cpu is { } cpu)
+        {
+            _CpuShown = true;
+            var options = NewVmLabelRules.CpuOptions(cpu.Choice ?? new CpuChoiceDto { Best = cpu.Better ?? cpu.Current, Hosts = cpu.Hosts, Choices = cpu.Better is null ? [] : [cpu.Better] });
+            // A current type outside the list (custom model, old type) stays visible so it can be returned to.
+            if (options.All(o => o.Value != cpu.Current))
+                options.Insert(0, new SelectOption<string>(cpu.Current, cpu.Current));
+            (_Options, _Type, _OpenedType) = (options, cpu.Current, cpu.Current);
+        }
+
+        if (!_BalloonShown && Balloon is { State: not BalloonState.Unknown } balloon)
+        {
+            _BalloonShown = true;
+            // A change that waits for the restart is what the VM is set to: shown like the cores and the RAM, not what still runs.
+            var waiting = Guest.PendingConfig?.Changes.FirstOrDefault(c => c is { Key: "balloon", Delete: false })?.Pending;
+            long? minimum = long.TryParse(waiting, NumberStyles.None, CultureInfo.InvariantCulture, out var next) ? next : balloon.MinimumMb;
+            _Dynamic = minimum == balloon.MinimumMb ? IsDynamic(balloon) : minimum > 0 && minimum < Guest.MemoryMb;
+            _MinimumGb = _Dynamic && minimum is { } current ? Gigabytes(current) : null;
+            _OpenedBalloon = BalloonMb;
+        }
+    }
+
+    /// <summary>"Dynamic RAM" ticked: its settings appear, with the proposed minimum.</summary>
+    private void SetDynamic(bool on)
+    {
+        _Dynamic = on;
+        _AdvancedOpen |= on;
+        if (on && Balloon is { } balloon)
+            _MinimumGb ??= Gigabytes(Math.Max(BalloonRules.MinimumFloorMb, MemoryMb > 0 ? Math.Min(balloon.ProposedMb, MemoryMb) : balloon.ProposedMb));
+    }
+
+    /// <summary>Opens the window on the current values of the VM; <paramref name="dynamic" />: "Dynamic RAM" already ticked (Health button).</summary>
+    public async Task OpenAsync(bool dynamic = false)
+    {
+        _Openings.Next();
         _Busy = false;
-        (_Sockets, _Cores, _MemoryGb, _Error) = (Guest.Sockets, Guest.Cores, Guest.MemoryMb / 1024.0, null);
+        (_Sockets, _Cores, _MemoryGb, _Error, _Result) = (Guest.Sockets, Guest.Cores, Gigabytes(Guest.MemoryMb), null, null);
+        (_Limit, _Units, _Shares, _AdvancedOpen) = (Guest.CpuLimit.ToString("0.##", CultureInfo.InvariantCulture), $"{Guest.CpuUnits ?? CpuBulkRules.DefaultUnits}",
+            $"{Guest.MemoryShares ?? BalloonRules.DefaultShares}", false);
+        _Opened = (Guest.Sockets, Guest.Cores, Guest.MemoryMb, Limit, Units, Shares);
+        (_CpuShown, _BalloonShown, _Dynamic, _MinimumGb, _OpenedBalloon, _Options) = (false, false, false, null, null, []);
+        Fill();
+        if (dynamic && HasBalloon)
+            SetDynamic(true);
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
         if (_TargetCard is not null)
@@ -140,17 +395,46 @@
         var g = Guest.Summary;
         var request = BuildRequest();
         _Busy = true;
+        var opening = _Openings.Current;
         _Error = null;
         // Stopped VM: nothing pending, everything is taken into account, it will start with it; the toast says so.
         var result = g.IsRunning
-            ? await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("CPU et RAM — {0}", g.Name), error => _Error = error)
+            ? await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("CPU et RAM — {0}", g.Name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error)
             : await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("CPU et RAM — {0}", g.Name),
-                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_StoppedDone, g.Name), error => _Error = error);
-        _Busy = false;
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_StoppedDone, g.Name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    /// <summary>"Reclaim now": the balloon is forced down to the minimum, the RAM given to the VM is read again after the configured delay and shown.</summary>
+    private async Task ReclaimAsync()
+    {
+        if (_Busy)
+            return;
+        if (Balloon is not { MinimumMb: { } minimum } balloon)
+            return;
+
+        var g = Guest.Summary;
+        _Busy = true;
+        var opening = _Openings.Current;
+        (_Error, _Result) = (null, null);
+        var result = await _Runner.RunInFormAsync(() => _Api.BalloonNowAsync(Datacenter.Id, g.VmId, minimum), T("RAM dynamique — {0}", g.Name),
+            T("RAM de {0} : ballon forcé jusqu'à {1} Mo", g.Name, minimum), error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (result is not null)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(balloon.ReadDelaySeconds));
+            var read = await _Api.GetGuestBalloonAsync(Datacenter.Id, g.VmId);
+            if (_Openings.IsCurrent(opening) && read is { Success: true, Data.ActualMb: { } to })
+                _Result = T("{0} → {1}", DisplayFormat.Bytes((balloon.ActualMb ?? balloon.MemoryMb) * Mib), DisplayFormat.Bytes(to * Mib));
+        }
+
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         await OnChanged.InvokeAsync();
     }
 }

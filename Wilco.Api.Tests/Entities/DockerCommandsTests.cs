@@ -85,8 +85,8 @@ public sealed class DockerCommandsTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(script, Does.StartWith("cd '/opt/stacks/web' || exit 3; umask 077; read -r c; read -r e;"), ".env neuf en 0600");
-                Assert.That(script.IndexOf("config -q || exit 4", StringComparison.Ordinal), Is.LessThan(script.IndexOf("mv -f \"$t\" 'compose.yaml'", StringComparison.Ordinal)));
+                Assert.That(script, Does.Contain("; cd '/opt/stacks/web' || exit 3; umask 077; read -r c && read -r e || exit 3;"), ".env neuf en 0600");
+                Assert.That(script.IndexOf("config -q || exit 4", StringComparison.Ordinal), Is.LessThan(script.IndexOf("put \"$t\" 'compose.yaml'", StringComparison.Ordinal)));
                 Assert.That(script, Does.Contain("docker compose --ansi never -p 'web' -f \"$t\" --env-file \"$u\" config -q"), "validé pour ce projet");
                 Assert.That(script, Does.Contain("trap 'rm -f \"$t\" \"$u\"' EXIT"), "refusé ou coupé : rien ne traîne");
             });
@@ -101,8 +101,8 @@ public sealed class DockerCommandsTests
             {
                 Assert.That(script, Does.Contain("t=$(mktemp ./.wilco-compose.XXXXXX)").And.Contain("u=$(mktemp ./.wilco-env.XXXXXX)"));
                 Assert.That(script, Does.Not.Contain(".tmp"));
-                Assert.That(script, Does.Contain("chmod --reference='compose.yaml' \"$t\"; chown --reference='compose.yaml' \"$t\";"));
-                Assert.That(script, Does.Contain("chmod --reference=.env \"$u\"; chown --reference=.env \"$u\";"));
+                Assert.That(script, Does.Contain("may 'compose.yaml' \"$t\"").And.Contain("put \"$t\" 'compose.yaml'"));
+                Assert.That(script, Does.Contain("may .env \"$u\"").And.Contain("put \"$u\" .env"));
             });
         }
 
@@ -126,12 +126,12 @@ public sealed class DockerCommandsTests
         // </summary>
         void Terminal_ShouldBeASingleExecOfDockerExec()
         {
-            var script = DockerCommands.Terminal("web-nginx-1").Script;
+            var script = DockerCommands.Terminal("web-nginx-1", "m1").Script;
             var outsideQuotes = string.Concat(script.Split('\'').Where((_, i) => i % 2 == 0));
 
             Assert.Multiple(() =>
             {
-                Assert.That(script, Does.StartWith("exec docker exec -it -e TERM=xterm-256color 'web-nginx-1' sh -c '"));
+                Assert.That(script, Does.StartWith("exec docker exec -it -e TERM=xterm-256color -e WILCO_TERMINAL=m1 'web-nginx-1' sh -c '"));
                 Assert.That(outsideQuotes, Does.Not.Contain(";").And.Not.Contain("&").And.Not.Contain("|").And.Not.Contain("clear"),
                     "rien avant ni après exec : pas de shell de l'hôte à interrompre");
             });
@@ -155,7 +155,7 @@ public sealed class DockerCommandsTests
                 Assert.That(DockerCommands.Logs(DockerTargetKind.Stack, "web", 200, _Web).Script,
                     Is.EqualTo($"cd '/opt/stacks/web' && {WebCompose} logs -f --tail 200"));
                 Assert.That(DockerCommands.Logs(DockerTargetKind.Container, "web-nginx-1", 0).Script, Is.EqualTo("docker logs -f --tail 1 'web-nginx-1'"));
-                Assert.That(DockerCommands.Terminal("web-nginx-1").Script, Does.Contain("exec docker exec -it -e TERM=xterm-256color 'web-nginx-1' sh -c"));
+                Assert.That(DockerCommands.Terminal("web-nginx-1", "m1").Script, Does.Contain("exec docker exec -it -e TERM=xterm-256color -e WILCO_TERMINAL=m1 'web-nginx-1' sh -c"));
             });
         }
 

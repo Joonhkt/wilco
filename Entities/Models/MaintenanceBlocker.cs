@@ -43,6 +43,9 @@ public enum MaintenanceBlockerOutcome
     /// <summary>CD removed, then migrated.</summary>
     EjectThenMigrate,
 
+    /// <summary>Its blocking snapshots deleted, then migrated.</summary>
+    DeleteSnapshotsThenMigrate,
+
     /// <summary>Nothing chosen: migration tried, reserve ignored, the question asked if the reserve refuses it (<see cref="MaintenanceGuestDto.Tried" />).</summary>
     Tried,
 

@@ -5,6 +5,7 @@ using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 
@@ -27,7 +28,7 @@ public interface IPbsHostService
 ///     PBS server: power through the armed client (arming veto of <see cref="IProxmoxClientFactory.CreateWriter" />), packages through the
 ///     SSH key (<see cref="NodeSshService" />, arming and audit included). Same codes as a host, PBS object (3112, 3113, 3181, 3193).
 /// </summary>
-internal sealed class PbsHostService(NodeSshService ssh, IProxmoxClientFactory clients, IAuditService audit, IJobRunner jobs) : IPbsHostService
+internal sealed class PbsHostService(NodeSshService ssh, IProxmoxClientFactory clients, IAuditService audit, IJobRunner jobs, PbsModules modules) : IPbsHostService
 {
     public async Task PowerAsync(string serverId, PbsPowerCommand command, AppUser user, CancellationToken ct)
     {
@@ -39,11 +40,11 @@ internal sealed class PbsHostService(NodeSshService ssh, IProxmoxClientFactory c
         var stopwatch = Stopwatch.StartNew();
         try
         {
-            await clients.CreateWriter(server, user).PostAsync($"nodes/{NodeSshRules.PbsNode}/status",
-                new Dictionary<string, string?> { ["command"] = word }, ct);
+            await modules.WriteAsync(user, server, new PbsOrder.Asked("server.power", new { action = word }), () => clients.CreateWriter(server, user)
+                .PostAsync($"nodes/{NodeSshRules.PbsNode}/status", new Dictionary<string, string?> { ["command"] = word }, ct), ct);
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed });
         }
-        catch (ApiException ex)
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
         {
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id, context.Failed(ex.Message, stopwatch.Elapsed));
             throw;
@@ -53,11 +54,11 @@ internal sealed class PbsHostService(NodeSshService ssh, IProxmoxClientFactory c
     public async Task<JobDto> UpgradeAsync(string serverId, AppUser user, CancellationToken ct)
     {
         var server = await ServerAsync(serverId, ct);
-        await clients.EnsureArmedAsync(server, user, ct);
+        await clients.EnsureArmedAsync(server, user, OperationCodes.ForTool(ToolIds.PbsUpgrade), ct);
         var step = new JobStep(F(Messages.PbsHost_Upgrade_Step, server.Name), async (context, token) =>
         {
             var run = await ssh.RunAsync(server, NodeSshRules.PbsNode, NodeSshCommand.Upgrade, user, lines => context.AppendOutputAsync(lines), token);
-            return run.Success ? null : throw ApiException.InvalidState(F(Messages.ClusterOps_SshFailed, server.Name, run.Error));
+            return run.Success ? null : throw ApiException.InvalidState(run.Error ?? server.Name);
         });
         return await jobs.StartAsync(ToolIds.PbsUpgrade, F(Messages.PbsHost_Upgrade_Title, server.Name), server, user, [step], 1,
             $"/pbs/{Uri.EscapeDataString(server.Id)}");

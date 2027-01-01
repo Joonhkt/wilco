@@ -233,11 +233,14 @@ else
                             @if (site.Target is { } target)
                             {
                                 @EndCell(target)
-                                <span class="text-muted">@(" · " + site.Site.Targets[0])</span>
+                                @if (site.Site.Targets.FirstOrDefault() is { } address)
+                                {
+                                    <span class="text-muted">@(" · " + address)</span>
+                                }
                             }
                             else
                             {
-                                @site.Site.Targets[0]
+                                @site.Site.Targets.FirstOrDefault()
                             }
                         </td>
                         <td>

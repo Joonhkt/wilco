@@ -1,0 +1,20 @@
+@using Entities.Settings
+
+@* Under the counters, for administrators, while production is armed with a code: an invitation, never a point to handle. One link, the next step. *@
+@if (Passkeys is { LastRemovable: true } passkeys)
+{
+    var (address, label) = !passkeys.Available ? ($"/settings?p={ZoneSettings.PasskeyOrigin.Key}", T("Réglez d'abord l'adresse de {app} pour les passkeys"))
+        : passkeys.NeedsAnchor ? ("/account#passkeys", T("Enregistrer une passkey"))
+        : ($"/settings?p={ZoneSettings.ProductionPasskey.Key}", T("Armer la production par passkey"));
+    <div class="alert alert-info">
+        <i class="bi bi-fingerprint" aria-hidden="true"></i>
+        <span>@T("La production s'arme avec un code.") @T("Une passkey la protège mieux : même un {app} piraté ne pourrait pas agir à votre place.") <a href="@address">@label</a></span>
+    </div>
+}
+
+@code {
+    /// <summary>Passkeys as the reader sees them; null while unknown, or for anyone but an administrator: nothing is shown.</summary>
+    [Parameter]
+    [EditorRequired]
+    public PasskeysDto? Passkeys { get; set; }
+}

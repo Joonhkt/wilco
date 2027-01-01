@@ -1,0 +1,51 @@
+@inherits GuestPanelForm
+
+@*
+    Line of the Disks window taken away: a CD is ejected (that drive only), an unused volume is destroyed for good (its name typed again). Target and
+    arming in the form, never a confirmation on top.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog" OnClose="OnClosed" CloseLabel="@T("Annuler")">
+    <ChildContent>
+        <p class="text-muted small">@(_Volume.IsCdrom
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Ui_Cd_EjectMessage, Guest.Summary.Name, NewVmRules.IsoName(Iso))
+            : T("Le volume inutilisé {0} de {1} est détruit pour de bon sur {2}, avec son contenu : cela ne se défait pas. Tapez son nom pour confirmer.", _Volume.Key, Guest.Summary.Name, _Volume.Storage ?? "—"))</p>
+        <ApiErrorAlert Error="_ActionError"/>
+        <OperationTargetCard HeavyTargetName="@(_Volume.IsCdrom ? null : _Volume.Key)" ReadyChanged="@(ready => _Ready = ready)"
+                             Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, _Volume.IsCdrom ? AuditActions.Cdrom : AuditActions.RemoveDisk))"/>
+    </ChildContent>
+    <Footer>
+        @if (_Volume.IsCdrom)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" CssClass="btn-cmd vm-dialog-primary" OnClick="RunAsync"><i class="bi bi-eject" aria-hidden="true"></i> @Messages.Ui_Cd_Eject</ArmedSubmit>
+        }
+        else
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Tone="ActionTone.Red" CssClass="btn-cmd vm-dialog-primary" OnClick="RunAsync"><i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer le volume")</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    // The loaded CD, or the unused volume, as shown on opening.
+    private GuestDisk _Volume = null!;
+    private string? _ShownConfig;
+
+    private string Iso => $"{_Volume.Storage}:{_Volume.Volume}";
+
+    private string Title => _Volume.IsCdrom ? Messages.Ui_Cd_EjectTitle : T("Supprimer le volume inutilisé {0}", _Volume.Key);
+
+    protected override void OnInitialized() => (_Volume, _ShownConfig) = (Guest.Disks.First(d => d.Key == Line), Guest.ConfigVersion);
+
+    private async Task RunAsync()
+    {
+        var g = Guest.Summary;
+        await SendAsync(() => _Volume.IsCdrom
+            ? _Runner.RunInFormAsync(() => _Api.SetCdromAsync(Datacenter.Id, g.VmId, new GuestCdromRequest { Only = Iso }), T("CD — {0}", g.Name), onError: Refused)
+            : _Runner.RunInFormAsync(
+                () => _Api.RemoveDiskAsync(Datacenter.Id, g.VmId, new RemoveDiskRequest { Disk = _Volume.Key, ConfirmName = _Volume.Key, ShownVolume = _Volume.VolumeId, ShownConfig = _ShownConfig }),
+                T("Supprimer le volume inutilisé {0} — {1}", _Volume.Key, g.Name), onError: Refused));
+        // Any other refusal too (volume already gone): the page is read again, the next try starts from it.
+        if (_ActionError is { Code: not ApiErrorCodes.Conflict })
+            await OnChanged.InvokeAsync();
+    }
+}

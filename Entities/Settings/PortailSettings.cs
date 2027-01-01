@@ -22,7 +22,7 @@ public static class PortailSettings
 
     public static readonly SettingDefinition AllowedGestures = new(
         "securite.portail.gestes", SettingGroups.Security, "Gestes permis aux clients",
-        "Gestes qu'un client peut demander depuis le portail ; rien de coché : aucun. Le connecteur relit le sien.",
+        "Gestes qu'un client peut demander depuis le portail ; rien de coché : aucun. Un connecteur distant lit le sien, vide par défaut.",
         SettingType.MultiChoice, "demarrer,arreter,redemarrer",
         Choices:
         [

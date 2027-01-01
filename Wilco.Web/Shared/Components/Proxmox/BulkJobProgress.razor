@@ -24,7 +24,7 @@
         <h1 class="bj-title">@job.Title</h1>
         @if (job.IsFinished)
         {
-            <span class="bj-state"><JobStateBadge State="job.State" Failed="job.Failed"/></span>
+            <span class="bj-state"><JobStateBadge State="job.State" Failed="job.Failed" Passed="JobRules.OnlyPassed(job)"/></span>
         }
         else
         {
@@ -50,6 +50,10 @@
         <div class="bj-counter bj-counter-running"><b>@figures.Running</b><span>@if (figures.Running > 0) { <RunningIcon /> } else { <i class="bi bi-arrow-repeat" aria-hidden="true"></i> } @T("en cours")</span></div>
         <div class="bj-counter bj-counter-failed"><b>@figures.Failed</b><span><i class="bi bi-x-circle" aria-hidden="true"></i> @T("en échec")</span></div>
         <div class="bj-counter"><b>@figures.Pending</b><span><i class="bi bi-hourglass-split" aria-hidden="true"></i> @PendingWord(job, figures.Pending)</span></div>
+        @if (figures.Passed > 0)
+        {
+            <div class="bj-counter"><b>@figures.Passed</b><span><i class="bi bi-skip-forward" aria-hidden="true"></i> @Words.Of(figures.Passed, T("passée"), T("passées"))</span></div>
+        }
     </div>
 
     @AfterCounters
@@ -87,7 +91,7 @@
                                 }
                                 else
                                 {
-                                    @JobRules.Elapsed(step.StartedAt, step.EndedAt, now)
+                                    @JobRules.Elapsed(step.StartedAt, step.EndedAt ?? job.EndedAt, now)
                                 }
                             </span>
                         </span>
@@ -144,8 +148,15 @@
                     var (name, label) = BulkJobRules.SplitLabel(step.Label);
                     <li class="bj-row" @key="step.Index">
                         <span class="bj-label">
-                            <i class="bi @(step.State is JobState.Ok or JobState.Warning ? "bi-check-circle-fill bj-ok" : "bi-clock bj-pending")" aria-hidden="true"></i>
-                            <b>@name</b>@label@(string.IsNullOrWhiteSpace(step.Message) ? "" : $" · {step.Message}")
+                            @if (step.State == JobState.Warning)
+                            {
+                                <i class="bi bi-exclamation-triangle-fill bj-warn" aria-hidden="true"></i>
+                            }
+                            else
+                            {
+                                <i class="bi @(step.State == JobState.Ok ? "bi-check-circle-fill bj-ok" : JobRules.WasPassed(step) ? "bi-skip-forward-fill bj-pending" : "bi-clock bj-pending")" aria-hidden="true"></i>
+                            }
+                            <b>@name</b>@label@(step.State == JobState.Warning || JobRules.WasPassed(step) ? $" · {JobStateBadge.StepText(step)}" : "")@(string.IsNullOrWhiteSpace(step.Message) ? "" : $" · {step.Message}")
                         </span>
                         @if (step.HasOutput)
                         {
@@ -300,12 +311,14 @@
     /// <summary>"See the 126 done and the 168 pending": only what there is.</summary>
     private static string RestLabel(JobDto job, BulkJobFigures figures)
     {
-        var skipped = figures.Total - figures.Done - figures.Running - figures.Failed;
+        var skipped = figures.Pending;
         var parts = new List<string>();
         if (figures.Done > 0)
             parts.Add(figures.Done == 1 ? T("la VM faite") : T("les {0} faites", figures.Done));
         if (skipped > 0)
             parts.Add(skipped == 1 ? T("celle {0}", PendingWord(job, 1)) : T("les {0} {1}", skipped, PendingWord(job, skipped)));
+        if (figures.Passed > 0)
+            parts.Add(figures.Passed == 1 ? T("celle {0}", T("passée")) : T("les {0} {1}", figures.Passed, T("passées")));
         return T("Voir {0}", string.Join(T(" et "), parts));
     }
 

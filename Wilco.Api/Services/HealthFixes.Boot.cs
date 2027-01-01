@@ -86,6 +86,9 @@ internal sealed class KernelPurgeFix(IInventoryService inventory, NodeSshService
     /// <summary>Versions of the kernels to purge ("6.8.12-4-pve"), one per kernel even if signed and unsigned packages are there.</summary>
     internal static IReadOnlyList<string> Labels(NodeBootFacts facts) => [.. NodeBootRules.Purgeable(facts).Select(NodeBootRules.Version).Distinct(StringComparer.Ordinal)];
 
+    /// <summary>Kernels announced by the dialog, sent back with the action.</summary>
+    internal static string Shown(IEnumerable<string> labels) => string.Join(',', labels);
+
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -105,7 +108,7 @@ internal sealed class KernelPurgeFix(IInventoryService inventory, NodeSshService
         if (labels.Count == 0)
             return new HealthFixDiagnosis(cause, Messages.Sante_Fix_Kernels_Gesture, "bi-trash", node, Messages.Sante_Fix_Kernels_None);
         return new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Kernels_Cause, node, NodeBootRules.KernelCount(facts), labels.Count,
-            ObjectList.Block(labels)), Messages.Sante_Fix_Kernels_Gesture, "bi-trash", node);
+            ObjectList.Block(labels)), Messages.Sante_Fix_Kernels_Gesture, "bi-trash", node, Shown: Shown(labels));
     }
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
@@ -125,6 +128,7 @@ internal sealed class KernelPurgeFix(IInventoryService inventory, NodeSshService
         var labels = Labels(facts);
         if (labels.Count == 0)
             throw ApiException.InvalidState(Messages.Sante_Fix_Kernels_None);
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(Messages.Sante_Fix_Kernels_Gesture, Shown: Shown(labels)));
         var run = await HealthFixScript.RunAsync(ssh, datacenter, node, NodeSshCommand.KernelPurge, context.User, ct, null,
             string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Kernels_Audit, node, ObjectList.Lines(labels)));
         boot.Forget(datacenter.Id, node);
@@ -229,7 +233,8 @@ internal sealed class ZfsArcFix(IInventoryService inventory, NodeSshService ssh,
         var diagnosis = Diagnosis(node, facts.Zfs, ZfsArcSettings.Policy(settings.GetInteger), BootShort(facts));
         if (diagnosis.ZfsArc is not { } arc || diagnosis.Blocker is not null)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
-        var chosen = context.Shown ?? diagnosis.Shown;
+        // Without a maximum sent back (the dialog offered the update of the script), nothing was chosen: never a write that was not shown.
+        var chosen = context.Shown ?? throw ApiException.Conflict(Messages.Sante_Fix_Changed);
         if (ProxmoxValidator.ZfsArcMaxGib(chosen, arc.MinGib, arc.MaxGib) is { } invalid)
             throw ApiException.InvalidState(invalid);
         var gib = long.Parse(chosen!, NumberStyles.None, CultureInfo.InvariantCulture);

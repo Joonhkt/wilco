@@ -41,6 +41,7 @@ public sealed class GuestListenParserTests
             ("Parse_WhenTheAgentAnswersTooLateForPowerShell_ShouldKeepTheServicesAndSayTheSoftwareTimedOut", Parse_WhenTheAgentAnswersTooLateForPowerShell_ShouldKeepTheServicesAndSayTheSoftwareTimedOut),
             ("Parse_WhenNetstatFailedButTheNextOnesAnswered_ShouldNotTakeTasklistForNetstat", Parse_WhenNetstatFailedButTheNextOnesAnswered_ShouldNotTakeTasklistForNetstat),
             ("Parse_WhenACommandExitsWithAnErrorAfterItsJson_ShouldCountItOnce", Parse_WhenACommandExitsWithAnErrorAfterItsJson_ShouldCountItOnce),
+            ("Parse_WhenTheAgentReturnsANumberTooLarge_ShouldOnlyLoseThatCommand", Parse_WhenTheAgentReturnsANumberTooLarge_ShouldOnlyLoseThatCommand),
             ("Parse_WhenEmptyOrCut_ShouldReadNothing (null)", () => Parse_WhenEmptyOrCut_ShouldReadNothing(null)),
             ("""Parse_WhenEmptyOrCut_ShouldReadNothing ("")""", () => Parse_WhenEmptyOrCut_ShouldReadNothing("")),
             ("""Parse_WhenEmptyOrCut_ShouldReadNothing ("guest=211\ntype=linux\n")""", () => Parse_WhenEmptyOrCut_ShouldReadNothing("guest=211\ntype=linux\n")));
@@ -249,6 +250,17 @@ public sealed class GuestListenParserTests
             var read = GuestListenParser.Parse($"guest=216\ntype=windows\n{WindowsNetstat}\n{WindowsTasklist}\n{powershell}\nguest-end=216").Single();
 
             Assert.That((read.Failure, read.Listeners.Count, read.Software is not null), Is.EqualTo((GuestListenFailure.None, 4, true)));
+        }
+
+        // <summary>The agent belongs to the VM: a number that is no integer must not stop the reading of the other VMs.</summary>
+        void Parse_WhenTheAgentReturnsANumberTooLarge_ShouldOnlyLoseThatCommand()
+        {
+            const string large = "{\n   \"exitcode\" : 99999999999,\n   \"exited\" : 1\n}";
+            const string fraction = "{\n   \"exitcode\" : 0,\n   \"exited\" : 1.5\n}";
+
+            var reads = GuestListenParser.Parse($"guest=215\ntype=windows\n{large}\n{fraction}\nguest-end=215\nguest=216\ntype=windows\n{WindowsNetstat}\n{WindowsTasklist}\nguest-end=216");
+
+            Assert.That(reads.Single(r => r.VmId == 216).Listeners, Is.Not.Empty, "l'autre VM reste lue");
         }
 
         void Parse_WhenEmptyOrCut_ShouldReadNothing(string? output) =>

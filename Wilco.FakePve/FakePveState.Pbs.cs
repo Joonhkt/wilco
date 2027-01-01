@@ -200,8 +200,16 @@ internal static class FakePvePbsApi
 {
     public static void Map(RouteGroupBuilder api, FakePveState state)
     {
-        api.MapGet("/storage", (string? type) => FakePveApp.Data(state.StorageConfigs(type)));
+        api.MapGet("/storage", (string? type) =>
+        {
+            state.EnsureStoragesReadable();
+            return FakePveApp.Data(state.StorageConfigs(type));
+        });
         api.MapGet("/cluster/backup", () => FakePveApp.Data(state.BackupJobs()));
-        api.MapGet("/storage/{storage}", (string storage) => FakePveApp.Data(state.StorageConfig(storage)));
+        api.MapGet("/storage/{storage}", (string storage) =>
+        {
+            state.EnsureStoragesReadable();
+            return FakePveApp.Data(state.StorageConfig(storage));
+        });
     }
 }

@@ -146,6 +146,7 @@ public sealed class SsoController(ISignInMethodStore store, ISignInService signI
     /// <summary>Address of the provider to send the browser to (state, nonce and PKCE kept here).</summary>
     /// <response code="200">Address and state.</response>
     [HttpPost("sso/start")]
+    [AllowedWithoutAudit]
     [ProducesResponseType(typeof(ApiResponse<SsoStartDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<SsoStartDto>>> StartAsync([FromBody] SsoStartRequest request, CancellationToken ct) =>
         Ok(ApiResponse<SsoStartDto>.Ok(await signIn.StartAsync(request, ct)));
@@ -155,6 +156,7 @@ public sealed class SsoController(ISignInMethodStore store, ISignInService signI
     /// <response code="401">Sign-in refused or stale.</response>
     /// <response code="503">Provider unreachable.</response>
     [HttpPost("sso/complete")]
+    [AllowedWithoutAudit]
     [ProducesResponseType(typeof(ApiResponse<ExternalSignInDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ExternalSignInDto>>> CompleteAsync([FromBody] SsoCompleteRequest request, [FromQuery] string? ip, CancellationToken ct) =>
         Ok(ApiResponse<ExternalSignInDto>.Ok(await signIn.CompleteAsync(request, LocalLoginRules.Ip(ip), ct)));
@@ -164,6 +166,7 @@ public sealed class SsoController(ISignInMethodStore store, ISignInService signI
     /// <response code="401">Wrong username or password.</response>
     /// <response code="503">Directory unreachable.</response>
     [HttpPost("directory/login")]
+    [AllowedWithoutAudit]
     [ProducesResponseType(typeof(ApiResponse<ExternalSignInDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<ApiResponse<ExternalSignInDto>>> DirectoryLoginAsync([FromBody] DirectoryLoginRequest request, CancellationToken ct) =>

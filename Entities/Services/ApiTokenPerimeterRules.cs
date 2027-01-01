@@ -37,6 +37,27 @@ public static class ApiTokenPerimeterRules
             !AccessRules.PerimeterAllowed(person, id, groups)))
     ];
 
+    /// <summary>
+    ///     Key limited to object groups: its own list decides, even when the groups are not described (their names could not be read); never
+    ///     "everywhere" for want of a name.
+    /// </summary>
+    public static bool IsNarrowed(ApiTokenDto token)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        return token.Perimeter is { Count: > 0 } || token.PerimeterGroups.Count > 0;
+    }
+
+    /// <summary>Groups of a key to show: those described, then those known by their identifier alone.</summary>
+    public static IReadOnlyList<ApiTokenPerimeterGroupDto> Shown(ApiTokenDto token)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        return
+        [
+            .. token.PerimeterGroups,
+            .. (token.Perimeter ?? []).Where(id => token.PerimeterGroups.All(g => g.Id != id)).Select(id => new ApiTokenPerimeterGroupDto(id, id, false))
+        ];
+    }
+
     /// <summary>Groups to send: none for "Everywhere I have rights"; otherwise the ticked ones (nothing ticked: to be refused, see <see cref="CanSave" />).</summary>
     public static IReadOnlyList<string> Request(bool onlyHere, IEnumerable<string> ticked) => onlyHere ? [.. ticked.Distinct(StringComparer.Ordinal)] : [];
 

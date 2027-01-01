@@ -29,6 +29,7 @@ public sealed class MaintenanceStuckRulesTests
             ("ElsewhereAlone_WhenTheMigrationFailedOrRamWasRefused_ShouldAskAfterAFailure (true, 1, false)", () => ElsewhereAlone_WhenTheMigrationFailedOrRamWasRefused_ShouldAskAfterAFailure(true, 1, false)),
             ("ForceExcluded_WhenANodeJustFailed_ShouldNeverOfferItForMoveAnyway", ForceExcluded_WhenANodeJustFailed_ShouldNeverOfferItForMoveAnyway),
             ("ForceExcluded_WhenTheTargetOnlyRefusedForRam_ShouldKeepItForMoveAnyway", ForceExcluded_WhenTheTargetOnlyRefusedForRam_ShouldKeepItForMoveAnyway),
+            ("Choices_WhenSnapshotsHoldTheVm_ShouldOfferToDeleteThem", Choices_WhenSnapshotsHoldTheVm_ShouldOfferToDeleteThem),
             ("Choices_WhenNoHostHoldsTheVm_ShouldNotOfferToMoveIt", Choices_WhenNoHostHoldsTheVm_ShouldNotOfferToMoveIt),
             ("Instruction_ShouldNameTheVmItsNodeAndTheRefusal", Instruction_ShouldNameTheVmItsNodeAndTheRefusal));
 
@@ -87,6 +88,12 @@ public sealed class MaintenanceStuckRulesTests
         void ForceExcluded_WhenTheTargetOnlyRefusedForRam_ShouldKeepItForMoveAnyway()
         {
             Assert.That(MaintenanceStuckRules.ForceExcluded(["pve4"], ["pve2"], failed: false), Is.EqualTo(new[] { "pve4" }));
+        }
+
+        void Choices_WhenSnapshotsHoldTheVm_ShouldOfferToDeleteThem()
+        {
+            Assert.That(MaintenanceStuckRules.Choices("pve2", snapshots: true).Select(c => c.Id), Does.Contain(MaintenanceBlockerRules.DeleteSnapshots));
+            Assert.That(MaintenanceStuckRules.Choices("pve2").Select(c => c.Id), Does.Not.Contain(MaintenanceBlockerRules.DeleteSnapshots), "only when a snapshot is what blocks");
         }
 
         void Choices_WhenNoHostHoldsTheVm_ShouldNotOfferToMoveIt() =>

@@ -72,10 +72,10 @@ public sealed class InventaireTests : Support.E2EPageTest
     public async Task BulkReboot_WhenGuestsOfTwoDatacentersAreChecked_ShouldOpenOneWindowWithOneCardPerDatacenter()
     {
         await DisarmAllAsync();
+        var (main, second) = (await Support.StackApi.MainAsync(), await Support.StackApi.SecondAsync());
         await OpenAsync();
-        var boxes = Page.GetByLabel("Sélectionner backup-srv");
-        await boxes.First.CheckAsync();
-        await boxes.Nth(1).CheckAsync();
+        await Page.GetByLabel($"Sélectionner {await Support.StackApi.VmNameAsync(main, 101)}", new() { Exact = true }).First.CheckAsync();
+        await Page.GetByLabel($"Sélectionner {await Support.StackApi.VmNameAsync(second, Support.StackApi.SecondVmId)}", new() { Exact = true }).First.CheckAsync();
 
         var reboot = Page.GetByRole(AriaRole.Button, new() { Name = "Redémarrer", Exact = true }).Last;
         await reboot.ClickAsync();

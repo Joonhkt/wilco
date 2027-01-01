@@ -24,13 +24,16 @@ public sealed record GuestDeleteItemDto
     /// <summary>Paused (counted in <see cref="Running" />): the window says "paused", never "running" or "stopped".</summary>
     public bool Paused { get; init; }
 
+    /// <summary>Waits for the rest of its copy (counted in <see cref="Running" />): no system to shut down, stopped at once.</summary>
+    public bool HalfCopy { get; init; }
+
     /// <summary>Reason not to delete it (busy with a task), null otherwise.</summary>
     public string? Refusal { get; init; }
 
     /// <summary>PBS backup groups of the VM, one per PBS storage of its datacenter that contains some.</summary>
     public IReadOnlyList<GuestDeleteGroupDto> Backups { get; init; } = [];
 
-    /// <summary>Backups not to delete automatically (mixed with those of another VM, unreadable), null otherwise.</summary>
+    /// <summary>Backups not to delete automatically (mixed with those of another VM or datacenter, unreadable), null otherwise.</summary>
     public string? BackupsProblem { get; init; }
 
     /// <summary>vzdump backups of the VM outside PBS (NAS, folder), not protected: deleted with it if the box is ticked.</summary>
@@ -62,6 +65,9 @@ public sealed record GuestDeleteGroupDto
 {
     public required string ServerId { get; init; }
     public required string ServerName { get; init; }
+
+    /// <summary>"pbs" storage of the datacenter that writes this group.</summary>
+    public string Storage { get; init; } = "";
 
     /// <summary>Protection of the PBS: armed before deleting if it is a production one.</summary>
     public DatacenterProtection ServerProtection { get; init; }

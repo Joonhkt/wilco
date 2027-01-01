@@ -2,6 +2,7 @@ using System.Globalization;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
@@ -53,7 +54,7 @@ internal sealed class IpmiCertificateAcceptFix(IDatacenterRepository datacenters
         if (!string.Equals(context.Shown, presented, StringComparison.Ordinal))
             throw ApiException.Conflict(Messages.Sante_Fix_Changed);
         // Datacenter arming veto, like any action on an IPMI.
-        await clients.EnsureArmedAsync(datacenter, context.User, ct);
+        await clients.EnsureArmedAsync(datacenter, context.User, OperationCodes.ForAudit(AuditActions.NodeIpmiCertificate, null), ct);
         if (!await certificates.AcceptAsync(datacenter, row.Node, presented, context.User, ct))
             throw ApiException.InvalidState(Messages.Sante_Fix_Ipmi_Gone);
         return new OperationResult();

@@ -233,7 +233,9 @@ Support operations are **Semaphore templates** chosen in the [catalog](clients-a
 
 **Tasks** shows the last 20, running ones first. A click opens the **live tracking** of the Ansible log, read again every 2 seconds.
 
-**Stop** stops the task in Semaphore, and this is logged. Stopping a destruction or a deployment leaves the client half done: the datacenter must then be armed.
+If Semaphore does not answer the launch, the task may be running: {app} looks for it in Semaphore, and the client stays locked meanwhile. Not found after ten minutes, it becomes “unknown”: check in Semaphore before launching it again.
+
+**Stop** stops the task in Semaphore, and this is logged. If it is already over there, it is left alone: its real end is recorded. Stopping a destruction or a deployment leaves the client half done: the datacenter must then be armed.
 
 ### Destroying a client's environment {#detruire-lenvironnement-dun-client}
 

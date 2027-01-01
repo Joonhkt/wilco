@@ -627,7 +627,11 @@
             return;
         }
 
-        var response = await _Api.GetIsosAsync(Dc, fresh: fresh);
+        var dc = Dc;
+        var response = await _Api.GetIsosAsync(dc, fresh: fresh);
+        // Another datacenter opened in the meantime: this list is not its own.
+        if (dc != Dc)
+            return;
         _Error = response.Error;
         if (response.Data is { } library)
         {
@@ -678,18 +682,17 @@
             return;
         }
 
-        var dc = Dc;
+        var (dc, node) = (Dc, Node);
         // Refusals known before sending the file (space, token right): otherwise Proxmox would cut the connection without saying why.
-        var check = await _Api.CheckIsoUploadAsync(dc, name, Node, file.Size);
+        var check = await _Api.CheckIsoUploadAsync(dc, name, node, file.Size);
         if (!check.Success)
         {
             _Toasts.ShowError(check.Error, T("Envoi impossible"));
             return;
         }
 
-        var target = lib.Shared || Node is null ? lib.Storage : $"{lib.Storage} ({Node})";
+        var target = lib.Shared || node is null ? lib.Storage : $"{lib.Storage} ({node})";
         _Busy = true;
-        var token = _UploadCts.Renew();
         try
         {
             await _Runner.RunAsync(
@@ -698,10 +701,20 @@
                     Messages.Ui_Iso_Upload, Target: Target()),
                 async () =>
                 {
+                    // One wait for each call: "Retry" after a refusal, or after "Cancel", starts from a live one.
+                    var token = _UploadCts.Renew();
                     _Upload = new UploadState(name, file.Size, 0, DateTimeOffset.UtcNow);
                     StateHasChanged();
-                    await using var stream = new ProgressStream(file.OpenReadStream(lib.MaxUploadBytes, token), sent => Progress(sent));
-                    return await _Api.UploadIsoAsync(dc, name, Node, stream, file.Size, TimeSpan.FromMinutes(lib.UploadMinutes), token);
+                    try
+                    {
+                        await using var stream = new ProgressStream(file.OpenReadStream(lib.MaxUploadBytes, token), sent => Progress(sent));
+                        return await _Api.UploadIsoAsync(dc, name, node, stream, file.Size, TimeSpan.FromMinutes(lib.UploadMinutes), token);
+                    }
+                    finally
+                    {
+                        // Refused: the progress bar goes with the call.
+                        _Upload = null;
+                    }
                 }, T("ISO — {0}", name));
         }
         catch (OperationCanceledException)
@@ -781,8 +794,9 @@
         if (_Library is not { } lib || string.IsNullOrEmpty(Dc))
             return;
         _Busy = true;
+        var (dc, node) = (Dc, Node);
         var result = await _Runner.RunInFormAsync(
-            () => _Api.DownloadIsoAsync(Dc, new IsoDownloadRequest { Url = _Url, FileName = _FileName, Node = Node, Checksum = _Checksum.Trim().Length == 0 ? null : _Checksum.Trim() }), T("ISO — {0}", _FileName));
+            () => _Api.DownloadIsoAsync(dc, new IsoDownloadRequest { Url = _Url, FileName = _FileName, Node = node, Checksum = _Checksum.Trim().Length == 0 ? null : _Checksum.Trim() }), T("ISO — {0}", _FileName));
         _Busy = false;
         if (result is not null && _DownloadDialog is not null)
             await _DownloadDialog.CloseAsync();
@@ -793,12 +807,14 @@
         _Menu = null;
         if (string.IsNullOrEmpty(Dc))
             return;
+        // Datacenter of the click: the page may move to another one while the confirmation is open.
+        var dc = Dc;
         _Busy = true;
         var result = await _Runner.RunAsync(
             new ConfirmDialogRequest(Messages.Ui_Iso_DeleteTitle,
                 string.Format(CultureInfo.CurrentCulture, Messages.Ui_Iso_DeleteMessage, file.Name, file.Shared ? file.Storage : $"{file.Storage} ({file.Node})"),
                 Messages.Ui_Iso_Delete, Danger: true, Target: Target(), Icon: CommandIcons.Delete),
-            () => _Api.DeleteIsoAsync(Dc, file.VolId, file.Shared ? null : file.Node), T("ISO — {0}", file.Name));
+            () => _Api.DeleteIsoAsync(dc, file.VolId, file.Shared ? null : file.Node), T("ISO — {0}", file.Name));
         _Busy = false;
         if (result is not null)
             await LoadAsync();
@@ -835,7 +851,10 @@
             await _InsertDialog.ShowAsync();
         if (_InsertCard is not null)
             await _InsertCard.ResetAsync();
-        var guests = (await _Api.GetDashboardAsync(Dc)).Data?.Guests ?? [];
+        var dc = Dc;
+        var guests = (await _Api.GetDashboardAsync(dc)).Data?.Guests ?? [];
+        if (dc != Dc || !ReferenceEquals(file, _InsertFile))
+            return;
         _Vms = IsoRules.InsertCandidates(guests, file);
         _VmOptions = [.. _Vms.Select(g => new SelectOption<int>(g.VmId, g.Name) { Hint = $"{g.VmId} · {g.Node}{(g.IsRunning ? "" : T(" · arrêtée"))}" })];
         StateHasChanged();
@@ -855,9 +874,10 @@
 
         if (_InsertFile is not { } file || string.IsNullOrEmpty(Dc) || _InsertVm == 0)
             return;
-        var name = _Vms?.FirstOrDefault(g => g.VmId == _InsertVm)?.Name ?? _InsertVm.ToString(CultureInfo.CurrentCulture);
+        var (dc, vmId) = (Dc, _InsertVm);
+        var name = _Vms?.FirstOrDefault(g => g.VmId == vmId)?.Name ?? vmId.ToString(CultureInfo.CurrentCulture);
         _Busy = true;
-        var result = await _Runner.RunInFormAsync(() => _Api.SetCdromAsync(Dc, _InsertVm, new GuestCdromRequest { Iso = file.VolId, Boot = _InsertBoot }), T("CD — {0}", name));
+        var result = await _Runner.RunInFormAsync(() => _Api.SetCdromAsync(dc, vmId, new GuestCdromRequest { Iso = file.VolId, Boot = _InsertBoot }), T("CD — {0}", name));
         _Busy = false;
         if (result is null)
             return;
@@ -875,11 +895,12 @@
         _Menu = null;
         if (string.IsNullOrEmpty(Dc) || _Datacenter is not { } d)
             return false;
+        var dc = Dc;
         _Busy = true;
         var result = await _Runner.RunAsync(
             new ConfirmDialogRequest(Messages.Ui_Cd_EjectTitle, string.Format(CultureInfo.CurrentCulture, Messages.Ui_Cd_EjectMessage, vm.Name, IsoNames.Describe(file.Name).Label),
                 Messages.Ui_Cd_Eject, Target: new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), T("VM {0} « {1} »", vm.VmId, vm.Name), Passkey: PasskeyPlan.ForAudits([AuditActions.Cdrom], count: 1))),
-            () => _Api.SetCdromAsync(Dc, vm.VmId, new GuestCdromRequest { Only = file.VolId }), T("CD — {0}", vm.Name));
+            () => _Api.SetCdromAsync(dc, vm.VmId, new GuestCdromRequest { Only = file.VolId }), T("CD — {0}", vm.Name));
         _Busy = false;
         if (result is null)
             return false;
@@ -896,13 +917,14 @@
         _Menu = null;
         if (string.IsNullOrEmpty(Dc) || _Datacenter is not { } d)
             return;
+        var dc = Dc;
         var what = file is null ? T("toutes les ISO") : IsoNames.Describe(file.Name).Label;
         _Busy = true;
         var job = await _Runner.RunClientAsync(
             new ConfirmDialogRequest(file is null ? T("Tout éjecter ?") : T("Éjecter {0} partout ?", what),
                 T("Les lecteurs CD de {0} sont vidés ({1}) ; les lecteurs restent, les VM continuent de tourner.", Words.N(vms, "VM", T("VM@@pluriel")), what), T("Éjecter"),
                 Target: new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), file is null ? Words.N(vms, "VM", T("VM@@pluriel")) : $"{Words.N(vms, "VM", T("VM@@pluriel"))} · {file.Name}", Passkey: PasskeyPlan.ForTool(ToolIds.IsoEject))),
-            () => _Api.EjectIsosAsync(Dc, new IsoEjectRequest { VolId = file?.VolId }), file is null ? T("Tout éjecter") : T("Éjecter {0}", what));
+            () => _Api.EjectIsosAsync(dc, new IsoEjectRequest { VolId = file?.VolId }), file is null ? T("Tout éjecter") : T("Éjecter {0}", what));
         _Busy = false;
         if (job is not null)
             await LoadAsync();
@@ -1040,11 +1062,12 @@
     {
         if (_RenameFile is not { } file || string.IsNullOrEmpty(Dc))
             return;
+        var dc = Dc;
         _Busy = true;
         _RenameFailure = null;
         // The green toast only if every copy followed; otherwise the node-by-node outcome, shown in the window, is authoritative.
         var result = await _Runner.RunClientInFormWithResultAsync(
-            () => _Api.RenameIsoAsync(Dc, new IsoRenameRequest { VolId = file.VolId, NewName = _RenameResult?.NewName ?? RenameFull, Node = node }),
+            () => _Api.RenameIsoAsync(dc, new IsoRenameRequest { VolId = file.VolId, NewName = _RenameResult?.NewName ?? RenameFull, Node = node }),
             T("ISO — {0}", file.Name), renamed => renamed.Nodes.All(n => n.Renamed) ? T("ISO renommée") : null, error => _RenameFailure = error);
         _Busy = false;
         if (result is null)

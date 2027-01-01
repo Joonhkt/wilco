@@ -617,7 +617,7 @@ public sealed class LocalAuthApiTests
         {
             Issuer = issuer,
             Audience = audience,
-            Claims = new Dictionary<string, object> { ["sub"] = "local:" + user, ["preferred_username"] = user, ["roles"] = roles },
+            Claims = new Dictionary<string, object> { ["sub"] = roles.Contains(UserRoles.WilcoWeb) ? LocalAuth.WebSubject : "local:" + user, ["preferred_username"] = user, ["roles"] = roles },
             NotBefore = now,
             IssuedAt = now,
             Expires = now + LocalAuth.TokenLifetime,
@@ -631,7 +631,7 @@ public sealed class LocalAuthApiTests
 public sealed class UiSecurityHeadersTests
 {
     [TestCase("X-Frame-Options", "DENY")]
-    [TestCase("Content-Security-Policy", "frame-ancestors 'none'")]
+    [TestCase("Content-Security-Policy", UiSecurityHeaders.ContentPolicy)]
     [TestCase("X-Content-Type-Options", "nosniff")]
     [TestCase("Referrer-Policy", "same-origin")]
     public void All_WhenTheInterfaceAnswers_ShouldCarryThisHeader(string name, string value) =>

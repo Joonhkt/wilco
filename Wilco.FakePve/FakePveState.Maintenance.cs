@@ -6,6 +6,21 @@ using System.Text;
 
 namespace Wilco.FakePve;
 
+/// <summary>Tests: fate of a write sent to the fake Proxmox (<see cref="FakePveState.OnWrite" />).</summary>
+internal enum WriteFault
+{
+    None,
+
+    /// <summary>Refused before anything is done (500).</summary>
+    Refused,
+
+    /// <summary>Refused before anything is done: something else holds the lock of the machine (500).</summary>
+    Locked,
+
+    /// <summary>Done, then a 500 instead of its answer.</summary>
+    AnswerLost
+}
+
 /// <summary>
 ///     Maintenance of a node, in the real Proxmox format: reboot (POST /nodes/{node}/status), writable Ceph flags
 ///     (PUT /cluster/ceph/flags/{flag}), and upgrade through the console like the "Upgrade" button (POST /nodes/{node}/termproxy cmd=upgrade,
@@ -41,6 +56,18 @@ public sealed partial class FakePveState
 
     internal volatile string? UnreadableThen;
 
+    /// <summary>
+    ///     Tests: tasks of this type end with this exit status instead of "OK" ("interrupted by signal": stopped by hand, their effect does not take
+    ///     place; "WARNINGS: 1": done, with warnings).
+    /// </summary>
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, string> EndsAs { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    ///     Tests: called at each write (method, path), decides what happens to it. <see cref="WriteFault.AnswerLost" />: Proxmox did it, but
+    ///     its answer never comes back (500), like an entry node that drops right after.
+    /// </summary>
+    internal volatile Func<string, string, WriteFault>? OnWrite;
+
     /// <summary>Tests: daemons that Ceph refuses to stop from now on ("osd.3"), in addition to those of the <see cref="FakePveOptions.CephNotOkToStop" /> option.</summary>
     internal volatile IReadOnlyList<string> CephBusyNow = [];
 
@@ -48,6 +75,7 @@ public sealed partial class FakePveState
     internal int CephOkToStopCalls;
     private readonly HashSet<string> _UpgradedNodes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _NewKernelNodes = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Node, string Package)> _UpdatedAlone = [];
     private readonly Dictionary<string, string> _RunningKernels = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _NodeReturns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (string Node, int Port, DateTimeOffset Expires)> _TermTickets = new(StringComparer.Ordinal);
@@ -420,14 +448,19 @@ public sealed partial class FakePveState
     internal IReadOnlyList<string> PendingPackages(string node) =>
         AptUpdates(node).Select(p => (string)p["Package"]!).ToList();
 
-    /// <summary>GET /cluster/options: the options that are set (datacenter.cfg), in the Proxmox format; an option never set is absent.</summary>
+    /// <summary>
+    ///     GET /cluster/options: the options that are set (datacenter.cfg), in the Proxmox format; an option never set is absent. Without
+    ///     Sys.Audit, Proxmox keeps three of them and does not say so.
+    /// </summary>
     internal Dictionary<string, object?> ClusterOptions()
     {
         lock (_Lock)
         {
             var options = new Dictionary<string, object?>(StringComparer.Ordinal);
             AddConfigOptions(options);
-            return options;
+            return Denied.Contains("Sys.Audit", StringComparer.Ordinal)
+                ? options.Where(o => o.Key is "console" or "tag-style" or "token-policy").ToDictionary(StringComparer.Ordinal)
+                : options;
         }
     }
 
@@ -453,6 +486,12 @@ public sealed partial class FakePveState
     ///     Tests: nodes whose upgrade (wilco-upgrade unit) is already running at the next "upgrade", and whether it ends in failure.
     /// </summary>
     internal ConcurrentDictionary<string, bool> UpgradeAlreadyRunning { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Nodes where packages are being installed outside the SSH key (set by a test): "packages-busy" answers 1.</summary>
+    internal ConcurrentDictionary<string, bool> PackagesBusy { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Tests: answer of a node to a command (its first word), instead of the simulated script.</summary>
+    internal ConcurrentDictionary<(string Node, string Command), Func<FakeShellAnswer>> SshAnswers { get; } = new();
 
     /// <summary>Simulated wilco-maint script of the node (version from the options at the start).</summary>
     internal FakeNodeShell Shell(string node) =>
@@ -480,6 +519,12 @@ public sealed partial class FakePveState
         // Command this script does not know (same version as Wilco, older content): refused like the real script.
         if (command?.Split(' ')[0] is { } word && Shell(node).Unknown.Contains(word))
             return Answer(2, $"commande refusée : {command}");
+        if (SshAnswers.TryGetValue((node, command?.Split(' ')[0] ?? ""), out var set))
+        {
+            var said = set();
+            return new { exit = said.Exit, hostKey, output = said.Output, errors = said.Errors };
+        }
+
         // Automatic firewall rollback (FakePveState.PareFeuGarde); outages of the tests first.
         if (FwGuardSsh(node, command) is { } fwGuard)
             return new { exit = fwGuard.Exit, hostKey, output = fwGuard.Output };
@@ -596,15 +641,25 @@ public sealed partial class FakePveState
                         errors = new[] { "mise à jour en échec (code 1) : journalctl -u wilco-upgrade.service" } };
                 return Answer(0, "mise à jour déjà en cours : fin attendue");
             case "upgrade":
-                var packages = PendingPackages(node);
+            case { } only when only.StartsWith("upgrade-only ", StringComparison.Ordinal) && Shell(node).Version >= FakeScriptVersion.UpgradeOnlySince:
+                var chosen = command == "upgrade" ? null : command["upgrade-only ".Length..].Split(',');
+                var packages = PendingPackages(node).Where(p => chosen?.Contains(p) != false).ToList();
                 var lines = new List<string> { "Hit:1 http://download.proxmox.com/debian/pve trixie InRelease", "Reading package lists...",
                     "Reading package lists...", "Building dependency tree...", "Calculating upgrade..." };
                 lines.Add($"{packages.Count} upgraded, 0 newly installed, 0 to remove and 0 not upgraded.");
                 foreach (var package in packages)
                     lines.AddRange([$"Unpacking {package} ...", $"Setting up {package} ..."]);
                 var kernel = packages.Any(p => p.StartsWith("proxmox-kernel", StringComparison.Ordinal));
-                CompleteUpgrade(node, kernel);
-                Shell(node).ToolkitReinstalled();
+                if (chosen is null)
+                {
+                    CompleteUpgrade(node, kernel);
+                    Shell(node).ToolkitReinstalled();
+                }
+                else
+                {
+                    CompleteUpgradeOnly(node, packages, kernel);
+                }
+
                 return Answer(0, [.. lines]);
             // Read: "join-facts <ip>" from a cluster node also serves as a ping (new VM): answers a running VM
             // that has this address, a node, or an address ending in .250 (device outside the inventory, for the demo).
@@ -612,6 +667,8 @@ public sealed partial class FakePveState
                 var reach = Answers(facts[11..]);
                 return Answer(0, $"pve={((Dictionary<string, object?>)Version())["version"]}", "guests=0", "cluster=1", $"reach={(reach ? 1 : 0)}");
             // Installed packages of the node (host vulnerabilities, FakeSoftware.HostLines).
+            case "packages-busy" when Shell(node).Version >= FakeScriptVersion.PackagesBusySince:
+                return Answer(0, $"packages-busy={(PackagesBusy.ContainsKey(node) ? 1 : 0)}");
             case "host-packages" when Shell(node).Version >= 36:
                 return Answer(0, [.. FakeSoftware.HostLines()]);
             case { } listen when listen.StartsWith("listen ", StringComparison.Ordinal) && Shell(node).Version >= 4:
@@ -691,7 +748,7 @@ public sealed partial class FakePveState
                 var listed = Dirs(node, dirs[5..]);
                 return Answer(listed.Exit, [.. listed.Output]);
             // Helper-Scripts script played (container created from the node's template and started), argument checked like the script.
-            case { } helper when helper.StartsWith("helper-lxc ", StringComparison.Ordinal) && Shell(node).Version >= 18:
+            case { } helper when helper.StartsWith("helper-lxc ", StringComparison.Ordinal) && Shell(node).Version >= FakeScriptVersion.HelperScriptSince:
                 var ran = HelperScriptRun(node, helper[11..]);
                 return Answer(ran.Exit, [.. ran.Output]);
             // Configuration from the host to the PBS (proxmox-backup-client), read without modifying anything on the node; then a copy
@@ -725,7 +782,7 @@ public sealed partial class FakePveState
     ///     with their argument.
     /// </summary>
     internal static bool ReadOnlySsh(string? command) =>
-        command is "check" or "facts" or "client-ip" or "host-packages" or "nic-pin-check" or "dmi-memory" or "vhost-facts" || command?.StartsWith("ceph-ok-to-stop ", StringComparison.Ordinal) == true || command?.StartsWith("nic-pin-verify ", StringComparison.Ordinal) == true || command?.StartsWith("route ", StringComparison.Ordinal) == true || command?.StartsWith("listen ", StringComparison.Ordinal) == true
+        command is "check" or "facts" or "client-ip" or "host-packages" or "packages-busy" or "nic-pin-check" or "dmi-memory" or "vhost-facts" || command?.StartsWith("ceph-ok-to-stop ", StringComparison.Ordinal) == true || command?.StartsWith("nic-pin-verify ", StringComparison.Ordinal) == true || command?.StartsWith("route ", StringComparison.Ordinal) == true || command?.StartsWith("listen ", StringComparison.Ordinal) == true
         || command?.StartsWith("guest-confs ", StringComparison.Ordinal) == true || command?.StartsWith("join-facts ", StringComparison.Ordinal) == true
         || command?.StartsWith("dirs ", StringComparison.Ordinal) == true || command?.StartsWith("host-backup ", StringComparison.Ordinal) == true
         || command == "host-facts" || command?.StartsWith("host-facts ", StringComparison.Ordinal) == true
@@ -742,6 +799,17 @@ public sealed partial class FakePveState
         lock (_Lock)
         {
             _UpgradedNodes.Add(node);
+            if (kernel)
+                _NewKernelNodes.Add(node);
+        }
+    }
+
+    /// <summary>End of "upgrade-only": these packages are no longer pending, the others still are.</summary>
+    private void CompleteUpgradeOnly(string node, IEnumerable<string> packages, bool kernel)
+    {
+        lock (_Lock)
+        {
+            _UpdatedAlone.UnionWith(packages.Select(p => (node, p)));
             if (kernel)
                 _NewKernelNodes.Add(node);
         }
@@ -780,7 +848,10 @@ internal static class FakePveMaintenanceApi
         {
             var form = await FakePveApp.FormAsync(request);
             await state.CorosyncEditGateAsync(node, form.GetValueOrDefault("command"));
-            return FakePveApp.Data(state.FakeSsh(node, form.GetValueOrDefault("command"), form.GetValueOrDefault("input")));
+            var answer = state.FakeSsh(node, form.GetValueOrDefault("command"), form.GetValueOrDefault("input"));
+            if (state.LoseSshAnswer.Remove((node, (form.GetValueOrDefault("command") ?? "").Split(' ')[0])))
+                request.HttpContext.Abort();
+            return FakePveApp.Data(answer);
         });
         // Read (check, facts, route): without an arming veto on the application side, like an API read.
         api.MapGet("/nodes/{node}/fake-ssh", (string node, string? command) => FakePveState.ReadOnlySsh(command)

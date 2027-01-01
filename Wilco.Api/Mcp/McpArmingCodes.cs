@@ -14,7 +14,8 @@ namespace Wilco.Api.Mcp;
 ///     read and modified under a lock (a code is only used once, never more attempts than allowed even with two simultaneous answers). Validity and
 ///     attempts: the settings of the screen's "Code to copy to arm". Wrong attempts count for the key, not for the code: a new
 ///     code (new tool call) starts from the key's count. After too many wrong attempts, no more code for this request nor for this key
-///     until the request expires (the link remains); the right code resets the key's count to zero.
+///     until the request expires (the link remains); the right code resets the key's count to zero. A second count, over 24 hours, is
+///     reset neither by a right code nor by the end of a block: a key never gets more wrong attempts per day than the setting.
 /// </summary>
 internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider time)
 {
@@ -23,7 +24,12 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
 
     /// <summary>Wrong attempts of each key, and until when they count (expiry of the targeted request, otherwise the validity of a code).</summary>
     private readonly Dictionary<long, (int Count, DateTimeOffset Until)> _Failures = [];
+
+    /// <summary>Wrong attempts of each key over 24 hours from the first one.</summary>
+    private readonly Dictionary<long, (int Count, DateTimeOffset Until)> _Daily = [];
     private readonly Lock _Lock = new();
+
+    private static readonly TimeSpan _Day = TimeSpan.FromHours(24);
 
     public int MaxAttempts => (int)Math.Max(1, settings.GetInteger(SecuritySettings.ArmingCodeAttempts));
 
@@ -40,7 +46,7 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
         {
             Purge(now);
             var pending = new McpArmingCodePending(Guid.NewGuid().ToString("N"), request.Id, tokenId, userId, ArmingCode.Generate(), now + Validity,
-                FailuresOf(tokenId, now));
+                AttemptsOf(tokenId, now));
             foreach (var same in _Pending.Where(p => p.Value.RequestId == request.Id).Select(p => p.Key).ToList())
                 _Pending.Remove(same);
             _Pending[pending.ChallengeId] = pending;
@@ -52,7 +58,7 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
     public bool KeyBarred(long tokenId)
     {
         lock (_Lock)
-            return FailuresOf(tokenId, time.GetUtcNow()) >= MaxAttempts;
+            return AttemptsOf(tokenId, time.GetUtcNow()) >= MaxAttempts;
     }
 
     /// <summary>No more code for this request (too many wrong attempts) until it expires.</summary>
@@ -71,7 +77,7 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
         {
             // Wrong attempts of the key made on another code in the meantime: counted on this one too.
             var found = _Pending.GetValueOrDefault(challengeId) is { } pending
-                ? pending with { Attempts = Math.Max(pending.Attempts, FailuresOf(pending.TokenId, now)) }
+                ? pending with { Attempts = Math.Max(pending.Attempts, AttemptsOf(pending.TokenId, now)) }
                 : null;
             var (outcome, kept) = McpArmingCodeRules.Answer(found, tokenId, userId, answer, now, MaxAttempts);
             if (outcome == McpArmingCodeOutcome.Unknown)
@@ -84,9 +90,13 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
             switch (outcome)
             {
                 case McpArmingCodeOutcome.Wrong:
+                    CountToday(tokenId, now);
                     Fail(tokenId, kept!.Attempts, until);
                     break;
                 case McpArmingCodeOutcome.TooMany:
+                    // Already at the limit: refused without comparing, nothing more to count.
+                    if (found!.Attempts < MaxAttempts)
+                        CountToday(tokenId, now);
                     _Barred[found!.RequestId] = until;
                     Fail(tokenId, MaxAttempts, until);
                     break;
@@ -116,6 +126,23 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
     private int FailuresOf(long tokenId, DateTimeOffset now) =>
         _Failures.TryGetValue(tokenId, out var failures) && failures.Until > now ? failures.Count : 0;
 
+    /// <summary>
+    ///     Attempts already used by the key on a new code (under lock): its recent wrong ones, or more if the day leaves it fewer than a code
+    ///     normally allows.
+    /// </summary>
+    private int AttemptsOf(long tokenId, DateTimeOffset now)
+    {
+        var recent = FailuresOf(tokenId, now);
+        if (settings.GetInteger(SecuritySettings.ArmingCodeDayAttempts) is not (> 0 and var cap))
+            return recent;
+        var today = _Daily.TryGetValue(tokenId, out var daily) && daily.Until > now ? daily.Count : 0;
+        return (int)Math.Max(recent, MaxAttempts - Math.Max(0, cap - today));
+    }
+
+    /// <summary>One more wrong attempt of the key over 24 hours (under lock).</summary>
+    private void CountToday(long tokenId, DateTimeOffset now) =>
+        _Daily[tokenId] = _Daily.TryGetValue(tokenId, out var daily) && daily.Until > now ? (daily.Count + 1, daily.Until) : (1, now + _Day);
+
     /// <summary>Key's count raised to <paramref name="count" />, kept at least until <paramref name="until" /> (under lock).</summary>
     private void Fail(long tokenId, int count, DateTimeOffset until)
     {
@@ -131,6 +158,8 @@ internal sealed class McpArmingCodes(ISettingsService settings, TimeProvider tim
             _Barred.Remove(ended);
         foreach (var ended in _Failures.Where(f => f.Value.Until <= now).Select(f => f.Key).ToList())
             _Failures.Remove(ended);
+        foreach (var ended in _Daily.Where(f => f.Value.Until <= now).Select(f => f.Key).ToList())
+            _Daily.Remove(ended);
     }
 }
 

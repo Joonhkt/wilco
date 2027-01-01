@@ -17,6 +17,7 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.UseLabo)]
 [Function(Capabilities.LaboUse)]
+[LaboArming]
 public sealed class LaboController(ILaboService labo, ICurrentUserAccessor users, IAccessContext access) : ControllerBase
 {
     private EffectiveAccessDto Access => access.Required();
@@ -255,7 +256,7 @@ public sealed class LaboController(ILaboService labo, ICurrentUserAccessor users
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<ArmingChallengeDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ArmingChallengeDto>>> ArmingChallengeAsync(CancellationToken ct) =>
-        Ok(ApiResponse<ArmingChallengeDto>.Ok(await labo.ArmingChallengeAsync(users.Current, ct)));
+        Ok(ApiResponse<ArmingChallengeDto>.Ok(await labo.ArmingChallengeAsync(users.Current, Access, ct)));
 
     /// <summary>Arms the lab datacenter for the caller (audited), with the copied code: necessary if it is a production datacenter.</summary>
     /// <response code="200">Arming state.</response>
@@ -265,11 +266,12 @@ public sealed class LaboController(ILaboService labo, ICurrentUserAccessor users
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<ArmingStatusDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ArmingStatusDto>>> ArmAsync([FromBody] ArmRequest? request, CancellationToken ct) =>
-        Ok(ApiResponse<ArmingStatusDto>.Ok(await labo.ArmAsync(users.Current, request, ct)));
+        Ok(ApiResponse<ArmingStatusDto>.Ok(await labo.ArmAsync(users.Current, Access, request, ct)));
 
     /// <summary>Disarms the lab datacenter for the caller, before the end of their arming (audited).</summary>
     /// <response code="200">Arming state.</response>
     [HttpDelete("arming")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<ArmingStatusDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ArmingStatusDto>>> DisarmAsync(CancellationToken ct) =>
@@ -488,6 +490,7 @@ public sealed class LaboAdminController(ILaboService labo, IRoleCatalog roles, I
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.ApproveLaboExtensions)]
 [Function(Capabilities.LaboExtensions)]
+[LaboArming]
 public sealed class LaboExtensionRequestsController(ILaboService labo, ICurrentUserAccessor users) : ControllerBase
 {
     /// <summary>Extension requests: pending ones first, then the latest decisions.</summary>

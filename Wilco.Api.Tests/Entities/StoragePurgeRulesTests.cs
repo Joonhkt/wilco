@@ -119,6 +119,17 @@ public sealed class StoragePurgeRulesTests
         });
     }
 
+    [TestCase("keep-last=3", "keep-last=3", true)]
+    [TestCase("keep-last=3", "keep-last=4,keep-daily=2", true)]
+    [TestCase("keep-last=3,keep-daily=7", "keep-last=30", false)]
+    [TestCase("keep-last=3", "keep-last=2", false)]
+    [TestCase("keep-last=3", null, true)]
+    [TestCase("keep-last=3", "keep-all=1", true)]
+    [TestCase(null, "keep-last=30", false)]
+    [TestCase(null, null, true)]
+    public void KeepsAtLeast_ShouldCompareEachKindOfBackup(string? before, string? after, bool expected) =>
+        Assert.That(StoragePurgeRules.KeepsAtLeast(before, after), Is.EqualTo(expected));
+
     [Test]
     public void RuleText_ShouldReadTheKeepsInOrder()
     {

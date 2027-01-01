@@ -22,6 +22,9 @@ internal sealed class McpArmingCall
     }
 
     public IReadOnlyList<TokenArmingRequestDto> Waiting { get; set; } = [];
+
+    /// <summary>Exact call (<see cref="TokenArmingRules.CallContent" />): what a request made by this call shows, all its approval covers.</summary>
+    public string? Content { get; init; }
 }
 
 /// <summary>
@@ -30,14 +33,18 @@ internal sealed class McpArmingCall
 ///     ask the person a question (elicitation, form), wilco sends a code by mail to the person of the key and the client asks them
 ///     for it, with the action, the object and the datacenter; never by the model, never a simple "yes". Right code: the request is approved as
 ///     by "Allow" and the tool acts under that approval; wrong code: attempt counted and audited; too many attempts, expired code, question refused or
-///     client without elicitation: the request link remains, nothing changes. Never for an API key alone (no client to ask).
+///     client without elicitation: the request link remains, nothing changes. Never for an API key alone (no client to ask), nor on a production
+///     armed by passkey: the person signs the request on its page.
 /// </summary>
 internal static class McpArmingCodeFilter
 {
+    // Specific to the process: after a restart, an approval on a call that holds a secret is requested again.
+    private static readonly byte[] _SecretKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+
     public static McpRequestHandler<CallToolRequestParams, CallToolResult> Filter(McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         async (context, ct) =>
         {
-            if (context.MatchedPrimitive is not McpServerTool || context.Services is not { } services)
+            if (context.MatchedPrimitive is not McpServerTool tool || context.Services is not { } services)
                 return await next(context, ct);
             var codes = services.GetRequiredService<McpArmingCodes>();
             var requests = services.GetRequiredService<TokenArmingService>();
@@ -78,7 +85,11 @@ internal static class McpArmingCodeFilter
                 }
             }
 
-            var call = new McpArmingCall();
+            var call = new McpArmingCall
+            {
+                Content = TokenArmingRules.CallContent(tool.ProtocolTool.Name, context.Params?.Arguments ?? new Dictionary<string, JsonElement>(), tool.ProtocolTool.InputSchema,
+                    _SecretKey)
+            };
             McpArmingCall.Current = call;
             var result = await next(context, ct);
             if (note is not null && result is { IsError: not true, Content: [TextContentBlock { Text: var text }] })

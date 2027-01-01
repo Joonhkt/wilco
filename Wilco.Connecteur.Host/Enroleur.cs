@@ -91,7 +91,7 @@ internal static class Enroleur
         ReponseDemande? demande = null;
         while (true)
         {
-            var (issue, reponse) = await AppelerAsync<ReponseDemande>(http, "api/enrolement/demande", new { jeton = lus.Jeton, demande = csr }, erreurs, ct);
+            var (issue, reponse) = await AppelerAsync<ReponseDemande>(http, "api/enrolement/demande", new { jeton = lus.Jeton, demande = csr }, lus, erreurs, ct);
             if (issue == Issue.TlsRefuse)
                 return 4;
             if (issue == Issue.Reponse)
@@ -121,13 +121,14 @@ internal static class Enroleur
         }
 
         var code = Liaison.Code(cle.ExportSubjectPublicKeyInfo(), ac.RawData);
-        await sortie.WriteLineAsync($"Code de liaison : {code[..3]} {code[3..]}");
+        await sortie.WriteLineAsync($"Code de liaison : {code}");
         await sortie.WriteLineAsync("Vérifiez qu'il est le même à l'écran de Wilco, puis validez avec votre passkey.");
+        await sortie.WriteLineAsync("S'il montre 6 chiffres, Wilco est plus ancien que ce connecteur : annulez et mettez-le d'abord à jour.");
 
         while (DateTimeOffset.UtcNow < fin)
         {
             // Network cut while waiting for the link: retried until the end of the delay.
-            var (issue, retrait) = await AppelerAsync<ReponseRetrait>(http, "api/enrolement/retrait", new { retrait = demande.Retrait }, erreurs, ct);
+            var (issue, retrait) = await AppelerAsync<ReponseRetrait>(http, "api/enrolement/retrait", new { retrait = demande.Retrait }, lus, erreurs, ct);
             if (issue == Issue.TlsRefuse)
                 return 4;
             if (issue == Issue.Coupure)
@@ -154,11 +155,11 @@ internal static class Enroleur
     }
 
     /// <summary>
-    ///     A call to the core, its failures stated in one line: TLS certificate refused (different fingerprint) → stop; network cut, 30 s
+    ///     A call to the core, its failures stated in one line: TLS certificate refused (self-signed, or different fingerprint) → stop; network cut, 30 s
     ///     timeout exceeded, core overloaded (429) or down (5xx) → new attempt. Requested cancellation (<paramref name="ct" />) propagates.
     /// </summary>
-    private static async Task<(Issue Issue, T? Reponse)> AppelerAsync<T>(HttpClient http, string chemin, object corps, TextWriter erreurs,
-        CancellationToken ct) where T : class
+    private static async Task<(Issue Issue, T? Reponse)> AppelerAsync<T>(HttpClient http, string chemin, object corps, Arguments lus,
+        TextWriter erreurs, CancellationToken ct) where T : class
     {
         try
         {
@@ -166,7 +167,10 @@ internal static class Enroleur
         }
         catch (HttpRequestException ex) when (TlsRefuse(ex))
         {
-            await erreurs.WriteLineAsync("Certificat du cœur différent de l'empreinte de la commande : enrôlement arrêté.");
+            await erreurs.WriteLineAsync(lus.EmpreinteTls is null
+                ? "Certificat de wilco non reconnu par cette machine : enrôlement arrêté. S'il est auto-signé, relancez la commande avec "
+                  + "--empreinte-tls <empreinte SHA-256>, lue sur le serveur de wilco : docker compose logs web | grep \"empreinte SHA-256\"."
+                : "Certificat de wilco différent de l'empreinte de la commande (--empreinte-tls) : enrôlement arrêté.");
             return (Issue.TlsRefuse, null);
         }
         catch (HttpRequestException ex)
@@ -198,6 +202,13 @@ internal static class Enroleur
             || string.IsNullOrEmpty(retrait.Tunnel) || string.IsNullOrEmpty(retrait.KidCoeur) || string.IsNullOrEmpty(retrait.CleCoeur))
         {
             await erreurs.WriteLineAsync("Certificat reçu invalide (autre AC, autre clé ou rôle) : enrôlement arrêté.");
+            return 4;
+        }
+
+        // An old number would give their worth back to the signatures made for the connector that had it, and to the core keys revoked there.
+        if (!Liaison.PorteLaMarque(identite.Id, cle.ExportSubjectPublicKeyInfo()))
+        {
+            await erreurs.WriteLineAsync("Le numéro reçu n'a pas été fait pour cette VM : enrôlement arrêté. Mettez Wilco à jour, puis relancez « Ajouter une prod ».");
             return 4;
         }
 

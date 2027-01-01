@@ -43,6 +43,7 @@ internal sealed partial class ClientNetworkDeployService(
     IClientEnvironmentService environments,
     ISemaphoreClient semaphore,
     ITerrakubeClient terrakube,
+    IIntegrationStore integrations,
     IAuditService audit,
     IArmingService arming,
     ISettingsService settings,
@@ -57,6 +58,9 @@ internal sealed partial class ClientNetworkDeployService(
     TimeProvider time,
     ILogger<ClientNetworkDeployService> logger) : IClientNetworkDeployService
 {
+    /// <summary>Readings before giving up on a task launched without an answer, or on a plan to reject that still runs.</summary>
+    private const int LaunchSearches = 5;
+
     private static readonly string[] _TofuApps = ["tofu", "terraform", "opentofu"];
 
     public async Task<ClientNetworkDeploySetupDto> GetSetupAsync(EffectiveAccessDto access, CancellationToken ct)
@@ -128,6 +132,10 @@ internal sealed partial class ClientNetworkDeployService(
         if (plan.Applications.Count > 0 && await PackageLauncherProblemAsync(ct) is { } packageProblem)
             throw await RefuseAsync(ApiException.Validation(packageProblem));
 
+        // The armed datacenter and that of the plan are the same: it is the one the run names to the module ("target" variable).
+        if (plan.Datacenter.Id != datacenter.Id)
+            throw await RefuseAsync(ApiException.Conflict(F(Messages.ClientNetwork_TargetMismatch, datacenter.Name)));
+
         // Inactive record set at launch (code, pool, client no. and workspace taken: a second launch is refused), removed if nothing is applied.
         try
         {
@@ -148,9 +156,6 @@ internal sealed partial class ClientNetworkDeployService(
             throw await RefuseAsync(ApiException.Conflict(F(Messages.ClientNetwork_Collision_Cc, cc, plan.Code)));
         }
 
-        // The armed datacenter and that of the plan are the same: it is the one the run names to the module ("target" variable).
-        if (plan.Datacenter.Id != datacenter.Id)
-            throw await RefuseAsync(ApiException.Conflict(F(Messages.ClientNetwork_TargetMismatch, datacenter.Name)));
         var run = new NetworkRun(plan, request.Launcher, datacenter, user, JsonSerializer.Serialize(ClientNetworkDeployRules.Variables(plan, settings.GetText(ClientsSettings.NetworkZone).Trim(),
             settings.ClientNetwork(), datacenter.ApiUrl)))
         {
@@ -175,28 +180,27 @@ internal sealed partial class ClientNetworkDeployService(
     }
 
     /// <summary>Step 1: plan launched, awaited, reviewed; refused (it destroys, it is unreadable): rejected, recorded, record removed, nothing
-    /// applied.</summary>
+    /// applied. A plan that may still be applied (rejection or answer of the launcher lost) keeps its record.</summary>
     private async Task<string?> PlanStepAsync(NetworkRun run, JobStepContext context, CancellationToken ct)
     {
         IReadOnlyList<string> output;
         try
         {
+            run.Server = await ServerAsync(run, ct);
             output = run.Launcher == OpenTofuLauncher.Terrakube ? await TerrakubePlanAsync(run, ct) : await SemaphorePlanAsync(run, ct);
         }
         catch (Exception ex) when (ex is ApiException or HttpRequestException)
         {
-            if (!run.Applied)
-                await registry.RemoveAbandonedAsync(run.Plan.Code, CancellationToken.None);
-            await FailedAsync(run, ex.Message);
-            throw;
+            var reason = await AbandonPlanAsync(run, ex.Message);
+            await FailedAsync(run, reason);
+            if (reason == ex.Message)
+                throw;
+            throw Unsettled(reason);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Job cancelled during the wait: plan rejected at the launcher, record removed, failure recorded (without the cancellation token).
-            await DecideAsync(run, approve: false, CancellationToken.None);
-            if (!run.Applied)
-                await registry.RemoveAbandonedAsync(run.Plan.Code, CancellationToken.None);
-            await FailedAsync(run, Messages.ClientNetwork_Run_Cancelled);
+            await FailedAsync(run, await AbandonPlanAsync(run, Messages.ClientNetwork_Run_Cancelled));
             throw;
         }
 
@@ -205,8 +209,7 @@ internal sealed partial class ClientNetworkDeployService(
         var refusal = summary is null ? Messages.ClientNetwork_Plan_Unreadable : ClientNetworkDeployRules.Refusal(summary);
         if (refusal is not null)
         {
-            await DecideAsync(run, approve: false, CancellationToken.None);
-            await registry.RemoveAbandonedAsync(run.Plan.Code, CancellationToken.None);
+            refusal = await AbandonPlanAsync(run, refusal);
             await audit.LogAsync(run.User, AuditActions.ClientNetworkPlanRefused, AuditEntityTypes.Client, run.Plan.Code, new AuditContext
             {
                 EntityName = run.Plan.Name, Datacenter = run.Datacenter, Success = false,
@@ -221,7 +224,7 @@ internal sealed partial class ClientNetworkDeployService(
         return null;
     }
 
-    /// <summary>Step 2: the reviewed plan is confirmed (Semaphore) or approved (Terrakube), then awaited; record kept (inactive) in all cases.</summary>
+    /// <summary>Step 2: arming judged again, the reviewed plan is confirmed (Semaphore) or approved (Terrakube), then awaited; record kept (inactive) in all cases.</summary>
     private async Task<string?> ApplyStepAsync(NetworkRun run, JobStepContext context, CancellationToken ct)
     {
         var summary = ClientNetworkDeployRules.Summary(run.Summary!);
@@ -234,7 +237,14 @@ internal sealed partial class ClientNetworkDeployService(
                 await WaitAppliedAsync(run, ct);
             }
         }
-        catch (Exception ex) when (ex is ApiException or HttpRequestException)
+        catch (Exception ex) when (ex is ApiException { AnswerLost: true } or HttpRequestException || run.Approved && IsUnread(ex))
+        {
+            // Approval without an answer, or launcher silent since: applied, still running or neither, a person looks.
+            var reason = F(Messages.ClientNetwork_Run_Unknown, ex.Message, LauncherRun(run));
+            await FailedAsync(run, reason);
+            throw Unsettled(reason);
+        }
+        catch (ApiException ex)
         {
             await FailedAsync(run, ex.Message);
             throw;
@@ -263,17 +273,34 @@ internal sealed partial class ClientNetworkDeployService(
     private async Task<IReadOnlyList<string>> SemaphorePlanAsync(NetworkRun run, CancellationToken ct)
     {
         var (project, template) = await SemaphoreTemplateAsync(settings.GetText(ClientsSettings.NetworkSemaphoreTemplate).Trim(), ct) ?? throw ApiException.Validation((await SemaphoreLauncherAsync(ct)).Problem ?? "?");
-        var task = await semaphore.StartPlanTaskAsync(project, template.Id, run.VariablesJson, ct);
+        var launched = time.GetUtcNow();
+        SemaphoreTaskDto task;
+        try
+        {
+            // Never cut by a cancelled job: its plan would wait at the launcher without being rejected.
+            task = await semaphore.StartPlanTaskAsync(project, template.Id, run.VariablesJson, CancellationToken.None);
+        }
+        catch (SemaphoreLaunchUnknownException)
+        {
+            run.Unsettled = true;
+            if (await FindLaunchedAsync(project, template.Id, launched, t => IsForClient(t, run), ct) is not { } found)
+                throw;
+            task = found;
+        }
+
+        run.Unsettled = true;
         run.SemaphoreProject = project;
         run.SemaphoreTask = task.Id;
         while (!task.AwaitsConfirmation && !Finished(task.Status))
         {
             await PauseAsync(ct);
-            task = await semaphore.GetTaskAsync(project, task.Id, ct);
+            var id = task.Id;
+            task = await ReadLauncherAsync(() => semaphore.GetTaskAsync(project, id, ct), ct);
         }
 
         if (!task.AwaitsConfirmation)
         {
+            run.Unsettled = false;
             // Finished without waiting: successful, it may have applied without review (the record stays); otherwise nothing was applied.
             run.Applied = task.Status == SemaphoreTaskStatus.Success;
             throw ApiException.Conflict(task.Status == SemaphoreTaskStatus.Success
@@ -281,8 +308,25 @@ internal sealed partial class ClientNetworkDeployService(
                 : F(Messages.ClientNetwork_Run_Failed, $"Semaphore {task.Id}", task.Message ?? task.Status.ToString()));
         }
 
-        return [.. (await semaphore.GetTaskOutputAsync(project, task.Id, ct)).Select(l => l.Output)];
+        return [.. (await ReadLauncherAsync(() => semaphore.GetWholeOutputAsync(project, task, time, ct), ct)).Lines.Select(l => l.Output)];
     }
+
+    /// <summary>Task launched without a clear answer, looked for a few times among those of its template; null: not seen.</summary>
+    private async Task<SemaphoreTaskDto?> FindLaunchedAsync(int project, int template, DateTimeOffset launched, Func<SemaphoreTaskDto, bool> isTarget, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < LaunchSearches; attempt++)
+        {
+            await PauseAsync(ct);
+            var tasks = await ReadLauncherAsync(() => semaphore.GetTasksAsync(project, template, SemaphoreLaunchRules.Searched, ct), ct);
+            if (SemaphoreLaunchRules.Find(tasks, template, launched, new HashSet<int>(), isTarget) is { } found)
+                return found;
+        }
+
+        return null;
+    }
+
+    private static bool IsForClient(SemaphoreTaskDto task, NetworkRun run) =>
+        string.Equals(ClientRules.Variable(task.ExtraVarsJson, ClientRules.CodeVariable), run.Plan.Code, StringComparison.OrdinalIgnoreCase);
 
     private async Task<(int Project, SemaphoreTemplateDto Template)?> SemaphoreTemplateAsync(string name, CancellationToken ct)
     {
@@ -326,21 +370,33 @@ internal sealed partial class ClientNetworkDeployService(
     private async Task<IReadOnlyList<string>> TerrakubePlanAsync(NetworkRun run, CancellationToken ct)
     {
         var variables = System.Text.Json.Nodes.JsonNode.Parse(run.VariablesJson)!.AsObject();
-        run.Terrakube = await terrakube.StartPlanAsync(new TerrakubePlanRequest(settings.GetText(ClientsSettings.NetworkTerrakubeOrganization).Trim(),
-            settings.GetText(ClientsSettings.NetworkTerrakubeTemplate).Trim(), run.Plan.Workspace,
-            new TerrakubeModule(settings.GetText(ClientsSettings.NetworkModuleRepository).Trim(), settings.GetText(ClientsSettings.NetworkModuleBranch).Trim(),
-                settings.GetText(ClientsSettings.NetworkModuleFolder).Trim()), variables), ct);
+        try
+        {
+            run.Terrakube = await terrakube.StartPlanAsync(new TerrakubePlanRequest(settings.GetText(ClientsSettings.NetworkTerrakubeOrganization).Trim(),
+                settings.GetText(ClientsSettings.NetworkTerrakubeTemplate).Trim(), run.Plan.Workspace,
+                new TerrakubeModule(settings.GetText(ClientsSettings.NetworkModuleRepository).Trim(), settings.GetText(ClientsSettings.NetworkModuleBranch).Trim(),
+                    settings.GetText(ClientsSettings.NetworkModuleFolder).Trim()), variables), CancellationToken.None);
+        }
+        catch (TerrakubeLaunchUnknownException)
+        {
+            run.Unsettled = true;
+            throw;
+        }
+
+        run.Unsettled = true;
         while (true)
         {
-            var job = await terrakube.GetJobAsync(run.Terrakube, ct);
+            var job = await ReadLauncherAsync(() => terrakube.GetJobAsync(run.Terrakube, ct), ct);
             switch (job.Status?.ToLowerInvariant())
             {
                 case "waitingapproval" or "nochanges":
                     return job.Output;
                 case "completed":
+                    run.Unsettled = false;
                     run.Applied = true;
                     throw ApiException.Conflict(F(Messages.ClientNetwork_Plan_NotWaiting, job.Status));
                 case "failed" or "rejected" or "cancelled" or "unknown":
+                    run.Unsettled = false;
                     throw ApiException.Conflict(F(Messages.ClientNetwork_Run_Failed, $"Terrakube {run.Terrakube.JobId}", job.Status));
             }
 
@@ -377,21 +433,118 @@ internal sealed partial class ClientNetworkDeployService(
 
     // --------------------------------------------------------------------------------------------- Commun
 
-    /// <summary>Confirms or refuses the plan at the launcher; a refusal that does not go through is noted (nothing is applied without
-    /// confirmation).</summary>
-    private async Task DecideAsync(NetworkRun run, bool approve, CancellationToken ct)
+    /// <summary>
+    ///     Plan given up: rejected at the launcher when it got there, record removed only once nothing can be applied any more. Otherwise the record
+    ///     stays, inactive (code and client no. taken), and the reason says so.
+    /// </summary>
+    private async Task<string> AbandonPlanAsync(NetworkRun run, string reason)
     {
+        if (run.Unsettled && await DecideAsync(run, approve: false, CancellationToken.None))
+            run.Unsettled = false;
+        if (run.Unsettled)
+            return F(Messages.ClientNetwork_Run_Unknown, reason, LauncherRun(run));
+        if (!run.Applied)
+            await registry.RemoveAbandonedAsync(run.Plan.Code, CancellationToken.None);
+        return reason;
+    }
+
+    private static string LauncherRun(NetworkRun run) =>
+        run.SemaphoreTask is { } task ? $"Semaphore {task}" : run.Terrakube is { } job ? $"Terrakube {job.JobId}" : run.Launcher.ToString();
+
+    private static ApiException Unsettled(string reason) => ApiException.ConnectorUnavailable(reason);
+
+    /// <summary>Launcher that did not answer a reading: says nothing about its task.</summary>
+    private static bool IsUnread(Exception ex) => ex is HttpRequestException or ApiException { Code: ApiErrorCodes.ConnectorUnavailable };
+
+    /// <summary>Reading of the launcher, repeated while it does not answer, as many times in a row as the tracking of tasks accepts.</summary>
+    private async Task<T> ReadLauncherAsync<T>(Func<Task<T>> read, CancellationToken ct)
+    {
+        for (var failures = 1L;; failures++)
+        {
+            try
+            {
+                return await read();
+            }
+            catch (Exception ex) when (IsUnread(ex) && failures < settings.GetInteger(TasksSettings.TrackerMaxFailures))
+            {
+                logger.LogDebug("Lanceur du plan illisible pour le moment : {Message}", ex.Message);
+                await PauseAsync(ct);
+            }
+        }
+    }
+
+    /// <summary>Confirms or refuses the plan at the launcher, once its real state is read: only a plan that waits is decided. A refusal that does not
+    /// go through is noted and answers false (someone could still confirm this plan there, or already has).</summary>
+    private async Task<bool> DecideAsync(NetworkRun run, bool approve, CancellationToken ct)
+    {
+        if (run.SemaphoreTask is null && run.Terrakube is null)
+            return false;
         try
         {
+            // The run only keeps numbers: on another server, the same number is another plan.
+            if (run.Server is { } planned && await ServerAsync(run, ct) != planned)
+                throw ApiException.Conflict(F(Messages.ClientNetwork_Plan_LauncherChanged, run.Launcher));
+            var (waits, status) = approve ? await ReadLauncherAsync(() => PlanStateAsync(run, ct), ct) : await PlanStateAsync(run, ct);
+            // Refused while it still runs, a plan would then wait for anyone to confirm it.
+            for (var reading = 1; !approve && waits is null && reading < LaunchSearches; reading++)
+            {
+                await PauseAsync(ct);
+                (waits, status) = await PlanStateAsync(run, ct);
+            }
+
+            if (waits is not true)
+                return approve ? throw ApiException.Conflict(F(Messages.ClientNetwork_Plan_NoLongerWaiting, LauncherRun(run), status)) : waits is false;
+            if (approve)
+                await EnsureStillArmedAsync(run, ct);
             if (run.SemaphoreTask is { } task)
                 await semaphore.DecideTaskAsync(run.SemaphoreProject!.Value, task, approve, ct);
-            else if (run.Terrakube is { } job)
-                await terrakube.DecideAsync(job, approve, ct);
+            else
+                await terrakube.DecideAsync(run.Terrakube!, approve, ct);
+            return true;
         }
         catch (Exception ex) when (!approve && ex is ApiException or HttpRequestException)
         {
             logger.LogWarning("Refus du plan du client {Code} non transmis au lanceur : {Message}", run.Plan.Code, ex.Message);
+            return false;
         }
+    }
+
+    /// <summary>
+    ///     Same check as at launch, judged again on the current datacenter just before the apply: the veto never sees what the launcher writes. Reads the
+    ///     arming only, a signature already counted is not counted again. Refused: nothing is sent, the plan keeps waiting at the launcher.
+    /// </summary>
+    private async Task EnsureStillArmedAsync(NetworkRun run, CancellationToken ct)
+    {
+        // Deleted since: treated as a production datacenter, like the veto does.
+        var current = await datacenters.GetAsync(run.Datacenter.Id, ct) ?? run.Datacenter with { Protection = DatacenterProtection.Production };
+        if (!arming.IsArmed(run.User.ArmingId, current))
+            throw ApiException.Locked(F(Messages.Error_Datacenter_Locked, current.Name), current.Name);
+    }
+
+    /// <summary>Does the plan wait for its approval at the launcher now (false: over, nothing applied; null: it runs, or was applied)? And its
+    /// status there.</summary>
+    private async Task<(bool? Waits, string Status)> PlanStateAsync(NetworkRun run, CancellationToken ct)
+    {
+        if (run.SemaphoreTask is { } id)
+        {
+            var task = await semaphore.GetTaskAsync(run.SemaphoreProject!.Value, id, ct);
+            return (task.AwaitsConfirmation ? true : task.Status is SemaphoreTaskStatus.Error or SemaphoreTaskStatus.Stopped ? false : null, task.Status.ToString());
+        }
+
+        var job = await terrakube.GetJobAsync(run.Terrakube!, ct);
+        return (job.Status?.ToLowerInvariant() switch
+        {
+            "waitingapproval" => true,
+            "nochanges" or "failed" or "rejected" or "cancelled" => false,
+            _ => null
+        }, job.Status ?? "?");
+    }
+
+    /// <summary>Address of the launcher and date of its settings: what tells that it is still the one of the plan.</summary>
+    private async Task<(string Url, DateTimeOffset? UpdatedAt)> ServerAsync(NetworkRun run, CancellationToken ct)
+    {
+        var integration = await integrations.GetAsync(run.Launcher == OpenTofuLauncher.Terrakube ? IntegrationType.Terrakube : IntegrationType.Semaphore, ct);
+        return (integration.Url, integration.UpdatedAt);
     }
 
     private async Task WaitAppliedAsync(NetworkRun run, CancellationToken ct)
@@ -401,7 +554,7 @@ internal sealed partial class ClientNetworkDeployService(
             await PauseAsync(ct);
             if (run.SemaphoreTask is { } id)
             {
-                var task = await semaphore.GetTaskAsync(run.SemaphoreProject!.Value, id, ct);
+                var task = await ReadLauncherAsync(() => semaphore.GetTaskAsync(run.SemaphoreProject!.Value, id, ct), ct);
                 if (task.Status == SemaphoreTaskStatus.Success)
                     return;
                 if (Finished(task.Status))
@@ -409,7 +562,7 @@ internal sealed partial class ClientNetworkDeployService(
             }
             else
             {
-                var job = await terrakube.GetJobAsync(run.Terrakube!, ct);
+                var job = await ReadLauncherAsync(() => terrakube.GetJobAsync(run.Terrakube!, ct), ct);
                 switch (job.Status?.ToLowerInvariant())
                 {
                     case "completed" or "nochanges":
@@ -497,7 +650,13 @@ internal sealed partial class ClientNetworkDeployService(
         public int? SemaphoreProject { get; set; }
         public int? SemaphoreTask { get; set; }
         public TerrakubeRun? Terrakube { get; set; }
+
+        /// <summary>Launcher as set when the plan started.</summary>
+        public (string Url, DateTimeOffset? UpdatedAt)? Server { get; set; }
         public OpenTofuPlanSummary? Summary { get; set; }
+
+        /// <summary>A plan is at the launcher, or may be (answer lost), neither finished nor rejected: it can still be applied there.</summary>
+        public bool Unsettled { get; set; }
 
         /// <summary>The launcher may have applied without review (finished "succeeded" without waiting): the record stays.</summary>
         public bool Applied { get; set; }

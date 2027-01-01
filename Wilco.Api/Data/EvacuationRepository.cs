@@ -1,4 +1,5 @@
 using Entities.Models;
+using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Wilco.Api.Data;
@@ -63,14 +64,14 @@ internal sealed class EvacuationRepository(IDbContextFactory<WilcoDbContext> con
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var row = new EvacuationRow
         {
-            DatacenterId = datacenterId, SourceNode = sourceNode, VmId = vmId, TargetNode = targetNode, CreatedAt = time.GetUtcNow(), CreatedBy = createdBy,
-            VmName = identity?.Name, VmCreatedAt = identity?.CreatedAt
+            DatacenterId = datacenterId, SourceNode = TextRules.Storable(sourceNode), VmId = vmId, TargetNode = TextRules.Storable(targetNode), CreatedAt = time.GetUtcNow(),
+            CreatedBy = TextRules.Storable(createdBy), VmName = TextRules.Storable(identity?.Name), VmCreatedAt = identity?.CreatedAt
         };
         db.Evacuations.Add(row);
         await db.SaveChangesAsync(ct);
         if (disks is { Count: > 0 })
         {
-            db.EvacuationDisks.AddRange(disks.Select(d => new EvacuationDiskRow { EvacuationId = row.Id, Disk = d.Disk, Storage = d.Storage }));
+            db.EvacuationDisks.AddRange(disks.Select(d => new EvacuationDiskRow { EvacuationId = row.Id, Disk = TextRules.Storable(d.Disk), Storage = TextRules.Storable(d.Storage) }));
             await db.SaveChangesAsync(ct);
         }
 

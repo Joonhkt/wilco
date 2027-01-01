@@ -51,7 +51,10 @@ public enum DockerVerb
     Revert,
 
     /// <summary>"Check rights" of a host: account, docker group, plugins, stacks folder; read only.</summary>
-    Rights
+    Rights,
+
+    /// <summary>End of what a closed terminal left in its container.</summary>
+    EndTerminal
 }
 
 /// <summary>
@@ -60,7 +63,12 @@ public enum DockerVerb
 ///     script checks it, <see cref="DockerReadRules" />); null: a write action, refused in read only.
 /// </summary>
 public sealed record DockerCommand(DockerVerb Verb, string Script, DockerTargetKind? Kind = null, string? Name = null, DockerAction? Action = null,
-    string? Directory = null, string? Service = null, bool Stats = true, string? ReadOnly = null);
+    string? Directory = null, string? Service = null, bool Stats = true, string? ReadOnly = null)
+{
+    /// <summary>Changes the host or opens a shell on it: never sent before a person compared the fingerprint of the host. An unlisted kind counts as a change.</summary>
+    public bool Modifies => Verb is not (DockerVerb.Check or DockerVerb.Read or DockerVerb.ReadFiles or DockerVerb.Logs or DockerVerb.CheckUpdates or DockerVerb.DiskUsage
+        or DockerVerb.Snapshot or DockerVerb.Rights);
+}
 
 /// <summary>
 ///     Docker commands sent over SSH to the account of the docker group, like Dockge: each value coming from outside is validated first
@@ -70,6 +78,22 @@ public static class DockerCommands
 {
     /// <summary>Compose output without colors or bars (readable in the output of a job).</summary>
     public const string Compose = "docker compose --ansi never";
+
+    /// <summary>Exit code of <see cref="CreateStack" />: the account may not write in the stacks folder.</summary>
+    public const int NoFolderExit = 69;
+
+    /// <summary>Exit code of <see cref="SaveFiles" /> and <see cref="WriteFile" />: the file in place cannot keep its permissions and owner; nothing is written.</summary>
+    public const int OwnerExit = 64;
+
+    /// <summary>
+    ///     <c>may old new</c>: whether the old file can be replaced; <c>put new old</c> replaces it, permissions and owner kept: renamed, or, when the
+    ///     account may not give a file away, written into the old one (put back if it fails). <c>stat</c>: BusyBox has no <c>--reference</c>.
+    /// </summary>
+    private const string Put =
+        "keep() { o=$(stat -L -c %u:%g \"$1\") && m=$(stat -L -c %a \"$1\") && chown \"$o\" \"$2\" && chmod \"$m\" \"$2\"; } 2>/dev/null; " +
+        "may() { keep \"$1\" \"$2\" || [ -w \"$1\" ]; }; " +
+        "put() { if keep \"$2\" \"$1\"; then mv -f \"$1\" \"$2\"; return; fi; b=$(mktemp \"$1.XXXXXX\") && cat \"$2\" > \"$b\" || { rm -f \"$b\"; return 1; }; " +
+        "cat \"$1\" > \"$2\" || { cat \"$b\" > \"$2\"; rm -f \"$b\"; return 1; }; rm -f \"$b\" \"$1\"; }; ";
 
     /// <summary>Text in single quotes for sh: "l'app" becomes 'l'\''app'.</summary>
     public static string Quote(string value) => "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
@@ -102,13 +126,13 @@ public static class DockerCommands
     /// <summary>"Try": version of the Docker server, then the number of Compose stacks ("piles=2", <see cref="DockerOutput.Check" />).</summary>
     /// <summary>
     ///     Images in use by a stack, before "Update": one "service|image|ID|digest" line per container
-    ///     (<see cref="DockerRevertRules.Parse" />). Read only.
+    ///     (<see cref="DockerRevertRules.Parse" />), all of them or a failure (code 61): "Update" then does not start. Read only.
     /// </summary>
     public static DockerCommand Snapshot(DockerStackDto stack)
     {
         ArgumentNullException.ThrowIfNull(stack);
-        const string loop = "for c in $(docker ps -aq --filter \"label=com.docker.compose.project=$p\"); do " +
-                            "r=$(docker inspect -f '{{index .Config.Labels \"com.docker.compose.service\"}}|{{.Config.Image}}|{{.Image}}' \"$c\") || continue; " +
+        const string loop = "l=$(docker ps -aq --filter \"label=com.docker.compose.project=$p\") || exit 61; for c in $l; do " +
+                            "r=$(docker inspect -f '{{index .Config.Labels \"com.docker.compose.service\"}}|{{.Config.Image}}|{{.Image}}' \"$c\") || exit 61; " +
                             "id=${r##*|}; d=$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' \"$id\" 2>/dev/null); echo \"$r|$d\"; done";
         return new DockerCommand(DockerVerb.Snapshot, $"p={Quote(stack.Name)}; {loop}; true", DockerTargetKind.Stack, stack.Name, Directory: stack.Directory);
     }
@@ -197,7 +221,7 @@ public static class DockerCommands
     /// <summary>
     ///     Delete a stack without container: removes its "stacks folder/name" folder (compose.yaml and .env). The name is that of a valid
     ///     stack (<see cref="Validation.DockerValidator.Stack" />, neither "." nor ".." nor "/"), the path quoted and always under the stacks
-    ///     root; refused (code 4) if Docker still keeps a container of the project, even stopped. Same action as "Delete" (<see cref="DockerAction.Remove" />).
+    ///     root; refused if Docker still keeps a container of the project, even stopped (code 4), or does not answer (code 5). Same action as "Delete" (<see cref="DockerAction.Remove" />).
     /// </summary>
     public static DockerCommand RemoveEmptyStack(string stacksDir, string name)
     {
@@ -207,7 +231,8 @@ public static class DockerCommands
         var path = $"{stacksDir.Trim().TrimEnd('/')}/{name}";
         var dir = Quote(path);
         return new DockerCommand(DockerVerb.Action,
-            $"[ -d {dir} ] || exit 3; [ -z \"$(docker ps -a -q --filter {Quote("label=com.docker.compose.project=" + name)})\" ] || {{ echo 'containers remain'; exit 4; }}; rm -rf -- {dir}",
+            $"[ -d {dir} ] || exit 3; left=$(docker ps -a -q --filter {Quote("label=com.docker.compose.project=" + name)}) || {{ echo 'docker does not answer'; exit 5; }}; "
+            + $"[ -z \"$left\" ] || {{ echo 'containers remain'; exit 4; }}; rm -rf -- {dir}",
             DockerTargetKind.Stack, name, DockerAction.Remove, path);
     }
 
@@ -255,19 +280,22 @@ public static class DockerCommands
     /// <summary>
     ///     Saves the compose file of the stack and .env received on standard input (two base64 lines, <see cref="DockerOutput.FilesInput" />):
     ///     written to unique temporary files of the folder (mktemp, umask 077), validated by <c>docker compose config -q</c> for this
-    ///     project, then put in place with the permissions and owner of the old file; if refused, nothing changes (code 4, the Compose
-    ///     error as output). An empty .env is only created if it existed; a new .env stays 0600.
+    ///     project, then put in place with the permissions and owner of the old file (impossible: <see cref="OwnerExit" />); if refused, nothing
+    ///     changes (code 4, the Compose error as output). An empty .env is only created if it existed; a new .env stays 0600.
     /// </summary>
     /// <summary>
-    ///     New stack: "stacks folder/name" folder created (existing: code 5), compose.yaml and .env (base64, one line each,
+    ///     New stack: "stacks folder/name" folder created (existing: code 5; not allowed: <see cref="NoFolderExit" />), compose.yaml and .env (base64, one line each,
     ///     on standard input) written with 600, validated by "docker compose config" (refusal: folder removed, code 4), then started
     ///     ("up -d", images pulled: the output is followed).
     /// </summary>
     public static DockerCommand CreateStack(string stacksDir, string name)
     {
+        var parent = Quote(stacksDir.TrimEnd('/') + "/");
         var dir = Quote($"{stacksDir.TrimEnd('/')}/{name}");
+        // The last level without "-p": of two creations at the same moment, only one makes the folder, the other one does not touch it.
         return new DockerCommand(DockerVerb.CreateStack,
-            $"[ -e {dir} ] && exit 5; umask 077; read -r c; read -r e; mkdir -p {dir} && cd {dir} || exit 3; " +
+            $"[ -e {dir} ] && exit 5; umask 077; read -r c && read -r e || exit 3; mkdir -p {parent} || exit {NoFolderExit}; " +
+            $"mkdir {dir} 2>/dev/null || {{ [ -e {dir} ] && exit 5; exit {NoFolderExit}; }}; cd {dir} || exit 3; " +
             "printf '%s' \"$c\" | base64 -d > compose.yaml && printf '%s' \"$e\" | base64 -d > .env || exit 3; [ -s .env ] || rm -f .env; " +
             $"{Compose} -p {Quote(name)} config -q || {{ cd / && rm -rf {dir}; exit 4; }}; " +
             $"{Compose} -p {Quote(name)} up -d 2>&1",
@@ -287,16 +315,16 @@ public static class DockerCommands
 
     /// <summary>
     ///     Writes a file (content in base64 on the first line of the input) next to its destination then renames it; permissions and
-    ///     owner of the file in place kept, 644 otherwise. The folder must exist.
+    ///     owner of the file in place kept (impossible: <see cref="OwnerExit" />, nothing is written), 644 for a new one. The folder must exist.
     /// </summary>
     public static DockerCommand WriteFile(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
         var file = Quote(path);
         return new DockerCommand(DockerVerb.WriteFile,
-            $"read -r c; d=$(dirname {file}); [ -d \"$d\" ] || exit 3; t=$(mktemp \"$d/.wilco-write.XXXXXX\") || exit 3; trap 'rm -f \"$t\"' EXIT; " +
+            $"{Put}read -r c || exit 3; d=$(dirname {file}); [ -d \"$d\" ] || exit 3; t=$(mktemp \"$d/.wilco-write.XXXXXX\") || exit 3; trap 'rm -f \"$t\"' EXIT; " +
             "printf '%s' \"$c\" | base64 -d > \"$t\" || exit 3; " +
-            $"{{ [ -f {file} ] && chmod --reference={file} \"$t\" && chown --reference={file} \"$t\"; }} 2>/dev/null || chmod 644 \"$t\"; mv -f \"$t\" {file} || exit 3");
+            $"if [ -f {file} ]; then may {file} \"$t\" || exit {OwnerExit}; put \"$t\" {file}; else chmod 644 \"$t\" && mv -f \"$t\" {file}; fi || exit 3");
     }
 
     public static DockerCommand SaveFiles(DockerStackDto stack)
@@ -304,13 +332,14 @@ public static class DockerCommands
         ArgumentNullException.ThrowIfNull(stack);
         var file = Quote(stack.ComposeFile);
         return new DockerCommand(DockerVerb.SaveFiles,
-            $"cd {Quote(stack.Directory)} || exit 3; umask 077; read -r c; read -r e; " +
+            $"{Put}cd {Quote(stack.Directory)} || exit 3; umask 077; read -r c && read -r e || exit 3; " +
             "t=$(mktemp ./.wilco-compose.XXXXXX) || exit 3; u=$(mktemp ./.wilco-env.XXXXXX) || { rm -f \"$t\"; exit 3; }; " +
             "trap 'rm -f \"$t\" \"$u\"' EXIT; " +
             "printf '%s' \"$c\" | base64 -d > \"$t\" && printf '%s' \"$e\" | base64 -d > \"$u\" || exit 3; " +
             $"{Compose} -p {Quote(stack.Name)} -f \"$t\" --env-file \"$u\" config -q || exit 4; " +
-            $"{{ chmod --reference={file} \"$t\"; chown --reference={file} \"$t\"; }} 2>/dev/null; mv -f \"$t\" {file} || exit 3; " +
-            "if [ -f .env ]; then { chmod --reference=.env \"$u\"; chown --reference=.env \"$u\"; } 2>/dev/null; mv -f \"$u\" .env || exit 3; " +
+            $"{{ [ ! -f {file} ] || may {file} \"$t\"; }} && {{ [ ! -f .env ] || may .env \"$u\"; }} || exit {OwnerExit}; " +
+            $"if [ -f {file} ]; then put \"$t\" {file}; else mv -f \"$t\" {file}; fi || exit 3; " +
+            "if [ -f .env ]; then put \"$u\" .env || exit 3; " +
             "elif [ -s \"$u\" ]; then mv -f \"$u\" .env || exit 3; fi",
             DockerTargetKind.Stack, stack.Name, Directory: stack.Directory);
     }
@@ -353,12 +382,29 @@ public static class DockerCommands
     /// <summary>
     ///     Terminal in a container: launched directly by the SSH channel in command mode with a pseudo-terminal (never typed into an interactive
     ///     shell of the host, which a Ctrl+C would leave open), a single command replaced by docker exec; bash if it exists, otherwise sh.
-    ///     The channel closes with it.
+    ///     The channel closes with it. <paramref name="mark" />: to find its shell again (<see cref="EndTerminal" />).
     /// </summary>
-    public static DockerCommand Terminal(string container) =>
+    public static DockerCommand Terminal(string container, string mark) =>
         new(DockerVerb.Terminal,
-            $"exec docker exec -it -e TERM=xterm-256color {Quote(container)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
+            $"exec docker exec -it -e TERM=xterm-256color -e WILCO_TERMINAL={mark} {Quote(container)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
             DockerTargetKind.Container, container);
+
+    /// <summary>
+    ///     Run in the container, with the mark of a terminal: the end of <c>docker exec</c> does not end what it started. Its shell, head of a
+    ///     session with a terminal, is told that the terminal hung up, then killed; the system hangs up on the rest, and what <c>nohup</c> started
+    ///     goes on. The marks are read without any program, which the image may not have.
+    /// </summary>
+    private const string HangUp =
+        """
+        a=$1 t=; for p in /proc/[0-9]*; do m= s=
+        { while IFS= read -r l || [ -n "$l" ]; do case $l in *"WILCO_TERMINAL=$a"*) m=1;; esac; done < $p/environ; read -r s < $p/stat; } 2>/dev/null
+        set -- ${s##*) }; [ -n "$m" ] && [ "/proc/$4" = $p ] && [ "$5" != 0 ] && t="$t $4"; done
+        [ -z "$t" ] || { kill -HUP $t; sleep 1; kill -KILL $t; } 2>/dev/null; true
+        """;
+
+    /// <summary>Ends the shell of a closed terminal (<see cref="Terminal" />) and what runs in it.</summary>
+    public static DockerCommand EndTerminal(string container, string mark) =>
+        new(DockerVerb.EndTerminal, $"docker exec {Quote(container)} sh -c {Quote(HangUp.ReplaceLineEndings("\n"))} sh {mark}", DockerTargetKind.Container, container);
 
     /// <summary>
     ///     Command to paste on the server, as root: wilco's public key placed in authorized_keys of the account (created

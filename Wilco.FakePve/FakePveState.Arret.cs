@@ -19,6 +19,9 @@ public sealed partial class FakePveState
         }
     }
 
+    /// <summary>Tests: VMs whose migration task fails, as long as they are listed (the VM stays on its node, without a lock).</summary>
+    internal HashSet<int> MigrationFails { get; } = [];
+
     /// <summary>Under lock, at the end of the task: true if this stop must fail (one fewer left to fail).</summary>
     private bool PowerFails(int vmId, string action)
     {

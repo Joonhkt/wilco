@@ -1,6 +1,4 @@
-@inject IProxmoxApiClient _Api
-@inject GuestActionRunner _Runner
-@inject AccessState _Access
+@inherits GuestPanelForm
 
 @*
     "Move the disks…" window, opened by the square of the Disks tile of the summary: disks ticked, target
@@ -9,7 +7,7 @@
     fails). Target and arming at the bottom of the window (OperationTargetCard), button that acts directly; audit like any operation (the API
     checks everything again: DiskMovePlanner).
 *@
-<DetailDialog @ref="_Dialog" Title="@DialogTitle" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+<DetailDialog @ref="_Dialog" Title="@DialogTitle" CssClass="vm-dialog" OnClose="OnClosed" CloseLabel="@T("Annuler")">
     <ChildContent>
         <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
 
@@ -147,7 +145,7 @@
         @if (!ScheduleMode)
         {
             <ApiErrorAlert Error="_ActionError"/>
-            <OperationTargetCard @ref="_TargetCard" Target="OperationTarget" HeavyTargetName="@(DeleteSnapshots ? Guest.Summary.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
+            <OperationTargetCard Target="OperationTarget" HeavyTargetName="@(DeleteSnapshots ? Guest.Summary.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </ChildContent>
     <Footer>
@@ -161,10 +159,12 @@
         }
         else
         {
+        // Another button (@key) once the snapshots go too: a click sent before it was displayed keeps the meaning of the previous one.
+        var snapshotsGo = DeleteSnapshots;
         <DisabledReason Reason="@(Locked ? GuestLockRules.Tooltip : Refusal)" Above="true" CssClass="vm-dialog-primary">
-        <button type="button" class="btn btn-cmd @(Request.DeleteSource || Request.StopAndRestart ? "btn-danger" : "btn-primary") vm-dialog-primary"
-                disabled="@(Moves.Count == 0 || Refusal is not null || _Access.IsViewingAs || Locked || _Busy || !_Ready)"
-                title="@(Locked ? GuestLockRules.Tooltip : Refusal)" @onclick="MoveAsync">
+        <button type="button" @key="snapshotsGo" class="btn btn-cmd @(Request.DeleteSource || Request.StopAndRestart ? "btn-danger" : "btn-primary") vm-dialog-primary"
+                disabled="@(!CanAct || Moves.Count == 0 || Refusal is not null)"
+                title="@(Locked ? GuestLockRules.Tooltip : Refusal)" @onclick="() => MoveAsync(snapshotsGo)">
             <i class="bi bi-device-hdd" aria-hidden="true"></i> @PrimaryLabel
         </button>
         </DisabledReason>
@@ -173,16 +173,9 @@
 </DetailDialog>
 
 @code {
-    private DetailDialog? _Dialog;
-    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
-    private ErrorDetail? _ActionError;
-
-    private OperationTargetCard? _TargetCard;
-    private bool _Ready;
     private IReadOnlyList<StorageSummary> _Storages = [];
     private ErrorDetail? _Error;
     private bool _Loading;
-    private bool _Busy;
     private readonly HashSet<string> _Chosen = new(StringComparer.Ordinal);
     private string? _Target;
     private bool _PerDisk;
@@ -201,16 +194,6 @@
     }
     private bool _Opened;
     private bool _StopAndRestart = true;
-
-    [Parameter, EditorRequired]
-    public GuestDetailDto Guest { get; set; } = null!;
-
-    [Parameter, EditorRequired]
-    public DatacenterRef Datacenter { get; set; } = null!;
-
-    /// <summary>VM locked by a task: the move waits for the end, the button is greyed out.</summary>
-    [Parameter]
-    public bool Locked { get; set; }
 
     /// <summary>
     ///     Names of the VM's snapshots, if read (read again live by the page): with them Proxmox refuses to delete the source, which is kept.
@@ -231,8 +214,9 @@
             _SeenSnapshots = [.. names];
     }
 
-    [Parameter]
-    public EventCallback OnChanged { get; set; }
+    /// <summary>Unfolded in the Disks window: opened as soon as it is placed there. The scheduler opens it itself.</summary>
+    [CascadingParameter(Name = PanelWindow.Hosted)]
+    public bool Inline { get; set; }
 
     /// <summary>Scheduling mode (scheduler): same fields, no arming; "Confirm the action" returns the chosen storage instead of moving.</summary>
     [Parameter]
@@ -300,6 +284,8 @@
         ? T("Coupure le temps de la copie · l'un après l'autre · 1 tâche")
         : Guest.Summary.IsRunning ? T("À chaud · l'un après l'autre · 1 tâche") : T("VM arrêtée · l'un après l'autre · 1 tâche");
 
+    protected override Task OnInitializedAsync() => Inline ? ShowAsync() : Task.CompletedTask;
+
     /// <summary>Opens the window: data disks ticked, and reads the node's storages.</summary>
     public async Task ShowAsync()
     {
@@ -317,8 +303,6 @@
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
-        if (_TargetCard is not null)
-            await _TargetCard.ResetAsync();
         await LoadStoragesAsync();
     }
 
@@ -349,8 +333,6 @@
         }
     }
 
-
-
     /// <summary>Bytes received by this storage if the disks all go there, and whether it has room.</summary>
     private static (long Incoming, bool Fits) PlanFor(StorageSummary storage, IReadOnlyList<GuestDisk> disks)
     {
@@ -376,9 +358,9 @@
         return string.Join(" · ", new[] { kind, size, disk.Storage }.Where(p => !string.IsNullOrEmpty(p)));
     }
 
-    private async Task MoveAsync()
+    private async Task MoveAsync(bool snapshotsGo)
     {
-        if (_Busy)
+        if (_Busy || !_Ready || Locked || Refusal is not null || snapshotsGo != DeleteSnapshots)
             return;
 
         var request = Request;
@@ -386,14 +368,6 @@
             return;
         var g = Guest.Summary;
         var title = string.Format(CultureInfo.CurrentCulture, Messages.Ui_MoveDisks_Title, request.Moves.Count, g.Name);
-        _Busy = true;
-        _ActionError = null;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.MoveDisksAsync(Datacenter.Id, g.VmId, request), title, null, error => _ActionError = error);
-        _Busy = false;
-        if (job is null)
-            return;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnChanged.InvokeAsync();
+        await SendAsync(() => _Runner.RunClientInFormAsync(() => _Api.MoveDisksAsync(Datacenter.Id, g.VmId, request), title, null, Refused));
     }
 }

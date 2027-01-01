@@ -61,6 +61,12 @@ public sealed record MaintenanceResumeData
     ///     null (job launched before, or without the option): one server at a time, the previous subtasks.
     /// </summary>
     public IReadOnlyList<ClusterZoneGroup>? Zones { get; init; }
+
+    /// <summary>
+    ///     Machines of the maintenance as they were at launch (name, stable markers): compared before each stop, move and start, also after a restart
+    ///     of the API; empty: job launched before.
+    /// </summary>
+    public IReadOnlyList<GuestIdentity> Guests { get; init; } = [];
 }
 
 /// <summary>
@@ -172,6 +178,18 @@ public static partial class MaintenanceResume
     }
 
     /// <summary>
+    ///     "Set noout" step stopped before its result (failure, interruption) after sending its order: the mark written just before the order
+    ///     (<paramref name="marked" />) falls within the step. A mark written later is someone else's noout, never taken as this job's.
+    /// </summary>
+    public static bool NooutOrdered(JobDto job, DateTimeOffset? marked)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return marked is { } at && job.Steps.Any(s => s.State is JobState.Error or JobState.Interrupted or JobState.Cancelled
+                                                      && s.StartedAt <= at && (s.EndedAt ?? job.EndedAt ?? at) >= at
+                                                      && LanguageScope.InAnyLanguage(() => s.Label == Messages.Maintenance_Step_NooutSet));
+    }
+
+    /// <summary>
     ///     Result of "set noout" when the flag is already there: set by this maintenance before a resume (it remains its own: same result
     ///     as the setting, reread by <see cref="NooutSetByUs" />), otherwise "already set" (it will remain at the end).
     /// </summary>
@@ -212,6 +230,25 @@ public static partial class MaintenanceResume
             .Select(s => s.EndedAt ?? s.StartedAt).Where(at => at is not null).Max();
     }
 
+    /// <summary>
+    ///     Same step, started but not known as succeeded (answer lost, API stopped while sending): start of the last attempt, null if there is none.
+    ///     The request may have gone through all the same: <see cref="PowerWentThrough" /> tells it from the node.
+    /// </summary>
+    public static DateTimeOffset? PowerTriedAt(JobDto job, string node, bool shutdown)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return job.Steps.Where(s => s.State is not (JobState.Ok or JobState.Warning or JobState.Skipped) && LanguageScope.InAnyLanguage(() =>
+                s.Label == string.Format(CultureInfo.CurrentCulture, shutdown ? Messages.Maintenance_Step_NodeShutdown : Messages.Maintenance_Step_Reboot, node)))
+            .Select(s => s.StartedAt).Where(at => at is not null).Max();
+    }
+
+    /// <summary>
+    ///     The request tried at <paramref name="triedAt" /> went through: the node is off, or it started since (uptime shorter than the time elapsed).
+    ///     Online with a longer uptime, or unknown: nothing proves it, the step is done again.
+    /// </summary>
+    public static bool PowerWentThrough(DateTimeOffset triedAt, bool online, long uptimeSeconds, DateTimeOffset now) =>
+        !online || (uptimeSeconds > 0 && uptimeSeconds < (now - triedAt).TotalSeconds);
+
     /// <summary>VMs shut down during the maintenance (succeeded "Éteindre X (101)" steps): restarted at bring-back, by identifier.</summary>
     public static IReadOnlyDictionary<int, string> ShutDown(JobDto job)
     {
@@ -230,17 +267,22 @@ public static partial class MaintenanceResume
 
     /// <summary>
     ///     "Restart the VMs shut down" of a maintenance that ended before completion (interrupted, cancelled, failed): its shut-down VMs (succeeded
-    ///     "Éteindre" steps), not powered back on by it, still noted off on their node and still stopped (<paramref name="stillStopped" />:
+    ///     "Éteindre" steps), not powered back on by it, still noted off on their node and still stopped (<paramref name="noted" />:
     ///     open rows of maintenance_shutdowns whose VM is stopped). Powered back on by hand, by a "Bring back" or by this button: empty.
+    ///     Those noted by this very job count too: the step of a VM whose shutdown was cut did not succeed, and a VM shut down on an answer has none.
     /// </summary>
-    public static IReadOnlyDictionary<int, string> ShutDownLeft(JobDto job, IReadOnlySet<int> stillStopped)
+    public static IReadOnlyDictionary<int, string> ShutDownLeft(JobDto job, IReadOnlyList<ShutDownGuestDto> noted)
     {
         ArgumentNullException.ThrowIfNull(job);
-        ArgumentNullException.ThrowIfNull(stillStopped);
+        ArgumentNullException.ThrowIfNull(noted);
         if (job.Tool != ToolIds.Maintenance || !job.IsFinished || job.State is not (JobState.Interrupted or JobState.Cancelled or JobState.Error))
             return new Dictionary<int, string>();
         var restarted = job.Steps.Where(s => s.State is JobState.Ok or JobState.Warning).Select(s => s.Label).ToHashSet(StringComparer.Ordinal);
-        return ShutDown(job).Where(v => stillStopped.Contains(v.Key)
+        var stillStopped = noted.Select(n => n.VmId).ToHashSet();
+        var shutDown = new Dictionary<int, string>(ShutDown(job));
+        foreach (var guest in noted.Where(n => n.JobId == job.Id))
+            shutDown.TryAdd(guest.VmId, guest.Name);
+        return shutDown.Where(v => stillStopped.Contains(v.Key)
                                         && !restarted.Contains(string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Step_Restart, v.Value, v.Key))
                                         // Old label ("Redémarrer nom (n°)"): a job finished before the update reads the same.
                                         && !restarted.Contains($"Redémarrer {v.Value} ({v.Key})"))

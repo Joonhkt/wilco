@@ -22,7 +22,7 @@ internal static class DockerRelayEndpoint
     public static void MapDockerRelay(this WebApplication app)
     {
         app.Map(Path, (HttpContext http, string sessionId, IApiTokenProvider tokens, IConfiguration configuration, ILoggerFactory loggers, OpenRelays relays) =>
-            HandleAsync(http, $"docker/ws/{sessionId}", sessionId, tokens, configuration, loggers, relays)).RequireAuthorization(new AuthorizeAttribute { Roles = UserRoles.ConsoleVm });
+            HandleAsync(http, $"docker/ws/{sessionId}", sessionId, tokens, configuration, loggers, relays)).RequireAuthorization(new AuthorizeAttribute { Roles = UserRoles.DockerSession });
         app.Map(ShellPath, (HttpContext http, string sessionId, IApiTokenProvider tokens, IConfiguration configuration, ILoggerFactory loggers, OpenRelays relays) =>
             HandleAsync(http, $"node-shell/ws/{sessionId}", sessionId, tokens, configuration, loggers, relays)).RequireAuthorization(new AuthorizeAttribute { Roles = UserRoles.NodeShell });
     }

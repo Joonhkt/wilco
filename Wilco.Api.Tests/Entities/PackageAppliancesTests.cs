@@ -62,10 +62,11 @@ public sealed class PackageAppliancesTests
             Assert.That(script, Does.Not.Contain("@APP").And.Not.Contain("@TNPY@"));
             Assert.That(script, Does.Contain("pfSense-upgrade -y -R").And.Contain("opnsense-update -p").And.Contain("opnsense-update -bk")
                 .And.Contain("update.run").And.Contain("update.check_available").And.Contain("daemon -f"));
-            Assert.That(NodeSshRules.PackagesApplianceRun, Does.Contain("\\\"reboot\\\": false").And.Not.Contain("\\\"reboot\\\": true"));
-            Assert.That(NodeSshRules.PackagesApplianceRun + NodeSshRules.PackagesAppliancePending, Does.Not.Contain("opnsense-update -u").And.Not.Contain(" -r ")
+            var (run, pending) = (NodeScriptParts.Quoted("pkg_run"), NodeScriptParts.Quoted("pkg_pending"));
+            Assert.That(run, Does.Contain("\\\"reboot\\\": false").And.Not.Contain("\\\"reboot\\\": true"));
+            Assert.That(run + pending, Does.Not.Contain("opnsense-update -u").And.Not.Contain(" -r ")
                 .And.Not.Contain("system.reboot").And.Not.Contain("shutdown").And.Not.Contain("/sbin/reboot"));
-            foreach (var part in new[] { NodeSshRules.PackagesApplianceTool, NodeSshRules.PackagesApplianceRun, NodeSshRules.PackagesAppliancePending, NodeSshRules.PackagesTrueNasPy })
+            foreach (var part in new[] { run, pending })
                 Assert.That(part.All(c => c < 128 && c != '\''), Is.True, "pur ASCII, sans apostrophe : " + part[..40]);
         }
 

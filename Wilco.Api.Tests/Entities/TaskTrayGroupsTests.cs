@@ -15,6 +15,7 @@ public sealed class TaskTrayGroupsTests
         Scenarios.Run(
             ("Reload_WhenATaskFinishedDuringADisconnection_ShouldTakeItsEnd", Reload_WhenATaskFinishedDuringADisconnection_ShouldTakeItsEnd),
             ("Build_ShouldGroupTheTasksOfAJobUnderIt", Build_ShouldGroupTheTasksOfAJobUnderIt),
+            ("Outdated_WhenTheEndWasPushedDuringTheReading_ShouldKeepIt", Outdated_WhenTheEndWasPushedDuringTheReading_ShouldKeepIt),
             ("ReloadJobs_WhenAJobFinishedDuringADisconnection_ShouldTakeItsEnd", ReloadJobs_WhenAJobFinishedDuringADisconnection_ShouldTakeItsEnd),
             ("ShownAtLoad_WhenARestartInterruptedAJobLately_ShouldShowItWithTheRunningOnes", ShownAtLoad_WhenARestartInterruptedAJobLately_ShouldShowItWithTheRunningOnes),
             ("Build_WhenAJobRunsWithoutVisibleTask_ShouldStillShowIt", Build_WhenAJobRunsWithoutVisibleTask_ShouldStillShowIt),
@@ -93,6 +94,18 @@ public sealed class TaskTrayGroupsTests
                 Assert.That(entries[0].Tasks.Select(t => t.Upid), Is.EqualTo(new[] { "u2", "u1" }), "la plus récente d'abord");
                 Assert.That(entries[1].IsJob, Is.False);
                 Assert.That(entries[1].Tasks.Single().Upid, Is.EqualTo("u3"));
+            });
+        }
+
+        void Outdated_WhenTheEndWasPushedDuringTheReading_ShouldKeepIt()
+        {
+            var shown = new Dictionary<string, JobDto> { ["j1"] = Job("j1", JobState.Ok), ["j2"] = Job("j2", JobState.Running) };
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(TaskTrayGroups.Outdated(shown, Job("j1", JobState.Running)), Is.True, "sa fin est déjà affichée");
+                Assert.That(TaskTrayGroups.Outdated(shown, Job("j2", JobState.Ok)), Is.False);
+                Assert.That(TaskTrayGroups.Outdated(shown, Job("j3", JobState.Running)), Is.False, "pas encore connue");
             });
         }
 

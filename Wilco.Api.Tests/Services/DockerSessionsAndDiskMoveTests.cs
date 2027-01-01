@@ -43,10 +43,15 @@ public sealed class DockerSessionsAndDiskMoveTests
         void Dialogs_WhenTheApiRefuses_ShouldShowTheErrorInsideTheWindow()
         {
             var root = RepositoryRoot();
+            // The forms unfolded in the Disks and Network windows hand their refusals to their common base.
+            var shared = ReadSource(Path.Combine(root, "Wilco.Web/Shared/Components/Dialog/GuestPanelForm.cs"));
             var missing = _DialogsWithActionError.Where(f =>
             {
                 var text = Component(Path.Combine(root, f));
-                return !text.Contains("<ApiErrorAlert Error=\"_ActionError\"", StringComparison.Ordinal) || !text.Contains("_ActionError = error", StringComparison.Ordinal);
+                if (text.Contains("@inherits GuestPanelForm", StringComparison.Ordinal) && text.Contains("Refused));", StringComparison.Ordinal))
+                    text += shared;
+                return !text.Contains("<ApiErrorAlert Error=\"_ActionError\"", StringComparison.Ordinal) || !text.Contains("_ActionError = error", StringComparison.Ordinal)
+                       && !text.Contains("_ActionError = _Openings.IsCurrent(opening) ? error : _ActionError", StringComparison.Ordinal);
             }).ToList();
 
             Assert.That(missing, Is.Empty, "un refus de l'API s'affiche dans la fenêtre (onError), pas en toast sous elle");

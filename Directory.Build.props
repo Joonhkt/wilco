@@ -7,7 +7,7 @@
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <NeutralLanguage>fr</NeutralLanguage>
     <!-- Version of the application (shown at the top of the sidebar, followed by the build time), tagged vX.Y.Z in git. -->
-    <Version>1.0.0-beta.3</Version>
+    <Version>1.0.0-beta.4</Version>
 
     <!-- Concurrent "workstation" garbage collector: wilco's containers are small, so contained memory is preferred there to
          the maximum throughput of the server mode. -->

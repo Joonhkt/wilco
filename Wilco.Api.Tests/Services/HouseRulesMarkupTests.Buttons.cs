@@ -74,7 +74,7 @@ public sealed partial class HouseRulesMarkupTests
         var unguarded = new List<string>();
         foreach (var file in WebFiles(".razor"))
         {
-            var code = RazorComment().Replace(ReadSource(file), "") + (File.Exists(file + ".cs") ? "\n" + ReadSource(file + ".cs") : "");
+            var code = ComponentWithBase(file);
             var names = SendHandlerAttribute().Matches(code).SelectMany(m => AsyncName().Matches(m.Groups[1].Value)).Select(m => m.Value).Distinct();
             foreach (var name in names)
             {
@@ -113,14 +113,15 @@ public sealed partial class HouseRulesMarkupTests
         var stale = new List<string>();
         foreach (var file in WebFiles(".razor"))
         {
-            var code = RazorComment().Replace(ReadSource(file), "") + (File.Exists(file + ".cs") ? "\n" + ReadSource(file + ".cs") : "");
+            var code = ComponentWithBase(file);
             var flags = EarlyReturn().Matches(code).Select(m => m.Groups[1].Value.Trim()).Where(c => Regex.IsMatch(c, @"^_[A-Z]\w*$"))
                 .Where(f => Regex.IsMatch(code, @"\bbool\s+" + f + @"\b") && Regex.IsMatch(code, @"\b" + f + @"\s*=\s*true")).Distinct().ToList();
             if (flags.Count == 0 || OpenResetPending.Contains(WebRelative(file)))
                 continue;
-            foreach (Match open in Regex.Matches(code, @"public\s+(?:async\s+)?Task\s+(\w+)\s*\([^)]*\)\s*\{"))
+            foreach (Match open in Regex.Matches(code, @"public\s+(?:override\s+)?(?:async\s+)?Task\s+(\w+)\s*\([^)]*\)\s*\{"))
             {
-                if (MethodBody(code, open.Groups[1].Value) is { } body && body.Contains(".ShowAsync(", StringComparison.Ordinal))
+                if (MethodBody(code, open.Groups[1].Value) is { } body
+                    && (body.Contains(".ShowAsync(", StringComparison.Ordinal) || body.Contains("base.OpenAsync(", StringComparison.Ordinal)))
                     stale.AddRange(flags.Where(f => !Regex.IsMatch(body, @"\b" + f + @"\s*=\s*false")).Select(f => $"{WebRelative(file)} {open.Groups[1].Value} {f}"));
             }
         }
@@ -138,9 +139,17 @@ public sealed partial class HouseRulesMarkupTests
         }
     }
 
+    /// <summary>Markup and code of a component, with its base class of Shared/Components/Dialog if it has one: the send and its guard may be there (GuestPanelForm).</summary>
+    private static string ComponentWithBase(string file)
+    {
+        var code = RazorComment().Replace(ReadSource(file), "") + (File.Exists(file + ".cs") ? "\n" + ReadSource(file + ".cs") : "");
+        var parent = Path.Combine(RepositoryRoot(), "Wilco.Web", "Shared", "Components", "Dialog", Regex.Match(code, @"@inherits (\w+)").Groups[1].Value + ".cs");
+        return File.Exists(parent) ? code + "\n" + ReadSource(parent) : code;
+    }
+
     private static string? MethodBody(string code, string name)
     {
-        var m = Regex.Match(code, @"(?:private|protected|internal|public)[^\n;=]*\basync\s+Task(?:<[^>]*>)?\s+" + name + @"\s*\([^)]*\)\s*\{");
+        var m = Regex.Match(code, @"(?:private|protected|internal|public)[^\n;=]*\basync\s+Task(?:<[^>]*>)?\s+" + name + @"(?:<\w+>)?\s*\([^)]*\)(?:\s*where[^{]*)?\s*\{");
         if (!m.Success)
             return null;
         var (i, depth) = (m.Index + m.Length, 1);

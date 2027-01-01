@@ -75,9 +75,10 @@ public sealed class LaboPageMarkupTests
     {
         var source = ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Api", "Services", "LaboService.Schedule.cs"));
         var loop = source[source.IndexOf("foreach (var env in envs)", StringComparison.Ordinal)..];
-        var firstArm = loop.IndexOf("arming.Arm(", StringComparison.Ordinal);
+        var firstArm = loop.IndexOf("await OpenPassAsync(", StringComparison.Ordinal);
         Assert.That(firstArm, Is.GreaterThan(loop.IndexOf("LaboRules.DeletionDue(", StringComparison.Ordinal)), "armé après le test « suppression due »");
-        Assert.That(loop[..loop.IndexOf("LaboRules.DeletionDue(", StringComparison.Ordinal)], Does.Not.Contain("arming.Arm("));
-        Assert.That(Regex.Count(loop, Regex.Escape("arming.Arm(")), Is.EqualTo(2), "suppression, puis les autres gestes");
+        Assert.That(loop[..loop.IndexOf("LaboRules.DeletionDue(", StringComparison.Ordinal)], Does.Not.Contain("await OpenPassAsync("));
+        Assert.That(Regex.Count(loop, Regex.Escape("await OpenPassAsync(")), Is.EqualTo(2), "suppression, puis les autres gestes");
+        Assert.That(source, Does.Not.Contain("arming.Arm("), "le compte technique n'est jamais armé");
     }
 }

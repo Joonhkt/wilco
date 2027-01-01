@@ -9,7 +9,8 @@ using static Entities.Localization.Text;
 namespace Entities.Services;
 
 /// <summary>PBS storage of a datacenter (GET /storage, type pbs): what says it is common to two datacenters.</summary>
-public sealed record RelocationPbsStorage(string Id, string Server, string? Datastore, string? Namespace, bool Enabled = true);
+public sealed record RelocationPbsStorage(string Id, string Server, string? Datastore, string? Namespace, bool Enabled = true, int? Port = null,
+    string? Fingerprint = null, string? EncryptionKey = null);
 
 /// <summary>What the destination offers to network cards: its VNets, the VLANs already seen there and the bridges of its nodes.</summary>
 public sealed record RelocationTarget(IReadOnlyList<NetworkVnet> Vnets, IReadOnlySet<int> KnownVlans, IReadOnlySet<string> Bridges);
@@ -49,8 +50,9 @@ public static class RelocationRules
     }
 
     /// <summary>
-    ///     Common PBS: an active PBS storage on each side on the same server, the same datastore and the same namespace (a backup made
-    ///     at the source can then be read at the destination). The first pair found, null otherwise.
+    ///     Common PBS: an active PBS storage on each side on the same server (name, port and, if both are known, certificate), the same datastore,
+    ///     the same namespace and the encryption key of the source (a backup made at the source can then be read at the destination). The first pair
+    ///     found, null otherwise.
     /// </summary>
     public static (string Source, string Target)? CommonPbs(IEnumerable<RelocationPbsStorage> source, IEnumerable<RelocationPbsStorage> destination)
     {
@@ -60,6 +62,8 @@ public static class RelocationRules
         foreach (var s in source.Where(s => s.Enabled).OrderBy(s => s.Id, StringComparer.Ordinal))
         {
             if (targets.OrderBy(t => t.Id, StringComparer.Ordinal).FirstOrDefault(t => SameServer(s.Server, t.Server)
+                    && (s.Port ?? PbsPort) == (t.Port ?? PbsPort) && SameKey(s.Fingerprint, t.Fingerprint, missing: true)
+                    && SameKey(s.EncryptionKey, t.EncryptionKey, missing: string.IsNullOrWhiteSpace(s.EncryptionKey))
                     && string.Equals(s.Datastore ?? "", t.Datastore ?? "", StringComparison.Ordinal)
                     && string.Equals(PbsContentRules.Namespace(s.Namespace), PbsContentRules.Namespace(t.Namespace), StringComparison.Ordinal)) is { } target)
                 return (s.Id, target.Id);
@@ -318,12 +322,16 @@ public static class RelocationRules
     /// <summary>VMs handled at the same time: those requested, at least 1, at most the set ceiling and the number of VMs.</summary>
     public static int Parallelism(int requested, int max, int count) => Math.Clamp(requested, 1, Math.Max(1, Math.Min(max, count)));
 
-    /// <summary>Is the reminder of the kept VM due: VM still kept (moved or returned), date reached.</summary>
+    /// <summary>Is the reminder of the kept VM due: VM still kept (<see cref="IsKept" />), date reached.</summary>
     public static bool ReminderDue(DateTimeOffset now, RelocationState state, DateTimeOffset? reminderAt) =>
-        state is RelocationState.Done or RelocationState.Returned && reminderAt is { } at && at <= now;
+        IsKept(state, reminderAt) && reminderAt is { } at && at <= now;
 
-    /// <summary>VM still kept stopped (original, or copy after a return): it has a reminder and can be deleted.</summary>
-    public static bool IsKept(RelocationState state) => state is RelocationState.Done or RelocationState.Returned;
+    /// <summary>
+    ///     VM still kept stopped (original, or copy after a return): it has a reminder and can be deleted. A move that failed only keeps
+    ///     its original if its whole copy had arrived: it then has a reminder.
+    /// </summary>
+    public static bool IsKept(RelocationState state, DateTimeOffset? reminderAt) =>
+        state is RelocationState.Done or RelocationState.Returned || (state == RelocationState.Failed && reminderAt is not null);
 
     /// <summary>
     ///     Is the VM kept from a move (closed at <paramref name="closedAt" />) one of the VMs whose life under their number has just ended
@@ -341,7 +349,7 @@ public static class RelocationRules
     ///     it is not a leftover lock; null otherwise. The most recent if it was several times.
     /// </summary>
     public static RelocationDto? KeptCopy(IEnumerable<RelocationDto> kept, string datacenterId, int vmId) =>
-        kept.LastOrDefault(r => IsKept(r.State) && r.KeptVmId == vmId && string.Equals(r.KeptDatacenterId, datacenterId, StringComparison.Ordinal));
+        kept.LastOrDefault(r => IsKept(r.State, r.ReminderAt) && r.KeptVmId == vmId && string.Equals(r.KeptDatacenterId, datacenterId, StringComparison.Ordinal));
 
     /// <summary>
     ///     Destination node of a VM: the online node with the most free RAM (when equal, the first by name), never a node without KVM
@@ -423,6 +431,13 @@ public static class RelocationRules
 
     private static string? Option(string? value, string key) =>
         value?.Split(',').Select(p => p.Trim()).FirstOrDefault(p => p.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..];
+
+    /// <summary>Port of a PBS whose storage gives none.</summary>
+    private const int PbsPort = 8007;
+
+    /// <summary>Same fingerprint; one of the two missing: <paramref name="missing" />.</summary>
+    private static bool SameKey(string? a, string? b, bool missing) =>
+        string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b) ? missing : string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static bool SameServer(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 

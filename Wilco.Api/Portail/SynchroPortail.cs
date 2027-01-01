@@ -27,7 +27,8 @@ public interface IExecuteurGestesPortail
 }
 
 /// <summary>
-///     Execution of the portal actions: the VM is re-read in the inventory (its node may have changed), then the
+///     Execution of the portal actions: the settings, the client and the VM are re-read right before (its turn may come long after the
+///     judgement; the VM may have changed node or pool), then the
 ///     action goes out as a signed <see cref="Geste" /> (never as a write) to the only connector of the VM's production, in the name of the
 ///     portal's service account (<see cref="PortailZone.Principal" />: without human arming, bounded by the core's setting then by the
 ///     connector's one). Each request is audited (accepted, refused, executed, failed) with the client and the portal person.
@@ -38,7 +39,9 @@ internal sealed class ExecuteurGestesPortail(
     IAuditService audit,
     ILogger<ExecuteurGestesPortail> journal,
     ISettingsService? reglages = null,
-    TimeProvider? horloge = null) : IExecuteurGestesPortail
+    TimeProvider? horloge = null,
+    IClientRegistry? registre = null,
+    OriginesSauvegardes? origines = null) : IExecuteurGestesPortail
 {
     // "Alongside" restores of a same datacenter one after the other, from the free number up to the creation; last number given kept (otherwise
     // two copies would read the same cluster/nextid).
@@ -57,10 +60,16 @@ internal sealed class ExecuteurGestesPortail(
 
     public async Task<string?> ExecuterAsync(DemandePortail demande, CibleClient cible, Geste geste, CancellationToken ct)
     {
+        if (await RefusDuMomentAsync(demande, cible, ct) is { } change)
+        {
+            await NoterRefusAsync(demande, cible, change, ct);
+            return change;
+        }
+
         GuestContext contexte;
         try
         {
-            contexte = await inventaire.FindGuestAsync(cible.DatacenterId, cible.VmId, ct);
+            contexte = await inventaire.FindFreshGuestAsync(cible.DatacenterId, cible.VmId, ct);
         }
         catch (ApiException)
         {
@@ -69,11 +78,19 @@ internal sealed class ExecuteurGestesPortail(
         }
 
         var invite = contexte.Guest;
-        // Catalog actions target a QEMU VM; a container or a template does not get any.
-        if (invite.Type != GuestType.Qemu || invite.IsTemplate)
+        // Catalog actions target a QEMU VM; a container or a template does not get any, nor a VM that left the client's pool since the view.
+        if (invite.Type != GuestType.Qemu || invite.IsTemplate || (cible.Pool is not null && !string.Equals(invite.Pool, cible.Pool, StringComparison.Ordinal)))
         {
             await NoterAsync(demande, contexte, nameof(Messages.Portail_Audit_Refusee), CodesDemande.Indisponible, false);
             return CodesDemande.Indisponible;
+        }
+
+        // Backup of a storage shared with another datacenter: its origin is proven again now, before any shutdown (the view may be a little old).
+        if (geste.Nom == GestesVm.Restaurer && origines is not null
+            && !await origines.EstSienneAsync(contexte, geste.Arguments.FirstOrDefault(a => a.Nom == GestesVm.Archive)?.Valeur ?? "", ct))
+        {
+            await NoterAsync(demande, contexte, nameof(Messages.Portail_Audit_Refusee), CodesDemande.SauvegardeInconnue, false);
+            return CodesDemande.SauvegardeInconnue;
         }
 
         // The client of the target (registry code, rechecked by the judge): its Proxmox account will perform the action.
@@ -115,6 +132,25 @@ internal sealed class ExecuteurGestesPortail(
         }
 
         return null;
+    }
+
+    /// <summary>What changed since the request was judged: action turned off, request too old by now, client disabled, destroyed or moved; null if nothing did.</summary>
+    private async Task<string?> RefusDuMomentAsync(DemandePortail demande, CibleClient cible, CancellationToken ct)
+    {
+        if (reglages is not null)
+        {
+            if (!JugeDemandes.Permis(reglages.GetText(PortailSettings.AllowedGestures)).Contains(demande.Geste))
+                return CodesDemande.GesteInterdit;
+            if ((horloge ?? TimeProvider.System).GetUtcNow() - demande.Emise > TimeSpan.FromMinutes(reglages.GetInteger(PortailSettings.RequestValidityMinutes)))
+                return CodesDemande.Expiree;
+        }
+
+        if (registre is null)
+            return null;
+        return await registre.FindAsync(cible.Client, ct) is { Active: true, DestroyedAt: null } client && client.DatacenterId == cible.DatacenterId
+               && (cible.Pool is null || string.Equals(client.Pool, cible.Pool, StringComparison.Ordinal))
+            ? null
+            : CodesDemande.ClientInconnu;
     }
 
     /// <summary>
@@ -192,13 +228,18 @@ internal sealed class ExecuteurGestesPortail(
 
 /// <summary>
 ///     Core-side processing of the requests sent up: each request is only judged once (number already seen = same outcome, never replayed),
-///     then rechecked (<see cref="JugeDemandes" />) and entrusted to the executor.
+///     then rechecked (<see cref="JugeDemandes" />) and entrusted to the executor. The numbers already seen are in memory: a request issued
+///     before the start is refused, nobody knows any more whether it was done; the client asks again.
 /// </summary>
 public sealed class CoeurSync(IExecuteurGestesPortail executeur, TimeProvider horloge, ILogger<CoeurSync> journal)
 {
     private const int NumerosRetenus = 10_000;
     private readonly Dictionary<string, IssueDemande> _Vues = new(StringComparer.Ordinal);
     private readonly Queue<string> _Ordre = new();
+    private readonly DateTimeOffset _Depart = horloge.GetUtcNow();
+
+    // Last action of each VM: the next one waits for it, from one message to the next too. Behind a background one, it is in the background as well.
+    private readonly Dictionary<(string DatacenterId, int VmId), (Task Tache, bool EnFond)> _DerniereParVm = [];
 
     // In-place restores (shutdown awaited up to the setting): outside the exchange round, their outcome goes out at the next round.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _EnFond = new(StringComparer.Ordinal);
@@ -207,7 +248,14 @@ public sealed class CoeurSync(IExecuteurGestesPortail executeur, TimeProvider ho
     /// <summary>An action that waits for the server to shut down: the in-place restore.</summary>
     internal static bool EnFond(Geste geste) => geste.Nom == GestesVm.Restaurer && geste.Arguments.Any(a => a is { Nom: GestesVm.Force, Valeur: "1" });
 
-    /// <summary>Outcomes of the actions finished in the background since the last call (kept like the others), or null if there are none.</summary>
+    /// <summary>Outcomes that did not leave (link cut, end of the round): sent with the next ones.</summary>
+    public void Garder(IssuesDemandes issues)
+    {
+        foreach (var issue in issues.Issues)
+            _Finies.Enqueue(issue);
+    }
+
+    /// <summary>Outcomes of the actions finished in the background since the last call (kept like the others) and those that did not leave, or null if there are none.</summary>
     public IssuesDemandes? Terminees()
     {
         var issues = new List<IssueDemande>();
@@ -248,7 +296,8 @@ public sealed class CoeurSync(IExecuteurGestesPortail executeur, TimeProvider ho
         // Requests are judged in order; actions of different VMs go together (a slow connector no longer freezes the others),
         // those of a same VM one after the other, in the order received.
         var taches = new List<(DemandePortail Demande, Task<IssueDemande> Issue)>();
-        var derniereParVm = new Dictionary<CibleClient, Task>();
+        foreach (var finie in _DerniereParVm.Where(d => d.Value.Tache.IsCompleted).Select(d => d.Key).ToList())
+            _DerniereParVm.Remove(finie);
         var dansLeLot = new Dictionary<string, Task<IssueDemande>>(StringComparer.Ordinal);
         foreach (var demande in demandes.Demandes)
         {
@@ -269,13 +318,17 @@ public sealed class CoeurSync(IExecuteurGestesPortail executeur, TimeProvider ho
             }
 
             var jugement = JugeDemandes.Juger(demande, carte, permis, horloge.GetUtcNow(), validite);
+            if (jugement.Geste is not null && demande.Emise < _Depart)
+                jugement = new Jugement(new IssueDemande(demande.Id, StatutDemande.Refusee, CodesDemande.Expiree), null, null);
             Task<IssueDemande> tache;
             if (jugement is { Cible: { } cible, Geste: { } geste })
             {
-                var avant = derniereParVm.GetValueOrDefault(cible) ?? Task.CompletedTask;
-                tache = ExecuterApresAsync(avant, demande, cible, geste, jugement.Issue, ct);
-                derniereParVm[cible] = tache;
-                if (EnFond(geste))
+                var vm = (cible.DatacenterId, cible.VmId);
+                var avant = _DerniereParVm.TryGetValue(vm, out var derniere) ? derniere : (Tache: Task.CompletedTask, EnFond: false);
+                tache = ExecuterApresAsync(avant.Tache, demande, cible, geste, jugement.Issue, ct);
+                var enFond = EnFond(geste) || avant.EnFond;
+                _DerniereParVm[vm] = (tache, enFond);
+                if (enFond)
                 {
                     // No outcome in this round: the next push goes out without waiting for the server to shut down.
                     _EnFond[demande.Id] = 0;
@@ -349,8 +402,8 @@ public sealed class CoeurSync(IExecuteurGestesPortail executeur, TimeProvider ho
     {
         if (!Guid.TryParseExact(id, "D", out _))
             return;
-        _Vues[id] = issue;
-        _Ordre.Enqueue(id);
+        if (_Vues.TryAdd(id, issue))
+            _Ordre.Enqueue(id);
         while (_Ordre.Count > NumerosRetenus)
             _Vues.Remove(_Ordre.Dequeue());
     }
@@ -380,6 +433,10 @@ public sealed record OptionsLienPortail(Uri Adresse, string Certificat, string C
             ? new OptionsLienPortail(adresse, cert, cle, empreintes, Secondes(section["KeepAliveSecondes"], 20), Secondes(section["KeepAliveTimeoutSecondes"], 60))
             : null;
     }
+
+    /// <summary>Same link: address, certificate files and accepted fingerprints.</summary>
+    public bool EstLeMemeLien(OptionsLienPortail? autre) =>
+        autre is not null && Adresse == autre.Adresse && Certificat == autre.Certificat && Cle == autre.Cle && EmpreintesPortail.SequenceEqual(autre.EmpreintesPortail, StringComparer.Ordinal);
 
     private static int Secondes(string? texte, int defaut) =>
         int.TryParse(texte, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 3600 ? n : defaut;
@@ -413,8 +470,11 @@ public sealed class FiltrePoussee(Func<TimeSpan>? vueCompleteMax = null)
     }
 }
 
-/// <summary>mTLS WebSocket link opened by the core to the portal (the only allowed direction).</summary>
-internal sealed class PortailSyncWebSocket(ClientWebSocket socket, DateTimeOffset? echeancePortail = null) : IPortailSync, IDisposable
+/// <summary>
+///     mTLS WebSocket link opened by the core to the portal (the only allowed direction). A message without an answer within
+///     <paramref name="patience" /> ends the link: a portal that only answers the pings does not hold it.
+/// </summary>
+internal sealed class PortailSyncWebSocket(WebSocket socket, DateTimeOffset? echeancePortail = null, TimeSpan? patience = null) : IPortailSync, IDisposable
 {
     /// <summary>End of the certificate that the portal presented (pinned by fingerprint): used for the alert of the wilco Status page.</summary>
     public DateTimeOffset? EcheancePortail { get; } = echeancePortail;
@@ -439,7 +499,7 @@ internal sealed class PortailSyncWebSocket(ClientWebSocket socket, DateTimeOffse
                 return epingle;
             };
             await socket.ConnectAsync(options.Adresse, ct);
-            return new PortailSyncWebSocket(socket, echeance);
+            return new PortailSyncWebSocket(socket, echeance, TimeSpan.FromSeconds(options.KeepAliveSecondes + options.KeepAliveTimeoutSecondes));
         }
         catch
         {
@@ -450,13 +510,16 @@ internal sealed class PortailSyncWebSocket(ClientWebSocket socket, DateTimeOffse
 
     public async Task<DemandesPortail> EnvoyerAsync(MessageSync message, CancellationToken ct)
     {
-        await socket.SendAsync(SerialisationSync.Ecrire(message), WebSocketMessageType.Binary, true, ct);
+        using var delai = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (patience is { } duree)
+            delai.CancelAfter(duree);
+        await socket.SendAsync(SerialisationSync.Ecrire(message), WebSocketMessageType.Binary, true, delai.Token);
         using var tampon = new MemoryStream();
         var morceau = new byte[64 * 1024];
         ValueWebSocketReceiveResult recu;
         do
         {
-            recu = await socket.ReceiveAsync(morceau.AsMemory(), ct);
+            recu = await socket.ReceiveAsync(morceau.AsMemory(), delai.Token);
             if (recu.MessageType == WebSocketMessageType.Close)
                 throw new WebSocketException("Lien /sync fermé par le portail");
             tampon.Write(morceau, 0, recu.Count);
@@ -478,7 +541,7 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
     IInventoryService inventaire, ISettingsService reglages, CoeurSync coeur, TimeProvider horloge, ILogger<SynchroPortail> journal,
     IClientState etatClients, EtatLienPortail? etat = null, Annuaire.IClientDirectoryProvisioner? annuaire = null,
     IPartnersService? partenaires = null, CapaciteServeurs? capacites = null, ClientChecksStore? controles = null,
-    CreationsServeurs? creations = null, IThemePortailSource? theme = null) : BackgroundService
+    CreationsServeurs? creations = null, IThemePortailSource? theme = null, OriginesSauvegardes? origines = null) : BackgroundService
 {
     /// <summary>Last server list read per datacenter: pushed, marked "not up to date", when the datacenter no longer answers.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (IReadOnlyList<GuestSummary> Invites, DateTimeOffset Lue)> _DerniersInvites =
@@ -489,22 +552,25 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (OptionsLienPortail.Lire(configuration, reglages) is not { } options
-            || configuration["Encryption:MasterKey"] is not { Length: > 0 } maitresse)
+        if (OptionsLienPortail.Lire(configuration, reglages) is null || configuration["Encryption:MasterKey"] is not { Length: > 0 } maitresse)
             return;
-        etat?.Configurer(options.Adresse.Host);
         var ids = IdentifiantsOpaques.DepuisCleMaitresse(Convert.FromBase64String(maitresse));
         var attente = TimeSpan.FromSeconds(1);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                // Re-read at each opening: a reissued certificate (fingerprint and files) is picked up without a restart.
-                using var lien = await Ouvrir(OptionsLienPortail.Lire(configuration, reglages) ?? options, stoppingToken);
-                journal.LogInformation("Portail : lien /sync ouvert vers {Hote}", options.Adresse.Host);
-                attente = TimeSpan.FromSeconds(1);
-                etat?.Ouvert(lien.EcheancePortail);
-                await PousserEnBoucleAsync(lien, ids, stoppingToken);
+                // Re-read at each opening: a reissued certificate (fingerprint and files) is picked up without a restart. Taken away: nothing is
+                // opened any more, neither to the previous address.
+                if (OptionsLienPortail.Lire(configuration, reglages) is { } options)
+                {
+                    etat?.Configurer(options.Adresse.Host);
+                    using var lien = await Ouvrir(options, stoppingToken);
+                    journal.LogInformation("Portail : lien /sync ouvert vers {Hote}", options.Adresse.Host);
+                    attente = TimeSpan.FromSeconds(1);
+                    etat?.Ouvert(lien.EcheancePortail);
+                    await PousserEnBoucleAsync(lien, options, ids, stoppingToken);
+                }
             }
             catch (Exception ex) when (ex is WebSocketException or IOException or HttpRequestException or CryptographicException)
             {
@@ -528,11 +594,14 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
         }
     }
 
-    private async Task PousserEnBoucleAsync(IPortailSync lien, IdentifiantsOpaques ids, CancellationToken ct)
+    private async Task PousserEnBoucleAsync(IPortailSync lien, OptionsLienPortail options, IdentifiantsOpaques ids, CancellationToken ct)
     {
         var filtre = new FiltrePoussee(() => TimeSpan.FromMinutes(reglages.GetInteger(PortailSettings.FullPushMinutes)));
         while (!ct.IsCancellationRequested)
         {
+            // Another address or fingerprint since the opening: this portal gets nothing more, the link reopens to the one of the settings.
+            if (!options.EstLeMemeLien(OptionsLienPortail.Lire(configuration, reglages)))
+                throw new WebSocketException("réglages du lien changés");
             var permis = JugeDemandes.Permis(reglages.GetText(PortailSettings.AllowedGestures));
             var (poussee, carte) = VuesPortail.Construire(await LireClientsAsync(ct), ids, horloge.GetUtcNow(), permis,
                 (int)reglages.GetInteger(PortailSettings.BackupsShown), Seuils(reglages), TimeSpan.FromSeconds(reglages.GetInteger(PbsSettings.EarlierGuestMarginSeconds)),
@@ -554,9 +623,14 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
         }
     }
 
+    /// <summary>Messages of outcomes in one round: the portal does not choose when it ends, the pause of the setting follows.</summary>
+    internal const int IssuesParTourMax = 10;
+
     /// <summary>
     ///     One round: the view goes out (in pages if it exceeds <paramref name="tailleMax" />, <see cref="DecoupageSync" />), then as long as the portal
-    ///     answers with requests, their outcomes go back. A client slimmed down or set aside is noted for the wilco Status page.
+    ///     answers with requests, their outcomes go back, up to <see cref="IssuesParTourMax" /> messages: the last requests are processed all the
+    ///     same (the portal does not ask twice), their outcomes leave in the next round, like those that a cut kept here. A client slimmed down or
+    ///     set aside is noted for the wilco Status page.
     /// </summary>
     internal static async Task EchangerAsync(IPortailSync lien, PousseeVues poussee, IReadOnlyDictionary<string, CibleClient> carte, CoeurSync coeur,
         IReadOnlySet<GestePortail> permis, TimeSpan validite, CancellationToken ct, FiltrePoussee? filtre = null, int tailleMax = RegleSync.TailleMax,
@@ -574,15 +648,51 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
             pages = decoupage.Pages;
         }
 
-        // Outcomes of the in-place restores finished in the background since the previous round: after the view.
-        if (coeur.Terminees() is { } finies)
-            pages = [.. pages, finies];
-        foreach (var page in pages)
+        var reste = IssuesParTourMax;
+        async Task<DemandesPortail> RendreAsync(IssuesDemandes issues)
         {
-            var reponse = await lien.EnvoyerAsync(page, ct);
-            while (reponse.Demandes.Count > 0)
-                reponse = await lien.EnvoyerAsync(await coeur.TraiterAsync(reponse, carte, permis, validite, ct), ct);
+            reste--;
+            try
+            {
+                return await lien.EnvoyerAsync(issues, ct);
+            }
+            catch
+            {
+                coeur.Garder(issues);
+                throw;
+            }
         }
+
+        async Task SuivreAsync(DemandesPortail reponse)
+        {
+            while (reponse.Demandes.Count > 0)
+            {
+                var issues = await coeur.TraiterAsync(reponse, carte, permis, validite, ct);
+                if (reste <= 0)
+                {
+                    coeur.Garder(issues);
+                    return;
+                }
+
+                reponse = await RendreAsync(issues);
+            }
+        }
+
+        // Outcomes finished in the background or kept since the previous round: after the view.
+        var finies = coeur.Terminees();
+        try
+        {
+            foreach (var page in pages)
+                await SuivreAsync(await lien.EnvoyerAsync(page, ct));
+        }
+        catch when (finies is not null)
+        {
+            coeur.Garder(finies);
+            throw;
+        }
+
+        if (finies is not null)
+            await SuivreAsync(await RendreAsync(finies));
     }
 
     /// <summary>Color thresholds of the portal measurements: those of Health (disk of a client VM, CPU and RAM of a node; red CPU: 100 %).</summary>
@@ -650,9 +760,11 @@ internal sealed class SynchroPortail(IConfiguration configuration, IClientRegist
 
             // Creation date of the client servers (reused number): without it, no backup is offered.
             var nees = creations is null ? null : await creations.LireAsync(datacenter, duGroupe, ct);
+            var nonProuvees = origines is null || copies is null ? null : await origines.NonProuveesAsync(datacenter, duGroupe, copies, ct);
             liste.AddRange(groupe.Select(c => new ClientPortail(c, invites, copies, classes,
                 capacites is null ? null : vm => capacites.Lue(datacenter.Id, vm), partenaireDe?.GetValueOrDefault(c.Code),
-                partenaireDe?.GetValueOrDefault(c.Code) is { } code ? nomsPartenaires?.GetValueOrDefault(code) : null) { Creations = nees }));
+                partenaireDe?.GetValueOrDefault(c.Code) is { } code ? nomsPartenaires?.GetValueOrDefault(code) : null)
+                { Creations = nees, NonProuvees = nonProuvees }));
         }
 
         // PBS snapshot also read by another datacenter (datastore shared without a namespace): ambiguous origin, never offered.

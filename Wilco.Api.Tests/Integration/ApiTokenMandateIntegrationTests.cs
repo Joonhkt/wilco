@@ -24,7 +24,7 @@ namespace Wilco.Api.Tests.Integration;
 ///     on an arming request of the key also gives a mandate, a person who cannot is refused.
 /// </summary>
 [TestFixture]
-public sealed class ApiTokenMandateIntegrationTests
+public sealed partial class ApiTokenMandateIntegrationTests
 {
     private static readonly string _MasterKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
     private ApiFactory _Factory = null!;
@@ -113,6 +113,26 @@ public sealed class ApiTokenMandateIntegrationTests
         {
             Assert.That(allowed, Is.False);
             Assert.That((await ListAsync(id)).Mandates.Single(m => m.Id == mandate.Id).State, Is.EqualTo(ApiTokenMandateState.Ended));
+        });
+    }
+
+    [Test]
+    public async Task Withdraw_WhenTheMandateHadAlreadyOpenedAGesture_ShouldCutItToo()
+    {
+        var (key, id) = await KeyAsync("mdt-retrait");
+        key.Dispose();
+        var mandate = await GiveAsync(id, [TokenArmingRules.Snapshot]);
+        var arming = _Factory.Services.GetRequiredService<IArmingService>();
+        var armingId = AppUser.ArmingIdOf(await OwnerAsync(id), id);
+        using var opened = arming.EnterToolGrant(armingId, _Record, DateTimeOffset.UtcNow.AddMinutes(10));
+        var before = arming.IsArmed(armingId, _Record);
+
+        var withdrawn = await _Client.DeleteAsync($"/api/me/tokens/{id}/mandates/{mandate.Id}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(withdrawn.IsSuccessStatusCode, Is.True);
+            Assert.That((before, arming.IsArmed(armingId, _Record)), Is.EqualTo((true, false)));
         });
     }
 
@@ -288,20 +308,21 @@ public sealed class ApiTokenMandateIntegrationTests
             Assert.That(body.Data!.Challenge.Required, Is.True);
             Assert.That(body.Data.Challenge.Code, Is.Null, "jamais dans la réponse");
             Assert.That(code, Has.Length.EqualTo(4), "dans la cloche de la personne");
-            Assert.That(raw, Does.Not.Contain(code));
+            Assert.That(ArmingApproval.Shows(raw, code), Is.False);
         });
     }
 
     [Test]
     public async Task RequestMandate_WhenAnotherPersonCanDecideTheRequest_ShouldGiveTheMandate()
     {
+        // Started first: a start ends the requests still pending.
+        await using var other = await OtherAsync("approbateur@example.com", "DevOps");
+        using var approver = other.CreateClient();
         var (key, id) = await KeyAsync("mdt-autre");
         using var agent = key;
         var arming = await agent.PostAsJsonAsync($"/api/datacenters/{_Dc.Id}/arming-requests",
             new TokenArmingRequestCreate { Gestures = [TokenArmingRules.Snapshot], VmIds = [107] });
         var request = (await arming.Content.ReadFromJsonAsync<ApiResponse<TokenArmingRequestDto>>(ApiFactory.Json))!.Data!;
-        await using var other = await OtherAsync("approbateur@example.com", "DevOps");
-        using var approver = other.CreateClient();
         var url = $"/api/datacenters/{_Dc.Id}/arming-requests/{request.Id}/mandate";
 
         var seen = (await approver.GetFromJsonAsync<ApiResponse<TokenArmingRequestDto>>($"/api/datacenters/{_Dc.Id}/arming-requests/{request.Id}", ApiFactory.Json))!.Data!;

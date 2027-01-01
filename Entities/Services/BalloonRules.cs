@@ -14,6 +14,9 @@ public static class BalloonRules
 
     public const long MinimumFloorMb = 256;
 
+    /// <summary>Weight of the dynamic RAM ("shares"): the Proxmox default and its maximum.</summary>
+    public const int DefaultShares = 1000, MaxShares = 50000;
+
     private const long Gib = 1024;
 
     /// <summary>Where to find the Windows driver (VirtIO Balloon and the "Balloon" service).</summary>

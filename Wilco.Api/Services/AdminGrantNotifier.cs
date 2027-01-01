@@ -5,6 +5,7 @@ using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Services.Connexion;
 
 namespace Wilco.Api.Services;
 
@@ -30,20 +31,21 @@ internal sealed class AdminGrantNotifier(IRoleCatalog roles, IAuditService audit
 {
     public async Task<AdminSnapshot> SnapshotAsync(WilcoDbContext db, CancellationToken ct) => await ReadAsync(db, await roles.FunctionsAsync(ct), ct);
 
-    /// <summary>Local accounts (excluding break-glass), directory people, groups and their links, assignments, functions of the roles.</summary>
+    /// <summary>Local accounts (excluding break-glass), directory people (disabled if their source is), groups and their links, assignments, functions of the roles.</summary>
     internal static async Task<AdminSnapshot> ReadAsync(WilcoDbContext db, IReadOnlyDictionary<string, IReadOnlyList<string>> functions, CancellationToken ct)
     {
-        var users = await db.Users.AsNoTracking().Where(u => !u.BreakGlass).Select(u => new { u.Id, u.DisplayName, u.Enabled }).ToListAsync(ct);
+        var users = await db.Users.AsNoTracking().Where(u => !u.BreakGlass).Select(u => new { u.Id, u.DisplayName, u.Login, u.Enabled }).ToListAsync(ct);
         var members = (await db.GroupMembers.AsNoTracking().ToListAsync(ct)).ToLookup(m => m.UserId, m => m.GroupId, StringComparer.Ordinal);
-        var external = await db.ExternalPeople.AsNoTracking().Select(p => new { p.Id, p.DisplayName, p.GroupKeys }).ToListAsync(ct);
+        var external = await db.ExternalPeople.AsNoTracking().Select(p => new { p.Id, p.DisplayName, p.Login, p.GroupKeys }).ToListAsync(ct);
+        var reachable = (await ExternalPeopleService.OfActiveSources(db).Select(p => p.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
         var assignments = await db.RoleAssignments.AsNoTracking().ToListAsync(ct);
         return new AdminSnapshot
         {
             Assignments = [.. assignments.Select(RightsService.ToDto)],
             People =
             [
-                .. users.Select(u => new AdminSnapshotPerson(u.Id, u.DisplayName, u.Enabled, [.. members[u.Id]], [])),
-                .. external.Select(p => new AdminSnapshotPerson(p.Id, p.DisplayName, true, [], p.GroupKeys))
+                .. users.Select(u => new AdminSnapshotPerson(u.Id, RightsListRules.WithLogin(u.DisplayName, u.Login), u.Enabled, [.. members[u.Id]], [])),
+                .. external.Select(p => new AdminSnapshotPerson(p.Id, RightsListRules.WithLogin(p.DisplayName, p.Login), reachable.Contains(p.Id), [], p.GroupKeys))
             ],
             GroupLinks = await db.Groups.AsNoTracking().ToDictionaryAsync(g => g.Id, g => g.EntraGroupId, StringComparer.Ordinal, ct),
             RoleFunctions = functions

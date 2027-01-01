@@ -45,7 +45,7 @@ internal static class CephOverviewBuilder
                 .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
             Health = CephStatusParser.Health(status),
             Checks = checks,
-            Capacity = capacity,
+            Capacity = capacity is null ? null : capacity with { Copies = CephPoolRules.AverageCopies(pools) },
             Pools = pools,
             Osds = counts,
             Hosts = tree?.Hosts ?? [],
@@ -75,7 +75,7 @@ internal static class CephOverviewBuilder
                 .ToList();
 
     /// <summary>
-    ///     Presence and summary of Ceph of a datacenter (Datacenters page and detail page, dashboard widget) drawn from the status alone: state,
+    ///     Presence and summary of Ceph of a datacenter (Datacenters page and detail page, dashboard widget) drawn from the status and the pools: state,
     ///     raw capacity, OSDs, active+clean PGs, unmuted alerts and flags (quoted by the OSDMAP_FLAGS alert). Without Ceph or unreadable,
     ///     only the presence and the error.
     /// </summary>

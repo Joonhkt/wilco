@@ -73,6 +73,8 @@ internal sealed partial class NodeOnboardingService
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var run = await ssh.RunAsync(datacenter, request.Name, command, user, _ => Task.CompletedTask, ct, address: request.Address,
             auditDetails: F(audited, request.Name));
+        if (command == NodeSshCommand.NetRevert && run.ExitCode == NodeSshRules.NetNotInServiceExit)
+            throw ApiException.InvalidState(F(Messages.NodeNet_NotInService, request.Name));
         if (!run.Success)
             throw ApiException.InvalidState(run.Tail is { Length: > 0 } tail ? $"{run.Error} {tail}" : run.Error ?? "");
     }

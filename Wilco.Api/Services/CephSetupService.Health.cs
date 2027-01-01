@@ -25,7 +25,7 @@ internal sealed partial class CephSetupService
             throw await RefuseAsync(target.Datacenter, user, title, ApiException.InvalidState(refusal));
         // As with "Remove": no taking out under a flag that blocks recovery (norebalance, nobackfill, norecover), nor if the other
         // OSDs would exceed nearfull once this one is out; otherwise the job would wait for hours without anything draining.
-        var (info, _) = await ReadOsdAsync(target, ct);
+        var (info, _, _) = await ReadOsdAsync(target, ct);
         if (info.RemoveReasons.Count > 0)
             throw await RefuseAsync(target.Datacenter, user, title,
                 ApiException.InvalidState(F(Messages.CephFix_TakeOutRefused, string.Join(Words.Semicolon, info.RemoveReasons))));
@@ -92,22 +92,44 @@ internal sealed partial class CephSetupService
         var targets = CephHealthFixRules.NoRedundancy(overview.Pools).Where(p => pools.Contains(p.Name, StringComparer.Ordinal)).ToList();
         if (targets.Count == 0)
             throw await RefuseAsync(datacenter, user, title, ApiException.InvalidState(Messages.CephFix_Cause_RedundancyNone));
-        if (CephHealthFixRules.RedundancyRefusal(overview.Hosts.SelectMany(h => h.Osds)) is { } refusal)
+        if (CephHealthFixRules.RedundancyRefusal(overview, targets) is { } refusal)
             throw await RefuseAsync(datacenter, user, title, ApiException.InvalidState(refusal));
         var node = overview.Node ?? (await inventory.GetNodesAsync(datacenter, ct)).Select(n => n.Name).FirstOrDefault()
             ?? throw ApiException.InvalidState(Messages.CephSites_Unreadable);
-        var steps = new List<JobStep>();
-        foreach (var pool in targets.Select(p => p.Name))
-        {
-            var label = F(Messages.CephFix_Step_Redundancy, pool);
-            steps.Add(new(label, token => WriteAsync(datacenter, user, AuditActions.CephPool, node, label,
-                w => w.PutAsync($"nodes/{node}/ceph/pool/{Uri.EscapeDataString(pool)}",
-                    [new("size", CephHealthFixRules.RedundantSize.ToString(CultureInfo.InvariantCulture)),
-                     new("min_size", CephHealthFixRules.RedundantMinSize.ToString(CultureInfo.InvariantCulture))], token))));
-        }
+        // min_size stays at 1 while Ceph copies: at 2 straight away, the pool (a single copy) would stop serving its VMs until the copies exist.
+        var phases = targets.Select(p => JobPhase.Of(F(Messages.CephFix_Phase_Pool, p.Name),
+        [
+            CopiesStep(p.Name, F(Messages.CephFix_Step_RedundancySize, p.Name),
+                [new("size", CephHealthFixRules.RedundantSize.ToString(CultureInfo.InvariantCulture)), new("min_size", "1")]) with { Guard = true },
+            RedundancyWaitStep(datacenter, p.Name) with { Guard = true },
+            CopiesStep(p.Name, F(Messages.CephFix_Step_RedundancyMin, p.Name),
+                [new("min_size", CephHealthFixRules.RedundantMinSize.ToString(CultureInfo.InvariantCulture))])
+        ])).ToList();
+        return await LaunchAsync(datacenterId, () => jobs.StartPhasesAsync(ToolIds.CephOsd, title, datacenter, user, phases, OriginPath(datacenter)), ct);
 
-        return await LaunchAsync(datacenterId, () => jobs.StartAsync(ToolIds.CephOsd, title, datacenter, user, steps, 1,
-            OriginPath(datacenter)), ct);
+        JobStep CopiesStep(string pool, string label, IReadOnlyList<KeyValuePair<string, string?>> form) =>
+            new(label, token => WriteAsync(datacenter, user, AuditActions.CephPool, node, label,
+                w => w.PutAsync($"nodes/{node}/ceph/pool/{Uri.EscapeDataString(pool)}", form, token)));
+    }
+
+    /// <summary>Wait for the copies; if it stops, the pool is left at min_size 1 and the message says what remains to be done.</summary>
+    private JobStep RedundancyWaitStep(DatacenterRecord datacenter, string pool)
+    {
+        var wait = WaitCleanStep(datacenter, pool);
+        return wait with
+        {
+            Run = async (context, token) =>
+            {
+                try
+                {
+                    return await wait.Run!(context, token);
+                }
+                catch (ApiException stopped)
+                {
+                    throw ApiException.InvalidState(F(Messages.CephFix_RedundancyMinLeft, stopped.Message, pool));
+                }
+            }
+        };
     }
 
     public async Task<JobDto> SpreadPoolsAsync(string datacenterId, bool oneByOne, AppUser user, CancellationToken ct)

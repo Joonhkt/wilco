@@ -69,7 +69,7 @@ internal sealed partial class RightsService
             throw await RefusedAsync(user, action, entityType, entityId, entityName, Messages.Account_Error_SelfBlock);
 
         var people = (await db.Users.AsNoTracking().Where(u => u.Enabled).Select(u => u.Id).ToListAsync(ct)).Select(u => UserPrincipalPrefix + u)
-            .Concat(await db.ExternalPeople.AsNoTracking().Select(p => p.Id).ToListAsync(ct));
+            .Concat(await ExternalPeopleService.OfActiveSources(db).Select(p => p.Id).ToListAsync(ct));
         var admins = new List<EffectiveAccessDto>();
         foreach (var person in people)
         {

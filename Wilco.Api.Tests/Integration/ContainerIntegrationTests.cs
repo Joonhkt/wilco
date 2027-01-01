@@ -205,7 +205,7 @@ public sealed class ContainerIntegrationTests
         var before = Config(_Ct)["rootfs"];
         var size = int.Parse(before.Split(',').First(p => p.StartsWith("size=", StringComparison.Ordinal))[5..^1], System.Globalization.CultureInfo.InvariantCulture);
 
-        using var response = await _Client.PutAsJsonAsync($"{Root(_Ct)}/config", new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = "rootfs", AddGb = 3 }] }, ApiFactory.Json);
+        using var response = await _Client.PutAsJsonAsync($"{Root(_Ct)}/config", new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = "rootfs", AddGb = 3, FromBytes = (long)size << 30 }] }, ApiFactory.Json);
         // Growth followed as a task: its end is awaited (15 s at most) rather than a fixed 700 ms pause, too short on a loaded machine.
         if (response.IsSuccessStatusCode)
             await ApiCalls.WaitUntilAsync(() => Task.FromResult(Config(_Ct)["rootfs"] != before), because: $"rootfs inchangé : {before}");

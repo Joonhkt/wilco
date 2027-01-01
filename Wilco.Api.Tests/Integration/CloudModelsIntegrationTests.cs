@@ -33,6 +33,7 @@ public sealed class CloudModelsIntegrationTests
         _Client = _Api.CreateClient();
         _Test = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
         _Production = await ApiFactory.CreateDatacenterAsync(_Client);
+        await ApiFactory.AllowAutomaticTasksAsync(_Client, _Test.Id);
     }
 
     [OneTimeTearDown]
@@ -134,6 +135,7 @@ public sealed class CloudModelsIntegrationTests
         await using var api = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services => services.AddSingleton<ICloudImageFeed>(feed)));
         using var client = api.CreateClient();
         var production = await ApiFactory.CreateDatacenterAsync(client);
+        await ApiFactory.AllowAutomaticTasksAsync(client, production.Id);
         await client.ArmAsync(production.Id);
         feed.Dates["rocky-9"] = new DateOnly(2026, 10, 1);
         var created = await WaitAsync(client, await PostAsync(client, production, "rocky-9"));

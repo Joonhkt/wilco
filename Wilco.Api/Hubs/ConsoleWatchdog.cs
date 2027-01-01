@@ -9,7 +9,7 @@ namespace Wilco.Api.Hubs;
 
 /// <summary>Outcome of a recheck while a console is open.</summary>
 /// <param name="AccountActive">The account has been neither disabled nor deleted.</param>
-/// <param name="CanOperate">The person still has the "VM console" function on this VM (its datacenter, its pool, its VMID).</param>
+/// <param name="CanOperate">The person still has the function of the session on this VM (its datacenter, its pool, its VMID).</param>
 /// <param name="DatacenterExists">The datacenter is still registered in the application.</param>
 /// <param name="Armed">Node shell: the person's arming still holds on this datacenter (always true for a VM console).</param>
 internal sealed record ConsoleCheck(bool AccountActive, bool CanOperate, bool DatacenterExists, bool Armed = true);
@@ -50,9 +50,9 @@ internal static class ConsoleSessionRules
         return check.Armed ? null : Messages.NodeShell_ArmingEnded;
     }
 
-    /// <summary>Does the right to open a console still hold? The "VM console" function on this VM, as at opening.</summary>
-    public static bool CanOperate(IReadOnlyCollection<AccessGrant> grants, string datacenterId, int vmId, string? pool) =>
-        AccessRules.AllowsGuest(grants, Capabilities.VmConsole, datacenterId, vmId, pool);
+    /// <summary>Does the right to open the session still hold? Its function on this VM ("VM console" by default), as at opening.</summary>
+    public static bool CanOperate(IReadOnlyCollection<AccessGrant> grants, string datacenterId, int vmId, string? pool, string function = Capabilities.VmConsole) =>
+        AccessRules.AllowsGuest(grants, function, datacenterId, vmId, pool);
 
     /// <summary>
     ///     Console opened from a client's page (Support): "VM access" still granted on this VM of the client (the whole client, or
@@ -92,13 +92,13 @@ internal static class ConsoleWatchdog
         {
             // First recheck as soon as it connects: a right removed between the session request and the browser's connection does not
             // leave the console open until the next recheck (5 min by default).
-            if (ConsoleSessionRules.CloseReason(TimeSpan.Zero, maxSession, await check(ct)) is { } refused)
+            if (ConsoleSessionRules.CloseReason(TimeSpan.Zero, maxSession, await CheckAsync()) is { } refused)
                 return refused;
             while (true)
             {
                 await Task.Delay(ConsoleSessionRules.NextWake(time.GetUtcNow() - opened, maxSession, interval), time, ct);
                 var elapsed = time.GetUtcNow() - opened;
-                var reason = ConsoleSessionRules.CloseReason(elapsed, maxSession, elapsed >= maxSession ? null : await check(ct));
+                var reason = ConsoleSessionRules.CloseReason(elapsed, maxSession, elapsed >= maxSession ? null : await CheckAsync());
                 if (reason is not null)
                     return reason;
             }
@@ -106,6 +106,20 @@ internal static class ConsoleWatchdog
         catch (OperationCanceledException)
         {
             return null;
+        }
+
+        // A recheck that never answers does not keep the console open beyond its maximum duration.
+        async Task<ConsoleCheck?> CheckAsync()
+        {
+            var left = maxSession - (time.GetUtcNow() - opened);
+            try
+            {
+                return await check(ct).WaitAsync(left < TimeSpan.Zero ? TimeSpan.Zero : left, time, ct);
+            }
+            catch (TimeoutException)
+            {
+                return null;
+            }
         }
     }
 }

@@ -6,7 +6,7 @@
     (plugin and its variables, sent to Proxmox, never kept by wilco), then certificate command; target and arming in the same
     window. The old certificate stays in place if the command fails.
 *@
-<DetailDialog @ref="_Dialog" Title="@T("Activer ACME")" CssClass="vm-dialog" CloseLabel="Annuler">
+<DetailDialog @ref="_Dialog" Title="@T("Activer ACME")" CssClass="vm-dialog" CloseLabel="Annuler" OnClose="ForgetSecrets">
     <ChildContent>
         @if (_Open && _Datacenter is { } datacenter)
         {
@@ -54,6 +54,9 @@
     private string? _Node, _Invalid;
     private string _Account = "default", _Email = "", _Domain = "", _DnsApi = "", _DnsData = "";
 
+    /// <summary>Changes at each opening: the end of a send never closes the window opened since on another node.</summary>
+    private int _Opening;
+
     /// <summary>Command launched: the page rereads the list.</summary>
     [Parameter]
     public EventCallback OnDone { get; set; }
@@ -61,6 +64,7 @@
     /// <summary><paramref name="pinned" />: the node serves the pinned fingerprint of the datacenter, which the ACME certificate does not reuse.</summary>
     public async Task ShowAsync(DatacenterRef datacenter, string node, bool pinned = false)
     {
+        _Opening++;
         _Pinned = pinned;
         (_Datacenter, _Node, _Open, _Ready, _Busy, _Dns, _Staging, _Invalid) = (datacenter, node, true, false, false, false, false, null);
         (_Account, _Email, _Domain, _DnsApi, _DnsData) = ("default", "", "", "", "");
@@ -79,15 +83,26 @@
         if (_Busy)
             return;
 
-        _Busy = true;
-        var result = await _Runner.RunInFormAsync(() => _Api.ActivateAcmeAsync(_Datacenter!.Id, _Node!, Request()), T("Activer ACME"),
-            T("ACME activé sur {0}, certificat commandé.", _Node!));
-        _Busy = false;
-        if (result is null)
+        if (_Datacenter is not { } datacenter || _Node is not { } node)
             return;
-        _Open = false;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnDone.InvokeAsync();
+        _Busy = true;
+        var (opening, request) = (_Opening, Request());
+        var result = await _Runner.RunInFormAsync(() => _Api.ActivateAcmeAsync(datacenter.Id, node, request), T("Activer ACME"),
+            T("ACME activé sur {0}, certificat commandé.", node));
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (result is null)
+                return;
+            _Open = false;
+            if (_Dialog is not null)
+                await _Dialog.CloseAsync();
+        }
+
+        if (result is not null)
+            await OnDone.InvokeAsync();
     }
+
+    // Any closing, Escape included, forgets the variables of the DNS plugin (API keys).
+    private void ForgetSecrets() => _DnsData = "";
 }

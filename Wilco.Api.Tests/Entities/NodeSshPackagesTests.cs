@@ -35,8 +35,8 @@ public sealed class NodeSshPackagesTests
                 .Select(l => ("ligne", l)));
             sent.AddRange(new[]
             {
-                ("WindowsPending", NodeSshRules.WindowsPending), ("WindowsRun", NodeSshRules.WindowsRun), ("WindowsLaunch", NodeSshRules.WindowsLaunch),
-                ("WindowsStatus", NodeSshRules.WindowsStatus), ("WindowsProbe", NodeSshRules.WindowsProbe)
+                ("WindowsPending", NodeScriptParts.WindowsPending), ("WindowsRun", NodeScriptParts.WindowsRun), ("WindowsLaunch", NodeScriptParts.WindowsLaunch),
+                ("WindowsStatus", NodeScriptParts.WindowsStatus), ("WindowsProbe", NodeScriptParts.WindowsProbe)
             });
             Assert.That(sent.Select(s => s.Name), Is.SupersetOf(new[] { "pkg_launch", "pkg_run", "pkg_status", "pkg_pending", "probe" }), "scripts de la VM trouvés");
             foreach (var (name, text) in sent)
@@ -53,7 +53,7 @@ public sealed class NodeSshPackagesTests
         // </summary>
         void WindowsRun_WhenAKbAsksForARebootThenSomethingBreaks_ShouldKeepTheRebootAndTheErrorLine()
         {
-            var run = NodeSshRules.WindowsRun.Replace("\r\n", "\n", StringComparison.Ordinal);
+            var run = NodeScriptParts.WindowsRun;
             var lines = run.Split('\n');
             int Line(string text) => Array.FindIndex(lines, l => l.Contains(text, StringComparison.Ordinal));
             Assert.Multiple(() =>
@@ -76,7 +76,7 @@ public sealed class NodeSshPackagesTests
             Assert.Multiple(() =>
             {
                 Assert.That(script, Does.Not.Match("@[A-Z]+@"), "gabarits posés");
-                Assert.That(NodeSshRules.PackagesProbe.Split('\n').Where(l => l.TrimStart().StartsWith("pkg_", StringComparison.Ordinal) && l.Contains("='", StringComparison.Ordinal)).Count(),
+                Assert.That(NodeScriptParts.Packages.Split('\n').Where(l => l.TrimStart().StartsWith("pkg_", StringComparison.Ordinal) && l.Contains("='", StringComparison.Ordinal)).Count(),
                     Is.EqualTo(4), "quatre scripts de VM entre apostrophes");
                 Assert.That(script, Does.Contain("pkg-update) pkg_arg"));
                 Assert.That(script, Does.Contain("pkg-pending) listen_arg"));
@@ -114,8 +114,8 @@ public sealed class NodeSshPackagesTests
                 Assert.That(script, Does.Contain("iconv -f UTF-8 -t UTF-16LE | base64 -w 0"));
                 Assert.That(script, Does.Contain("(all|security|pkg|plus|winget)"));
                 Assert.That(run, Does.Contain("Microsoft.Update.Session").And.Contain("IsInstalled=0 and IsHidden=0").And.Contain("RebootRequired"));
-                Assert.That(NodeSshRules.WindowsRun, Does.Contain(NodeSshRules.CategoryDrivers).And.Contain(NodeSshRules.CategoryUpgrades), "pilotes et mises à niveau écartés");
-                Assert.That(System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(NodeSshRules.WindowsPendingEncoded())), Does.Contain("DisableWindowsUpdateAccess"));
+                Assert.That(NodeScriptParts.WindowsRun, Does.Contain(NodeSshRules.CategoryDrivers).And.Contain(NodeSshRules.CategoryUpgrades), "pilotes et mises à niveau écartés");
+                Assert.That(NodeScriptParts.WindowsPending, Does.Contain("DisableWindowsUpdateAccess"));
             });
         }
 
@@ -135,10 +135,10 @@ public sealed class NodeSshPackagesTests
         {
             Assert.Multiple(() =>
             {
-                foreach (var script in new[] { NodeSshRules.WindowsPending, NodeSshRules.WindowsStatus })
+                foreach (var script in new[] { NodeScriptParts.WindowsPending, NodeScriptParts.WindowsStatus })
                     Assert.That(script, Does.Contain("[Text.Encoding]::UTF8.GetBytes(").And.Contain("[Console]::OpenStandardOutput()"), "octets UTF-8 écrits tels quels");
-                Assert.That(NodeSshRules.WindowsRun, Does.Contain("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false"), "winget lu en UTF-8");
-                Assert.That(NodeSshRules.PackagesProbe, Does.Contain("sh \"$@\" | qm_out"), "même décodage pour Linux");
+                Assert.That(NodeScriptParts.WindowsRun, Does.Contain("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false"), "winget lu en UTF-8");
+                Assert.That(NodeScriptParts.Packages, Does.Contain("sh \"$@\" | qm_out"), "même décodage pour Linux");
             });
         }
     }
@@ -205,7 +205,7 @@ public sealed class NodeSshPackagesTests
                 Stub(name, name == tool ? $"printf '%s\\n' '{output.Replace("'", "'\\''", StringComparison.Ordinal)}'; exit {exit}" : "echo not found >&2; exit 127");
             Stub("rpm", kernels.Length == 0 ? "exit 1" : $"printf '{kernels}\\n'");
             Stub("uname", $"echo '{running}'");
-            var script = NodeSshRules.PackagesRebootCheck.Replace("\r\n", "\n", StringComparison.Ordinal) + "\nrb_check\necho \"$rb|$rbwhy\"\n";
+            var script = NodeScriptParts.RebootCheck + "\nrb_check\necho \"$rb|$rbwhy\"\n";
             var start = new ProcessStartInfo("/bin/sh", ["-c", script]) { RedirectStandardOutput = true, RedirectStandardError = true };
             start.Environment["PATH"] = bin + ":/usr/bin:/bin";
             start.Environment["LC_ALL"] = "C";

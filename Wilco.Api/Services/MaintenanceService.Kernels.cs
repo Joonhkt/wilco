@@ -16,9 +16,12 @@ namespace Wilco.Api.Services;
 /// </summary>
 internal sealed partial class MaintenanceService
 {
-    /// <summary>The step, or null if the update does not go through the SSH key or if the setting maintenance.noyaux.purger is off.</summary>
+    /// <summary>
+    ///     The step, or null if the update does not go through the SSH key, installs no kernel (chosen packages alone) or if the setting
+    ///     maintenance.noyaux.purger is off.
+    /// </summary>
     private JobStep? KernelsStep(MaintenanceRun run) =>
-        run.UpdateMode == MaintenanceUpdateMode.Ssh && settings.GetBoolean(BootSettings.PurgeBeforeUpdate)
+        run.UpdateMode == MaintenanceUpdateMode.Ssh && (run.Request.Packages.Count == 0 || run.Request.Packages.Any(PackageListRules.IsKernel)) && settings.GetBoolean(BootSettings.PurgeBeforeUpdate)
             ? new JobStep(F(Messages.Maintenance_Step_Kernels, run.Node), (context, token) => KernelsAsync(run, context, token))
             : null;
 
@@ -28,7 +31,8 @@ internal sealed partial class MaintenanceService
         var (facts, error) = await NodeBootService.ReadAsync(ssh, run.Datacenter, run.Node, ct);
         // Script from before "boot-facts" (first maintenance after its update): apt would replace it just after (modifying command); it
         // is replaced here first (armed, audited), otherwise the purge would never happen at the maintenance that installs the new kernel.
-        if (facts is null
+        // Under a passkey, the signature does not cover a new script: the step only says so.
+        if (facts is null && !ssh.ArmedByPasskey(run.Datacenter)
             && await HealthFixScript.OutdatedAsync(ssh, run.Datacenter.Id, [run.Node], NodeSshRules.MinVersion(NodeSshCommand.BootFacts), ct) is { Count: > 0 } outdated)
         {
             try

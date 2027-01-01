@@ -38,7 +38,9 @@ public sealed class JobJournalTests
             ("UpidStart_WhenNotAnUpid_ShouldBeNull", UpidStart_WhenNotAnUpid_ShouldBeNull),
             ("SummarizeLive_WhenFewLines_ShouldShowAll", SummarizeLive_WhenFewLines_ShouldShowAll),
             ("Summarize_WhenThereIsOneLine_ShouldSaySoInTheSingular", Summarize_WhenThereIsOneLine_ShouldSaySoInTheSingular),
-            ("OfStep_WhenALineIsHuge_ShouldCutItAndStayOnOneLine", OfStep_WhenALineIsHuge_ShouldCutItAndStayOnOneLine));
+            ("OfStep_WhenALineIsHuge_ShouldCutItAndStayOnOneLine", OfStep_WhenALineIsHuge_ShouldCutItAndStayOnOneLine),
+            ("OfStep_WhenAMessageHasSeveralLines_ShouldKeepThemOnScreenIndentThemInTheCopyAndJoinThemForTheMcp",
+                OfStep_WhenAMessageHasSeveralLines_ShouldKeepThemOnScreenIndentThemInTheCopyAndJoinThemForTheMcp));
 
         void Summarize_WhenOutputGrows_ShouldKeepAStableOrderAndNeverOmitASingleLine()
         {
@@ -232,6 +234,19 @@ public sealed class JobJournalTests
             var lines = JobJournal.Summarize(["seule"], 0, "");
 
             Assert.That(lines[0].Text, Does.Contain("1 ligne").And.Not.Contain("lignes"));
+        }
+
+        void OfStep_WhenAMessageHasSeveralLines_ShouldKeepThemOnScreenIndentThemInTheCopyAndJoinThemForTheMcp()
+        {
+            var lines = JobJournal.OfStep(Step(s => s with { StartedAt = _T0 }), [new(0, _T0.AddSeconds(1), JobJournalKind.Message, "2 VM :\r\nweb-01\nweb-02")], [], labelled: false);
+            var journal = new JobJournalDto { Lines = [lines.Single(l => l.Kind == JobJournalKind.Message)] };
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(journal.Lines[0].Text, Is.EqualTo("2 VM :\nweb-01\nweb-02"));
+                Assert.That(JobJournal.CopyText("Nuit", journal).Split('\n')[3..], Is.EqualTo(new[] { "          web-01", "          web-02" }), "under the text, not in the column of the time");
+                Assert.That(InfraMcpRules.JobJournal(journal, 10), Does.Contain("2 VM : web-01 web-02"), "one entry, one line");
+            });
         }
 
         void OfStep_WhenALineIsHuge_ShouldCutItAndStayOnOneLine()

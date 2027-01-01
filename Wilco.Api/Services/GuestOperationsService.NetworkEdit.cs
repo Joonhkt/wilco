@@ -32,6 +32,8 @@ internal sealed partial class GuestOperationsService
         var raw = await clients.RawConfigAsync(context, ct);
         if (!raw.TryGetValue(key, out var current))
             throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Network_NotFound, key));
+        if (!NicEditRules.IsShown(current, request.ShownMac))
+            throw await RefusedAsync(context, user, AuditActions.NetworkEdit, ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Network_ShownChanged, key)));
         // Two cards on the same MAC address: refused before sending (Proxmox accepts it and the VM's network gets scrambled).
         if (!string.IsNullOrEmpty(request.Mac) && NicEditRules.CardWithMac(raw, request.Mac, key) is not null)
             throw ApiException.Validation(Messages.Network_MacTaken);
@@ -73,7 +75,7 @@ internal sealed partial class GuestOperationsService
         return found.OrderBy(g => g.VmId).FirstOrDefault();
     }
 
-    public async Task<OperationResult> RemoveNetworkAsync(string datacenterId, int vmId, string key, AppUser user, CancellationToken ct)
+    public async Task<OperationResult> RemoveNetworkAsync(string datacenterId, int vmId, string key, AppUser user, CancellationToken ct, string? shownMac = null)
     {
         if (!NicEditRules.IsKey(key))
             throw ApiException.Validation(Messages.Validation_NetKey);
@@ -81,6 +83,8 @@ internal sealed partial class GuestOperationsService
         var raw = await clients.RawConfigAsync(context, ct);
         if (!raw.TryGetValue(key, out var line))
             throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Network_NotFound, key));
+        if (!NicEditRules.IsShown(line, shownMac))
+            throw await RefusedAsync(context, user, AuditActions.NetworkRemove, ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Network_ShownChanged, key)));
         // The last card may go: a VM without network is allowed, the dialog says so beforehand.
         var delete = NicEditRules.DeleteList(key, raw.Keys);
         return await ExecuteAsync(context, user, AuditActions.NetworkRemove,

@@ -100,7 +100,8 @@ public sealed record JobDto
 
     /// <summary>
     ///     End of the authorization held by this running job (job arming), null without authorization: its person answers it without
-    ///     arming again (<see cref="Services.JobArmingRules.AnswersWithoutArming" />). In memory only, never in the database.
+    ///     arming again (<see cref="Services.JobArmingRules.AnswersWithoutArming" />). Kept with the job: it decides whether a resume after a
+    ///     restart asks to arm (<see cref="Services.JobArmingRules.ResumeKeepsArming" />).
     /// </summary>
     public DateTimeOffset? ArmedUntil { get; init; }
 
@@ -145,7 +146,13 @@ public sealed record JobDto
     /// <summary>Number of steps counted (<see cref="CountedSteps" />): the total in "3 / 3 steps".</summary>
     public int StepTotal => CountedSteps().Count();
 
-    public int Done => CountedSteps().Count(s => s.State is JobState.Ok or JobState.Error or JobState.Skipped or JobState.Warning or JobState.Cancelled);
+    /// <summary>
+    ///     Steps over: succeeded, failed or skipped. Once the job is finished, a step never started or cut short is no longer one ("14 / 15" with
+    ///     a step not started, never "15 / 15").
+    /// </summary>
+    public int Done => CountedSteps().Count(s => s.State is JobState.Ok or JobState.Error or JobState.Warning
+                                                 || (IsFinished ? s.State == JobState.Skipped && (Services.JobRules.WasPassed(s) || (Phases.Count > 0 && !Services.JobPhases.NeverLaunched(s)))
+                                                     : s.State is JobState.Skipped or JobState.Cancelled));
     public int Failed => CountedSteps().Count(s => s.State == JobState.Error);
 
     /// <summary>Successful steps (OK or with a warning): "8 / 12 succeeded" for an interrupted creation, not "12 / 12".</summary>
@@ -576,18 +583,21 @@ public sealed record JobSummaryDto
     /// <summary>Target of the job (fingerprint of the step labels, <see cref="Services.JobRules.TargetKey" />), for "Last time"; null without steps.</summary>
     public string? TargetKey { get; init; }
 
-    /// <summary>Finished steps (successful, failed or not started).</summary>
+    /// <summary>Finished steps (<see cref="JobDto.Done" />).</summary>
     public int DoneCount { get; init; }
 
     public int FailedCount { get; init; }
 
-    /// <summary>Steps never started or cancelled (included in <see cref="DoneCount" />).</summary>
+    /// <summary>Steps never started, not in <see cref="DoneCount" /> once the job is finished.</summary>
     public int SkippedCount { get; init; }
 
     /// <summary>Steps skipped by a person ("Skip", included in <see cref="DoneCount" />, not in <see cref="SkippedCount" />).</summary>
     public int PassedCount { get; init; }
 
-    /// <summary>Subtasks cut short by "Interrupt" (successful but not to the end): neither finished nor "not started".</summary>
+    /// <summary>Finished without a failure, but nothing succeeded: a person skipped what it had to do (<see cref="Services.JobRules.OnlyPassed(JobDto)" />).</summary>
+    public bool OnlyPassed { get; init; }
+
+    /// <summary>Subtasks (or steps, without subtasks) cut short by "Interrupt": neither finished nor "not started".</summary>
     public int InterruptedCount { get; init; }
 
     /// <summary>Subtasks of the job (0: job with a single sequence of steps).</summary>

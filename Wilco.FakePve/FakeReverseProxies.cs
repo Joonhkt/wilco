@@ -9,7 +9,8 @@ namespace Wilco.FakePve;
 ///     Fake reverse proxies of the Reverse proxy page (demo and tests), in the real format, read-only: a Traefik (File provider, API :8080
 ///     open without a password, Let's Encrypt) that serves seven sites including four for Terrakube, and an internal HAProxy read over simulated
 ///     SSH (haproxy.cfg, *.example.com certificate, a 503 refusal by default). A HAProxy whose name contains "recette" refuses the
-///     wilco key (configuration unreadable), a host starting with "dead" does not answer.
+///     wilco key (configuration unreadable), a host starting with "dead" does not answer, a host containing "ancien" still has the root
+///     script of an earlier version (order <c>status</c> unknown), a host containing "arret" has its HAProxy stopped.
 /// </summary>
 public static partial class FakeReverseProxies
 {
@@ -28,6 +29,14 @@ public static partial class FakeReverseProxies
         [HaProxyConfigPath] = HaProxyConfig,
         [TraefikStaticPath] = "entryPoints:\n  web:\n    address: \":80\"\n  websecure:\n    address: \":443\"\nproviders:\n  file:\n    directory: /etc/traefik/dynamic\n    watch: true\n"
     };
+
+    /// <summary>Accounts (host, user) whose key runs any order, as when another line with the same key stays in authorized_keys (tests).</summary>
+    public static ConcurrentDictionary<(string Host, string User), bool> FreeKeys { get; } = new();
+
+    /// <summary>Site whose router stays when its file is removed, as when Traefik does not watch its directory (tests).</summary>
+    public static string? FrozenSite { get; set; }
+
+    private static readonly ConcurrentDictionary<string, string> _Frozen = new(StringComparer.Ordinal);
 
     /// <summary>SSH host key fingerprint of the fake HAProxy ("SHA256:…" like SSH.NET).</summary>
     public const string HaProxyHostKey = "SHA256:ZmFrZWhhcHJveHlob3N0a2V5ZXhhbXBsZWxvY2FsMDA";
@@ -84,7 +93,7 @@ public static partial class FakeReverseProxies
                 ["priority"] = 9223372036854775806, ["status"] = "enabled", ["using"] = new JsonArray("traefik"), ["name"] = "api@internal", ["provider"] = "internal"
             });
             // Sites written by wilco: one router per "wilco-*.yml" file of the folder, in error if its file contains "BROKEN".
-            foreach (var (path, content) in _Files.Where(f => f.Key.StartsWith(TraefikDirectory + "/wilco-", StringComparison.Ordinal) && f.Key.EndsWith(".yml", StringComparison.Ordinal)))
+            foreach (var (path, content) in _Files.Concat(FrozenSite is null ? [] : _Frozen.Where(f => !_Files.ContainsKey(f.Key))).Where(f => f.Key.StartsWith(TraefikDirectory + "/wilco-", StringComparison.Ordinal) && f.Key.EndsWith(".yml", StringComparison.Ordinal)))
             {
                 var name = path[(TraefikDirectory.Length + 1)..^4];
                 // Simulated refusal (tests of the grouped action): a "broken-…" site sent to 203.0.113.0/24 (TEST-NET-3) has its router in error.
@@ -158,14 +167,18 @@ public static partial class FakeReverseProxies
                 ? Results.Text("Permission denied (publickey).", "text/plain", statusCode: 403)
                 : Results.Json(new { hostKey = HaProxyHostKey });
         });
-        ssh.MapGet("/ssh", (string? command) => command == $"cat {HaProxyConfigPath}"
+        ssh.MapGet("/ssh", (string? host, string? user, string? command) => command == "echo wilco-probe"
+            ? FreeKeys.ContainsKey((host ?? "", user ?? "")) ? Results.Json(new { exit = 0, output = "wilco-probe\n" })
+            : user == HaProxyUser ? Results.Json(new { exit = 0, output = _Files[HaProxyConfigPath] })
+            : Results.Json(new { exit = 13, output = "" })
+            : command == $"cat {HaProxyConfigPath}"
             ? Results.Json(new { exit = 0, output = _Files[HaProxyConfigPath] })
-            : Run(command ?? "") is { } run
+            : Run(host ?? "", command ?? "") is { } run
                 ? Results.Json(new { exit = run.Exit, output = run.Output })
                 : Results.Json(new { exit = 1, output = $"{command?.Replace("cat ", "cat: ", StringComparison.Ordinal)}: Permission denied\n" }));
     }
 
-    [GeneratedRegex(@"^(?:printf '%s' '(?<b64>[A-Za-z0-9+/=]*)' \| base64 -d \| )?(?:sudo -n )?/usr/local/lib/wilco/proxy-[0-9a-f]{12} (?:(?<verb>static)|(?<verb>read|put|rm) (?<site>[a-z0-9][a-z0-9_-]*)|(?<cfg>read)|(?<cfg>put) (?<hash>[0-9a-f]{64}) [1-9][0-9]?)$")]
+    [GeneratedRegex(@"^(?:printf '%s' '(?<b64>[A-Za-z0-9+/=]*)' \| base64 -d \| )?(?:sudo -n )?/usr/local/lib/wilco/proxy-[0-9a-f]{12} (?:(?<verb>static)|(?<verb>read|put|rm) (?<site>[a-z0-9][a-z0-9_-]*)|(?<cfg>read|status)|(?<cfg>put) (?<hash>[0-9a-f]{64}) [1-9][0-9]?)$")]
     private static partial Regex HelperCmd();
 
     [GeneratedRegex("entryPoints:\\n\\s+- (\\S+)")]
@@ -187,11 +200,13 @@ public static partial class FakeReverseProxies
     ///     Commands of the wilco write catalogue (root script of the instance), played on the in-memory files; haproxy -c refuses a
     ///     use_backend towards an absent backend or the word "BROKEN"; null: unknown command (refused).
     /// </summary>
-    private static (int Exit, string Output)? Run(string command)
+    private static (int Exit, string Output)? Run(string host, string command)
     {
         var helper = HelperCmd().Match(command);
         if (!helper.Success)
             return null;
+        if (helper.Groups["cfg"].Value == "status")
+            return (host.Contains("ancien", StringComparison.Ordinal) ? 2 : host.Contains("arret", StringComparison.Ordinal) ? 12 : 0, "");
         if (helper.Groups["cfg"].Success)
             return Haproxy(helper.Groups["cfg"].Value, helper.Groups["b64"], helper.Groups["hash"].Value);
         // Root script of the instance (Traefik): static configuration, or file of a wilco site in the folder.
@@ -200,7 +215,10 @@ public static partial class FakeReverseProxies
         if (verb is "static" or "read")
             return _Files.TryGetValue(path, out var file) ? (0, file) : (3, "");
         if (verb == "rm")
-            _Files.TryRemove(path, out _);
+        {
+            if (_Files.TryRemove(path, out var gone) && helper.Groups["site"].Value == FrozenSite)
+                _Frozen[path] = gone;
+        }
         else if (helper.Groups["b64"].Success)
             _Files[path] = Encoding.UTF8.GetString(Convert.FromBase64String(helper.Groups["b64"].Value));
         else

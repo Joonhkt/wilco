@@ -209,7 +209,13 @@ public static class DisplayFormat
     public static string TimeSeconds(DateTimeOffset value) => value.ToLocalTime().ToString("HH:mm:ss", _Culture);
 
     /// <summary>Local day, month and time: "11/09 23:32".</summary>
-    public static string ShortDateTime(DateTimeOffset value) => value.ToLocalTime().ToString("dd/MM HH:mm", _Culture);
+    public static string ShortDateTime(DateTimeOffset value) => value.ToLocalTime().ToString(NextYear(value) ? "dd/MM/yyyy HH:mm" : "dd/MM HH:mm", _Culture);
+
+    /// <summary>Next run of a schedule: "dim. 03/01 02:00", with the year when it is not the current one.</summary>
+    public static string NextRun(DateTimeOffset value) => value.ToLocalTime().ToString(NextYear(value) ? "ddd dd/MM/yyyy HH:mm" : "ddd dd/MM HH:mm", _Culture);
+
+    /// <summary>A date to come after December 31: without its year, "02/01" reads as a day already past.</summary>
+    private static bool NextYear(DateTimeOffset value) => value.ToLocalTime().Year > DateTimeOffset.Now.Year;
 
     /// <summary>Local date and time, to the minute: "11/09/2026 23:32".</summary>
     public static string DateMinutes(DateTimeOffset value) => value.ToLocalTime().ToString("dd/MM/yyyy HH:mm", _Culture);

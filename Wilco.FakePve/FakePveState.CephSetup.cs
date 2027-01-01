@@ -510,7 +510,10 @@ public sealed partial class FakePveState
         }
     }
 
-    /// <summary>POST /nodes/{node}/ceph/start|stop (service=osd.N): srvstart / srvstop tasks; only OSDs are simulated.</summary>
+    /// <summary>Tests: called when a metadata server has just stopped (what somebody else does in the middle of a destruction).</summary>
+    public Action? CephMdsStopped { get; set; }
+
+    /// <summary>POST /nodes/{node}/ceph/start|stop (service=osd.N or mds.X): srvstart / srvstop tasks; the other services are not simulated.</summary>
     internal string CephService(string node, string? service, bool start)
     {
         lock (_Lock)
@@ -521,7 +524,14 @@ public sealed partial class FakePveState
             if (service is null || !ServiceRegex().IsMatch(service))
                 throw FakePveException.Param("service", $"value does not match the regex pattern ('{service}')");
             if (!start && service.StartsWith("mds.", StringComparison.Ordinal) && _CephMds.FirstOrDefault(m => m.Name == service[4..]) is { } mds)
-                return NewTask(node, "srvstop", service, () => mds.State = "down:stopped", $"stopping service {service}");
+                return NewTask(node, "srvstop", service, () =>
+                {
+                    mds.State = "down:stopped";
+                    CephMdsStopped?.Invoke();
+                }, $"stopping service {service}");
+            if (start && service.StartsWith("mds.", StringComparison.Ordinal) && _CephMds.FirstOrDefault(m => m.Name == service[4..]) is { } back)
+                return NewTask(node, "srvstart", service, () => back.State = _CephFs.Count > 0 && _CephMds.All(m => m.State != "up:active") ? "up:active" : "up:standby",
+                    $"starting service {service}");
             if (!service.StartsWith("osd.", StringComparison.Ordinal))
                 throw new FakePveException(501, $"service '{service}' not simulated by the fake Proxmox");
             var osd = CephOsdOn(node, int.Parse(service[4..], CultureInfo.InvariantCulture));

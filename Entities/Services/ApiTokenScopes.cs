@@ -102,18 +102,18 @@ public static class ApiTokenScopes
         [
             "Datacenters", "HostRights", "ClusterConfig", "Pools", "Replication", "Identities", "PbsIdentities", "ClusterFirewall", "FirewallProfiles", "Network", "NetworkAccess", "Sdn", "Ceph", "CephSetup", "CephManage", "CephCrushRules", "StorageAdd", "StorageEdit", "StoragePurge", "Connectivity",
             "Isos", "CloudTemplates", "ReadyTemplates", "CloudModels", "CloudModelsLatest", "CloudInitKeys", "Services", "Availability", "LoadReport", "LoadCapacityPlan", "Dashboard",
-            "Dashboards", "Walls", "WallDisplay", "LiveWindow", "ReverseProxies", "ReverseProxyConfig", "ReverseProxySites", "ReverseProxyAccount", "ReverseProxyReadAccount", "WebLinks", "Links", "Health", "HealthGestures", "Certificates", "EtatWilco", "Prefetch", "ProxmoxAlerts"
+            "Dashboards", "Walls", "WallDisplay", "LiveWindow", "ReverseProxies", "ReverseProxyConfig", "ReverseProxySites", "ReverseProxyAccount", "ReverseProxyReadAccount", "ReverseProxyPlace", "WebLinks", "Links", "Health", "HealthGestures", "Certificates", "EtatWilco", "Prefetch", "ProxmoxAlerts"
         ],
         ["tasks"] = ["Tasks", "Operations"],
         ["vms"] = ["Guests", "BulkGuests", "NewVm", "GuestRemains", "DeletedGuests", "GuestServices", "GuestSoftware", "GuestBackupVolumes", "Relocations", "CloudInit", "CpuBulk", "RamReclaim"],
-        ["docker"] = ["Docker", "DockerHost"],
+        ["docker"] = ["Docker", "DockerHost", "DockerPlace"],
         ["updates"] = ["GuestPackages", "GuestDefender"],
         [Apps] = ["AppTemplates"], // list and run; managing templates is refused to every key
         [Commands] = ["GuestCommand", "DockerCommand", "GuestErrors", "AiCommand"], // "Run" a command suggested by the AI: commands:w
-        ["backups"] = ["Pbs", "PbsMute", "PbsRestore", "BackupRestore", "BackupFiles", "BackupStorages", "DatacenterBackups"],
+        ["backups"] = ["Pbs", "PbsPlace", "PbsMute", "PbsRestore", "BackupRestore", "BackupFiles", "BackupStorages", "DatacenterBackups"],
         [Tools] = ["Tools"],
         ["planners"] = ["ActionPlanner", "BackupPlanner", "MaintenanceSchedules", "Reports", "ReportHistory", "ReportMail", "Jobs", "JobActions"],
-        ["settings"] = ["Settings", "PublicAddress", "Connecteurs", "ConfigurationTransfer", "AuditChain", "CoffreSecours", "NotificationRules", "NotificationSilence", "LogAlerts", "Trash"], // export and import: separate function, under Settings
+        ["settings"] = ["Settings", "PublicAddress", "Connecteurs", "LinkedModules", "ModulePlaceLinks", "ConfigurationTransfer", "AuditChain", "CoffreSecours", "NotificationRules", "NotificationSilence", "LogAlerts", "Trash"], // export and import: separate function, under Settings
         ["labo"] = ["Labo", "LaboAdmin", "LaboExtensionRequests"],
         ["clients"] = ["Clients", "ClientActions", "ClientChecks", "ClientOperations", "ClientsCatalog", "ClientsDeploy", "ClientsNetwork", "ClientsRegistry", "Partners", "AppPackages"],
         ["audit"] = ["Audit"],
@@ -124,8 +124,8 @@ public static class ApiTokenScopes
         ["metrics"] = ["Metrics"],
         [Self] =
         [
-            "Account", "Passkeys", "ApiTokens", "ApiTokenMandates", "MySshKeys", "Bell", "Brand", "Themes", "ThemeCatalog", "PublicSettings", "Me", "Notifications", "LocalAuth",
-            "Sso", "FirstLaunch", "WebCertificate", "WebConfiguration", "Enrolement"
+            "Account", "Passkeys", "SignedChanges", "ApiTokens", "ApiTokenMandates", "MySshKeys", "Bell", "Brand", "Themes", "ThemeCatalog", "PublicSettings", "Me", "Notifications", "LocalAuth",
+            "Sso", "FirstLaunch", "WebCertificate", "WebConfiguration", "Enrolement", "ModuleEnrolment"
         ],
         [Arming] = ["TokenArming", "PbsArmingRequests", "ClientArmingRequests"]
     });

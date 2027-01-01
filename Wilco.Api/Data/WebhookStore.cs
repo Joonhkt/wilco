@@ -59,14 +59,11 @@ internal sealed class WebhookStore(IDbContextFactory<WilcoDbContext> contexts, S
         // Address and secret in the connector vault: empty columns, except in rollback to a version without a vault.
         var url = request.Url?.Trim() ?? "";
         if (url.Length > 0)
-            (row.Url, row.Host) = (secrets.Ranger(SecretsIntegrations.WebhookUrl, row.Id, url), WebhookPayload.Host(url));
+            (row.Url, row.Host) = (secrets.Colonne(url), WebhookPayload.Host(url));
         if (!string.IsNullOrEmpty(request.Secret))
-            row.Secret = secrets.Ranger(SecretsIntegrations.WebhookSecret, row.Id, request.Secret);
+            row.Secret = secrets.Colonne(request.Secret);
         else if (request.ClearSecret)
-        {
-            secrets.Effacer(SecretsIntegrations.WebhookSecret, row.Id);
             row.Secret = null;
-        }
         row.Name = request.Name.Trim();
         row.Format = request.Format.ToString();
         row.Enabled = request.Enabled;
@@ -75,7 +72,16 @@ internal sealed class WebhookStore(IDbContextFactory<WilcoDbContext> contexts, S
             (row.LastTestAt, row.LastTestSuccess, row.LastTestMessage) = (null, null, null);
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = by;
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(() =>
+        {
+            // New secret or none first: the previous one never meets the new address.
+            if (!string.IsNullOrEmpty(request.Secret))
+                secrets.Ecrire(SecretsIntegrations.WebhookSecret, row.Id, request.Secret);
+            else if (request.ClearSecret)
+                secrets.Effacer(SecretsIntegrations.WebhookSecret, row.Id);
+            if (url.Length > 0)
+                secrets.Ecrire(SecretsIntegrations.WebhookUrl, row.Id, url);
+        }, ct);
         return Read(row).Webhook;
     }
 

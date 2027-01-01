@@ -27,6 +27,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Vectors shared with the other implementations of the contract. -->
+    <EmbeddedResource Include="Fixtures\module-orders.json" LogicalName="module-orders.json" />
+    <EmbeddedResource Include="Fixtures\module-vectors.json" LogicalName="module-vectors.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="NUnit.Framework" />
   </ItemGroup>
 

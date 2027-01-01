@@ -38,7 +38,8 @@ public static class MaintenanceWizardStepRules
                 lines.Add(T("{0} est arrivée sur {1}", guest.Name, after.Node));
             // A VM that was leaving stays, a VM that was staying leaves (CD removed, moved anyway): said as such, never "stays in place → node".
             else if (was.Target != guest.Target)
-                lines.Add(was.Target is null ? guest.EjectCd ? T("{0} : CD retiré, puis migrée vers {1}", guest.Name, guest.Target!) : T("{0} : migrée vers {1}", guest.Name, guest.Target!)
+                lines.Add(was.Target is null ? guest.EjectCd ? T("{0} : CD retiré, puis migrée vers {1}", guest.Name, guest.Target!)
+                        : guest.DeleteSnapshots ? T("{0} : snapshots supprimés, puis migrée vers {1}", guest.Name, guest.Target!) : T("{0} : migrée vers {1}", guest.Name, guest.Target!)
                     : guest.Target is null ? T("{0} : reste sur place (au lieu de {1})", guest.Name, was.Target)
                     : T("{0} : {1} → {2}", guest.Name, was.Target, guest.Target));
         }

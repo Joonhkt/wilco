@@ -13,6 +13,9 @@ internal sealed class ViewSnapshot<TValue>(TimeProvider time, Func<TValue, bool>
 {
     private readonly ConcurrentDictionary<(string DatacenterId, string View), Entry> _Entries = new();
     private readonly ConcurrentDictionary<(string DatacenterId, string View), Lazy<Task<TValue>>> _Reading = new();
+
+    /// <summary>Forced readings in progress ("Refresh"): two at once share the same one.</summary>
+    private readonly ConcurrentDictionary<(string DatacenterId, string View), Lazy<Task<TValue>>> _Forcing = new();
     private readonly Dictionary<string, int> _Generations = new(StringComparer.Ordinal);
     private readonly Lock _GenerationLock = new();
 
@@ -34,7 +37,8 @@ internal sealed class ViewSnapshot<TValue>(TimeProvider time, Func<TValue, bool>
             return entry.Value;
         }
 
-        var reading = force ? ReadAsync(id, read, now) : Shared(id, () => ReadAsync(id, read, now));
+        // Forced: never the reading already in progress (it may date from before), but a single forced one at a time.
+        var reading = Shared(id, () => ReadAsync(id, read, now), force ? _Forcing : _Reading);
         return await reading.WaitAsync(ct);
     }
 
@@ -61,6 +65,9 @@ internal sealed class ViewSnapshot<TValue>(TimeProvider time, Func<TValue, bool>
             foreach (var id in _Reading.Keys)
                 if (string.Equals(id.DatacenterId, datacenterId, StringComparison.Ordinal))
                     _Reading.TryRemove(id, out _);
+            foreach (var id in _Forcing.Keys)
+                if (string.Equals(id.DatacenterId, datacenterId, StringComparison.Ordinal))
+                    _Forcing.TryRemove(id, out _);
         }
     }
 
@@ -125,15 +132,17 @@ internal sealed class ViewSnapshot<TValue>(TimeProvider time, Func<TValue, bool>
     }
 
     /// <summary>A single read at a time per view: a second call joins the one in progress.</summary>
-    private Task<TValue> Shared((string DatacenterId, string View) id, Func<Task<TValue>> start)
+    private Task<TValue> Shared((string DatacenterId, string View) id, Func<Task<TValue>> start,
+        ConcurrentDictionary<(string DatacenterId, string View), Lazy<Task<TValue>>>? among = null)
     {
+        var readings = among ?? _Reading;
         var candidate = new Lazy<Task<TValue>>(start);
-        var running = _Reading.GetOrAdd(id, candidate);
+        var running = readings.GetOrAdd(id, candidate);
         if (ReferenceEquals(running, candidate))
             _ = candidate.Value.ContinueWith(t =>
             {
                 _ = t.Exception;
-                _Reading.TryRemove(new KeyValuePair<(string, string), Lazy<Task<TValue>>>(id, candidate));
+                readings.TryRemove(new KeyValuePair<(string, string), Lazy<Task<TValue>>>(id, candidate));
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return running.Value;
     }

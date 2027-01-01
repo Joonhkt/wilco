@@ -14,6 +14,7 @@ using Wilco.Connecteur.Coffre;
 using Wilco.Connecteur.Flux;
 using Wilco.Connecteur.Host;
 using Wilco.Connecteur.Proxmox;
+using Wilco.Connecteur.Ssh;
 using Wilco.Connecteur.Tunnel;
 using Wilco.Connecteur.Zone;
 using Wilco.Connecteur.Zone.Passkeys;
@@ -216,6 +217,30 @@ public sealed class TunnelEssaiLocalTests
             (_Chemin.EndsWith("/start", StringComparison.Ordinal) ? "1111" : "1114") + numero[4..]);
     }
 
+    [TestCase("both", false)]
+    [TestCase(Approbations.Passkey, true)]
+    [TestCase(Approbations.Coeur, true)]
+    public async Task TraiterAsync_WhenTheConnectorSaysWhatItAsks_ShouldOnlyServeAKnownApproval(string approbation, bool admise)
+    {
+        using var socket = new ClientWebSocket();
+        socket.Options.ClientCertificates = [_CertConnecteur];
+        socket.Options.RemoteCertificateValidationCallback = (_, coeur, _, _) => CertificatsTunnel.Valider((X509Certificate2)coeur!, _Ac, DateTimeOffset.UtcNow);
+        await socket.ConnectAsync(new Uri(_Url), CancellationToken.None);
+        await using var lien = new LienTrames(socket);
+
+        await lien.EnvoyerAsync(new Trame(Trame.CanalOrdres, TypeTrame.Bonjour, SerialisationContrat.Ecrire(TunnelPaire.Bonjour with { Approbation = approbation })),
+            CancellationToken.None);
+
+        if (admise)
+        {
+            Assert.That((await ConnecteAsync("prod1")).Bonjour?.Approbation, Is.EqualTo(approbation));
+            return;
+        }
+
+        Assert.That(await lien.RecevoirAsync(CancellationToken.None).WaitAsync(_LimiteDeSecurite), Is.Null);
+        Assert.That(socket.CloseStatusDescription, Is.EqualTo("Approbation inconnue"));
+    }
+
     // Revocation kept at the core with the tunnel cut, sent at reconnection before any order; a revocation of another key, refused.
     [Test]
     public async Task ServirAsync_WhenScopeRevokedWhileTunnelDown_ShouldRevokeItBeforeAnyOrder()
@@ -248,7 +273,7 @@ public sealed class TunnelEssaiLocalTests
     }
 
     // Revocation kept in the database, core restarted (new register, same database, signature set at startup): sent at
-    // reconnection before any order; a revocation past its end is purged.
+    // reconnection before any order; a revocation past its end for more than a week is purged.
     [Test]
     public async Task ServirAsync_WhenCoreRestartedWithRevocationsInTheDatabase_ShouldStillRevokeBeforeAnyOrder()
     {
@@ -257,7 +282,7 @@ public sealed class TunnelEssaiLocalTests
         var portee = new PorteePasskey("prod1", "dc1", "oid-1", ["11"], [], 5, DateTimeOffset.UtcNow.AddMinutes(30), null);
         var revoquee = Passkeys.PasskeysDistantTests.Preuve(portee with { NombreMax = 3 });
         var base_ = new Wilco.Api.Data.PasskeyRemoteRevocationMemory(TimeProvider.System);
-        await base_.KeepAsync("prod1", [new PorteeRevoquee(new string('b', 64), DateTimeOffset.UtcNow.AddSeconds(-1))], CancellationToken.None);
+        await base_.KeepAsync("prod1", [new PorteeRevoquee(new string('b', 64), DateTimeOffset.UtcNow.AddDays(-8))], CancellationToken.None);
         var avant = new RegistreConnecteurs(TimeProvider.System, NullLoggerFactory.Instance, base_);
         avant.Obtenir("prod1").Revoquer([Passkeys.RevocationsDistantTests.Revoquee(revoquee)], lot => Signer(Revocation(lot)));
         Assert.That(await base_.PendingAsync("prod1", CancellationToken.None), Has.Count.EqualTo(1), "gardée en base avant tout envoi");
@@ -526,7 +551,7 @@ public sealed class TunnelEssaiLocalTests
 
     private HoteDeTest Hote(IArmementZone armement, X509Certificate2? certificat = null, string id = "prod1", Func<HttpMessageHandler>? handler = null,
         Func<WebSocket>? socket = null, ICiblesZone? cibles = null, IHttpClientFactory? http = null, ICoffreSecrets? coffre = null,
-        string? dossierCoffre = null)
+        string? dossierCoffre = null, TrousseauHote? cles = null)
     {
         var reglages = new ReglagesHote(new Dictionary<string, string?>());
         var handlers = Substitute.For<IProxmoxHttpHandlerFactory>();
@@ -534,8 +559,9 @@ public sealed class TunnelEssaiLocalTests
             .Returns(_ => handler?.Invoke() ?? new Compteur(_FakePve.GetTestServer().CreateHandler(), () => Interlocked.Increment(ref _Ecritures)));
         handlers.ConnectWebSocketAsync(Arg.Any<ProxmoxConnection>(), Arg.Any<Uri>(), Arg.Any<CancellationToken>())
             .Returns(_ => socket is null ? throw new WebSocketException("Proxmox injoignable") : Task.FromResult(socket()));
-        var trousseau = new TrousseauCles();
-        trousseau.Ajouter(Kid, _CleCoeur.ExportSubjectPublicKeyInfo());
+        var trousseau = cles?.Trousseau ?? new TrousseauCles();
+        if (cles is null)
+            trousseau.Ajouter(Kid, _CleCoeur.ExportSubjectPublicKeyInfo());
         var connecteur = new ConnecteurLocal(id, trousseau, handlers, armement, reglages, TimeProvider.System, NullLogger.Instance, http: http, cibles: cibles,
             coffre: coffre);
         var datacenter = new DatacenterHote { Id = "dc1", Nom = "Prod 1", Url = "http://fake-pve.test:8006", JetonId = Jeton };
@@ -549,7 +575,7 @@ public sealed class TunnelEssaiLocalTests
         var service = new ServiceOrdres(connecteur, journal, NullLogger.Instance);
         var options = dossierCoffre is null ? new OptionsHote { Id = id, Coeur = _Url } : new OptionsHote { Id = id, Coeur = _Url, Coffre = dossierCoffre };
         return new HoteDeTest(new ClientTunnel(options, certificat ?? _CertConnecteur, _Ac, service, journal, TimeProvider.System,
-            NullLogger<ClientTunnel>.Instance), journal, lignes);
+            NullLogger<ClientTunnel>.Instance, sansCle: cles?.SansCle ?? CancellationToken.None), journal, lignes);
     }
 
     private CancellationTokenSource Ouvrir(HoteDeTest hote)
@@ -748,6 +774,51 @@ public sealed class TunnelEssaiLocalTests
         });
     }
 
+    // revoquer-coeur runs in another process: it only writes a file, which the running service reads.
+    [Test]
+    public async Task ExecuteAsync_WhenTheLastCoreKeyIsRevoked_ShouldCloseTheConsoleAndNeverReconnect()
+    {
+        var dossier = Directory.CreateTempSubdirectory("wilco-cles-");
+        try
+        {
+            var (configuration, etat) = (dossier.CreateSubdirectory("etc").FullName, Path.Combine(dossier.FullName, "etat"));
+            var cle = Convert.ToBase64String(_CleCoeur.ExportSubjectPublicKeyInfo());
+            var cles = TrousseauHote.Charger(configuration, etat, Kid, cle, TimeProvider.System, NullLogger.Instance);
+            var amont = new SocketEcho();
+            using var client = Hote(Accepte(), socket: () => amont, cles: cles).Client;
+            await client.StartAsync(CancellationToken.None);
+            try
+            {
+                var distant = await ConnecteAsync("prod1");
+                await using var flux = await distant.OuvrirFluxAsync(Signer(OrdreFlux(new OuvrirFlux(NatureFlux.Vnc, CibleConsole, distant.ReserverCanal()))),
+                    CancellationToken.None);
+                cles.AppliquerRevocations();
+                var avant = (client.Connecte, amont.State);
+
+                TrousseauHote.Revoquer(configuration, etat, Kid, cle, TextWriter.Null, NullLogger.Instance);
+                cles.AppliquerRevocations();
+                var fin = await flux.Socket!.ReceiveAsync(new byte[8].AsMemory(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+                await client.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(15));
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(avant, Is.EqualTo((true, WebSocketState.Open)), "rien de révoqué : rien ne se coupe");
+                    Assert.That(fin.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+                    Assert.That(amont.State, Is.EqualTo(WebSocketState.Closed), "la console est fermée aussi côté Proxmox");
+                    Assert.That(client.Connecte, Is.False);
+                });
+            }
+            finally
+            {
+                await client.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            dossier.Delete(true);
+        }
+    }
+
     [Test]
     public async Task ExecuterAsync_WhenUploadThroughTunnel_ShouldDeliverTheMultipartBodyWithSignedTypeAndLength()
     {
@@ -857,7 +928,7 @@ public sealed class TunnelEssaiLocalTests
         var hote = Hote(Accepte(), cibles: CiblesSsh());
         Ouvrir(hote);
         var distant = await ConnecteAsync("prod1");
-        var corps = new CommandeNoeud("join", "pve1", ["10.0.0.2"], 60, new ContenuEnvoye(distant.ReserverCanal(), "text/plain; charset=utf-8", 64));
+        var corps = new CommandeNoeud("join", "pve1", ["10.0.0.2"], DelaiSecondes: 60, Entree: new ContenuEnvoye(distant.ReserverCanal(), "text/plain; charset=utf-8", 64));
         var enveloppe = Signer(Ordre(corps));
 
         var resultat = await distant.ExecuterAsync(enveloppe, () => new StringContent("MDP-ROOT"), CancellationToken.None);
@@ -869,16 +940,59 @@ public sealed class TunnelEssaiLocalTests
         });
     }
 
+    /// <summary>The key of the VM is not readable as a key: a command let through stops there, before any connection.</summary>
+    [TestCase("pkg-update", null, "first-contact")]
+    [TestCase("check", null, "erreur-connecteur")]
+    [TestCase("pkg-update", "SHA256:connue", "erreur-connecteur")]
+    public async Task ExecuterAsync_WhenTheNodeWasNeverSeen_ShouldOnlyLetAReadThrough(string commande, string? empreinte, string attendu)
+    {
+        Ouvrir(Hote(Accepte(), cibles: CiblesSsh(empreinte)));
+        var distant = await ConnecteAsync("prod1");
+
+        var resultat = await distant.ExecuterAsync(Signer(Ordre(new CommandeNoeud(commande, "pve1", []))), null, CancellationToken.None);
+
+        Assert.That(resultat.Code, Is.EqualTo(attendu));
+    }
+
+    [Test]
+    public async Task ExecuterAsync_WhenTheNodeShowsAnotherHostKey_ShouldSayWhichOne()
+    {
+        var cibles = Substitute.For<ICiblesZone>();
+        cibles.Ssh("dc1", "pve1").Returns(_ => throw new NodeShellHostKeyException("SHA256:vue"));
+        Ouvrir(Hote(Accepte(), cibles: cibles));
+        var distant = await ConnecteAsync("prod1");
+
+        var resultat = await distant.ExecuterAsync(Signer(Ordre(new CommandeNoeud("check", "pve1", []))), null, CancellationToken.None);
+
+        Assert.That((resultat.Statut, resultat.Code, resultat.Details), Is.EqualTo((StatutResultat.Erreur, "other-host-key", "SHA256:vue")));
+    }
+
     [Test]
     public async Task ExecuterAsync_WhenInputSentToACommandThatReadsNone_ShouldRefuseBeforeAnySsh()
     {
         Ouvrir(Hote(Accepte(), cibles: CiblesSsh()));
         var distant = await ConnecteAsync("prod1");
-        var corps = new CommandeNoeud("check", "pve1", [], 60, new ContenuEnvoye(distant.ReserverCanal(), "text/plain; charset=utf-8", 8));
+        var corps = new CommandeNoeud("check", "pve1", [], DelaiSecondes: 60, Entree: new ContenuEnvoye(distant.ReserverCanal(), "text/plain; charset=utf-8", 8));
 
         var resultat = await distant.ExecuterAsync(Signer(Ordre(corps)), () => new StringContent("MDP-ROOT"), CancellationToken.None);
 
         Assert.That(resultat.Code, Is.EqualTo(CodesVeto.HorsCatalogue));
+    }
+
+    /// <summary>Not armed: refused after the input is read, before any SSH.</summary>
+    [TestCase("self-update", 300_000, CodesVeto.NonArme)]
+    [TestCase("net-apply", 300_000, CodesVeto.HorsCatalogue)]
+    [TestCase("self-update", 1_048_577, CodesVeto.HorsCatalogue)]
+    public async Task ExecuterAsync_WhenInputIsLarge_ShouldTakeItForTheScriptOnly(string commande, int octets, string code)
+    {
+        Ouvrir(Hote(Distant(), cibles: CiblesSsh()));
+        var distant = await ConnecteAsync("prod1");
+        IReadOnlyList<string> arguments = commande == "net-apply" ? ["120"] : [];
+        var corps = new CommandeNoeud(commande, "pve1", arguments, null, 60, new ContenuEnvoye(distant.ReserverCanal(), "text/plain; charset=utf-8", octets));
+
+        var resultat = await distant.ExecuterAsync(Signer(Ordre(corps)), () => new StringContent(new string('a', octets)), CancellationToken.None);
+
+        Assert.That(resultat.Code, Is.EqualTo(code));
     }
 
     [Test]
@@ -957,8 +1071,8 @@ public sealed class TunnelEssaiLocalTests
         Encoding.UTF8.GetString(Convert.FromBase64String(enveloppe.Charge.Replace('-', '+').Replace('_', '/').PadRight((enveloppe.Charge.Length + 3) / 4 * 4, '=')));
 
     /// <summary>Targets of the VM with the maintenance SSH key read on the VM (no SSH connection is attempted by these tests).</summary>
-    private static CiblesHote CiblesSsh() => new([
-        new DatacenterHote { Id = "dc1", FichierCleSsh = "cle", Noeuds = [new NoeudHote { Nom = "pve1", Adresse = "10.0.0.1" }] }
+    private static CiblesHote CiblesSsh(string? empreinte = null) => new([
+        new DatacenterHote { Id = "dc1", FichierCleSsh = "cle", Noeuds = [new NoeudHote { Nom = "pve1", Adresse = "10.0.0.1", EmpreinteSsh = empreinte }] }
     ], fichier => fichier == "cle" ? "CLE-SSH" : null);
 
     /// <summary>In-memory vault of the VM.</summary>

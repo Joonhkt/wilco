@@ -103,7 +103,7 @@ else
                 }
                 @if (canArm)
                 {
-                    <ClientArmingStatus Code="@client.Code" Datacenter="d.Datacenter" RefreshKey="d"/>
+                    <ClientArmingStatus @key="client.Code" Code="@client.Code" Datacenter="d.Datacenter" RefreshKey="d"/>
                 }
                 <DropdownMenu @ref="_More">
                     <Trigger Context="menu">
@@ -417,7 +417,7 @@ else
     {
         @if (d.CanRecoverDeploy)
         {
-            <ClientDeployRecoveryPanel Code="@client.Code" OnChanged="LoadAsync" OnAbandoned="OnDeployAbandoned"/>
+            <ClientDeployRecoveryPanel @key="@(("recovery", client.Code))" Code="@client.Code" OnChanged="LoadAsync" OnAbandoned="OnDeployAbandoned"/>
         }
         else if (d.DeployRun is { } deployRun)
         {
@@ -433,7 +433,7 @@ else
                 else
                 {
                     <span>
-                        @T("Déploiement en cours (tâche Semaphore n° {0}, lancée par {1}) : la fiche devient active s'il réussit ; il se suit dans l'onglet Opérations.", deployRun.TaskId, deployRun.User)
+                        @(deployRun is { TaskId: 0, Message: { } unknown } ? unknown : T("Déploiement en cours (tâche Semaphore n° {0}, lancée par {1}) : la fiche devient active s'il réussit ; il se suit dans l'onglet Opérations.", deployRun.TaskId, deployRun.User))
                     </span>
                 }
             </div>
@@ -476,22 +476,23 @@ else
             <ClientChecksTab Detail="d" Checks="_Checks" Busy="@(_Checking || locked)" OnCheck="CheckAsync"/>
             break;
         case "network":
-            <ClientEnvironmentBlock Code="@client.Code"/>
+            @* One instance per client: an answer or an open window of the client left before never lands on this one. *@
+            <ClientEnvironmentBlock @key="@(("environment", client.Code))" Code="@client.Code"/>
             <ClientNetworkTab Checks="_Checks" VmCount="d.Vms.Count"/>
             break;
         case "sondes":
-            <ProbesPanel ClientCode="@client.Code"/>
+            <ProbesPanel @key="@(("probes", client.Code))" ClientCode="@client.Code"/>
             break;
         default:
             <div class="client-tab-card">
-                <ClientHistoryTab Code="@client.Code"/>
+                <ClientHistoryTab @key="client.Code" Code="@client.Code"/>
             </div>
             break;
     }
 
     @if (d.UpdateOperation is not null)
     {
-        <ClientOperationDialog @ref="_UpdateDialog" Code="@client.Code" ClientName="@client.Name" Datacenter="d.Datacenter" OnLaunched="OnUpdateLaunchedAsync"
+        <ClientOperationDialog @key="@(("update", client.Code))" @ref="_UpdateDialog" Code="@client.Code" ClientName="@client.Name" Datacenter="d.Datacenter" OnLaunched="OnUpdateLaunchedAsync"
                                Maintenance="_Checks?.Maintenance"/>
     }
     <TaskLogDialog @ref="_LogDialog"/>

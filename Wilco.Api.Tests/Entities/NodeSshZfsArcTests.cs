@@ -225,7 +225,7 @@ public sealed class NodeSshZfsArcTests
             Assert.That(run.Exit, Is.Zero, run.Output);
             Assert.That(run.Output, Does.Contain("initramfs=updated"));
             Assert.That(File.ReadAllText(Path.Combine(_Root, "log")),
-                Does.Contain($"systemd-run --unit={NodeSshRules.ZfsArcUnit} --wait --quiet update-initramfs -u -k all"));
+                Does.Contain("systemd-run --unit=wilco-zfs-initramfs.service --wait --quiet update-initramfs -u -k all"));
             Assert.That(failed.Exit, Is.EqualTo(1), failed.Output);
             Assert.That(failed.Output, Does.Contain("update-initramfs failed (code 1) on test: zfs_arc_max applied and written to"));
             Assert.That(failed.Output, Does.Not.Contain("initramfs=updated"));

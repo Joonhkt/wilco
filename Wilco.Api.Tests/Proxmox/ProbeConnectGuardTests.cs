@@ -71,7 +71,7 @@ public sealed class ProbeConnectGuardTests
         clients.CreateForTest(Arg.Any<ProxmoxConnection>(), Arg.Any<CertificateCapture>(), Arg.Do<Func<DnsEndPoint, CancellationToken, ValueTask<Stream>>?>(c => connect = c))
             .Returns(_ => throw new InvalidOperationException("sonde arrêtée par le test"));
         var service = new PbsService(repository, null!, null!, null!, clients, null!, null!, null!, null!, null!, null!, null!, null!, null!, TimeProvider.System,
-            NullLogger<PbsService>.Instance, null!);
+            NullLogger<PbsService>.Instance, null!, null!, null!);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ReadRemoteFingerprintAsync("pbs1", "remote.example.test", null, CancellationToken.None));
 

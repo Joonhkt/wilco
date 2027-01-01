@@ -17,11 +17,11 @@ public sealed partial class ProxmoxApiClient
     public Task<ApiResponse<NodeNetworkStateDto>> DeleteNodeInterfaceAsync(string datacenterId, string node, string iface, CancellationToken ct = default) =>
         SendApiAsync<NodeNetworkStateDto>(() => http.DeleteAsync(Url($"{NodeNet(datacenterId, node)}/interfaces/{E(iface)}"), ct), ct);
 
-    public Task<ApiResponse<NodeNetworkStateDto>> CancelNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default) =>
-        PostAsync<NodeNetworkStateDto>($"{NodeNet(datacenterId, node)}/cancel", new { }, ct);
+    public Task<ApiResponse<NodeNetworkStateDto>> CancelNodeNetworkAsync(string datacenterId, string node, string? shown, CancellationToken ct = default) =>
+        PostAsync<NodeNetworkStateDto>($"{NodeNet(datacenterId, node)}/cancel", new NodeNetworkApplyShownRequest { Shown = shown }, ct);
 
-    public Task<ApiResponse<NodeNetworkStateDto>> ApplyNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default) =>
-        PostAsync<NodeNetworkStateDto>($"{NodeNet(datacenterId, node)}/apply", new { }, ct);
+    public Task<ApiResponse<NodeNetworkStateDto>> ApplyNodeNetworkAsync(string datacenterId, string node, string? shown, CancellationToken ct = default) =>
+        PostAsync<NodeNetworkStateDto>($"{NodeNet(datacenterId, node)}/apply", new NodeNetworkApplyShownRequest { Shown = shown }, ct);
 
     public Task<ApiResponse<NodeNetworkStateDto>> KeepNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default) =>
         PostAsync<NodeNetworkStateDto>($"{NodeNet(datacenterId, node)}/keep", new { }, ct);

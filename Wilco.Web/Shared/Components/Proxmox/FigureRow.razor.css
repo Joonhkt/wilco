@@ -48,7 +48,8 @@
     font-weight: 600;
     line-height: 1.1;
     text-align: left;
-    white-space: nowrap;
+    /* "3 VMs and CTs" goes to a second line rather than out of a narrow tile. */
+    white-space: normal;
 }
 
 .vm-figures ::deep .vm-figure .px-stat-label {

@@ -240,7 +240,8 @@
             // With those that an API restart has just interrupted (follow-up action included): never cut off silently.
             var cutoff = DateTimeOffset.UtcNow.AddMinutes(-await _Settings.GetIntegerAsync(TasksSettings.TrayRecentMinutes));
             foreach (var job in (await _Api.GetJobsAsync()).Data?.Where(j => TaskTrayGroups.ShownAtLoad(j, cutoff) && IsMine(j)) ?? [])
-                _Jobs[job.Id] = job;
+                if (!TaskTrayGroups.Outdated(_Jobs, job))
+                    _Jobs[job.Id] = job;
         }
 
         Refresh();
@@ -555,6 +556,7 @@
     {
         JobState.Waiting => @<i class="bi bi-person-raised-hand text-warning"></i>,
         JobState.Running when JobWaiting.Watch(entry.Job) is not null => @<i class="bi bi-hourglass-split text-warning"></i>,
+        JobState.Ok when JobRules.OnlyPassed(entry.Job) => @<i class="bi bi-skip-forward-fill text-muted"></i>,
         JobState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
         JobState.Warning or JobState.Cancelled or JobState.Interrupted => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>,
         JobState.Error => @<i class="bi bi-x-circle-fill text-danger"></i>,
@@ -694,7 +696,7 @@
                 @if (bulk)
                 {
                     var figures = BulkJobRules.Figures(entry.Job!);
-                    <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@BulkJobRules.Width(figures.Done + figures.Failed, figures.Total)"></span></span>
+                    <span class="task-progress-track" aria-hidden="true"><span class="task-progress-fill" style="width:@BulkJobRules.Width(figures.Done + figures.Failed + figures.Passed, figures.Total)"></span></span>
                 }
                 else if (entry.Job is { IsFinished: false } recoveryJob && RecoveryOf(recoveryJob) is { } recovery)
                 {

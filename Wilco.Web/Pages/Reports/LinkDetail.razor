@@ -253,7 +253,7 @@
                 <dt>@T("Nom public")</dt>
                 <dd>@LinksView.PublishedCell(published.Site with { Others = [], OtherHosts = [] })</dd>
                 <dt>@T("Renvoie vers")</dt>
-                <dd>@published.Site.Targets[0] · @LinksView.EndCell(published.Target ?? Link.To)</dd>
+                <dd>@(published.Site.Targets.FirstOrDefault() is { } address ? address + " · " : "")@LinksView.EndCell(published.Target ?? Link.To)</dd>
                 @if (published.Site.OtherHosts.Count > 0)
                 {
                     <dt>@T("Autres noms")</dt>

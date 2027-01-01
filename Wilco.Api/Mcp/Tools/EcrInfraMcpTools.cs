@@ -395,7 +395,7 @@ internal sealed class EcrInfraMcpTools(
             var saved = await pools.SaveAsync(dc.Id, current.Id, new PoolRequest
             {
                 Id = current.Id, Comment = comment ?? current.Comment, VmIds = vmIds ?? [.. current.Vms.Select(v => v.VmId)],
-                Storages = storages is null ? current.Storages : Trimmed(storages)
+                Storages = storages is null ? current.Storages : Trimmed(storages), SeenVmIds = [.. current.Vms.Select(v => v.VmId)], SeenStorages = current.Storages
             }, gate.User, ct);
             return InfraMcpRules.Done(F(Messages.Mcp_EcrInfra_Pool, current.Id), InfraMcpRules.Pools(saved, Shown));
         }, ct);

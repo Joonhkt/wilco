@@ -1,0 +1,18 @@
+.mdl-mark { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; }
+
+.mdl-mark::before {
+    content: "";
+    flex: none;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--success);
+}
+
+.mdl-mark-waiting { color: var(--primary-text); }
+.mdl-mark-waiting::before { border: 0.15rem solid var(--primary-fill); background: none; }
+.mdl-mark-warning { color: var(--warning-text); }
+.mdl-mark-warning::before { width: 0.8rem; border-radius: 0; background: var(--warning); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.mdl-mark-bad { color: var(--danger-text); }
+.mdl-mark-bad::before { border-radius: 0; background: var(--danger); }
+.mdl-state small { display: block; margin: 0.1rem 0 0 1.15rem; color: var(--text-secondary); font-size: 0.85rem; font-weight: 400; overflow-wrap: anywhere; }

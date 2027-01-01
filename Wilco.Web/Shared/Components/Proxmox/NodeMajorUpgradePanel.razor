@@ -122,7 +122,7 @@
         if (_Loaded == (Datacenter.Id, Node))
             return;
         _Loaded = (Datacenter.Id, Node);
-        (_State, _Simulation, _ActionError, _Confirm) = (null, null, null, null);
+        (_State, _Simulation, _ActionError, _Confirm, _Busy) = (null, null, null, null, false);
         _Keep.Clear();
         // Read-only (pve8to9, repositories): a node without a planned upgrade shows nothing.
         var response = await _Api.GetNodeMajorUpgradeAsync(Datacenter.Id, Node);
@@ -166,7 +166,11 @@
 
         _Busy = true;
         _ActionError = null;
+        var node = _Loaded;
         var response = await _Api.ValidateNodeMajorUpgradeAsync(Datacenter.Id, Node, Request);
+        // The panel shows another node: these checks are not its own.
+        if (node != _Loaded)
+            return;
         _Busy = false;
         if (response is { Success: true, Data: { } state })
             (_State, _Simulation) = (state, state.Simulation);
@@ -183,8 +187,11 @@
             return;
         _Busy = true;
         _ActionError = null;
+        var node = _Loaded;
         var job = await _Runner.RunClientInFormAsync(() => _Api.StartNodeMajorUpgradeAsync(Datacenter.Id, Node, Request), T("Monter en {0}", _State?.To ?? ""), null,
-            error => _ActionError = error);
+            error => _ActionError = node == _Loaded ? error : _ActionError);
+        if (node != _Loaded)
+            return;
         _Busy = false;
         if (job is not null)
             _Navigation.NavigateTo(JobRules.PagePath(job.Id));

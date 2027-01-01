@@ -253,6 +253,18 @@ public sealed class CertificatesServiceTests
         });
     }
 
+    [TestCase("{}")]
+    [TestCase("null")]
+    public async Task GetAsync_WhenTheListOfNodesIsNotAList_ShouldSkipTheDatacenterAndSayIt(string nodes)
+    {
+        _Handler.Reply("GET", "nodes", nodes);
+
+        var overview = await _Service.GetAsync(CancellationToken.None);
+
+        Assert.That(overview.Skipped, Has.Count.EqualTo(1));
+        Assert.That(overview.Skipped[0], Does.Contain(_Record.Name));
+    }
+
     /// <summary>Fake node: responses set per "method path", log of calls; a path can answer with an error.</summary>
     private sealed class ScriptedHandler : HttpMessageHandler
     {

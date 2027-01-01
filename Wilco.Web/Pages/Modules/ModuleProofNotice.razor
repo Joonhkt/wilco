@@ -1,0 +1,46 @@
+@inject IProxmoxApiClient _Api
+
+@*
+    Modules that take the word of the core for a change in production, without a passkey: their number on the list, or what to write on the
+    server of one of them. Nothing while it is not known.
+*@
+@if (Module is null && _Count > 0)
+{
+    <div class="alert alert-info">
+        <i class="bi bi-fingerprint" aria-hidden="true"></i> @T("{0} sans passkey en production.", Words.N(_Count, T("module"), T("modules")))
+        @if (_NeedsAnchor)
+        {
+            @(" ")@Register
+        }
+    </div>
+}
+else if (Module is { } module && ModuleRules.WithoutPasskey(module))
+{
+    <div class="alert alert-info">
+        <i class="bi bi-fingerprint" aria-hidden="true"></i> @T("Production sans passkey. À écrire sur son serveur :") <code>"proof": "passkey"</code> @Register
+    </div>
+}
+
+@code {
+    private static readonly RenderFragment Register = @<a href="/account#passkeys">@T("Enregistrer une passkey")</a>;
+    private int _Count;
+    private bool _Asked;
+    private bool _NeedsAnchor;
+
+    /// <summary>All the modules, for the list.</summary>
+    [Parameter]
+    public IReadOnlyList<ModuleDto> Items { get; set; } = [];
+
+    /// <summary>The module of the page, instead of <see cref="Items" />.</summary>
+    [Parameter]
+    public ModuleDto? Module { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _Count = Items.Count(ModuleRules.WithoutPasskey);
+        if (_Count == 0 || _Asked)
+            return;
+        _Asked = true;
+        _NeedsAnchor = (await _Api.GetMyPasskeysAsync()).Data?.NeedsAnchor ?? false;
+    }
+}

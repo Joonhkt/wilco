@@ -193,7 +193,7 @@ public sealed class ProxmoxClientFactoryTests
             var writer = _Factory.CreateWriter(datacenter, _User);
 
             await writer.PostAsync("nodes/n1/qemu/100/vncproxy", new Dictionary<string, string?> { ["websocket"] = "1" });
-            await writer.PostAsync("nodes/n1/vzdump", new Dictionary<string, string?> { ["vmid"] = "100", ["storage"] = "pbs", ["mode"] = "snapshot" });
+            await writer.PostAsync("nodes/n1/vzdump", new Dictionary<string, string?> { ["vmid"] = "100", ["storage"] = "pbs", ["mode"] = "snapshot", ["remove"] = "0" });
             var error = await Assert.ThrowsAsync<ApiException>(async () => await writer.PostAsync("nodes/n1/vzdump",
                 new Dictionary<string, string?> { ["all"] = "1", ["storage"] = "pbs" }));
 

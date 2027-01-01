@@ -61,7 +61,9 @@ public static class AdministrationMenu
                 [
                     new(Messages.Palette_Notifications, "/integrations?tab=journal", "bi-envelope-paper", Messages.Palette_Notifications_Hint,
                         Messages.Menu_Shortcut_Notifications, Messages.Palette_Notifications_Keywords)
-                ], Messages.Palette_Integrations_Keywords)
+                ], Messages.Palette_Integrations_Keywords),
+            new(Messages.Administration_Modules, OpenModules.Pages, "bi-boxes", UserRoles.ManageSettings, Messages.Administration_Modules_Hint,
+                Keywords: Messages.Administration_Modules_Keywords)
         ]),
         new(Messages.Administration_Group_Infra,
         [
@@ -114,7 +116,9 @@ public static class AdministrationMenu
         })
     ];
 
-    /// <summary>The person's menu: their pages, in order; a group with no page for them disappears; nothing in "view as".</summary>
+    /// <summary>
+    ///     The person's menu: their pages, in order; a group with no page for them disappears; nothing in "view as", nor the modules while they are closed.
+    /// </summary>
     public static IReadOnlyList<AdministrationGroup> For(UiAccess access) => For(access, Groups);
 
     /// <summary>Same computation on another menu (tests, future menus).</summary>
@@ -124,7 +128,7 @@ public static class AdministrationMenu
         if (access.ViewingAs)
             return [];
         return groups
-            .Select(g => g with { Entries = g.Entries.Where(e => access.InAny(e.Roles)).ToList() })
+            .Select(g => g with { Entries = g.Entries.Where(e => access.InAny(e.Roles) && (access.ModulesOpen || e.Href != OpenModules.Pages)).ToList() })
             .Where(g => g.Entries.Count > 0)
             .ToList();
     }

@@ -416,10 +416,36 @@ public sealed class ApiIntegrationTests
         Assert.That(snapshots!.Data!.Select(s => s.Name), Does.Contain("test-snap"));
     }
 
+    /// <summary>The window still shows a snapshot that was deleted and taken again under its name: the new one is neither gone back to nor deleted.</summary>
     [Test]
-    public async Task Backup_ShouldListStoragesAndCreateArchive()
+    public async Task Snapshot_WhenAnotherOneHasItsNameSince_ShouldRefuseUntilItIsTheOneShown()
     {
         var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var path = $"/api/datacenters/{dc.Id}/guests/102/snapshots";
+        using var taken = await _Client.PostAsJsonAsync(path, new SnapshotCreateRequest { Name = "same-name" });
+        await WaitForTaskAsync((await taken.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!.Upid!);
+        var guest = (await _Client.GetFromJsonAsync<ApiResponse<GuestDetailDto>>($"/api/datacenters/{dc.Id}/guests/102", ApiFactory.Json))!.Data!.Summary;
+        var now = (await _Client.GetFromJsonAsync<ApiResponse<IReadOnlyList<SnapshotDto>>>(path, ApiFactory.Json))!.Data!.Single(s => s.Name == "same-name").Created!.Value;
+        string Delete(DateTimeOffset at) => $"{path}/same-name?confirmName={Uri.EscapeDataString(guest.Name)}&created={Uri.EscapeDataString($"{at:O}")}";
+
+        using var back = await _Client.PostAsJsonAsync($"{path}/same-name/rollback", new SnapshotRollbackRequest { ConfirmName = guest.Name, Created = now.AddDays(-1) });
+        using var other = await _Client.DeleteAsync(Delete(now.AddDays(-1)));
+        using var shown = await _Client.DeleteAsync(Delete(now));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(back.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(other.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(shown.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        });
+    }
+
+    /// <summary>On production nobody armed: a backup only copies, and never asks for the arming (<c>ArmingExemptions.GuestBackup</c>).</summary>
+    [TestCase(DatacenterProtection.Test)]
+    [TestCase(DatacenterProtection.Production)]
+    public async Task Backup_WithoutArming_ShouldListStoragesAndCreateArchive(DatacenterProtection protection)
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, protection);
         var before = (await _Client.GetFromJsonAsync<ApiResponse<GuestBackupsDto>>($"/api/datacenters/{dc.Id}/guests/103/backups", ApiFactory.Json))!.Data!;
         Assert.That(before.Storages.Select(s => s.Storage), Does.Contain("nfs-backup"));
 
@@ -446,6 +472,10 @@ public sealed class ApiIntegrationTests
         Assert.That(remove.StatusCode, Is.EqualTo(HttpStatusCode.OK));
     }
 
+    /// <summary>Name shown for this VM: what stops it or removes a safeguard asks for it.</summary>
+    private async Task<string> GuestNameAsync(string datacenterId, int vmId) =>
+        (await _Client.GetFromJsonAsync<ApiResponse<GuestDetailDto>>($"/api/datacenters/{datacenterId}/guests/{vmId}", ApiFactory.Json))!.Data!.Summary.Name;
+
     [Test]
     public async Task BulkHa_WhenIgnoredThenRemoved_ShouldKeepOrDropTheResourceAndRefuseVmsOutsideHa()
     {
@@ -455,7 +485,8 @@ public sealed class ApiIntegrationTests
         var ignored = await _Client.PostAsJsonAsync("/api/guests/bulk-ha", new BulkHaRequest { Action = BulkHaAction.Ignored, Targets = [Vm(101), Vm(102)] }, ApiFactory.Json);
         var ignoredBody = (await ignored.Content.ReadFromJsonAsync<ApiResponse<BulkPowerResult>>(ApiFactory.Json))!.Data!;
         var afterIgnored = (await _Client.GetFromJsonAsync<ApiResponse<DatacenterOverviewDto>>($"/api/datacenters/{dc.Id}/overview", ApiFactory.Json))!.Data!;
-        var removed = await _Client.PostAsJsonAsync("/api/guests/bulk-ha", new BulkHaRequest { Action = BulkHaAction.Remove, Targets = [Vm(105)] }, ApiFactory.Json);
+        var removed = await _Client.PostAsJsonAsync("/api/guests/bulk-ha",
+            new BulkHaRequest { Action = BulkHaAction.Remove, Targets = [Vm(105) with { Name = await GuestNameAsync(dc.Id, 105) }] }, ApiFactory.Json);
         var removedBody = (await removed.Content.ReadFromJsonAsync<ApiResponse<BulkPowerResult>>(ApiFactory.Json))!.Data!;
         var afterRemoved = (await _Client.GetFromJsonAsync<ApiResponse<DatacenterOverviewDto>>($"/api/datacenters/{dc.Id}/overview", ApiFactory.Json))!.Data!;
 
@@ -524,7 +555,8 @@ public sealed class ApiIntegrationTests
     public async Task BulkHa_WhenVmIsOutsideHa_ShouldAuditTheRefusal()
     {
         var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
-        GuestTarget Vm(int vmId) => new() { DatacenterId = dc.Id, VmId = vmId };
+        var name = await GuestNameAsync(dc.Id, 103);
+        GuestTarget Vm(int vmId) => new() { DatacenterId = dc.Id, VmId = vmId, Name = name };
 
         var removed = await _Client.PostAsJsonAsync("/api/guests/bulk-ha", new BulkHaRequest { Action = BulkHaAction.Remove, Targets = [Vm(103)] }, ApiFactory.Json);
         var disabled = await _Client.PostAsJsonAsync("/api/guests/bulk-ha", new BulkHaRequest { Action = BulkHaAction.Disabled, Targets = [Vm(103)] }, ApiFactory.Json);

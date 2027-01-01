@@ -20,8 +20,8 @@ namespace Wilco.Api.Mcp.Tools;
 ///     MCP tools "Sensitive actions: datacenters": add, modify, color, remove and test a datacenter, check the
 ///     rights of its token, test the application's address. Each tool takes over the checks of its API action
 ///     (<see cref="McpMirrorAttribute" />: "manage datacenters" role, function, key limit, rate limit, refusals audited) and calls the same
-///     service. The Proxmox token secret is write-only: never returned (HasTokenSecret), never logged or audited. As on screen,
-///     only taking it out of production requires arming; the rest only writes in wilco (or reads Proxmox).
+///     service. The Proxmox token secret is write-only: never returned (HasTokenSecret), never logged or audited. Taking a production out of
+///     production, changing its connection or removing it asks a person (arming link); the rest only writes in wilco (or reads Proxmox).
 /// </summary>
 [McpServerToolType]
 [Authorize(Roles = UserRoles.ReadInventory)]
@@ -66,7 +66,7 @@ internal sealed partial class SDatacentersMcpTools(
         });
 
     [McpServerTool(Name = "update_datacenter", Title = "Edit a datacenter", Destructive = false, Idempotent = true, OpenWorld = true)]
-    [Description("Edit a datacenter (omitted values are kept; a changed connection is tested first). Taking a production datacenter out of production needs arming." +
+    [Description("Edit a datacenter (omitted values are kept; a changed connection is tested first). Out of production, or a new connection of a production one, needs arming." +
                  InfraMcpGestures.Arming)]
     [McpMirror(typeof(DatacentersController), nameof(DatacentersController.UpdateAsync))]
     public Task<string> UpdateDatacenterAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
@@ -90,12 +90,14 @@ internal sealed partial class SDatacentersMcpTools(
                 return InfraMcpRules.Done(F(Messages.Mcp_SDatacenters_Datacenter, saved.Name), InfraMcpRules.DatacenterSheet(saved));
             }
 
-            // Like the screen: only "take out of production" requires arming the datacenter; any other change is saved.
-            if (current.Protection != DatacenterProtection.Production || request.Protection == DatacenterProtection.Production)
-                return await RefusedAsAuditedAsync(Save);
+            // A production taken out of production or whose connection changes: a person agrees first; any other change is saved.
             var record = await RefusedAsAuditedAsync(() => datacenters.GetRecordAsync(dc.Id, ct));
-            return await gate.RunArmedAsync([new McpGesture(record, TokenArmingRules.DatacenterEdit, null, TokenArmingRules.ObjectName(current.Name))],
-                () => RefusedAsAuditedAsync(Save), ct);
+            List<McpGesture> gestures = [];
+            if (current.Protection == DatacenterProtection.Production && request.Protection != DatacenterProtection.Production)
+                gestures.Add(new McpGesture(record, TokenArmingRules.DatacenterEdit, null, TokenArmingRules.ObjectName(current.Name)));
+            if (InfraMcpRules.ConnectionChange(current, request) is { } change)
+                gestures.Add(new McpGesture(record, TokenArmingRules.DatacenterConnection, null, change));
+            return await gate.RunArmedAsync(gestures, () => RefusedAsAuditedAsync(Save), ct);
         });
 
     [McpServerTool(Name = "set_datacenter_color", Title = "Set the color of a datacenter", Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -111,7 +113,8 @@ internal sealed partial class SDatacentersMcpTools(
         });
 
     [McpServerTool(Name = "delete_datacenter", Title = "Remove a datacenter", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Remove a datacenter from the app (nothing changes in Proxmox); refused while the lab uses it. Ask the user to type the datacenter name as confirmName.")]
+    [Description("Remove a datacenter from the app (nothing changes in Proxmox); refused while the lab uses it. Ask the user to type the datacenter name as confirmName." +
+                 InfraMcpGestures.Arming)]
     [McpMirror(typeof(DatacentersController), nameof(DatacentersController.DeleteAsync))]
     public Task<string> DeleteDatacenterAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description("The datacenter name, " + Typed)] [Required] [MaxLength(64)] string confirmName, CancellationToken ct = default) =>
@@ -120,12 +123,13 @@ internal sealed partial class SDatacentersMcpTools(
             var dc = await CheckedAsync(datacenter, ct);
             if (!InfraMcpRules.ConfirmsObject(confirmName, dc.Name))
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, Messages.Mcp_EcrInfra_NotConfirmed);
-            await RefusedAsAuditedAsync(async () =>
-            {
-                await datacenters.DeleteAsync(dc.Id, gate.User, ct);
-                return true;
-            });
-            return F(Messages.Mcp_SDatacenters_Deleted, dc.Name);
+            var record = await RefusedAsAuditedAsync(() => datacenters.GetRecordAsync(dc.Id, ct));
+            return await gate.RunArmedAsync([new McpGesture(record, TokenArmingRules.DatacenterDelete, null, TokenArmingRules.ObjectName(dc.Name))],
+                () => RefusedAsAuditedAsync(async () =>
+                {
+                    await datacenters.DeleteAsync(dc.Id, gate.User, ct);
+                    return F(Messages.Mcp_SDatacenters_Deleted, dc.Name);
+                }), ct);
         });
 
     [McpServerTool(Name = "test_datacenter", Title = "Test a datacenter connection", Destructive = false, Idempotent = true, OpenWorld = true)]

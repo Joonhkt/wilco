@@ -21,6 +21,12 @@ internal class ApiException(string code, string message, int statusCode, string?
     /// </summary>
     internal LocalText Text { get; init; } = message;
 
+    /// <summary>Request sent to a connector whose answer never came (cut, timeout): a write may have been done.</summary>
+    internal bool AnswerLost { get; init; }
+
+    /// <summary>Code that a module gave ("conflict", "not-found"…), for the service that asked it: never in the answer of the API.</summary>
+    internal string? ModuleCode { get; init; }
+
     internal static ApiException NotFound(string message) => new(ApiErrorCodes.NotFound, message, StatusCodes.Status404NotFound);
 
     internal static ApiException BadRequest(string message, string? details = null) =>
@@ -50,8 +56,8 @@ internal class ApiException(string code, string message, int statusCode, string?
     internal static ApiException ConnectorNotConfigured(string message) =>
         new(ApiErrorCodes.ConnectorNotConfigured, message, StatusCodes.Status409Conflict);
 
-    internal static ApiException ConnectorUnavailable(string message, string? details = null) =>
-        new(ApiErrorCodes.ConnectorUnavailable, message, StatusCodes.Status502BadGateway, details);
+    internal static ApiException ConnectorUnavailable(string message, string? details = null, bool answerLost = false) =>
+        new(ApiErrorCodes.ConnectorUnavailable, message, StatusCodes.Status502BadGateway, details) { AnswerLost = answerLost };
 
     /// <summary>Sign-in refused (provider, directory, stale return).</summary>
     internal static ApiException Unauthorized(string message) => new(ApiErrorCodes.Unauthorized, message, StatusCodes.Status401Unauthorized);
@@ -63,11 +69,23 @@ internal class ApiException(string code, string message, int statusCode, string?
         new(ApiErrorCodes.DatacenterLocked, message, StatusCodes.Status403Forbidden, context: context);
 }
 
+/// <summary>Write sent through a remote connector whose answer was lost: it may have been done, unlike any other refused state.</summary>
+internal sealed class UnknownOutcomeException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
+
+/// <summary>Command of a node refused by a remote connector that keeps another host key than <paramref name="seen" />: nothing was started.</summary>
+internal sealed class OtherHostKeyException(string message, string seen) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict)
+{
+    public string Seen { get; } = seen;
+}
+
 /// <summary>
 ///     Migration refused only because of the target node's RAM (reserve kept free) while Proxmox allows it: a maintenance turns it into a
 ///     question to the person (move it anyway, shut it down, stop) instead of a failure.
 /// </summary>
 internal sealed class MigrationRamRefusedException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
+
+/// <summary>Migration refused only because of snapshots on a local disk: a maintenance asks whether to delete them (taken since its checks) instead of failing.</summary>
+internal sealed class MigrationSnapshotsRefusedException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
 
 /// <summary>
 ///     Migration of a maintenance stopped before leaving: it would have put the destination node beyond the safeguard ("maintenance.ram.garde-fou"),
@@ -85,8 +103,22 @@ internal sealed class MaintenanceGuestReplacedException(string message) : ApiExc
     public bool Unproven { get; init; }
 }
 
+/// <summary>
+///     Task sent to Semaphore, but its answer never came or cannot be read: it may be running. Never taken as a refusal: what goes with the task
+///     (record, environment, lock) stays until the task is found or proven absent.
+/// </summary>
+internal sealed class SemaphoreLaunchUnknownException(string message, string? technicalDetails = null)
+    : ApiException(ApiErrorCodes.ConnectorUnavailable, message, StatusCodes.Status502BadGateway, technicalDetails);
+
+/// <summary>Job sent to Terrakube whose answer was lost: its plan may be there, like <see cref="SemaphoreLaunchUnknownException" />.</summary>
+internal sealed class TerrakubeLaunchUnknownException(string message, string? technicalDetails = null)
+    : ApiException(ApiErrorCodes.ConnectorUnavailable, message, StatusCodes.Status502BadGateway, technicalDetails);
+
 /// <summary>Identity gate refused for lack of proof (a node unreachable since the confirmation), without any sign of another machine.</summary>
 internal sealed class GuestIdentityUnprovenException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
+
+/// <summary>Another machine took the number of a VM that wilco had just stopped: neither overwritten, nor deleted, nor started.</summary>
+internal sealed class GuestReplacedException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
 
 /// <summary>
 ///     Command in a VM not run for lack of the QEMU agent (script output "not started"): Logs does not run the VM again as long as its

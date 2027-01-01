@@ -41,6 +41,7 @@ internal sealed class ReportsService(
     IToolsService tools,
     IPbsServerRepository pbsServers,
     IPbsService pbs,
+    IPbsScope pbsScope,
     IInventoryService inventory,
     ICephService ceph,
     INetworkService network,
@@ -67,7 +68,9 @@ internal sealed class ReportsService(
     {
         if (!access.Allows(Capabilities.Pbs))
             return [];
-        var servers = await pbsServers.GetAllAsync(ct);
+        // The updates are those of the whole server: a right on one of its datastores does not show them.
+        var reach = await pbsScope.ReachAsync(Capabilities.Pbs, ct);
+        var servers = (await pbsServers.GetAllAsync(ct)).Where(s => reach.CoversServer(s.Id));
         var nodes = new List<NodeUpdatesDto>();
         foreach (var server in servers)
         {

@@ -164,7 +164,15 @@ internal static class RamReclaimRun
             if (inflated)
             {
                 progress = progress with { Phase = RamReclaimPhase.Restore };
-                await report(progress);
+                try
+                {
+                    await report(progress);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // Progress that cannot be written: the balloon is given back all the same.
+                }
+
                 // Give-back retried (same attempts and pause as the agent): a transient error does not leave the balloon inflated.
                 for (var attempt = 1; ; attempt++)
                 {

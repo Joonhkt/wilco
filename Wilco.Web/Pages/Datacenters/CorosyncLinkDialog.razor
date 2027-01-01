@@ -207,21 +207,25 @@
         if (_Busy)
             return;
 
-        if (_Link is null)
+        if (_Link is not { } link)
             return;
         _Busy = true;
+        // Taken before arming: another link can be opened meanwhile.
+        var (opening, id) = (_Reads.Token, Datacenter.Id);
+        var removal = new CorosyncLinkRemoveRequest { Link = link.Number, Confirm = _Confirm.Trim() };
+        var edit = new CorosyncLinkEditRequest
+        {
+            Link = link.Number, Confirm = _Confirm.Trim(), Priority = _Priority, ClearPriority = _Priority is null && link.Priority is not null,
+            Addresses = ChangedNodes().ToDictionary(n => n, n => _Addresses.GetValueOrDefault(n, "").Trim(), StringComparer.Ordinal)
+        };
         var job = _Remove
-            ? await _Runner.RunClientInFormAsync(() => _Api.RemoveCorosyncLinkAsync(Datacenter.Id, new CorosyncLinkRemoveRequest { Link = _Link.Number, Confirm = _Confirm.Trim() }), Title)
-            : await _Runner.RunClientInFormAsync(() => _Api.EditCorosyncLinkAsync(Datacenter.Id, new CorosyncLinkEditRequest
-            {
-                Link = _Link.Number, Confirm = _Confirm.Trim(), Priority = _Priority, ClearPriority = _Priority is null && _Link.Priority is not null,
-                Addresses = ChangedNodes().ToDictionary(n => n, n => _Addresses[n].Trim(), StringComparer.Ordinal)
-            }), Title);
-        _Busy = false;
-        if (job is null)
-            return;
-        _Job = job;
-        _ = FollowAsync(job.Id, _Alive.Token);
+            ? await _Runner.RunClientInFormAsync(() => _Api.RemoveCorosyncLinkAsync(id, removal), Title)
+            : await _Runner.RunClientInFormAsync(() => _Api.EditCorosyncLinkAsync(id, edit), Title);
+        // Window opened on another link during the sending: the job is followed all the same, without showing in that window.
+        if (!opening.IsCancellationRequested)
+            (_Busy, _Job) = (false, job);
+        if (job is not null)
+            _ = FollowAsync(job.Id, _Alive.Token);
     }
 
     /// <summary>Follows the job (read again every second), window open or closed; once done, the card reads the links again. The window only shows

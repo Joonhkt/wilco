@@ -59,6 +59,9 @@
     private bool _ConfirmDelete;
     private DetailDialog _Dialog = null!;
     private NetworkUnifiControllerDto? _Existing;
+
+    /// <summary>Changes at each opening: an answer asked for the access shown before never changes, frees or closes the window opened since.</summary>
+    private int _Opening;
     private string _Name = "";
     private string _Url = "";
     private string _Site = "default";
@@ -73,6 +76,7 @@
 
     public async Task ShowAsync(NetworkUnifiControllerDto? existing)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Name = existing?.Name ?? "";
@@ -101,7 +105,17 @@
             return;
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveNetworkUnifiAsync(_Existing?.Id, request);
+        if (opening != _Opening)
+        {
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, T("Enregistrement impossible."), request.Name);
+            return;
+        }
+
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -124,7 +138,10 @@
             return;
         _Busy = true;
         _Result = null;
+        var opening = _Opening;
         var response = await _Api.ReadNetworkUnifiAsync(controller.Id);
+        if (opening != _Opening)
+            return;
         _Busy = false;
         _Result = response.Data ?? new NetworkAccessTestDto { Success = false, Message = response.Error?.Message ?? T("Lecture impossible.") };
         await OnSaved.InvokeAsync();
@@ -145,7 +162,17 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.DeleteNetworkUnifiAsync(controller.Id);
+        if (opening != _Opening)
+        {
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, T("Suppression impossible."), controller.Name);
+            return;
+        }
+
         _Busy = false;
         if (!response.Success)
         {

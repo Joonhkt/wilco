@@ -2,6 +2,7 @@ using Entities.Models;
 using Microsoft.AspNetCore.Mvc;
 using Wilco.Api.Auth;
 using Wilco.Api.Controllers;
+using Wilco.Api.Data;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Auth;
@@ -20,7 +21,8 @@ public sealed class MeControllerTests
         var sender = Substitute.For<IVerificationCodeSender>();
         sender.ReadyAsync(Arg.Any<CancellationToken>()).Returns(mailReady);
 
-        var result = await new MeController(access, [sender], Substitute.For<IAccessExplainService>(), Substitute.For<IAccessResolver>()).GetAccessAsync(CancellationToken.None);
+        var result = await new MeController(access, [sender], Substitute.For<IAccessExplainService>(), Substitute.For<IAccessResolver>(),
+            Substitute.For<ISignOutStore>()).GetAccessAsync(CancellationToken.None);
 
         var body = (ApiResponse<EffectiveAccessDto>)((OkObjectResult)result.Result!).Value!;
         Assert.That(body.Data!.MailToVerify, Is.EqualTo(invited));

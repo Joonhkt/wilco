@@ -1,6 +1,6 @@
 # Architecture de {app}
 
-Cette page présente les pièces de {app} et la façon dont elles se parlent. Lisez-la avant de choisir où installer chaque pièce, ou pour comprendre pourquoi une écriture est refusée. Le principe tient en une phrase : **le cœur décide, le connecteur revérifie et exécute**. Un cœur piraté ne peut donc pas écrire n'importe quoi sur Proxmox.
+Cette page présente les pièces de {app} et la façon dont elles se parlent. Lisez-la avant de choisir où installer chaque pièce, ou pour comprendre pourquoi une écriture est refusée. Le principe tient en une phrase : **le cœur décide, le connecteur revérifie et exécute**. Derrière un connecteur distant, avec l'[armement par passkey](#passkeys-archi), un cœur piraté ne peut donc pas écrire n'importe quoi sur Proxmox.
 
 ## En résumé {#en-resume}
 
@@ -80,9 +80,9 @@ Une passkey signe la portée de l'armement : le datacenter, les gestes permis, l
 - **Prod servie par un connecteur distant** : c'est le connecteur qui juge la preuve, avec **ses** clés de confiance. L'administrateur de la prod les pose sur la VM, dans le fichier `passkeys.json`, à côté du certificat.
 - **Ce que ce connecteur vérifie** : la passkey, le connecteur et le datacenter visés, la fin de la portée, les gestes et les cibles. Il compte lui-même les écritures (`portees-comptees.json`), et un redémarrage ne remet pas ce compte à zéro. Un cœur compromis ne peut donc pas lever le plafond.
 - **Adresse de signature** : réglez `OriginePasskeys` sur la VM, avec l'adresse de {app} où les passkeys sont signées. Sans elle, toute écriture non dispensée est refusée.
-- **Révocation** : désarmer, retirer une passkey, désactiver la personne ou lui retirer un droit révoque ses portées, y compris sur le connecteur distant.
+- **Révocation** : désarmer révoque l'armement en cours. Retirer une passkey, désactiver la personne ou lui retirer un droit révoque toutes ses portées, y compris sur le connecteur distant.
 - **Tunnel coupé** : le connecteur garde les révocations (`portees-revoquees.json`). Après une coupure plus longue que « Coupure du connecteur distant » ([Paramètres](parametres.md), 60 min), il refuse toutes les portées vues avant. Il faut les signer à nouveau.
-- **Jobs programmés et clés API/MCP** : la portée se signe à la programmation, puis elle est revérifiée et comptée à chaque lancement. Désarmer ou retirer un droit arrête les jobs signés par cette personne. Chaque opération est limitée à 200 écritures (« Écritures par opération d'une clé ou d'un job »).
+- **Jobs programmés et clés API/MCP** : la portée se signe à la programmation, puis elle est revérifiée et comptée à chaque lancement. Pour une programmation que le cœur juge lui-même, elle n'a ni date de fin ni nombre de lancements ; pour une clé ou un connecteur distant, elle en a. Retirer la passkey, un droit ou le compte arrête les jobs signés par cette personne ; désarmer ne les arrête pas. Chaque opération est limitée à 200 écritures (« Écritures par opération d'une clé ou d'un job »).
 
 ### Audit chaîné {#audit-chaine}
 
@@ -114,13 +114,14 @@ Le bloc **Identités Proxmox** est dans le Résumé de la fiche du datacenter. I
 | **Désactivées** | Les écritures partent avec le jeton partagé. |
 | **Premier passage** | Les comptes sont en cours de création. |
 | **Actives** | Chaque personne écrit avec son compte. |
-| **Bloquées** | Un groupe `wilco-*` contient un compte d'une autre realm ou un droit refusé. Rien n'est écrit tant qu'il est douteux. |
+| **Bloquées** | Un groupe `wilco-*` contient un compte d'une autre realm ou un droit refusé. Tant qu'il est douteux, aucun compte ni droit n'est donné ; les départs et les retraits passent. |
 | **Lecture impossible** | Le dernier passage a échoué. |
 | **Arrêtées** | Il n'y a plus de passage, et les écritures partent avec le jeton partagé. |
 
 - Le bloc donne le prochain passage, **Relancer le passage**, **Vérifier les droits du jeton** et un tableau par personne (CSV).
 - Une personne sans compte prêt, nouvelle ou qui vient de recevoir un droit, voit son écriture refusée. Elle n'est jamais faite avec le jeton partagé.
 - Sa connexion ou ce refus lance un passage, au plus un par délai réglé. Elle réessaie une minute plus tard.
+- Si l'adresse du serveur change, {app} efface le jeton de création et les jetons des personnes, qui ne partent jamais vers la nouvelle. Les écritures sont refusées en attendant : désactivez les identités, puis collez un nouveau jeton de création.
 
 #### Désactiver les identités {#identites-desactiver}
 
@@ -133,7 +134,7 @@ Le bloc **Identités Proxmox** est dans le Résumé de la fiche du datacenter. I
 - **Portée plus fine** : la personne va dans le groupe `wilco-portee`, qui n'a aucune ACL. Elle reçoit le rôle de son profil sur ses seuls objets.
 - **Priorité** : un droit sur le datacenter entier l'emporte sur les droits fins, et **Bloqué** l'emporte sur tout.
 - Chaque passage recalcule ces ACL : un objet sorti de la portée perd la sienne.
-- Une ACL que {app} ne pose pas sur un compte `@wilco` (autre rôle, `/`, `Permissions.Modify`) bloque le passage.
+- Une ACL que {app} ne pose pas sur un compte `@wilco` (autre rôle, `/`, `Permissions.Modify`) bloque aussi ce qui donne un droit.
 
 | Objet | Chemin de l'ACL |
 |---|---|

@@ -53,6 +53,18 @@ public static class GuestGoneRestoreRules
     }
 
     /// <summary>
+    ///     The last restore of this stopped VM did not finish and left it unusable: Proxmox still locks it "create", or it has no disk left (the old
+    ///     one is erased before the new one is written). A restore refused before that leaves its disks: the VM may start.
+    /// </summary>
+    public static bool LeftUnusable(GuestDetailDto guest, IEnumerable<TaskDto> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        var g = guest.Summary;
+        return g is { IsStopped: true, IsTemplate: false } && Latest(tasks, g.DatacenterId, g.VmId) is { IsFinished: true } last && !Succeeded(last)
+               && (g.Lock == "create" || !guest.Disks.Any(d => d is { IsCdrom: false, IsCloudInit: false, IsUnused: false }));
+    }
+
+    /// <summary>
     ///     Last restore of this number finished without error after <paramref name="since" /> (page opening): the VM must exist again, the page
     ///     reads the inventory again to become its page again. Null if there is a more recent one running or failed.
     /// </summary>
@@ -88,6 +100,6 @@ public static class GuestGoneRestoreRules
     public static bool Succeeded(TaskDto task)
     {
         ArgumentNullException.ThrowIfNull(task);
-        return task.State is TaskState.Ok or TaskState.Warning;
+        return TaskExitRules.Succeeded(task.State, task.ExitStatus);
     }
 }

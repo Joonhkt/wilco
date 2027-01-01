@@ -128,6 +128,6 @@ public static class OsFamilies
         return family == OsFamily.Unknown ? Label(family) : DisplayFormat.OsType(osType) is { Length: > 0 } text ? text : Label(family);
     }
 
-    private static bool IsWindowsType(string type) =>
+    internal static bool IsWindowsType(string type) =>
         type.StartsWith("win", StringComparison.Ordinal) || type is "wvista" or "wxp" or "w2k" or "w2k3" or "w2k8";
 }

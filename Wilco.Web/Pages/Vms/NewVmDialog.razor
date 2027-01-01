@@ -85,9 +85,9 @@
                 {
                     <EmptyState Icon="bi-inbox" Title="@T("Aucun stockage dans vos groupes d'objets.")" AdditionalClass="empty-state-compact"/>
                 }
-                else if (options.Vnets.Count == 0 && options.UnusableVnets.Count == 0)
+                else if (!HasNetworks)
                 {
-                    <EmptyState Icon="bi-inbox" Title="@(LimitedToGroups ? T("Aucun réseau dans vos groupes d'objets.") : T("Aucun VNet avec un réseau connu."))" AdditionalClass="empty-state-compact"/>
+                    <EmptyState Icon="bi-inbox" Title="@(LimitedToGroups ? T("Aucun réseau dans vos groupes d'objets.") : T("Aucun VNet ni pont de nœud."))" AdditionalClass="empty-state-compact"/>
                 }
                 else
                 {
@@ -131,7 +131,7 @@
                                 }
                                 else if (_Catalog.Scripts.Count == 0)
                                 {
-                                    <span class="nv-empty">@T("Catalogue pas encore lu : il l'est chaque nuit.")</span>
+                                    <span class="nv-empty">@T("Aucun script : le catalogue public n'est pas encore lu (il l'est chaque nuit), ou n'en donne aucun.")</span>
                                 }
                                 else
                                 {
@@ -429,8 +429,12 @@
                                     }
                                 </div>
                                 <span class="nv-note">@T("Nom système : le nom de la VM.")</span>
-                                <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Dhcp"/> @T("IP automatique (DHCP)")</label>
-                                @if (_Dhcp)
+                                @* On a bridge, the address is chosen under the network. *@
+                                @if (_Bridge is null)
+                                {
+                                    <label class="vmx-check"><input type="checkbox" class="form-check-input" @bind="_Dhcp"/> @T("IP automatique (DHCP)")</label>
+                                }
+                                @if (_Bridge is null && _Dhcp)
                                 {
                                     <span class="nv-note">@T("Le dernier nombre choisi plus bas donne seulement le n° de la VM.")</span>
                                 }
@@ -596,23 +600,23 @@
 
                         <div class="nv-field nv-network">
                             <span class="vmx-label nv-label" id="nv-vnet">@T("Réseau")</span>
-                            <SingleSelect TValue="string" Options="_VnetOptions" Value="@(_Vnet?.Name ?? "")" ValueChanged="ChooseVnetAsync" Searchable="true" CssClass="nv-vnet"
-                                          AriaLabel="VNet" Placeholder="@T("Choisir un VNet")"/>
+                            <SingleSelect TValue="string" Options="_VnetOptions" Value="@(_Vnet?.Name ?? _Bridge?.Name ?? "")" ValueChanged="ChooseVnetAsync" Searchable="true" CssClass="nv-vnet"
+                                          AriaLabel="@T("Réseau")" Placeholder="@T("Choisir un réseau")"/>
                             @if (_VnetOrigin is { } origin)
                             {
                                 <span class="nv-hint">@origin</span>
                             }
-                            @if (_Vnet is { } serieVnet && Series)
+                            @if (Series && (_Vnet is not null || _Bridge is not null))
                             {
-                                @* One line per VM: name and last number of the IP, proposed and editable, checked one by one; the error on its line with the
+                                @* One line per VM: name and, on a VNet, last number of the IP, proposed and editable, checked one by one; the error on its line with the
                                    next free one in one click. *@
                                 var proposal = SeriesProposal;
                                 var octetSuggestions = NewVmSeriesRules.OctetSuggestions(_Series, Enumerable.Range(0, _Series.Count).Where(r => RowIpRefusal(r) is not null), IpRange,
-                                    RefusedOctets, serieVnet.SuggestedOctet);
+                                    RefusedOctets, _Vnet?.SuggestedOctet);
                                 <div class="sv-serie">
                                     <div class="sv-serie-head">
                                         <i class="bi bi-list-ol" aria-hidden="true"></i>
-                                        <span>@T("Noms et IP suivants proposés ; chacun se modifie.")</span>
+                                        <span>@(_Vnet is null ? T("Noms suivants proposés ; chacun se modifie.") : T("Noms et IP suivants proposés ; chacun se modifie."))</span>
                                         @if (_Series.Select((_, i) => i).Any(i => NewVmSeriesRules.Edited(_Series, proposal, i)))
                                         {
                                             <button type="button" class="nv-link" @onclick="ResumeSeriesAsync"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> @T("Reprendre la suite")</button>
@@ -628,12 +632,15 @@
                                             <span class="sv-i">@(i + 1)</span>
                                             <input type="text" class="form-control form-control-sm sv-name @(nameRefusal is null ? "" : "is-invalid")" value="@item.Name"
                                                    aria-label="@T("Nom de la VM {0}", i + 1)" autocomplete="off" spellcheck="false" @oninput="e => SetRowName(i, e.Value)"/>
-                                            <span class="nv-ip">
-                                                <span class="nv-prefix">@($"{serieVnet.Prefix}.")</span>
-                                                <input type="number" class="form-control form-control-sm nv-number @(ipRefusal is null ? "" : "is-invalid")" min="@IpRange.From" max="@IpRange.To"
-                                                       value="@(item.Octet > 0 ? item.Octet : null)" aria-label="@T("Dernier nombre de l'IP de la VM {0}", i + 1)"
-                                                       @oninput="e => SetRowOctetAsync(i, e.Value)"/>
-                                            </span>
+                                            @if (_Vnet is { } serieVnet)
+                                            {
+                                                <span class="nv-ip">
+                                                    <span class="nv-prefix">@($"{serieVnet.Prefix}.")</span>
+                                                    <input type="number" class="form-control form-control-sm nv-number @(ipRefusal is null ? "" : "is-invalid")" min="@IpRange.From" max="@IpRange.To"
+                                                           value="@(item.Octet > 0 ? item.Octet : null)" aria-label="@T("Dernier nombre de l'IP de la VM {0}", i + 1)"
+                                                           @oninput="e => SetRowOctetAsync(i, e.Value)"/>
+                                                </span>
+                                            }
                                             <span class="sv-state">
                                                 @if (nameRefusal is not null)
                                                 {
@@ -655,7 +662,7 @@
                                                         <span class="nv-ip-state ok">@T("libre · N° {0}", rowVmId)</span>
                                                     }
                                                 }
-                                                else
+                                                else if (_Vnet is not null)
                                                 {
                                                     <span class="nv-note">@T("vérification")</span>
                                                 }
@@ -667,7 +674,10 @@
                                         </div>
                                     }
                                 </div>
-                                <span class="nv-hint">@T("Vérifié pour chaque VM : VM et nœuds de tous les datacenters, appareils connus du réseau, ping depuis le nœud.")</span>
+                                @if (_Vnet is not null)
+                                {
+                                    <span class="nv-hint">@T("Vérifié pour chaque VM : VM et nœuds de tous les datacenters, appareils connus du réseau, ping depuis le nœud.")</span>
+                                }
                             }
                             else if (_Vnet is { } vnet)
                             {
@@ -705,6 +715,40 @@
                                     }
                                 </div>
                                 <span class="nv-hint">@T("Vérifié : VM et nœuds de tous les datacenters, appareils connus du réseau, ping depuis le nœud.")</span>
+                            }
+                            @if (_Bridge is not null)
+                            {
+                                @* Bridge: VLAN, then the address when wilco writes it; a script takes neither a VLAN nor DHCP, said below. *@
+                                <div class="ci-pair nv-bridge">
+                                    @if (!ScriptMode)
+                                    {
+                                        <label class="ci-field">@T("VLAN")
+                                            <input type="number" class="form-control form-control-sm" min="1" max="4094" placeholder="@T("aucun")" title="@T("facultatif, de 1 à 4094")"
+                                                   @bind="_Vlan" @bind:event="oninput"/>
+                                        </label>
+                                    }
+                                    @if (TakesAddress)
+                                    {
+                                        <label class="vmx-check">
+                                            <input type="checkbox" class="form-check-input" checked="@(!FixedAddress)" disabled="@ScriptMode" @onchange="e => _BridgeDhcp = e.Value is true"/>
+                                            @T("IP automatique (DHCP)")
+                                        </label>
+                                    }
+                                    @if (FixedAddress)
+                                    {
+                                        <label class="ci-field">@T("Adresse")
+                                            <input class="form-control form-control-sm" @bind="_Address" @bind:event="oninput" placeholder="192.0.2.10/24" autocomplete="off" spellcheck="false"/>
+                                        </label>
+                                        <label class="ci-field">@T("Passerelle")
+                                            <input class="form-control form-control-sm" @bind="_Gateway" @bind:event="oninput" placeholder="192.0.2.1" autocomplete="off" spellcheck="false"/>
+                                        </label>
+                                    }
+                                </div>
+                                @if ((ScriptMode ? Messages.HelperScript_Bridge : NoAddressReason) is { } addressNote)
+                                {
+                                    <span class="nv-hint">@addressNote</span>
+                                }
+                                <span class="nv-hint">@T("N° : le prochain libre du cluster.")</span>
                             }
                             @* VNet without a known network or SDN not applied yet: greyed out in the list with its reason; a subnet is added, or the
                                SDN is applied, in the SDN of the datacenter. *@
@@ -859,7 +903,7 @@
                             @* The window footer already says this same refusal when it is what blocks: a single message, near the button. *@
                             @if (AccessReasonShown && LxcAccessRefusal is { } accessRefusal)
                             {
-                                @if (Blocker != accessRefusal || _Options is not { Vnets.Count: > 0 })
+                                @if (Blocker != accessRefusal || !HasNetworks)
                                 {
                                     <span class="nv-refusal">@accessRefusal</span>
                                 }
@@ -894,7 +938,7 @@
                              ReadyChanged="OnReadyChangedAsync"/>
     </ChildContent>
     <Footer>
-        @if (_Ready && _Kind != CreateKind.Stack && _Options is { Vnets.Count: > 0 } && Blocker is { } blocker && (!AccessPending || _AccessAsked))
+        @if (_Ready && _Kind != CreateKind.Stack && HasNetworks && Blocker is { } blocker && (!AccessPending || _AccessAsked))
         {
             <span class="vm-dialog-hint nv-blocker">@blocker</span>
         }

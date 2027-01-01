@@ -14,7 +14,7 @@ public sealed class NetworkAlignmentIntegrationTests
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        _Factory = new ApiFactory();
+        _Factory = new ApiFactory(settings: ApiFactory.NodeShell);
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
     }
@@ -30,11 +30,15 @@ public sealed class NetworkAlignmentIntegrationTests
     }
 
     /// <summary>The last node names "vmbr7" the bridge the others name "vmbr1", and a VM is plugged into it.</summary>
-    private async Task<(DatacenterDto Dc, string Node, int VmId)> MisnamedAsync(DatacenterProtection protection)
+    private async Task<(DatacenterDto Dc, string Node, int VmId)> MisnamedAsync(DatacenterProtection protection, bool joined = true)
     {
         var dc = await ApiFactory.CreateDatacenterAsync(_Client, protection);
+        if (joined)
+            await _Factory.JoinNodesAsync(_Client, dc.Id);
         var node = (await GetAsync<NetworkAlignmentDto>($"/api/datacenters/{dc.Id}/network-alignment")).Nodes[^1];
         _Factory.FakePveState.RenameBridgeForTest(node, "vmbr1", "vmbr7");
+        // A node that carries VMs under HA refuses any change of its network.
+        _Factory.FakePveState.ClearHaForTest();
         var vmId = _Factory.FakePveState.AttachGuestForTest(node, "vmbr7");
         return (dc, node, vmId);
     }
@@ -92,8 +96,28 @@ public sealed class NetworkAlignmentIntegrationTests
             Assert.That(names, Does.Contain("vmbr7").And.Not.Contain("vmbr1"), "ancien pont recréé, nouveau retiré, réappliqué");
             Assert.That(_Factory.FakePveState.Network(node).Single(i => Equals(i["iface"], "vmbr7"))["mtu"], Is.EqualTo(9000), "configuration d'avant");
             Assert.That(_Factory.FakePveState.Guest(node, "qemu", vmId).Config["net1"], Does.Contain("bridge=vmbr7"), "VM non touchée");
-            Assert.That(audit.Items.Where(e => e.Success).Select(e => e.Details),
-                Has.Some.StartsWith($"DELETE nodes/{node}/network/vmbr1").And.Some.StartsWith($"POST nodes/{node}/network iface=vmbr7"));
+            Assert.That(_Factory.FakePveState.HasNetGuard(node), Is.False, "retour fait : minuterie arrêtée");
+            Assert.That(audit.Items.Any(e => e.Success), Is.True);
+        });
+    }
+
+    [Test]
+    public async Task Apply_WhenTheNodeHasNoMaintenanceKey_ShouldRefuseBeforeAnyWrite()
+    {
+        var (dc, node, vmId) = await MisnamedAsync(DatacenterProtection.Test, joined: false);
+
+        using var response = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/network-alignment/apply",
+            new NetworkAlignmentApplyRequest { Changes = [new NetworkAlignmentPick(node, "vmbr7", "vmbr1")] }, ApiFactory.Json);
+        var said = await response.Content.ReadAsStringAsync();
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.NetworkAlign}&datacenterId={dc.Id}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), said);
+            Assert.That(said, Does.Contain(node));
+            Assert.That(audit.Items.Select(e => e.Success), Is.EqualTo(new[] { false }), "refus noté, rien d'écrit");
+            Assert.That(_Factory.FakePveState.HasPendingNetwork(node), Is.False);
+            Assert.That(_Factory.FakePveState.Guest(node, "qemu", vmId).Config["net1"], Does.Contain("bridge=vmbr7"));
         });
     }
 

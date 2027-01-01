@@ -10,7 +10,7 @@ public sealed record ConnecteurDto
     /// <summary><c>AttenteDemande</c>, <c>AttenteLiaison</c>, <c>Lie</c>, <c>Annule</c> or <c>Revoque</c>.</summary>
     public string Etat { get; init; } = "";
 
-    /// <summary>6-digit pairing code, only when pairing is expected.</summary>
+    /// <summary>Pairing code (XXXX-XXXX-XXXX), only when pairing is expected.</summary>
     public string? Code { get; init; }
 
     public DateTimeOffset Expire { get; init; }

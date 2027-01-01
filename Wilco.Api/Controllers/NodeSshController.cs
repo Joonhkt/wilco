@@ -1,9 +1,11 @@
 using Entities.Constants;
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
+using Wilco.Api.Data;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Controllers;
@@ -18,7 +20,8 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.ManageIntegrations)]
 [Function(Capabilities.IntegrationsManage)]
-public sealed class NodeSshController(INodeSshService ssh, IGuestServicesService services, ICurrentUserAccessor users) : ControllerBase
+public sealed class NodeSshController(INodeSshService ssh, IGuestServicesService services, ICurrentUserAccessor users, IArmingService arming,
+    IDatacenterRepository datacenters) : ControllerBase
 {
     /// <summary>Key (public), installation command and retained fingerprints.</summary>
     /// <response code="200">Key state.</response>
@@ -43,11 +46,13 @@ public sealed class NodeSshController(INodeSshService ssh, IGuestServicesService
 
     /// <summary>Deletes the key and the retained fingerprints; audited. It still has to be removed from authorized_keys on the nodes.</summary>
     /// <response code="200">Key deleted.</response>
+    /// <response code="403">API key, and no production armed for it.</response>
     [HttpDelete("key")]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> DeleteKeyAsync(CancellationToken ct)
     {
+        await arming.RequireOnProductionForKeyAsync(users.Current, datacenters, ct);
         await ssh.DeleteKeyAsync(users.Current, ct);
         return Ok(ApiResponse<bool>.Ok(true));
     }
@@ -63,6 +68,24 @@ public sealed class NodeSshController(INodeSshService ssh, IGuestServicesService
     public async Task<ActionResult<ApiResponse<bool>>> ForgetHostAsync(string datacenterId, string node, CancellationToken ct)
     {
         await ssh.ForgetHostAsync(datacenterId, node, users.Current, ct);
+        return Ok(ApiResponse<bool>.Ok(true));
+    }
+
+    /// <summary>The person compared the retained fingerprint of a node or a PBS: the changes may go through the key; audited.</summary>
+    /// <param name="datacenterId">Datacenter, or PBS server.</param>
+    /// <param name="node">Node ("localhost" for a PBS).</param>
+    /// <param name="request">Fingerprint shown.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">Fingerprint confirmed, now or before.</response>
+    /// <response code="403">API key.</response>
+    /// <response code="409">Another fingerprint is retained.</response>
+    [HttpPost("hosts/{datacenterId}/{node}/confirm")]
+    [EnableRateLimiting("strict")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoHostKey))]
+    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<bool>>> ConfirmHostAsync(string datacenterId, string node, [FromBody] HostKeyConfirmRequest request, CancellationToken ct)
+    {
+        await ssh.ConfirmHostAsync(datacenterId, node, request.Fingerprint, users.Current, ct);
         return Ok(ApiResponse<bool>.Ok(true));
     }
 

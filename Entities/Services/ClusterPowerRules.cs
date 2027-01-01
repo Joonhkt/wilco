@@ -138,13 +138,45 @@ public static class ClusterPowerRules
         saved && lastIsShutdown && lastFinished && lastStepState is not (JobState.Ok or JobState.Warning);
 
     /// <summary>
-    ///     Reason that prevents the full shutdown, null otherwise: already shut down by the application ("Power back up" first; an interrupted
-    ///     shutdown, however, can be resumed), cluster unreachable, an operation in progress (maintenance, shutdown, restart), or wilco running in
-    ///     a VM of the cluster (<paramref name="wilcoGuest" />).
+    ///     Cluster brought back up without all its VMs: a shutdown is still on record although the last job is a power-up that reached its last
+    ///     step ("Finish"). What remains can be started again or forgotten, and the running cluster can be shut down again.
     /// </summary>
-    public static string? ShutdownBlocked(bool stoppedByUs, bool interrupted, bool reachable, string? running, string? wilcoGuest)
+    public static bool Remaining(bool saved, bool lastIsShutdown, bool lastFinished, JobState lastStepState) =>
+        saved && !lastIsShutdown && lastFinished && lastStepState is JobState.Ok or JobState.Warning;
+
+    /// <summary>
+    ///     The number of a kept VM now belongs to another machine (other name or type): it is not the one the shutdown stopped. A name that
+    ///     Proxmox does not publish yet (the inventory then writes "type-number") proves nothing.
+    /// </summary>
+    public static bool Replaced(ClusterPowerGuestDto kept, GuestSummary current)
     {
-        if (stoppedByUs && !interrupted)
+        ArgumentNullException.ThrowIfNull(kept);
+        ArgumentNullException.ThrowIfNull(current);
+        return kept.Type != current.Type || (!Unnamed(kept.Name) && !Unnamed(current.Name) && kept.Name != current.Name);
+
+        bool Unnamed(string name) => name.Length == 0 || name.Equals($"{current.Type}-{current.VmId}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    ///     After the power-up: kept VMs still to be started (stopped, or on a missing node), and how many are running. A VM that no longer exists
+    ///     or whose number was taken by another one is neither.
+    /// </summary>
+    public static (IReadOnlyList<ClusterPowerGuestDto> Left, int Running) AfterStart(IReadOnlyList<ClusterPowerGuestDto> kept, IReadOnlyList<GuestSummary> current)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        ArgumentNullException.ThrowIfNull(current);
+        var found = kept.Select(k => (Kept: k, Now: current.FirstOrDefault(c => c.VmId == k.VmId))).Where(p => p.Now is not null && !Replaced(p.Kept, p.Now)).ToList();
+        return ([.. found.Where(p => !p.Now!.IsRunning).Select(p => p.Kept)], found.Count(p => p.Now!.IsRunning));
+    }
+
+    /// <summary>
+    ///     Reason that prevents the full shutdown, null otherwise: already shut down by the application ("Power back up" first; but a shutdown
+    ///     interrupted, or a cluster back without all its VMs, can be shut down: <paramref name="again" />), cluster unreachable, an operation in
+    ///     progress (maintenance, shutdown, restart), or wilco running in a VM of the cluster (<paramref name="wilcoGuest" />).
+    /// </summary>
+    public static string? ShutdownBlocked(bool stoppedByUs, bool again, bool reachable, string? running, string? wilcoGuest)
+    {
+        if (stoppedByUs && !again)
             return Messages.ClusterPower_AlreadyStopped;
         if (!reachable)
             return Messages.ClusterPower_Unreachable;

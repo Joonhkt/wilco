@@ -102,6 +102,18 @@ public sealed class RamReclaimRunTests
     }
 
     [Test]
+    public async Task RunAsync_WhenTheProgressCannotBeWritten_ShouldStillGiveTheBalloonBack()
+    {
+        var guest = Guest(Facts(), Facts(host: 5 * Gib, actual: 4608L * ByteUnits.Mib));
+
+        var result = await RamReclaimRun.RunAsync(guest, Plan(), _Options,
+            p => p.Phase == RamReclaimPhase.Restore ? Task.FromException(new InvalidOperationException("base illisible")) : Task.CompletedTask, CancellationToken.None);
+
+        Assert.That(result.Outcome, Is.EqualTo(RamReclaimOutcome.Done));
+        await guest.Received(1).BalloonAsync(32768, true, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
     public async Task RunAsync_WhenTheRestoreKeepsFailing_ShouldKeepTheInflationNoteForTheHealthPage()
     {
         var guest = Guest(Facts(), Facts(host: 5 * Gib, actual: 4608L * ByteUnits.Mib));

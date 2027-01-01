@@ -33,15 +33,19 @@ public interface ITokenArmingService
     /// </summary>
     Task<TokenArmingRequestDto> GetAsync(string datacenterId, long id, AppUser user, TokenArmingTarget route, CancellationToken ct);
 
-    /// <summary>Grants or refuses a pending request (409 if it is already handled or expired).</summary>
-    Task<TokenArmingRequestDto> DecideAsync(string datacenterId, long id, bool grant, AppUser user, TokenArmingTarget route, CancellationToken ct);
+    /// <summary>
+    ///     Grants or refuses a pending request (409 if it is already handled or expired). One click; on a production armed by passkey, without
+    ///     <paramref name="signature" />, the answer holds the challenge to sign (<see cref="TokenArmingRequestDto.Challenge" />) and nothing is granted.
+    /// </summary>
+    Task<TokenArmingRequestDto> DecideAsync(string datacenterId, long id, bool grant, AppUser user, TokenArmingTarget route, CancellationToken ct,
+        PasskeyResponseRequest? signature = null);
 
     /// <summary>
     ///     Answer through the button of the Teams card: the link must be that of this request, this answer and the signed-in person,
     ///     before the expiry; otherwise refusal audited (403). Then the same rule as <see cref="DecideAsync" />.
     /// </summary>
     Task<TokenArmingRequestDto> DecideByLinkAsync(string datacenterId, long id, bool grant, string link, AppUser user, TokenArmingTarget route,
-        CancellationToken ct);
+        CancellationToken ct, PasskeyResponseRequest? signature = null);
 
     /// <summary>Makes the expired pending requests lapse (one audit entry each); returns their number.</summary>
     Task<int> ExpireDueAsync(CancellationToken ct);
@@ -61,6 +65,7 @@ internal sealed partial class TokenArmingService(
     ISettingsService settings,
     IAuditService audit,
     INotificationEvents events,
+    IPasskeyService passkeys,
     TimeProvider time,
     ILogger<TokenArmingService> logger) : ITokenArmingService, IDisposable
 {
@@ -96,9 +101,11 @@ internal sealed partial class TokenArmingService(
     /// <summary>
     ///     Request of this token on this datacenter that covers this action of an MCP tool (<see cref="TokenArmingRules.CoversTool" />): a current
     ///     approval first, otherwise a request still pending (the agent calls the tool again before the click: no second notification); null otherwise.
+    ///     Only a request on this exact command or call (<paramref name="content" />), whose approval has not been used yet, on a VM that still has
+    ///     the name shown to whoever approved (number taken over by another VM).
     /// </summary>
     internal async Task<TokenArmingRequestDto?> FindForToolAsync(DatacenterRecord datacenter, string gesture, int? vmId, string? name, string? target,
-        AppUser user, CancellationToken ct, TokenArmingTarget kind = TokenArmingTarget.Datacenter, string? targetId = null)
+        AppUser user, CancellationToken ct, TokenArmingTarget kind = TokenArmingTarget.Datacenter, string? targetId = null, string? content = null)
     {
         if (user.TokenId is not { } tokenId)
             return null;
@@ -108,17 +115,52 @@ internal sealed partial class TokenArmingService(
         {
             rows = await db.TokenArmingRequests.AsNoTracking()
                 .Where(r => r.TokenId == tokenId && r.DatacenterId == datacenter.Id && r.TargetKind == kind && r.TargetId == targetId
+                            && r.Content == content && r.UsedAt == null
                             && ((r.State == TokenArmingState.Granted && r.GrantedUntil > now) || (r.State == TokenArmingState.Pending && r.ExpiresAt > now)))
                 .OrderByDescending(r => r.Id)
                 .ToListAsync(ct);
         }
 
-        var covering = rows.Where(r => TokenArmingRules.CoversTool(TokenArmingRules.SplitText(r.Gestures), TokenArmingRules.SplitIds(r.VmIds),
-                TokenArmingRules.SplitText(r.VmNames), r.TargetNode, gesture, vmId, name, target))
-            .OrderBy(r => r.State == TokenArmingState.Granted ? 0 : 1)
-            .FirstOrDefault();
-        return covering is null ? null : ToDto(covering, datacenter, now, false);
+        rows =
+        [
+            .. rows.Where(r => TokenArmingRules.CoversTool(TokenArmingRules.SplitText(r.Gestures), TokenArmingRules.SplitIds(r.VmIds),
+                TokenArmingRules.SplitText(r.VmNames), r.TargetNode, gesture, vmId, name, target)).OrderBy(r => r.State == TokenArmingState.Granted ? 0 : 1)
+        ];
+        if (rows.Count > 0 && vmId is { } id)
+        {
+            var guest = NameOf((await inventory.FindGuestAsync(datacenter.Id, id, ct)).Guest);
+            rows.RemoveAll(r => TokenArmingRules.SplitText(r.VmNames).ElementAtOrDefault(TokenArmingRules.SplitIds(r.VmIds).ToList().IndexOf(id)) != guest);
+        }
+
+        return rows.Count == 0 ? null : ToDto(rows[0], datacenter, now, false);
     }
+
+    /// <summary>
+    ///     Uses the approval of a command or of a call, just before running it: true only once, even with two simultaneous calls; false if it was already
+    ///     used or has ended.
+    /// </summary>
+    internal async Task<bool> UseOnceAsync(long id, AppUser user, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.TokenArmingRequests
+            .Where(r => r.Id == id && r.TokenId == user.TokenId && r.State == TokenArmingState.Granted && r.GrantedUntil > now && r.UsedAt == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(r => r.UsedAt, now), ct) == 1;
+    }
+
+    /// <summary>"Production arming by passkey" holds there: an approval is signed, a code grants nothing.</summary>
+    private bool PasskeyArmed(DatacenterRecord datacenter) =>
+        datacenter.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey);
+
+    /// <summary>Is another VM behind a number of the request, or none? An inventory that cannot be read says nothing.</summary>
+    private static bool Changed(TokenArmingRequestRow row, IReadOnlyDictionary<int, GuestSummary>? guests)
+    {
+        var names = TokenArmingRules.SplitText(row.VmNames);
+        return guests is not null && TokenArmingRules.SplitIds(row.VmIds).Where((id, i) => !guests.TryGetValue(id, out var guest) || NameOf(guest) != names.ElementAtOrDefault(i)).Any();
+    }
+
+    /// <summary>Name noted in a request; empty (partial read): its number, never a shift of the names shown to whoever grants.</summary>
+    private static string NameOf(GuestSummary guest) => string.IsNullOrWhiteSpace(guest.Name) ? guest.VmId.ToString(CultureInfo.InvariantCulture) : guest.Name.Trim();
 
     private async Task<TokenArmingRequestDto> CreateCoreAsync(string datacenterId, TokenArmingRequestCreate request, AppUser user, bool tool,
         CancellationToken ct, TokenArmingTarget kind = TokenArmingTarget.Datacenter, string? targetId = null)
@@ -154,8 +196,7 @@ internal sealed partial class TokenArmingService(
             var guest = await inventory.FindGuestAsync(datacenter.Id, vmId, ct);
             if (!scope.CoversGuest(datacenter.Id, vmId, guest.Guest.Pool))
                 throw ApiException.NotFound(F(Messages.Error_Guest_NotFound, vmId, datacenter.Name));
-            // Empty name (partial read): its number, never a shift of the names shown to whoever grants.
-            names.Add(string.IsNullOrWhiteSpace(guest.Guest.Name) ? vmId.ToString(CultureInfo.InvariantCulture) : guest.Guest.Name);
+            names.Add(NameOf(guest.Guest));
         }
 
         names.AddRange(request.Names.Select(n => n.Trim()));
@@ -178,6 +219,7 @@ internal sealed partial class TokenArmingService(
             VmIds = TokenArmingRules.Join(vmIds),
             VmNames = string.Join(',', names),
             TargetNode = TextRules.NullIfBlank(request.TargetNode),
+            Content = request.Content,
             Minutes = TokenArmingRules.GrantMinutes(request.Minutes, maxMinutes),
             IpAddress = user.IpAddress,
             State = TokenArmingState.Pending,
@@ -187,7 +229,7 @@ internal sealed partial class TokenArmingService(
         db.TokenArmingRequests.Add(row);
         await db.SaveChangesAsync(ct);
 
-        var summary = Summary(row);
+        var summary = AuditSummary(row);
         row.OperationNumber = await audit.LogAsync(user, AuditActions.TokenArmingRequest, AuditEntityTypes.Datacenter, datacenter.Id, new AuditContext
         {
             EntityName = datacenter.Name,
@@ -200,7 +242,7 @@ internal sealed partial class TokenArmingService(
         // Sent in the background: the agent has its answer right away, even if a channel or a webhook is slow (RaiseAsync never throws).
         var occurrence = new NotificationOccurrence(NotificationCatalog.TokenArming, datacenter.Name, row.Id.ToString(CultureInfo.InvariantCulture), null,
             LocalText.Format(() => Messages.Notif_Engine_TokenArming, row.TokenName, row.TargetName ?? datacenter.Name,
-                new LocalText(() => Summary(row)), row.Minutes),
+                new LocalText(() => Summary(row, full: false)), row.Minutes),
             Link(row), LinkLabel: new LocalText(() => Messages.Notif_Link_SeeRequest),
             Choices: [Choice(row, true), Choice(row, false)]);
         _ = Task.Run(() => events.RaiseAsync(occurrence), CancellationToken.None);
@@ -227,7 +269,8 @@ internal sealed partial class TokenArmingService(
         return await ToDtoAsync(row, datacenter, user, now, guests, ct);
     }
 
-    public async Task<TokenArmingRequestDto> DecideAsync(string datacenterId, long id, bool grant, AppUser user, TokenArmingTarget route, CancellationToken ct)
+    public async Task<TokenArmingRequestDto> DecideAsync(string datacenterId, long id, bool grant, AppUser user, TokenArmingTarget route, CancellationToken ct,
+        PasskeyResponseRequest? signature = null)
     {
         if (user.TokenId is not null)
             throw ApiException.Forbidden(Messages.Error_ApiToken_NoArming);
@@ -241,6 +284,21 @@ internal sealed partial class TokenArmingService(
         var now = time.GetUtcNow();
         if (row.State == TokenArmingState.Pending && now >= row.ExpiresAt)
             await ExpireAsync(row, ct);
+        if (grant && Changed(row, guests))
+            throw ApiException.Conflict(Messages.Error_TokenArming_Changed);
+        // Production armed by passkey: the person signs this request and what it shows, the click alone grants nothing.
+        if (grant && PasskeyArmed(datacenter))
+        {
+            if (row.State != TokenArmingState.Pending || now >= row.ExpiresAt)
+                throw ApiException.Conflict(Messages.Error_TokenArming_Closed);
+            if (signature is null)
+            {
+                var challenge = await passkeys.ApprovalChallengeAsync(user, datacenter.Id, row.Id, Summary(row), ct);
+                return await ToDtoAsync(row, datacenter, user, now, guests, ct) with { Challenge = challenge };
+            }
+
+            await passkeys.CheckApprovalAsync(user, datacenter.Id, row.Id, Summary(row), signature, ct);
+        }
 
         // Duration read again at approval: a maximum lowered in the meantime in Settings applies at once.
         var minutes = TokenArmingRules.GrantMinutes(row.Minutes, settings.GetInteger(ApiTokenSettings.ArmingGrantMinutes));
@@ -256,7 +314,7 @@ internal sealed partial class TokenArmingService(
                 throw ApiException.Conflict(Messages.Error_TokenArming_Closed);
         }
 
-        var summary = Summary(row);
+        var summary = AuditSummary(row);
         await audit.LogAsync(user, grant ? AuditActions.TokenArmingGrant : AuditActions.TokenArmingRefuse, AuditEntityTypes.Datacenter, datacenter.Id,
             new AuditContext
             {
@@ -273,12 +331,12 @@ internal sealed partial class TokenArmingService(
     }
 
     public async Task<TokenArmingRequestDto> DecideByLinkAsync(string datacenterId, long id, bool grant, string link, AppUser user, TokenArmingTarget route,
-        CancellationToken ct)
+        CancellationToken ct, PasskeyResponseRequest? signature = null)
     {
         var datacenter = await DatacenterAsync(datacenterId, ct, route);
         var row = await RowAsync(datacenter, id, route, ct);
         if (user.TokenId is null && ArmingLinkRules.Verify(_LinkKey, link, row.Id, datacenter.Id, grant, user.Id, time.GetUtcNow()))
-            return await DecideAsync(datacenterId, id, grant, user, route, ct);
+            return await DecideAsync(datacenterId, id, grant, user, route, ct, signature);
         // Link of another person, of another answer, expired or altered: nothing is decided, the refusal is audited under the number of the request.
         await audit.LogAsync(user, grant ? AuditActions.TokenArmingGrant : AuditActions.TokenArmingRefuse, AuditEntityTypes.Datacenter, datacenter.Id,
             new AuditContext { EntityName = datacenter.Name, Datacenter = datacenter, OperationNumber = row.OperationNumber, Detail = AuditDetail.Of(nameof(Messages.AuditText_TokenArm_BadLink), row.TokenName, row.Id) }
@@ -298,6 +356,20 @@ internal sealed partial class TokenArmingService(
         return await db.TokenArmingRequests.AsNoTracking().Where(r => r.Id == id && r.TargetKind == TokenArmingTarget.Client && r.TargetId == code)
                    .Select(r => r.DatacenterId).FirstOrDefaultAsync(ct)
                ?? throw ApiException.NotFound(Messages.Error_TokenArming_NotFound);
+    }
+
+    /// <summary>
+    ///     What was asked or approved before this start is over, as the arming of a person, which is in memory: the version that wrote it may not have noted
+    ///     which call it was for (<see cref="TokenArmingRequestRow.Content" />), and it would then open every write of its actions.
+    /// </summary>
+    internal async Task EndLeftOverAsync(CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        await db.TokenArmingRequests.Where(r => r.State == TokenArmingState.Granted && r.GrantedUntil > now)
+            .ExecuteUpdateAsync(set => set.SetProperty(r => r.GrantedUntil, now), ct);
+        await db.TokenArmingRequests.Where(r => r.State == TokenArmingState.Pending && r.ExpiresAt > now)
+            .ExecuteUpdateAsync(set => set.SetProperty(r => r.ExpiresAt, now), ct);
     }
 
     public async Task<int> ExpireDueAsync(CancellationToken ct)
@@ -490,9 +562,18 @@ internal sealed partial class TokenArmingService(
         }
     }
 
-    private static string Summary(TokenArmingRequestRow row) =>
-        TokenArmingRules.Describe(TokenArmingRules.SplitText(row.Gestures), TokenArmingRules.SplitIds(row.VmIds), TokenArmingRules.SplitText(row.VmNames),
-            row.TargetNode);
+    /// <summary>What the audit keeps of a request: the whole content, or its fingerprint alone when it is too long for a line (the request keeps it).</summary>
+    private static string AuditSummary(TokenArmingRequestRow row) => Summary(row, row.Content is not { Length: > 2000 });
+
+    /// <summary>What the request asks; its content whole, or by its fingerprint alone (<paramref name="full" /> false: notification on a shared channel).</summary>
+    private static string Summary(TokenArmingRequestRow row, bool full = true)
+    {
+        var sentence = TokenArmingRules.Describe(TokenArmingRules.SplitText(row.Gestures), TokenArmingRules.SplitIds(row.VmIds),
+            TokenArmingRules.SplitText(row.VmNames), row.TargetNode);
+        return row.Content is { } content
+            ? TokenArmingRules.DescribeContent(sentence, content, full, TokenArmingRules.SplitText(row.Gestures).Contains(TokenArmingRules.Command, StringComparer.Ordinal))
+            : sentence;
+    }
 
     /// <summary>Request page in the interface (notification link): that of a datacenter, a PBS server or a client.</summary>
     internal static string Link(string datacenterId, long id) => AppLinks.ArmingRequest(datacenterId, id);
@@ -504,6 +585,10 @@ internal sealed partial class TokenArmingService(
         _ => Link(row.DatacenterId, row.Id)
     };
 
+    /// <summary>Same end of life as at its sign-in: shorter for frozen permissions.</summary>
+    private bool Live(ApiTokenRow token, DateTimeOffset now) =>
+        ApiTokenRules.IsLive(token.OwnerId, token.CreatedAt, token.ExpiresAt, token.RevokedAt, settings.GetInteger(ApiTokenSettings.MaxDaysFrozenRights), now);
+
     /// <summary>
     ///     Permissions of the token (those of its owner, computed as on each of its calls) for the requested actions, on all VMs of the
     ///     request; none for a revoked or expired token; null if the inventory cannot be read.
@@ -514,7 +599,7 @@ internal sealed partial class TokenArmingService(
         ApiTokenRow? token;
         await using (var db = await contexts.CreateDbContextAsync(ct))
             token = await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == row.TokenId && t.RevokedAt == null && t.ExpiresAt > now, ct);
-        if (token is null)
+        if (token is null || !Live(token, now))
             return [];
         if (guests is null)
             return null;
@@ -547,8 +632,9 @@ internal sealed partial class TokenArmingService(
         IReadOnlyDictionary<int, GuestSummary>? guests, CancellationToken ct)
     {
         var dto = ToDto(row, datacenter, now, await DecidesAsync(user, row, datacenter, guests, ct)) with { Rights = await TokenRightsAsync(row, datacenter, guests, now, ct) };
-        // Mandate: any person in session who can decide the request of a datacenter, like "Allow".
-        var mandate = dto is { CanDecide: true, State: TokenArmingState.Pending, TargetKind: TokenArmingTarget.Datacenter } && user.TokenId is null;
+        // Mandate: any person in session who can decide the request of a datacenter, like "Allow"; never for an action that opens root.
+        var mandate = dto is { CanDecide: true, State: TokenArmingState.Pending, TargetKind: TokenArmingTarget.Datacenter } && user.TokenId is null
+                      && !dto.Gestures.All(TokenArmingRules.OpensRoot);
         return dto with { CanGiveMandate = mandate };
     }
 
@@ -556,6 +642,8 @@ internal sealed partial class TokenArmingService(
     {
         var ids = TokenArmingRules.SplitIds(row.VmIds);
         var names = TokenArmingRules.SplitText(row.VmNames);
+        // Approval of a command or of a call already used: ended at that moment.
+        var until = row.UsedAt ?? row.GrantedUntil;
         return new TokenArmingRequestDto
         {
             Id = row.Id,
@@ -574,12 +662,12 @@ internal sealed partial class TokenArmingService(
             Summary = Summary(row),
             Minutes = row.Minutes,
             IpAddress = row.IpAddress,
-            State = TokenArmingRules.State(row.State, row.ExpiresAt, row.GrantedUntil, now),
+            State = TokenArmingRules.State(row.State, row.ExpiresAt, until, now),
             CreatedAt = row.CreatedAt,
             ExpiresAt = row.ExpiresAt,
             DecidedAt = row.DecidedAt,
             DecidedBy = row.DecidedBy,
-            GrantedUntil = row.GrantedUntil,
+            GrantedUntil = until,
             OperationNumber = row.OperationNumber,
             CanDecide = canDecide,
             TokenId = row.TokenId
@@ -594,6 +682,13 @@ internal sealed partial class TokenArmingService(
 internal sealed class TokenArmingExpiry(TokenArmingService service, ISettingsService settings, TimeProvider time, ILogger<TokenArmingExpiry> logger)
     : BackgroundService
 {
+    // Before the first request is answered.
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await service.EndLeftOverAsync(cancellationToken);
+        await base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)

@@ -9,6 +9,9 @@ public static class ApiHeaders
     /// </summary>
     public const string QueueIfBusy = "X-Wilco-Queue";
 
+    /// <summary>What the passkey answered for the order of this request (<see cref="Models.ModuleToSignDto" />): a <see cref="Models.ModuleProofDto" />, in JSON.</summary>
+    public const string ModuleProof = "X-Wilco-Module-Proof";
+
     /// <summary>"Add after" accepted (<paramref name="has" />: does the request carry this header?).</summary>
     public static bool QueueAccepted(Func<string, bool> has) => has(QueueIfBusy);
 }

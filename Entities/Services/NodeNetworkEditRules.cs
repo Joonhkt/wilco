@@ -253,15 +253,23 @@ public static partial class NodeNetworkEditRules
 
     /// <summary>
     ///     Body of POST /nodes/{n}/network (creation) or PUT …/{iface} (edit): "type" always (Proxmox requires it), emptied fields passed
-    ///     in "delete" on edit. The values are those of the already validated request.
+    ///     in "delete" on edit. The values are those of the already validated request; on edit, the fields of <paramref name="current" /> that the
+    ///     screen does not show are sent back as read (Proxmox rebuilds the interface from the request: IPv6, VLAN list, preferred member).
     /// </summary>
-    public static IReadOnlyList<KeyValuePair<string, string?>> Form(NodeIfaceEditRequest request)
+    public static IReadOnlyList<KeyValuePair<string, string?>> Form(NodeIfaceEditRequest request, NodeInterfaceDto? current = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var form = new List<KeyValuePair<string, string?>> { new("type", ProxmoxType(request.Kind)) };
         if (request.Create)
             form.Add(new("iface", NameOf(request)));
         var deleted = new List<string>();
+        var kept = request.Create ? null : current;
+
+        void Keep(string key, string? value)
+        {
+            if (value is { Length: > 0 })
+                form.Add(new(key, value));
+        }
 
         void Put(string key, string? value)
         {
@@ -276,12 +284,25 @@ public static partial class NodeNetworkEditRules
         {
             case NodeIfaceKind.Bridge:
                 Put("bridge_ports", ports);
-                form.Add(new("bridge_vlan_aware", request.VlanAware ? "1" : "0"));
+                // Proxmox turns the option on as soon as it is present, whatever its value.
+                Put("bridge_vlan_aware", request.VlanAware ? "1" : null);
+                if (request.VlanAware)
+                    Keep("bridge_vids", kept?.BridgeVids);
+                else if (kept?.BridgeVids is { Length: > 0 })
+                    deleted.Add("bridge_vids");
                 break;
             case NodeIfaceKind.Bond:
                 form.Add(new("slaves", ports));
                 form.Add(new("bond_mode", request.BondMode));
                 Put("bond_xmit_hash_policy", request.HashPolicy?.Trim());
+                if (kept?.BondPrimary is { Length: > 0 } primary)
+                {
+                    if (request.BondMode == "active-backup" && request.Ports.Any(p => p.Trim() == primary))
+                        Keep("bond-primary", primary);
+                    else
+                        deleted.Add("bond-primary");
+                }
+
                 break;
             default:
                 form.Add(new("vlan-raw-device", request.RawDevice?.Trim()));
@@ -291,10 +312,12 @@ public static partial class NodeNetworkEditRules
 
         Put("cidr", request.Cidr?.Trim());
         Put("gateway", request.Gateway?.Trim());
+        Keep("cidr6", kept?.Cidr6);
+        Keep("gateway6", kept?.Gateway6);
         Put("mtu", request.Mtu?.ToString(CultureInfo.InvariantCulture));
         Put("comments", request.Comment?.Trim());
-        // Autostart set on creation only: an edit keeps that of the interface.
-        if (request.Create)
+        // Autostart set on creation; an edit keeps that of the interface.
+        if (request.Create || kept?.Autostart == true)
             form.Add(new("autostart", "1"));
         if (deleted.Count > 0)
             form.Add(new("delete", string.Join(',', deleted)));
@@ -318,7 +341,7 @@ public static partial class NodeNetworkEditRules
         if (guard is { Expired: false })
             reasons.Add(F(Messages.NodeNet_GuardRunning, node));
         if (otherNodeGuarded is not null)
-            reasons.Add(F(Messages.NodeNet_OneNode, otherNodeGuarded));
+            reasons.Add(F(Messages.NodeNet_OneNode, ObjectList.Block(otherNodeGuarded)));
         return reasons;
     }
 

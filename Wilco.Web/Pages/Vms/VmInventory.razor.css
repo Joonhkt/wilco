@@ -995,6 +995,11 @@
     pointer-events: auto;
 }
 
+/* A menu of the VM page open: the page rises with it, otherwise the header of the inventory covers the middle of the menu. The backdrop only
+   exists while a menu is open. */
+.inv-panel-rail:has(.vm-more-backdrop),
+.inv-sheet-col .inv-sheet:has(.vm-more-backdrop) { z-index: 1041; }
+
 /* Narrow phone: the title, tabs and arming line wraps, nothing sticks out on the right. */
 @media (max-width: 479px) {
     .inv-head { flex-wrap: wrap; max-width: 100%; }

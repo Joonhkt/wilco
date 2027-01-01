@@ -26,6 +26,7 @@ public sealed class TimingSettingsTests
             [
                 ("proxmox.delai.appel", SettingGroups.Proxmox, "20", 5, 300, false, false),
                 ("proxmox.delai.test", SettingGroups.Proxmox, "15", 2, 120, false, false),
+                ("proxmox.ajout.autre-wilco", SettingGroups.Proxmox, "24", 1, 720, false, false),
                 ("proxmox.connexion.delai", SettingGroups.Proxmox, "10", 1, 60, false, true),
                 ("proxmox.connexion.delai-secours", SettingGroups.Proxmox, "5", 1, 60, false, true),
                 ("proxmox.secours.mise-a-l-ecart", SettingGroups.Proxmox, "30", 5, 3600, false, false),

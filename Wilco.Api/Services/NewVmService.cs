@@ -202,6 +202,7 @@ internal sealed partial class NewVmService(
         var poolTags = await GetPoolTagsOptionsAsync(datacenterId, Capabilities.VmCreate, ct);
         var options = new NewVmOptionsDto
         {
+            Bridges = NewVmRules.Bridges(facts),
             UsedNames = [.. all.Select(g => g.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal)],
             Vnets =
             [
@@ -229,7 +230,7 @@ internal sealed partial class NewVmService(
 
     /// <summary>
     ///     Node taken when the send names none: the freest (<see cref="ResourceScopeRules.AutomaticNode" />) among the nodes allowed to the person
-    ///     that carry all the chosen storages and the source (the ISO, or the clonable template); none: refusal.
+    ///     that carry all the chosen storages, the bridge and the source (the ISO, or the clonable template); none: refusal.
     /// </summary>
     private async Task<string> AutomaticNodeAsync(DatacenterRecord datacenter, NewVmRequest request, IReadOnlyList<NewVmNodeDto> nodes,
         IReadOnlyList<StorageSummary> storages, CancellationToken ct)
@@ -238,9 +239,11 @@ internal sealed partial class NewVmService(
         var used = request.ExtraDisks.Select(d => d.Storage).Prepend(request.Storage).Distinct(StringComparer.Ordinal).ToList();
         var template = request.Template is { } id ? (await TemplatesAsync(datacenter.Id, ct)).FirstOrDefault(t => t.VmId == id) : null;
         var isos = request.Template is null ? await IsosAsync(datacenter, storages, nodes, ct) : [];
+        var bridges = string.IsNullOrEmpty(request.Bridge) ? null : NewVmRules.Bridges(await network.GetSureFactsAsync(datacenter, ct));
         var scope = resources.Of(Capabilities.VmCreate);
         bool Carries(string node) =>
             used.All(u => images.Any(s => s.Node == node && s.Storage == u))
+            && (bridges is null || bridges.Any(b => b.Node == node && b.Name == request.Bridge))
             && (request.Template is null
                 ? isos.All(i => i.VolId != request.Iso) || isos.Any(i => i.Node == node && i.VolId == request.Iso)
                 : template is null || (TemplateReadinessRules.CloneRefusal(template, node) is null
@@ -254,6 +257,9 @@ internal sealed partial class NewVmService(
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         await resources.EnsureNetworkAsync(Capabilities.VmCreate, datacenter.Id, vnet ?? "", null, ct);
+        // The ping starts from this node: one of theirs.
+        if (node is not null && ProxmoxValidator.NodeName(node) is null)
+            await resources.EnsureNodeAsync(Capabilities.VmCreate, datacenter.Id, node, ct);
         var allTask = inventory.GetGuestsAsync(datacenter, ct);
         var facts = await network.GetSureFactsAsync(datacenter, ct);
         var defaults = Defaults();
@@ -270,6 +276,9 @@ internal sealed partial class NewVmService(
         var warning = refusal is null ? NewVmRules.BackupGroupWarning(vmId, await pbs.GetBackupGroupIdsAsync(datacenter.Id, ct)) : null;
         return new NewVmCheckDto(choice.Name, octet, vmId, refusal, warning);
     }
+
+    /// <summary>Network card of a VM being created: VNet or bridge with its VLAN, fixed address (CIDR) with its gateway; no address: DHCP.</summary>
+    private sealed record NewVmCard(string Bridge, int? VlanTag, string? Address, string? Gateway);
 
     public async Task<JobDto> CreateAsync(string datacenterId, NewVmRequest request, AppUser user, CancellationToken ct)
     {
@@ -292,8 +301,14 @@ internal sealed partial class NewVmService(
         if (request.DiskGb < defaults.DiskGbMin || request.DiskGb > defaults.DiskGbMax)
             throw ApiException.Validation(F(Messages.NewVm_Refusal_Disk, defaults.DiskGbMin, defaults.DiskGbMax));
         // VMs in series: from 2 to the ceiling (Settings), names according to the rule, no repeated name or IP; disk space counted for all.
-        if (request.Series.Count > 0 && NewVmSeriesRules.Refusal(request.Series, defaults.SeriesMax) is { } seriesRefusal)
+        var onBridge = !string.IsNullOrEmpty(request.Bridge);
+        if (request.Series.Count > 0 && NewVmSeriesRules.Refusal(request.Series, defaults.SeriesMax, onBridge) is { } seriesRefusal)
             throw ApiException.Validation(seriesRefusal);
+        if (onBridge && ProxmoxValidator.NewLxcBridge(request.Bridge, request.VlanTag, request.Ip, request.Gateway) is { } bridgeError)
+            throw ApiException.Validation(bridgeError);
+        var fixedAddress = onBridge ? FixedAddress(request.Ip) : null;
+        if (fixedAddress is not null && request.Series.Count > 0)
+            throw ApiException.Validation(Messages.NewVm_Bridge_SeriesDhcp);
         var count = Math.Max(1, request.Series.Count);
 
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
@@ -302,7 +317,7 @@ internal sealed partial class NewVmService(
         await resources.EnsurePoolAsync(Capabilities.VmCreate, datacenter.Id, request.Pool, ct);
         foreach (var used in request.ExtraDisks.Select(d => d.Storage).Prepend(request.Storage).Distinct(StringComparer.Ordinal))
             await resources.EnsureStorageAsync(Capabilities.VmCreate, datacenter.Id, used, ct);
-        await resources.EnsureNetworkAsync(Capabilities.VmCreate, datacenter.Id, request.Vnet, null, ct);
+        await resources.EnsureNetworkAsync(Capabilities.VmCreate, datacenter.Id, onBridge ? request.Bridge! : request.Vnet, onBridge ? request.VlanTag : null, ct);
         var nodes = await NodesAsync(datacenter, ct);
         var storages = await inventory.GetStoragesAsync(datacenter, ct);
         // "Automatic: the freest" (empty node): among the allowed nodes that carry their storages and source (same computation as the window).
@@ -314,6 +329,8 @@ internal sealed partial class NewVmService(
                    ?? throw ApiException.Validation(Messages.NewVm_Error_NodeNotFound);
         if (NewVmRules.NodeRefusal(node) is { } nodeRefusal)
             throw ApiException.InvalidState(nodeRefusal);
+        if (onBridge)
+            await EnsureBridgeAsync(datacenter, node.Name, request.Bridge!, ct);
         var storage = ImageStorages(storages).FirstOrDefault(s => s.Node == node.Name && s.Storage == request.Storage)
                       ?? throw ApiException.Validation(Messages.NewVm_Error_StorageUnavailable);
         if (NewVmRules.StorageRefusal(storage, request.DiskGb * count) is { } storageRefusal)
@@ -385,6 +402,10 @@ internal sealed partial class NewVmService(
             hardware = NewVmRules.Hardware(iso.Name, driversIso, family);
         }
 
+        // Only the first configuration of a ready template writes an address: never silently dropped.
+        if (fixedAddress is not null && (template is null || !TemplateReadinessRules.IsReady(template)))
+            throw ApiException.Validation(Messages.NewVm_Bridge_AddressInSystem);
+
         // CPU type: the best common to the hosts, or one of those that work everywhere, or "host" chosen by hand.
         var cpuType = NewVmRules.CpuTypeFor(request.CpuType, await cpus.GetAsync(datacenter, ct), out var cpuRefusal);
         if (cpuRefusal is not null)
@@ -392,29 +413,37 @@ internal sealed partial class NewVmService(
 
         // One VM, or each VM of the series: same choice, its name and its IP; each IP checked again and its number reserved, one after the other.
         IReadOnlyList<NewVmSeriesItem> items = request.Series.Count > 0 ? request.Series : [new NewVmSeriesItem(request.Name, request.Octet)];
-        var reserved = new List<(NewVmRequest Request, NewVmVnetDto Vnet, int VmId)>();
+        var reserved = new List<(NewVmRequest Request, NewVmCard Card, int VmId, int? AddressNumber)>();
         var started = false;
         try
         {
             foreach (var item in items)
             {
                 var one = request with { Name = item.Name.Trim(), Octet = item.Octet, Series = [] };
+                if (onBridge)
+                {
+                    var (freeId, addressNumber) = await ReserveOnBridgeAsync(datacenter, one.Ip, node.Name, user, ct);
+                    reserved.Add((one, new NewVmCard(one.Bridge!, one.VlanTag, fixedAddress, one.Gateway?.Trim()), freeId, addressNumber));
+                    continue;
+                }
+
                 var (vnet, vmId) = await ReserveIpAsync(datacenter, one.Vnet, one.Octet, node.Name, defaults, user, ct);
-                reserved.Add((one, vnet, vmId));
+                var (address, gateway) = NewVmRules.StaticAddress(vnet, one.Octet);
+                reserved.Add((one, new NewVmCard(vnet.Name, null, one.Dhcp ? null : address, gateway), vmId, null));
             }
 
             // Inserted ISOs: the installation one and the VirtIO drivers (second CD).
             var isoVolumes = new[] { iso?.VolId, hardware?.DriversIso }.OfType<string>().ToList();
             var built = new List<(string Name, int VmId, List<JobStep> Steps)>();
-            foreach (var (one, vnet, vmId) in reserved)
+            foreach (var (one, card, vmId, _) in reserved)
             {
-                await EnsureCreateRightsAsync(datacenter, vmId, storage.Storage, vnet.Name, template is not null, isoVolumes, one.Start, ct, drivers?.Storage);
+                await EnsureCreateRightsAsync(datacenter, vmId, storage.Storage, card, template is not null, isoVolumes, one.Start, ct, drivers?.Storage);
                 built.Add((one.Name, vmId, template is null
                     ? Steps(datacenter, node.Name, one.Name, vmId,
-                        NewVmRules.CreateValues(vmId, one.Name, one.Cores, one.MemoryGb, storage.Storage, one.DiskGb, iso!.VolId, vnet.Name, hardware!,
-                            one.DiskOptions ?? DiskOptions.Default(settings.GetBoolean(NouvelleVmSettings.DiskWriteBack)), cpuType, one.Pool, one.Tags),
+                        NewVmRules.CreateValues(vmId, one.Name, one.Cores, one.MemoryGb, storage.Storage, one.DiskGb, iso!.VolId, card.Bridge, hardware!,
+                            one.DiskOptions ?? DiskOptions.Default(settings.GetBoolean(NouvelleVmSettings.DiskWriteBack)), cpuType, one.Pool, one.Tags, card.VlanTag),
                         one.Start, one.ExtraDisks, user)
-                    : TemplateSteps(datacenter, template, node.Name, storage.Storage, one.Name, vmId, vnet, one, cpuType, user,
+                    : TemplateSteps(datacenter, template, node.Name, storage.Storage, one.Name, vmId, card, one, cpuType, user,
                         TemplateReadinessRules.IsReady(template) && AgentSnippetRules.Applies(SnippetStorage(), template)
                         && AgentSnippetRules.Accepts(SnippetStorage()!, node.Name, storages) ? SnippetStorage() : null)));
             }
@@ -430,7 +459,9 @@ internal sealed partial class NewVmService(
                     [.. built.Select(b => JobPhase.Of(F(Messages.NewVmSeries_Phase, b.Name), b.Steps, blocking: false))], origin);
             started = true;
             // Launched: each creation releases its number; what remains at the end of the job (drivers not downloaded, job interrupted) is released then.
-            HoldUntilFinished(job, datacenter.Id, reserved.Select(r => r.VmId));
+            foreach (var (_, _, _, addressNumber) in reserved)
+                KeepUntilNetworkRead(datacenter, addressNumber);
+            HoldUntilFinished(job, datacenter.Id, reserved.SelectMany(r => Numbers(r.VmId, r.AddressNumber)));
             return job;
         }
         finally
@@ -439,8 +470,8 @@ internal sealed partial class NewVmService(
             // creation frees its own.
             if (!started)
             {
-                foreach (var (_, _, vmId) in reserved)
-                    _Reserved.TryRemove((datacenter.Id, vmId), out _);
+                foreach (var number in reserved.SelectMany(r => Numbers(r.VmId, r.AddressNumber)))
+                    _Reserved.TryRemove((datacenter.Id, number), out _);
             }
         }
     }
@@ -477,16 +508,15 @@ internal sealed partial class NewVmService(
                 token)).Upid) { Guard = true });
 
     /// <summary>
-    ///     From a cloud-init template: full clone to the chosen storage, network card on the VNet with CPU type, vCPU and RAM, first
-    ///     configuration (account, keys, fixed address of the VNet, DNS), disk enlarged if needed, start. A failure stops the rest.
+    ///     From a cloud-init template: full clone to the chosen storage, network card with CPU type, vCPU and RAM, first
+    ///     configuration (account, keys, fixed address or DHCP, DNS), disk enlarged if needed, start. A failure stops the rest.
     /// </summary>
     private List<JobStep> TemplateSteps(DatacenterRecord datacenter, CloudTemplateDto template, string node, string storage, string name, int vmId,
-        NewVmVnetDto vnet, NewVmRequest request, string cpuType, AppUser user, string? snippetStorage)
+        NewVmCard card, NewVmRequest request, string cpuType, AppUser user, string? snippetStorage)
     {
-        var (address, gateway) = NewVmRules.StaticAddress(vnet, request.Octet);
         var network = new Dictionary<string, string?>
         {
-            ["net0"] = $"virtio,bridge={vnet.Name}",
+            ["net0"] = NewVmRules.Card(NicAddRules.DefaultModel, card.Bridge, card.VlanTag),
             ["cpu"] = cpuType,
             ["cores"] = request.Cores.ToString(CultureInfo.InvariantCulture),
             ["memory"] = (request.MemoryGb * 1024).ToString(CultureInfo.InvariantCulture)
@@ -530,14 +560,24 @@ internal sealed partial class NewVmService(
             steps.Add(new JobStep(F(Messages.NewVm_Step_CloudInit, name), async token =>
                 (await guests.SetCloudInitAsync(datacenter.Id, vmId, FirstConfiguration(request) with
                 {
-                    Nics = [TemplateReadinessRules.FirstNic(request.Dhcp, address, gateway)]
+                    Nics = [TemplateReadinessRules.FirstNic(card.Address is null, card.Address ?? "", card.Gateway ?? "")]
                 }, user, token)).Upid) { Guard = true });
         }
         var add = NewVmRules.TemplateGrowGb(template, request.DiskGb);
         if (add > 0 && template.Disk is { } disk)
         {
-            steps.Add(new JobStep(F(Messages.NewVm_Step_Resize, name, request.DiskGb), async token => (await guests.UpdateConfigAsync(datacenter.Id, vmId,
-                new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = disk, AddGb = add }] }, user, token)).Upid) { Guard = true });
+            steps.Add(new JobStep(F(Messages.NewVm_Step_Resize, name, request.DiskGb), async token =>
+            {
+                // Counted from the disk of the clone as it is now: a step played again finds it already grown and adds nothing.
+                var clone = PveJson.TextMap(await clients.CreateReader(datacenter).GetAsync<JsonElement>(
+                    $"nodes/{Uri.EscapeDataString(node)}/qemu/{vmId.ToString(CultureInfo.InvariantCulture)}/config", ct: token));
+                var size = GuestConfigParser.Parse(GuestType.Qemu, clone).Disks.FirstOrDefault(d => d.Key == disk)?.SizeBytes;
+                var left = size is { } bytes ? NewVmRules.TemplateGrowGb(template with { DiskBytes = bytes }, request.DiskGb) : add;
+                if (left <= 0)
+                    return null;
+                return (await guests.UpdateConfigAsync(datacenter.Id, vmId,
+                    new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = disk, AddGb = left, FromBytes = size ?? template.DiskBytes }] }, user, token)).Upid;
+            }) { Guard = true });
         }
 
         steps.AddRange(DiskSteps(datacenter, name, vmId, request.ExtraDisks, user));
@@ -545,7 +585,7 @@ internal sealed partial class NewVmService(
             steps.Add(new JobStep(F(Messages.NewVm_Step_Start, name), async token => (await guests.PowerAsync(datacenter.Id, vmId, PowerAction.Start, user, token)).Upid));
         var wait = Value(NouvelleVmSettings.ReadyAddressSeconds);
         if (TemplateReadinessRules.WaitsForAddress(template, request.Start, wait))
-            steps.Add(ReadyAddressStep(datacenter, node, name, vmId, request.Dhcp ? null : address, wait));
+            steps.Add(ReadyAddressStep(datacenter, node, name, vmId, card.Address, wait));
         return steps;
     }
 
@@ -616,14 +656,14 @@ internal sealed partial class NewVmService(
     ///     of the job with a "Permission check failed" that does not always say which one is missing. Rights unreadable: no refusal (Proxmox
     ///     will decide).
     /// </summary>
-    private async Task EnsureCreateRightsAsync(DatacenterRecord datacenter, int vmId, string storage, string vnet, bool fromTemplate, IReadOnlyList<string> isos,
+    private async Task EnsureCreateRightsAsync(DatacenterRecord datacenter, int vmId, string storage, NewVmCard card, bool fromTemplate, IReadOnlyList<string> isos,
         bool start, CancellationToken ct, string? driversStorage = null)
     {
         var reader = clients.CreateReader(datacenter);
         string? zone = null;
         try
         {
-            zone = NetworkParsers.Vnets(await reader.GetAsync<JsonElement>("cluster/sdn/vnets", ct: ct)).FirstOrDefault(v => v.Name == vnet)?.Zone;
+            zone = NetworkParsers.Vnets(await reader.GetAsync<JsonElement>("cluster/sdn/vnets", ct: ct)).FirstOrDefault(v => v.Name == card.Bridge)?.Zone;
         }
         catch (ProxmoxApiException ex)
         {
@@ -631,6 +671,8 @@ internal sealed partial class NewVmService(
             logger.LogInformation("VNets SDN de {Datacenter} illisibles : {Message}", datacenter.Name, ex.Message);
         }
 
+        // Bridge with a VLAN: the right on this VLAN is enough (path of the restore, RestoreAccessRules.Required).
+        var vnet = card.VlanTag is { } tag ? string.Create(CultureInfo.InvariantCulture, $"{card.Bridge}/{tag}") : card.Bridge;
         var required = NewVmRules.RequiredRights(vmId, storage, vnet, zone, fromTemplate, isos, start, driversStorage);
         IReadOnlyList<RestoreRight> missing;
         try
@@ -718,7 +760,7 @@ internal sealed partial class NewVmService(
             storages.Where(s => s.Active && online.Contains(s.Node) && s.Accepts("iso")).OrderBy(s => s.Node, StringComparer.Ordinal), "iso", "Nouvelle VM : ISO", logger,
             (group, volumes) =>
             {
-                var images = volumes.Where(IsoStorageContent.IsIso).ToList();
+                var images = volumes.Where(IsoStorageContent.IsMountable).ToList();
                 return group.SelectMany(s => images.Select(v => new NewVmIsoDto
                 {
                     Node = s.Node, VolId = v.VolId, Name = NewVmRules.IsoName(v.VolId), Size = v.Size ?? 0, CTime = v.CTime ?? 0

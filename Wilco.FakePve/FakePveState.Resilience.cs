@@ -39,7 +39,8 @@ public sealed partial class FakePveState
 
             ha.CrmState = "migrate";
             g.Lock = "migrate";
-            var migration = NewTask(source, g.Type == "lxc" ? "vzmigrate" : "qmigrate", vmid, () =>
+            string? migration = null;
+            migration = NewTask(source, g.Type == "lxc" ? "vzmigrate" : "qmigrate", vmid, () =>
             {
                 ha.CrmState = null;
                 g.Lock = null;
@@ -48,8 +49,7 @@ public sealed partial class FakePveState
                 var missing = g.Disks().Select(d => d.Storage).Distinct().Where(id => !_Storages.First(s => s.Id == id).IsOn(target)).ToList();
                 if (missing.Count > 0)
                     throw new FakePveException(500, $"storage '{missing[0]}' is not available on node '{target}'");
-                g.Node = target;
-                Relaunched(g);
+                FinishMigration(g, migration!, target, new Dictionary<string, string>(StringComparer.Ordinal));
                 AfterHaMove(g, ha, source, target);
             }, MigrationFirstLine(g, target), Options.CopyDuration ?? Options.TaskDuration * 2);
             var task = _Tasks.First(t => t.Upid == migration);
@@ -120,7 +120,7 @@ public sealed partial class FakePveState
     /// <summary>Privilege removed from the simulated token (FAKEPVE_DENY): 403 "Permission check failed", like Proxmox.</summary>
     private void EnsureAllowed(string path, string privilege)
     {
-        if (Options.DeniedPrivileges.Contains(privilege, StringComparer.Ordinal))
+        if (Denied.Contains(privilege, StringComparer.Ordinal))
             throw new FakePveException(403, $"Permission check failed ({path}, {privilege})");
     }
 
@@ -185,7 +185,7 @@ public sealed partial class FakePveState
             : _Guests.Where(g => g.VmId == 100 && !_ReplicationsDeleted.Contains("100-0")).Select(g => (g, _Nodes.First(n => n.Name != g.Node).Name));
 
     /// <summary>Jobs created by POST /cluster/replication (id, VM, target, schedule), kept until the fake Proxmox stops.</summary>
-    private readonly List<(string Id, int VmId, string Target, string Schedule)> _ReplicationsAdded = [];
+    private readonly List<FakeReplicationJob> _ReplicationsAdded = [];
 
     /// <summary>POST /cluster/replication: creates a local job (free "vm-n" id, known VM, target other than its node); otherwise 500 like the real one.</summary>
     internal void AddReplication(IReadOnlyDictionary<string, string> form)
@@ -202,7 +202,10 @@ public sealed partial class FakePveState
                 throw new FakePveException(500, $"invalid replication target '{target}'");
             if (_ReplicationsAdded.Any(r => r.Id == id) || Replications().Any(r => string.Create(CultureInfo.InvariantCulture, $"{r.Guest.VmId}-0") == id))
                 throw new FakePveException(500, $"replication job '{id}' already exists");
-            _ReplicationsAdded.Add((id, vmId, target, form.GetValueOrDefault("schedule") ?? "*/15"));
+            _ReplicationsAdded.Add(new FakeReplicationJob
+            {
+                Id = id, VmId = vmId, Source = guest.Node, Target = target, Schedule = form.GetValueOrDefault("schedule") ?? "*/15"
+            });
         }
     }
 
@@ -229,7 +232,7 @@ public sealed partial class FakePveState
     }
 
     /// <summary>
-    ///     PUT /cluster/replication/{id}: schedule, rate (MB/s), comment, disable; "delete" removes keys. 500 like the real one for an unknown
+    ///     PUT /cluster/replication/{id}: schedule, rate (MB/s), comment, disable, remove_job; "delete" removes keys. 500 like the real one for an unknown
     ///     job; the target cannot be changed ("target" refused, like Proxmox).
     /// </summary>
     internal void UpdateReplication(string id, IReadOnlyDictionary<string, string> form)
@@ -241,7 +244,7 @@ public sealed partial class FakePveState
             if (form.ContainsKey("target"))
                 throw FakePveException.Param("target", "property is not defined in schema and the schema does not allow additional properties");
             var edits = _ReplicationEdits.TryGetValue(id, out var known) ? known : _ReplicationEdits[id] = new Dictionary<string, object?>(StringComparer.Ordinal);
-            foreach (var key in new[] { "schedule", "comment" })
+            foreach (var key in new[] { "schedule", "comment", "remove_job" })
                 if (form.GetValueOrDefault(key) is { } text)
                     edits[key] = text;
             if (form.GetValueOrDefault("rate") is { } rate)
@@ -287,7 +290,7 @@ public sealed partial class FakePveState
             }).Concat(_ReplicationsAdded.Select(a => new Dictionary<string, object?>
             {
                 ["id"] = a.Id, ["type"] = "local", ["guest"] = a.VmId, ["jobnum"] = int.Parse(a.Id[(a.Id.IndexOf('-', StringComparison.Ordinal) + 1)..], CultureInfo.InvariantCulture),
-                ["target"] = a.Target, ["schedule"] = a.Schedule, ["source"] = _Guests.First(g => g.VmId == a.VmId).Node
+                ["target"] = a.Target, ["schedule"] = a.Schedule, ["source"] = a.Source
             })).Select(WithEdits).Where(j => j["id"] is string id && !_ReplicationsDeleted.Contains(id)).ToList();
         }
     }
@@ -299,6 +302,8 @@ public sealed partial class FakePveState
         {
             EnsureNode(node);
             var now = DateTimeOffset.UtcNow;
+            // "fix jobs for stolen guest" (ReplicationState.pm, job_status): reading the state puts right the jobs of a VM that arrived otherwise.
+            RepairReplicationJobs(node);
             return Replications().Where(r => r.Guest.Node == node).Select(r => new Dictionary<string, object?>
             {
                 ["id"] = $"{r.Guest.VmId}-0", ["type"] = "local", ["guest"] = r.Guest.VmId, ["jobnum"] = 0, ["target"] = r.Target, ["schedule"] = "*/15",
@@ -306,12 +311,21 @@ public sealed partial class FakePveState
                 ["next_sync"] = now.AddMinutes(5).ToUnixTimeSeconds(), ["duration"] = 0.85, ["fail_count"] = 3,
                 ["error"] = $"storage 'zfs-fast' is not available on node '{r.Target}'"
             }).Concat(_ReplicationsAdded.Where(a => _Guests.FirstOrDefault(g => g.VmId == a.VmId)?.Node == node && !_ReplicationsDeleted.Contains(a.Id)).Select(a =>
-                new Dictionary<string, object?>
+            {
+                var run = _ReplicationRuns.GetValueOrDefault(a.Id) ?? new FakeReplicationRun(now.AddMinutes(-6), now.AddMinutes(-6));
+                var state = new Dictionary<string, object?>
                 {
-                    ["id"] = a.Id, ["type"] = "local", ["guest"] = a.VmId, ["target"] = a.Target, ["schedule"] = a.Schedule, ["source"] = node, ["vmtype"] = "qemu",
-                    ["last_sync"] = now.AddMinutes(-6).ToUnixTimeSeconds(), ["last_try"] = now.AddMinutes(-6).ToUnixTimeSeconds(),
-                    ["next_sync"] = now.AddMinutes(9).ToUnixTimeSeconds(), ["duration"] = 4.2, ["fail_count"] = 0
-                })).Select(WithEdits).ToList();
+                    ["id"] = a.Id, ["type"] = "local", ["guest"] = a.VmId, ["target"] = a.Target, ["schedule"] = a.Schedule, ["source"] = node,
+                    ["vmtype"] = _Guests.First(g => g.VmId == a.VmId).Type, ["last_sync"] = run.LastSync?.ToUnixTimeSeconds() ?? 0,
+                    ["last_try"] = run.LastTry?.ToUnixTimeSeconds() ?? 0, ["next_sync"] = now.AddMinutes(9).ToUnixTimeSeconds(), ["duration"] = 4.2,
+                    ["fail_count"] = run.FailCount
+                };
+                if (run.Error is { } error)
+                    state["error"] = error;
+                if (run.Running)
+                    state["pid"] = 4242;
+                return state;
+            })).Select(WithEdits).ToList();
         }
     }
 

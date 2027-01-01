@@ -47,6 +47,7 @@ Si {app} est la seule porte qui mène à une information, comme le mot de passe 
 Si vous perdez le volume du connecteur, vous perdez les secrets de {app} et la clé de la chaîne d'audit.
 
 - **Avec le code de secours du coffre**, ouvrez [État de {app}](etat-wilco.md#code-de-secours-du-coffre), puis **Restaurer avec le code de secours**. Il faut armer.
+- Un secret dont l'adresse a changé depuis la copie n'est pas remis : la page le nomme, saisissez-le à nouveau.
 - **Sans ce code**, il faut ressaisir chaque secret : jetons, clé SSH de maintenance, cartes, intégrations. Les lignes d'audit d'avant la perte ne se vérifient plus.
 
 ## Entrer sans {app} {#entrer}

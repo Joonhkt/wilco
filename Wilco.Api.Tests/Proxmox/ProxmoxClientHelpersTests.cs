@@ -18,7 +18,7 @@ public sealed class ProxmoxClientHelpersTests
         await Scenarios.RunAsync(
             ("ReadSdnAsync_WhenOneVnetSubnetsFail_ShouldStillOfferEveryVnet", ReadSdnAsync_WhenOneVnetSubnetsFail_ShouldStillOfferEveryVnet),
             ("TlsValidation_WhenFingerprintPinned_ShouldAcceptOnlyThatCertificate", () => { TlsValidation_WhenFingerprintPinned_ShouldAcceptOnlyThatCertificate(); return Task.CompletedTask; }),
-            ("TlsValidation_WhenNotPinned_ShouldFollowVerifyFlag", () => { TlsValidation_WhenNotPinned_ShouldFollowVerifyFlag(); return Task.CompletedTask; }),
+            ("TlsValidation_WhenNotPinned_ShouldOnlyAcceptARecognisedCertificate", () => { TlsValidation_WhenNotPinned_ShouldOnlyAcceptARecognisedCertificate(); return Task.CompletedTask; }),
             ("ParseRefusals_ShouldTranslateUnavailableStorages", () => { ParseRefusals_ShouldTranslateUnavailableStorages(); return Task.CompletedTask; }),
             ("ErrorParser_ShouldCombineReasonMessageAndFieldErrors", () => { ErrorParser_ShouldCombineReasonMessageAndFieldErrors(); return Task.CompletedTask; }),
             ("WithQuery_ShouldEscapeAndSkipNulls", () => { WithQuery_ShouldEscapeAndSkipNulls(); return Task.CompletedTask; }),
@@ -69,13 +69,15 @@ public sealed class ProxmoxClientHelpersTests
             });
         }
 
-        void TlsValidation_WhenNotPinned_ShouldFollowVerifyFlag()
+        void TlsValidation_WhenNotPinned_ShouldOnlyAcceptARecognisedCertificate()
         {
             using var certificate = SelfSigned();
             Assert.Multiple(() =>
             {
                 Assert.That(ProxmoxHttpHandlerFactory.Validate(Connection(true, null), certificate, SslPolicyErrors.RemoteCertificateChainErrors, null), Is.False);
-                Assert.That(ProxmoxHttpHandlerFactory.Validate(Connection(false, null), certificate, SslPolicyErrors.RemoteCertificateChainErrors, null), Is.True);
+                Assert.That(ProxmoxHttpHandlerFactory.Validate(Connection(false, null), certificate, SslPolicyErrors.RemoteCertificateChainErrors, null), Is.False,
+                    "saved with do not verify: refused all the same");
+                Assert.That(ProxmoxHttpHandlerFactory.Validate(Connection(false, null), certificate, SslPolicyErrors.None, null), Is.True);
                 Assert.That(ProxmoxHttpHandlerFactory.Validate(Connection(true, null), certificate, SslPolicyErrors.None, null), Is.True);
             });
         }

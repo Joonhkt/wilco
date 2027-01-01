@@ -33,15 +33,17 @@ internal sealed partial class ToolsService
         // Like the maintenance wizard: a VM that HA is already moving (HA maintenance) is waited for, a VM already gone is
         // not migrated a second time; the VM is noted for the return with the node where it really is.
         var silent = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var same = await moves.ConfirmAsync(datacenter, [.. items.Select(i => i.VmId)], ct);
         IReadOnlyList<JobStep> steps = items
-            .Select(i => moves.Move(datacenter, user, node, i.VmId, $"{i.Name} ({i.VmId}) {node} → {i.Argument}", i.Argument!, evacuate: true, silent: silent))
+            .Select(i => moves.Move(datacenter, user, node, i.VmId, $"{i.Name} ({i.VmId}) {node} → {i.Argument}", i.Argument!, evacuate: true, silent: silent,
+                sameGuest: same(i.VmId)))
             .ToList();
         // HA maintenance requested: after the migrations (evacuate, then HA: HA only moves what remains), alone, then the wait
         // for it to finish. Summary: a selected VM still running on the node (failed migration, VM come back) is reported, never a silent
         // "OK". Nothing selected: no job ("nothing to do" refusal, as before).
         var ha = HaMaintenanceHead(datacenter, user, ToolIds.Evacuate, node, request.HaMaintenance, preview, await ssh.IsReadyAsync(ct));
         // Stopped VMs and containers not ticked ("Leave on the node"): one line names them; the "empty node?" check only looks at running VMs.
-        var kept = preview.Items.Where(i => i.Applicable && !GuestStatuses.IsRunning(i.Status) && !selected.Contains(i.VmId)).Select(i => $"{i.Name} ({i.VmId})").ToList();
+        var kept = preview.Items.Where(i => i.Applicable && !GuestStatuses.HoldsMemory(i.Status) && !selected.Contains(i.VmId)).Select(i => $"{i.Name} ({i.VmId})").ToList();
         if (steps.Count > 0 && kept.Count > 0)
             steps = [.. steps, HaMaintenanceSteps.Info(Messages.Maintenance_Stopped_Label, MaintenanceStoppedRules.Line(node, kept))];
         steps = steps.Count > 0 ? [.. steps, .. ha, EvacuationCheck(datacenter, node, items.Select(i => i.VmId).ToHashSet(), silent)] : ha;
@@ -58,9 +60,10 @@ internal sealed partial class ToolsService
         // A VM that HA is already bringing back (end of HA maintenance) is waited for, a VM already back is not migrated a second time.
         // Evacuated local disks: sent back to their original storage once the VMs are back (like "Bring back").
         var pending = (await evacuations.PendingAsync(datacenter.Id, node, ct)).ToDictionary(p => p.VmId);
+        var same = await moves.ConfirmAsync(datacenter, [.. items.Select(i => i.VmId)], ct);
         IReadOnlyList<JobStep> steps =
         [
-            .. items.Select(i => moves.Move(datacenter, user, node, i.VmId, $"{i.Name} ({i.VmId}) {i.Node} → {node}", node, evacuate: false)),
+            .. items.Select(i => moves.Move(datacenter, user, node, i.VmId, $"{i.Name} ({i.VmId}) {i.Node} → {node}", node, evacuate: false, sameGuest: same(i.VmId))),
             .. items.Where(i => pending.ContainsKey(i.VmId))
                 .SelectMany(i => pending[i.VmId].Disks.Select(d => moves.ReturnDisk(datacenter, user, node, pending[i.VmId], i.Name, d)))
         ];
@@ -82,7 +85,7 @@ internal sealed partial class ToolsService
         {
             static string Names(IEnumerable<GuestSummary> guests) => string.Join(", ", guests.Select(g => $"{g.Name} ({g.VmId})"));
             inventory.Invalidate(datacenter.Id);
-            var left = (await inventory.GetGuestsAsync(datacenter, token)).Where(g => g.Node == node && g is { IsRunning: true, IsTemplate: false })
+            var left = (await inventory.GetGuestsAsync(datacenter, token)).Where(g => g.Node == node && g is { IsStopped: false, IsTemplate: false })
                 .OrderBy(g => g.VmId).ToList();
             var stuck = left.Where(g => retained.Contains(g.VmId)).ToList();
             // Migrated VMs that do not answer: named in the summary, even if the node is empty; the job ends "with warning".
@@ -171,7 +174,7 @@ internal sealed partial class ToolsService
         // comes after the migrations, wilco also moves the VMs under HA to the plan's targets.
         var haMoves = nodeHaMaintenance;
         var onNode = all
-            .Where(g => g.Node == node && !g.IsTemplate && (g.IsRunning || includeStopped))
+            .Where(g => g.Node == node && !g.IsTemplate && (g.HoldsMemory || includeStopped))
             .ToList();
         // Migration constraints (one read per VM): kept for a while for the maintenance preview, read again otherwise.
         var key = $"{datacenter.Id}|{node}|{string.Join(',', onNode.Select(g => g.VmId))}";
@@ -235,7 +238,7 @@ internal sealed partial class ToolsService
     internal static IReadOnlyList<ArrivalChoiceDto> ArrivalChoices(IReadOnlyList<ToolItemDto> items, IReadOnlyDictionary<int, EvacuationCandidate> byVm,
         IReadOnlyList<StorageSummary> storages) =>
         MigrationStorageRules.ArrivalChoices(items.Where(i => i.Argument is not null).Select(i => new ArrivalMove(i.Argument!, i.VmId,
-            GuestStatuses.IsRunning(i.Status), i.LocalStorages, byVm.TryGetValue(i.VmId, out var c) ? c.LocalDiskTotal : 0)), storages);
+            GuestStatuses.HoldsMemory(i.Status), i.LocalStorages, byVm.TryGetValue(i.VmId, out var c) ? c.LocalDiskTotal : 0)), storages);
 
     /// <summary>
     ///     "Evacuate" tool: its window has no choice of destination storage; a VM with local disks whose storage is missing on its target is
@@ -257,20 +260,20 @@ internal sealed partial class ToolsService
     private static ToolItemDto EvacuationItem(GuestSummary g, EvacuationDecision decision, IReadOnlyDictionary<int, EvacuationCandidate> byVm,
         IReadOnlyList<StorageSummary> storages, string node, bool haMoves, bool haMaintenance, IReadOnlyDictionary<string, HaAffinity> affinity, string sid)
     {
-        var used = g.IsRunning ? F(Messages.Tool_Item_Used, Entities.Services.DisplayFormat.Bytes(g.MemUsed)) : Messages.Tool_Item_Stopped;
+        var used = g.HoldsMemory ? F(Messages.Tool_Item_Used, Entities.Services.DisplayFormat.Bytes(g.MemUsed)) : Messages.Tool_Item_Stopped;
         if (decision.Target is not { } target)
             return Item(g, used, Messages.Tool_Item_StaysPut, applicable: false, reason: string.Join(Words.Semicolon, decision.Reasons)) with { NoRoom = decision.NoRoom };
 
-        // Local disks sent to a shared storage of the target (MigrateRequest.SharedStorage): a snapshot covering one
-        // of them blocks the migration; a running VM can leave if maintenance deletes it first (target kept in Argument).
+        // A snapshot on a local disk blocks a running VM, which can leave if maintenance deletes it first (target kept in Argument). Stopped, or
+        // already replicated to the target, it goes with it.
         var candidate = byVm[g.VmId];
         var snapshots = candidate.Snapshots ?? [];
-        if (g.Type == GuestType.Qemu && MigrationStorageRules.SnapshotsBlock(snapshots, g.IsRunning, sharedStorage: true))
+        if (candidate.SnapshotsHold(target, g.HoldsMemory))
         {
             return Item(g, used, Messages.Tool_Item_StaysPut, applicable: false, argument: target,
                 reason: F(Messages.Tool_Evacuate_Snapshots, ObjectList.Block(snapshots))) with
             {
-                Snapshots = g.IsRunning ? snapshots : []
+                Snapshots = g.HoldsMemory ? snapshots : []
             };
         }
 
@@ -425,12 +428,15 @@ internal sealed partial class ToolsService
         return candidate with { Refusals = refusals };
     }
 
-    /// <summary>Migration constraints of each VM (GET .../migrate for QEMU), read a few at a time.</summary>
+    /// <summary>Migration constraints of each VM (GET .../migrate) or container (its configuration), read a few at a time.</summary>
     private async Task<IReadOnlyList<EvacuationCandidate>> CandidatesAsync(DatacenterRecord datacenter, IReadOnlyList<GuestSummary> selected, CancellationToken ct)
     {
         var reader = clients.CreateReader(datacenter);
         var storages = await inventory.GetStoragesAsync(datacenter, ct);
         var nodeNames = (await inventory.GetNodesAsync(datacenter, ct)).Select(n => n.Name).ToList();
+        // The replications of all, read once; unreadable: nothing is known of the copies, Proxmox decides at launch.
+        var sources = selected.Select(g => g.Node).ToHashSet(StringComparer.Ordinal);
+        var replication = await ClusterFacts.ReadReplicationAsync(reader, [.. (await inventory.GetNodesAsync(datacenter, ct)).Where(n => sources.Contains(n.Name))], ct);
         using var gate = new SemaphoreSlim(ReadParallelism);
         return await Task.WhenAll(selected.Select(async g =>
         {
@@ -443,10 +449,19 @@ internal sealed partial class ToolsService
             IReadOnlyList<string> cds = [];
             List<long> sizes = [];
             IReadOnlyDictionary<string, long>? bytes = null;
-            if (g.Type == GuestType.Qemu)
+            var stuck = false;
+            IReadOnlyList<PveLocalDisk> disks = [];
+            await gate.WaitAsync(ct);
+            try
             {
-                await gate.WaitAsync(ct);
-                try
+                if (g.Type == GuestType.Lxc)
+                {
+                    (disks, local) = await ProxmoxMoveRules.ReadContainerAsync(reader, $"nodes/{g.Node}/lxc/{g.VmId}", g.Node, storages, ct);
+                    // A container always stops to move: only the snapshots its storage cannot send hold it back.
+                    stuck = MigrationStorageRules.SnapshotsStuck(disks, g.Node, storages);
+                    snapshots = stuck ? MigrationStorageRules.Snapshots(disks) : [];
+                }
+                else
                 {
                     var pre = await reader.GetAsync<PveMigratePrecondition>($"nodes/{g.Node}/qemu/{g.VmId}/migrate", ct: ct);
                     (allowed, var constraintRefusals) = GuestOperationsService.Constraints(pre, storages, nodeNames);
@@ -455,6 +470,8 @@ internal sealed partial class ToolsService
                     local = pre.LocalResources ?? [];
                     localStorages = MigrationStorageRules.LocalStorageIds(pre.LocalDisks);
                     snapshots = MigrationStorageRules.Snapshots(pre.LocalDisks);
+                    stuck = MigrationStorageRules.SnapshotsStuck(pre.LocalDisks, g.Node, storages);
+                    disks = pre.LocalDisks ?? [];
                     cds = MigrationStorageRules.LocalCds(pre.LocalDisks);
                     var copied = (pre.LocalDisks ?? []).Where(d => d.Cdrom != 1 && d.IsVmState != 1 && d.IsUnused != 1).ToList();
                     sizes = [.. copied.Select(d => d.Size ?? 0)];
@@ -462,22 +479,32 @@ internal sealed partial class ToolsService
                         .GroupBy(d => d.VolId![..d.VolId!.IndexOf(':', StringComparison.Ordinal)], StringComparer.Ordinal)
                         .ToDictionary(x => x.Key, x => x.Sum(d => d.Size ?? 0), StringComparer.Ordinal);
                 }
-                catch (ApiException ex)
-                {
-                    // Lock set by Proxmox (backup running…): reported as such, not as an attached local resource.
-                    if (GuestLockRules.LockedByProxmox(ex.Message) is { } lockName)
-                        locked = lockName;
-                    else
-                        local = [ex.Message];
-                }
-                finally
-                {
-                    gate.Release();
-                }
+            }
+            catch (ApiException ex)
+            {
+                // Lock set by Proxmox (backup running…): reported as such, not as an attached local resource.
+                if (GuestLockRules.LockedByProxmox(ex.Message) is { } lockName)
+                    locked = lockName;
+                else
+                    local = [ex.Message];
+            }
+            finally
+            {
+                gate.Release();
             }
 
-            return new EvacuationCandidate(g.VmId, g.IsRunning, g.MemUsed, g.MemTotal, allowed, refusals, local, localStorages, snapshots, locked,
-                sizes.Count == 0 ? 0 : sizes.Max(), sizes.Sum(), g.Type == GuestType.Lxc, cds, bytes);
+            // The same check as the window of a single VM (ProxmoxMoveRules): nodes closed to it, and those where its snapshots already are.
+            var move = new MoveFacts(g.Type, g.VmId, g.Node, g.HoldsMemory, disks, storages,
+                replication.Error is null ? [.. replication.Jobs.Where(j => j.Guest == g.VmId)] : null, replication.Error?.ToString(), g.HaState is not null);
+            foreach (var node in nodeNames.Where(n => n != g.Node))
+            {
+                foreach (var reason in ProxmoxMoveRules.Closed(move, node))
+                    refusals[node] = [.. refusals.GetValueOrDefault(node) ?? [], MoveTexts.Sentence(reason)];
+            }
+
+            return new EvacuationCandidate(g.VmId, g.HoldsMemory, g.MemUsed, g.MemTotal, allowed, refusals, local, localStorages, snapshots, locked,
+                sizes.Count == 0 ? 0 : sizes.Max(), sizes.Sum(), g.Type == GuestType.Lxc, cds, bytes,
+                stuck, nodeNames.Where(n => ProxmoxMoveRules.KeepsSnapshots(move, n)).ToHashSet(StringComparer.Ordinal));
         }));
     }
 }

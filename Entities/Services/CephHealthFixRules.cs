@@ -43,11 +43,68 @@ public static partial class CephHealthFixRules
     public static IReadOnlyList<CephPoolDto> NoRedundancy(IEnumerable<CephPoolDto> pools) =>
         [.. pools.Where(p => p.Size == 1 && !string.Equals(p.Type, "erasure", StringComparison.OrdinalIgnoreCase)).OrderBy(p => p.Name, StringComparer.Ordinal)];
 
-    /// <summary>Three copies on different nodes: at least three nodes carrying OSDs are needed; reason for the refusal otherwise, null if possible.</summary>
-    public static string? RedundancyRefusal(IEnumerable<CephOsdDto> osds)
+    /// <summary>
+    ///     Why the pools (<see cref="NoRedundancy" />) cannot go to three copies, null if they can: Ceph not healthy (nothing would be copied), a rule
+    ///     that places fewer copies, fewer than three nodes with a running OSD of the class, or not enough room for the two copies to add.
+    /// </summary>
+    public static string? RedundancyRefusal(CephOverviewDto overview, IReadOnlyList<CephPoolDto> targets)
     {
-        var hosts = osds.Where(o => !string.IsNullOrEmpty(o.Host)).Select(o => o.Host).Distinct(StringComparer.Ordinal).Count();
-        return hosts >= RedundantSize ? null : string.Format(CultureInfo.CurrentCulture, Messages.CephFix_RedundancyNeedsHosts, RedundantSize, hosts);
+        ArgumentNullException.ThrowIfNull(overview);
+        ArgumentNullException.ThrowIfNull(targets);
+        if (CephSiteRules.HealthReasons(overview) is { Count: > 0 } reasons)
+            return string.Format(CultureInfo.CurrentCulture, Messages.CephFix_RedundancyUnhealthy, ObjectList.Block(reasons));
+        foreach (var pool in targets)
+            if (overview.CrushRules.FirstOrDefault(r => r.Name == pool.CrushRule) is { } rule
+                && CephCrushRuleRules.MaxCopies(rule, overview.CrushRoots) is { } max && max < RedundantSize)
+                return string.Format(CultureInfo.CurrentCulture, Messages.CephFix_RedundancyRule, pool.Name, rule.Name, max);
+        var nearfull = overview.Capacity?.NearfullRatio ?? new CephCapacityDto().NearfullRatio;
+        foreach (var deviceClass in targets.Select(p => p.DeviceClass).Distinct(StringComparer.Ordinal).ToList())
+        {
+            var osds = overview.Hosts.SelectMany(h => h.Osds)
+                .Where(o => o.Up && o.In && !string.IsNullOrEmpty(o.Host) && (deviceClass is null || o.DeviceClass == deviceClass)).ToList();
+            var hosts = osds.GroupBy(o => o.Host!, StringComparer.Ordinal).ToList();
+            if (hosts.Count < RedundantSize)
+                return string.Format(CultureInfo.CurrentCulture, Messages.CephFix_RedundancyNeedsHosts, RedundantSize, hosts.Count);
+            // A pool without a class shares these disks: its copies count too.
+            var data = targets.Where(p => deviceClass is null || p.DeviceClass is null || p.DeviceClass == deviceClass)
+                .Sum(p => p.BytesUsed > 0 ? (double)p.BytesUsed : p.StoredBytes ?? 0);
+            if (data <= 0)
+                continue;
+            if (osds.Any(o => o.Total is not > 0 || o.Used is null))
+                return Messages.CephFix_RedundancyUnread;
+            // One copy at most per node: what a node can still take, under the nearfull threshold, on top of the share it already holds.
+            var total = osds.Sum(o => (double)o.Total!.Value);
+            var room = hosts.Sum(h =>
+            {
+                var size = h.Sum(o => (double)o.Total!.Value);
+                return Math.Min(Math.Max(0, size * nearfull - h.Sum(o => (double)o.Used!.Value)), data * (1 - size / total));
+            });
+            var wanted = data * (RedundantSize - 1);
+            if (room < wanted * 0.999)
+                return string.Format(CultureInfo.CurrentCulture, Messages.CephFix_RedundancyNoRoom, DisplayFormat.Bytes((long)wanted), DisplayFormat.Bytes((long)room));
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     Pool whose planned min_size exceeds the copies it has today: applied at once, Ceph stops its reads and writes until the copies exist.
+    ///     Reason for the refusal, null if none.
+    /// </summary>
+    public static string? MinAboveCopies(IEnumerable<CephPoolSpread> planned, IReadOnlyList<CephPoolDto> pools)
+    {
+        ArgumentNullException.ThrowIfNull(planned);
+        ArgumentNullException.ThrowIfNull(pools);
+        return planned.Select(p => (Plan: p, Now: pools.FirstOrDefault(x => x.Name == p.Pool))).FirstOrDefault(p => p.Now is { Size: > 0 } now && p.Plan.MinSize > now.Size) is { Now: { } found } bad
+            ? MinAboveCopies(found, bad.Plan.MinSize)
+            : null;
+    }
+
+    /// <summary>The same refusal for one pool.</summary>
+    public static string MinAboveCopies(CephPoolDto pool, int minSize)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        return string.Format(CultureInfo.CurrentCulture, Messages.CephPoolEdit_MinAboveCopies, pool.Name, pool.Size, minSize);
     }
 
     [GeneratedRegex(@"\bmon\.([A-Za-z0-9_-]+)", RegexOptions.CultureInvariant)]

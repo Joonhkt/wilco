@@ -1,0 +1,72 @@
+@* Drawing of the pages seen before the application (sign-in, first launch, no permissions): several clusters of different sizes, all
+   linked to one wilco. Colours: --login-art-* tokens (theme.css), derived from the navy of the theme. *@
+<div class="login-art" aria-hidden="true">
+    <svg viewBox="0 0 700 320" focusable="false">@((MarkupString)_Drawing)</svg>
+    <img src="@Logo" alt="" class="login-hero-logo" data-fl-logo/>
+</div>
+
+@code {
+    /// <summary>Logo at the centre of the drawing: the one in use, or the one just chosen in the first launch.</summary>
+    [Parameter]
+    public string Logo { get; set; } = "/logo.svg";
+
+    private const int ServerWidth = 170;
+    private const int ServerHeight = 46;
+    private const int Bus = 88;
+
+    // Top of each cluster, and the light of each of its servers (g: on, o: to look at).
+    private static readonly (int X, int Top, string Lights)[] _Clusters =
+        [(-165, 176, "ggg"), (50, 205, "ggg"), (265, 143, "gogg"), (480, 178, "gggg"), (695, 196, "ggg")];
+
+    private static readonly string _Drawing = Draw();
+
+    private static string Draw()
+    {
+        var svg = new System.Text.StringBuilder();
+        svg.Append("<defs><g id=\"login-server\">").Append(Server()).Append("</g></defs>");
+        var first = _Clusters[0].X + ServerWidth / 2;
+        var last = _Clusters[^1].X + ServerWidth / 2;
+        svg.Append(CultureInfo.InvariantCulture, $"<path class=\"la-link\" d=\"M350 58V{Bus}M{first} {Bus}H{last}");
+        foreach (var (x, top, _) in _Clusters)
+            svg.Append(CultureInfo.InvariantCulture, $"M{x + ServerWidth / 2} {Bus}V{top - 11}");
+        svg.Append("\"/>");
+        foreach (var (x, top, lights) in _Clusters)
+        {
+            svg.Append(CultureInfo.InvariantCulture, $"<circle class=\"la-joint\" cx=\"{x + ServerWidth / 2}\" cy=\"{top - 11}\" r=\"4\"/>");
+            svg.Append(CultureInfo.InvariantCulture, $"<rect class=\"la-frame\" x=\"{x - 11}\" y=\"{top - 11}\" width=\"{ServerWidth + 22}\" height=\"320\"/>");
+            for (var i = 0; i < lights.Length; i++)
+            {
+                var y = top + i * (ServerHeight + 7);
+                svg.Append(CultureInfo.InvariantCulture, $"<use href=\"#login-server\" x=\"{x}\" y=\"{y}\"/>");
+                svg.Append(CultureInfo.InvariantCulture, $"<circle class=\"la-{lights[i]}\" cx=\"{x + ServerWidth - 24}\" cy=\"{y + ServerHeight / 2}\" r=\"3\"/>");
+            }
+        }
+
+        return svg.ToString();
+    }
+
+    // A server seen from the front: case, two handles, grille with its name plate.
+    private static string Server()
+    {
+        var svg = new System.Text.StringBuilder();
+        void Box(string part, double x, double y, double width, double height, double radius = 0) =>
+            svg.Append(CultureInfo.InvariantCulture, $"<rect class=\"la-{part}\" x=\"{x:0.#}\" y=\"{y:0.#}\" width=\"{width:0.#}\" height=\"{height:0.#}\" rx=\"{radius:0.#}\"/>");
+
+        Box("case", 0, 0, ServerWidth, ServerHeight);
+        Box("handle", 0, 0, 9, ServerHeight);
+        Box("handle", ServerWidth - 9, 0, 9, ServerHeight);
+        Box("grille", 14, 5, ServerWidth - 28, ServerHeight - 10);
+        for (var row = 0; row < 4; row++)
+        {
+            for (var column = 0; column < 11; column++)
+            {
+                var x = 20 + column * 10.6 + (row % 2 == 1 ? 5.3 : 0);
+                if (x < ServerWidth - 44 && !(row is 1 or 2 && x is > 52 and < 94))
+                    Box("slot", x, 9 + row * 7.6, 7.6, 4.4, 2.2);
+            }
+        }
+
+        Box("case", 60, 17, 38, 12, 1.5);
+        return svg.ToString();
+    }
+}

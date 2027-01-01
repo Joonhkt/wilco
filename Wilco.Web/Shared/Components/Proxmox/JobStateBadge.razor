@@ -29,26 +29,48 @@
     [Parameter]
     public bool Outcome { get; set; }
 
-    private string OutcomeText() => Outcome && State == JobState.Ok ? T("Réussie")
+    /// <summary>
+    ///     A person skipped this step (<see cref="JobRules.WasPassed" />) or all that this job had to do
+    ///     (<see cref="JobRules.OnlyPassed(JobDto)" />): neither "Not started" nor "Succeeded".
+    /// </summary>
+    [Parameter]
+    public bool Passed { get; set; }
+
+    private string OutcomeText() => Passed ? T("Passée")
+        : Outcome && State == JobState.Ok ? T("Réussie")
         : Outcome && State == JobState.Error ? T("Échec")
-        : Failed is { } failed ? Text(State, failed) : Text(State);
+        : Failed is { } failed ? Text(State, failed) : StepText(State);
+
+    /// <summary>Label of a step: it only warns, "Partial failures" is for a job.</summary>
+    public static string StepText(JobState state) => state == JobState.Warning ? T("Avertissement") : Text(state);
+
+    /// <summary>Label of a step, "Skipped" when a person skipped it.</summary>
+    public static string StepText(JobStepDto step) => JobRules.WasPassed(step) ? T("Passée") : StepText(step.State);
+
+    /// <summary>Detail of a job to copy, with the words of its page.</summary>
+    public static string CopyText(JobDto job) =>
+        ClipboardText.Job(job, JobDetailDialog.ToolName(job.Tool), state => JobRules.OnlyPassed(job) ? T("Passée") : Text(state, job.Failed), StepText, DateTimeOffset.UtcNow);
 
     /// <summary>Label of a job's state: "Partial failures" only if it really has failed steps.</summary>
     public static string Text(JobState state, int failed) => state == JobState.Warning && failed == 0 ? T("Avec avertissements") : Text(state);
 
     /// <summary>Label of the state of a whole job.</summary>
-    public static string Text(JobDto job) => Text(job.State, job.Failed);
+    public static string Text(JobDto job) => JobRules.OnlyPassed(job) ? T("Passée") : Text(job.State, job.Failed);
+
+    /// <summary>Same label for a line of a list.</summary>
+    public static string Text(JobSummaryDto job) => job.OnlyPassed ? T("Passée") : Text(job.State, job.FailedCount);
 
     /// <summary>Outcome of a whole job ("Succeeded", "Failed"): the same word as the header of its page, never "Error" next to it.</summary>
     public static string OutcomeOf(JobDto job) => job.State switch
     {
-        JobState.Ok => T("Réussie"),
+        JobState.Ok when !JobRules.OnlyPassed(job) => T("Réussie"),
         JobState.Error => T("Échec"),
         _ => Text(job)
     };
 
     private string Css => State switch
     {
+        JobState.Ok when Passed => "badge-secondary",
         JobState.Ok => "badge-success",
         JobState.Running => "badge-info",
         JobState.Warning or JobState.Interrupted or JobState.Waiting => "badge-warning",
@@ -58,6 +80,7 @@
 
     private string Icon => State switch
     {
+        JobState.Ok when Passed => "bi-skip-forward",
         JobState.Ok => "bi-check-circle",
         JobState.Running => "bi-arrow-repeat",
         JobState.Warning => "bi-exclamation-triangle",
@@ -85,7 +108,7 @@
 
     private static string? Explanation(JobState state) => state switch
     {
-        JobState.Cancelled => T("Interrompu à la demande : les étapes en cours sont allées à leur terme, les suivantes n'ont pas été lancées."),
+        JobState.Cancelled => T("Interrompu à la demande : les étapes suivantes n'ont pas été lancées. Chaque étape dit si elle est allée à son terme."),
         JobState.Interrupted => T("L'API a redémarré pendant l'opération : l'étape en cours est notée en échec (sa tâche Proxmox dit si elle a abouti), les suivantes n'ont pas été lancées."),
         JobState.Waiting => T("Une personne doit agir : action manuelle à faire (puis « C'est fait »), ou suite à décider après l'échec d'une sous-tâche bloquante."),
         _ => null

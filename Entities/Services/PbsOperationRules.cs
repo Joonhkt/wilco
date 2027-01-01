@@ -21,7 +21,7 @@ public static class PbsOperationRules
 
     /// <summary>
     ///     What prevents the operation on this group, null otherwise: deleting a group with protected backups (PBS would refuse), giving the
-    ///     expected owner to a group that has no inconsistent owner (nothing to fix).
+    ///     expected owner to a group that has no inconsistent owner (nothing to fix) or that may be another VM's.
     /// </summary>
     public static string? Refusal(PbsGroupAction action, PbsGroupDto group) => action switch
     {
@@ -29,6 +29,7 @@ public static class PbsOperationRules
             string.Format(CultureInfo.CurrentCulture, Messages.Pbs_Delete_Protected, Label(group.BackupType, group.BackupId), group.ProtectedCount),
         PbsGroupAction.ChangeOwner when group.OwnerAlert is null =>
             string.Format(CultureInfo.CurrentCulture, Messages.PbsOps_OwnerAlreadyRight, Label(group.BackupType, group.BackupId)),
+        PbsGroupAction.ChangeOwner when group.OwnerAlert.Contested is { } contested => contested,
         PbsGroupAction.Unprotect when group.ProtectedCount == 0 && group.SnapshotsRead =>
             string.Format(CultureInfo.CurrentCulture, Messages.PbsOps_NothingProtected, Label(group.BackupType, group.BackupId)),
         _ => null

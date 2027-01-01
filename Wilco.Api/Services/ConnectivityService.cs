@@ -1,5 +1,6 @@
 using Wilco.Connecteur.Proxmox;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
@@ -18,7 +19,9 @@ namespace Wilco.Api.Services;
 /// <param name="Datacenters">Datacenters in their scope, when they have no reading on "all".</param>
 /// <param name="Pbs">PBS server reading on "all".</param>
 /// <param name="LaboOnly">Datacenters seen through the Lab right alone: state only.</param>
-public sealed record ConnectivityViewer(bool Infrastructure, IReadOnlySet<string> Datacenters, bool Pbs, IReadOnlySet<string>? LaboOnly = null);
+/// <param name="PartialOnly">Datacenters where only a pool or some VMs are in their scope: neither node names, cluster name nor version.</param>
+public sealed record ConnectivityViewer(bool Infrastructure, IReadOnlySet<string> Datacenters, bool Pbs, IReadOnlySet<string>? LaboOnly = null,
+    IReadOnlySet<string>? PartialOnly = null);
 
 public interface IConnectivityService
 {
@@ -49,6 +52,9 @@ internal sealed class ConnectivityService(
 {
     private readonly ConcurrentDictionary<string, Entry> _Entries = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _Pass = new(1, 1);
+    /// <summary>Health runs requested for an outage that no pass saw, for each infrastructure (under <see cref="_Pass" />).</summary>
+    private readonly Dictionary<string, int> _ReturnRuns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _ServiceRuns = new(StringComparer.Ordinal);
     /// <summary>A pass has run (read outside the lock by the readers).</summary>
     private volatile bool _Checked;
 
@@ -77,10 +83,9 @@ internal sealed class ConnectivityService(
                 ? entry.InLanguage() with { Name = r.Name, Protection = r.Protection }
                 : Unchecked(r))
             .OrderBy(s => s.Kind).ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)
-            // Outside the infrastructure team: the state and the short text of the problems (no URL, no detail, which may quote an internal address).
             .Select(s => viewer.Infrastructure ? s
                 : viewer.LaboOnly?.Contains(s.Id) == true ? ConnectivityRules.StateOnly(s)
-                : s with { ActiveUrl = null, Entries = [], Link = null, Reason = null, Issues = [.. s.Issues.Select(i => i with { Detail = null })] })
+                : ConnectivityRules.Reduced(s, viewer.PartialOnly?.Contains(s.Id) == true))
             .ToList();
     }
 
@@ -99,6 +104,7 @@ internal sealed class ConnectivityService(
             foreach (var gone in _Entries.Keys.Where(k => !keys.Contains(k)).ToList())
                 changed |= _Entries.TryRemove(gone, out _);
 
+            var started = time.GetUtcNow();
             var results = await Task.WhenAll(records.Select(record => CheckAsync(record, _Entries.GetValueOrDefault(Key(record)), ct)));
             foreach (var entry in results)
             {
@@ -107,7 +113,12 @@ internal sealed class ConnectivityService(
                 changed |= ConnectivityRules.SignalChanged(previous?.Status, entry.Status) || previous?.Record.UpdatedAt != entry.Record.UpdatedAt;
                 // Datacenter that is doing better (node back, quorum recovered, reachable again): its Health is rechecked without waiting for the
                 // scheduled check, and the "offline" alert clears by itself.
-                if (HealthRefreshRules.AfterConnectivity(previous?.Status, entry.Status))
+                var better = HealthRefreshRules.AfterConnectivity(previous?.Status, entry.Status);
+                if (better)
+                    _ServiceRuns.Remove(entry.Record.Id);
+                // A service found stopped may still be starting with its node: read again as well, a few times at most.
+                if (better || SaidTooEarly(entry, started, _ReturnRuns, health?.UnreachableAt(entry.Record.Id))
+                    || SaidTooEarly(entry, started, _ServiceRuns, health?.ServiceFailedAt(entry.Record.Id)))
                     health?.Request(entry.Record.Id);
                 _Entries[Key(entry.Record)] = entry;
             }
@@ -121,6 +132,18 @@ internal sealed class ConnectivityService(
         {
             _Pass.Release();
         }
+    }
+
+    /// <summary>Health still at an alert (<paramref name="saidAt" />) that the time may have cleared: rerun, a few times at most.</summary>
+    private static bool SaidTooEarly(Entry entry, DateTimeOffset started, Dictionary<string, int> done, DateTimeOffset? saidAt)
+    {
+        if (saidAt is null)
+            done.Remove(entry.Record.Id);
+        var runs = done.GetValueOrDefault(entry.Record.Id);
+        if (runs >= HealthRefreshRules.MaxReturnRuns || !HealthRefreshRules.ReturnedUnseen(entry.Status, saidAt, started))
+            return false;
+        done[entry.Record.Id] = runs + 1;
+        return true;
     }
 
     /// <summary>Availability (SLA): the pass is recorded as intervals; a failure (database unavailable) does not affect the indicators.</summary>
@@ -164,10 +187,16 @@ internal sealed class ConnectivityService(
         // others fail.
         ProxmoxClient? reader = null;
         IReadOnlyList<EntryPointProbe> probes;
+        var throughConnector = false;
         try
         {
             reader = clients.CreateReader(record);
-            probes = await reader.ProbeEntryPointsAsync(TimeSpan.FromSeconds(settings.GetInteger(HealthSettings.EntryPointProbeSeconds)), ct);
+            var timeout = TimeSpan.FromSeconds(settings.GetInteger(HealthSettings.EntryPointProbeSeconds));
+            probes = await reader.ProbeEntryPointsAsync(timeout, ct);
+            // Not probed from here: only its connector sees its entry points.
+            throughConnector = probes.Count == 0;
+            if (throughConnector)
+                probes = [await ReadThroughConnectorAsync(reader, record, timeout, ct)];
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -179,7 +208,7 @@ internal sealed class ConnectivityService(
         var entries = clients.EntryPoints(record);
         // Silent default entry points (cluster members): left out of the state and the card (cluster network address, often unreachable from wilco).
         var counted = probes.Where(p => EntryDoorRules.CountsForStatus(p.Url, p.Error is null, record.ApiUrl, record.FallbackUrls)).ToList();
-        var activeIndex = Math.Max(0, entries.ToList().FindIndex(e => e.Active));
+        var activeIndex = throughConnector || probes.Any(p => p.ByModule) ? 0 : Math.Max(0, entries.ToList().FindIndex(e => e.Active));
         var reachable = probes.Any(p => p.Error is null);
         var active = probes.FirstOrDefault(p => p.Index == activeIndex && p.Error is null) ?? probes.FirstOrDefault(p => p.Error is null);
         var latencyMs = active?.Latency is { } elapsed ? (long)Math.Round(elapsed.TotalMilliseconds) : (long?)null;
@@ -311,6 +340,36 @@ internal sealed class ConnectivityService(
             SlowMs = thresholds.SlowMs,
             Link = LinkOf(record)
         }, check, thresholds, probe);
+    }
+
+    /// <summary>One short read through the connector of this server tells whether it answers, in how long, and otherwise why not.</summary>
+    private static async Task<EntryPointProbe> ReadThroughConnectorAsync(ProxmoxClient reader, DatacenterRecord record, TimeSpan timeout, CancellationToken ct)
+    {
+        EntryPointProbe Silent(string error, ProbeFailure failure) => new(record.ApiUrl, 0, error) { Failure = failure };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            var version = await reader.GetAsync<PveVersion>("version", null, timeout, deadline.Token);
+            return new EntryPointProbe(record.ApiUrl, 0, null, stopwatch.Elapsed) { Version = version.Version };
+        }
+        catch (ApiException error)
+        {
+            return Silent(error.Message, error switch
+            {
+                ProxmoxApiException { Tls: true } => ProbeFailure.Certificate,
+                ProxmoxApiException { ProxmoxStatus: StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden } => ProbeFailure.Token,
+                ProxmoxApiException { ProxmoxStatus: not null } => ProbeFailure.BadAnswer,
+                ProxmoxApiException => ProbeFailure.Connection,
+                // Refused by the connector itself: nothing is known of the server.
+                _ => ProbeFailure.Module
+            });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Silent(ProxmoxApiErrors.Timeout(record.Name, null).Message, ProbeFailure.Timeout);
+        }
     }
 
     private async Task<IReadOnlyList<DatacenterRecord>> RecordsAsync(CancellationToken ct) =>

@@ -99,7 +99,7 @@ public static class PlannableActions
         new(PlanTargetKind.Node, "Entretien", "Mettre à jour les firmwares", "Par l'IPMI, un à la fois", "2352", CommandIcons.UpdatePackages, ActionTone.Blue, ActionStepKind.NodeFirmware),
         new(PlanTargetKind.Node, "Entretien", "Sauvegarder la config du nœud", "Vers le PBS, à la demande", "2331", CommandIcons.Backup, ActionTone.Blue, ActionStepKind.NodeHostBackup),
         new(PlanTargetKind.Node, "Les VM du nœud", "Démarrer les VM", "Les VM arrêtées du nœud", "1111", CommandIcons.Start, ActionTone.Green, ActionStepKind.Start),
-        new(PlanTargetKind.Node, "Les VM du nœud", "Arrêter les VM", "Les VM en marche du nœud", "1112", CommandIcons.Shutdown, ActionTone.Red, ActionStepKind.Shutdown),
+        new(PlanTargetKind.Node, "Les VM du nœud", "Éteindre les VM", "Les VM en marche du nœud", "1112", CommandIcons.Shutdown, ActionTone.Red, ActionStepKind.Shutdown),
         new(PlanTargetKind.Node, "Les VM du nœud", "Redémarrer les VM", "Les VM en marche du nœud", "1113", CommandIcons.Reboot, ActionTone.Yellow, ActionStepKind.Reboot),
         new(PlanTargetKind.Node, "Les VM du nœud", "Migrer les VM", "Vers un autre nœud", "1121", CommandIcons.Migrate, ActionTone.Violet, ActionStepKind.Migrate),
         // Cluster
@@ -171,6 +171,10 @@ public static class PlannableActions
         PlanTargetKind.Pbs => "PBS",
         _ => "Docker"
     };
+
+    /// <summary>Action of a node that acts on all its VMs (start, shut down, reboot, migrate), or null: named as such, never like the node's own.</summary>
+    public static PlannableAction? NodeGuests(PlanTargetKind target, ActionStepKind step) =>
+        target == PlanTargetKind.Node && !PlanTargetRules.IsNodeGesture(step) ? Find(PlanTargetKind.Node, step) : null;
 
     /// <summary>The catalog action for a type and a scheduler action (label and tone on screen), or null.</summary>
     public static PlannableAction? Find(PlanTargetKind target, ActionStepKind step) =>

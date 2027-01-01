@@ -6,6 +6,7 @@ using Entities.Settings;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -32,6 +33,65 @@ public sealed class HealthFixesPbsTests
         var settings = Substitute.For<ISettingsService>();
         settings.GetInteger(HealthSettings.StorageCriticalPercent).Returns(95);
         return (pbs, settings);
+    }
+
+    [Test]
+    public async Task Fixes_WhenThePbsDoesNotAnswer_ShouldSayItInsteadOfNothingLeftToFix()
+    {
+        var (pbs, settings) = Services(Overview() with { Reachable = false, Error = new ErrorDetail { Code = ApiErrorCodes.ProxmoxUnreachable, Message = "délai dépassé" } });
+
+        var job = await Assert.ThrowsAsync<ApiException>(() => new PbsJobFix(pbs, settings).DiagnoseAsync(Context(HealthCheckIds.PbsJob, "verify/v1"), CancellationToken.None));
+        var gc = await Assert.ThrowsAsync<ApiException>(() => new PbsGcFix(pbs, settings).DiagnoseAsync(Context(HealthCheckIds.PbsGc, "backups"), CancellationToken.None));
+
+        Assert.That(new[] { job!.Message, gc!.Message }, Is.All.Contain("délai dépassé"));
+        await pbs.DidNotReceiveWithAnyArgs().RunJobAsync(default!, default!, default!, default!, default);
+    }
+
+    [TestCase(true, true, true)]
+    [TestCase(true, false, false)]
+    [TestCase(false, false, true)]
+    public async Task Job_WhenSyncAndAuto_ShouldRunOnlyWhenItRemovesNothing(bool listed, bool removes, bool refused)
+    {
+        var job = new PbsJobDto { Id = "s1", Type = "sync", Store = "archive", LastRunState = "TASK ERROR: connection refused" };
+        var (pbs, settings) = Services(Overview([job], Store("archive", 0.5)));
+        pbs.GetConfigAsync("pbs1", Arg.Any<CancellationToken>()).Returns(new PbsConfigDto
+        {
+            Jobs = listed ? [new PbsJobConfigDto { Id = "s1", Kind = PbsJobKind.Sync, Store = "archive", RemoveVanished = removes }] : []
+        });
+
+        await AssertSyncAsync(pbs, settings, refused);
+    }
+
+    [Test]
+    public async Task Job_WhenSyncAndAutoButTheOptionIsUnread_ShouldNotRun()
+    {
+        var job = new PbsJobDto { Id = "s1", Type = "sync", Store = "archive", LastRunState = "TASK ERROR: connection refused" };
+        var (unread, settings) = Services(Overview([job], Store("archive", 0.5)));
+        unread.GetConfigAsync("pbs1", Arg.Any<CancellationToken>()).Returns(new PbsConfigDto { JobsError = "403" });
+        var (silent, _) = Services(Overview([job], Store("archive", 0.5)));
+        silent.GetConfigAsync("pbs1", Arg.Any<CancellationToken>()).Returns<PbsConfigDto>(_ => throw ApiException.InvalidState("délai dépassé"));
+
+        await AssertSyncAsync(unread, settings, true);
+        await AssertSyncAsync(silent, settings, true);
+    }
+
+    /// <summary>On its own: refused or run once; asked by a person, the sync always runs.</summary>
+    private static async Task AssertSyncAsync(IPbsService pbs, ISettingsService settings, bool refused)
+    {
+        var fix = new PbsJobFix(pbs, settings);
+        var alone = Context(HealthCheckIds.PbsJob, "sync/s1", auto: true);
+
+        var diagnosis = await fix.DiagnoseAsync(alone, CancellationToken.None);
+        if (refused)
+            await Assert.ThrowsAsync<ApiException>(() => fix.ApplyAsync(alone, CancellationToken.None));
+        else
+            await fix.ApplyAsync(alone, CancellationToken.None);
+
+        Assert.That(diagnosis.Blocker, refused ? Is.Not.Null : Is.Null);
+        await pbs.Received(refused ? 0 : 1).RunJobAsync("pbs1", "sync", "s1", AppUser.System, Arg.Any<CancellationToken>());
+        pbs.ClearReceivedCalls();
+        await fix.ApplyAsync(Context(HealthCheckIds.PbsJob, "sync/s1"), CancellationToken.None);
+        await pbs.Received(1).RunJobAsync("pbs1", "sync", "s1", AppUser.System, Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -75,7 +135,7 @@ public sealed class HealthFixesPbsTests
             var fix = new PbsOwnerFix(pbs, settings);
 
             var diagnosis = await fix.DiagnoseAsync(Context(HealthCheckIds.PbsOwner, "backups"), CancellationToken.None);
-            var result = await fix.ApplyAsync(Context(HealthCheckIds.PbsOwner, "backups"), CancellationToken.None);
+            var result = await fix.ApplyShownAsync(Context(HealthCheckIds.PbsOwner, "backups"));
 
             Assert.Multiple(() =>
             {

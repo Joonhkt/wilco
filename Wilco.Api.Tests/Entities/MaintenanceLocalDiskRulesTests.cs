@@ -235,4 +235,24 @@ public sealed class MaintenanceLocalDiskRulesTests
     {
         DatacenterId = "dc", Storage = id, Node = "n1", Type = type, Shared = true, Active = true, Content = "images", Total = totalGib * Gib, Used = (totalGib - freeGib) * Gib
     };
+
+    [Test]
+    public void Unseen_WhenAVmWouldStopOrMoveItsDiskWithoutHavingBeenShown_ShouldNameIt()
+    {
+        static ClusterLocalDiskGuestDto Vm(string name, MaintenanceLocalDisks choice, string? storage = null) =>
+            new() { VmId = 101, Name = name, Choice = choice, MoveStorage = storage };
+        var shutDown = Vm("web", MaintenanceLocalDisks.Shutdown);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(MaintenanceLocalDiskRules.Unseen([shutDown], [shutDown]), Is.Empty);
+            Assert.That(MaintenanceLocalDiskRules.Unseen([], [shutDown]), Is.EqualTo(new[] { "web (101)" }), "apparue depuis");
+            Assert.That(MaintenanceLocalDiskRules.Unseen([Vm("web", MaintenanceLocalDisks.Migrate)], [shutDown]), Is.EqualTo(new[] { "web (101)" }), "montrée migrée");
+            Assert.That(MaintenanceLocalDiskRules.Unseen([Vm("ancienne", MaintenanceLocalDisks.Shutdown)], [shutDown]), Is.EqualTo(new[] { "web (101)" }), "numéro repris");
+            Assert.That(MaintenanceLocalDiskRules.Unseen([Vm("web", MaintenanceLocalDisks.MoveDisk, "ceph")], [Vm("web", MaintenanceLocalDisks.MoveDisk, "nfs")]),
+                Is.EqualTo(new[] { "web (101)" }), "autre stockage");
+            Assert.That(MaintenanceLocalDiskRules.Unseen([], [Vm("web", MaintenanceLocalDisks.Migrate)]), Is.Empty, "elle part sans s'arrêter");
+            Assert.That(MaintenanceLocalDiskRules.Unseen(null, [shutDown]), Is.Empty, "rien à comparer");
+        });
+    }
 }

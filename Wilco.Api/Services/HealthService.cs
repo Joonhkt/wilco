@@ -5,6 +5,7 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Entities.Validation;
 using Wilco.Api.Connectors;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
@@ -61,6 +62,12 @@ public interface IHealthService
     ///     maintenance finished, VM deleted): without waiting, one run at a time, without changing the scheduled deadline.
     /// </summary>
     void RefreshAfterChange(string datacenterId);
+
+    /// <summary>End of the last check of this datacenter or PBS server if it found it unreachable, otherwise null.</summary>
+    DateTimeOffset? UnreachableAt(string targetId);
+
+    /// <summary>End of the last check of this datacenter if it found a failed or stopped service, otherwise null.</summary>
+    DateTimeOffset? ServiceFailedAt(string targetId);
 
     /// <summary>Restores the last result kept in the database (only once; reads and runs wait for it).</summary>
     Task InitializeAsync(CancellationToken ct);
@@ -250,6 +257,8 @@ internal sealed partial class HealthService(
         await guard.RunAsync(() => Messages.Sante_Check_WilcoState, () => CheckVaultRescueAsync(dc, Add, ct));
         await guard.RunAsync(() => Messages.Sante_Check_WilcoState, () => CheckReportHistoryAsync(dc, Add, ct));
 
+        await guard.RunAsync(() => Messages.Sante_Check_WilcoState, async () => findings.AddRange(await CheckAutomaticTasksAsync(dc, ct)));
+
         var overview = await inventory.GetOverviewAsync(dc.Id, AppUser.System, ct);
         if (!overview.Health.Reachable)
         {
@@ -258,7 +267,8 @@ internal sealed partial class HealthService(
             var since = HealthUnreachableRules.Since(previous, Now());
             Add(new(HealthCheckIds.DatacenterUnreachable), HealthSeverity.Critical, () => Messages.Sante_Category_Datacenter,
                 () => string.Format(CultureInfo.CurrentCulture, Messages.Health_UnreachableSince, dc.Name, DisplayFormat.DateTimeMinutes(since)),
-                () => overview.Health.Error?.Message);
+                () => overview.Health.Error?.Message,
+                ProxmoxValidator.IsUnverified(dc.VerifyTls, dc.TlsFingerprint, dc.TlsCaCertificate) ? AppLinks.AcceptCertificate(dc.Id) : null);
             return (HealthUnreachableRules.Carry(findings, previous, since, HealthCheckIds.AppWide), skipped);
         }
 
@@ -299,15 +309,15 @@ internal sealed partial class HealthService(
             foreach (var locked in UnexplainedLocks(guests, await RunningTasksAsync(reader, guests, ct), await KeptAfterRelocationAsync(dc, guests, ct)))
                 Add(new(HealthCheckIds.VmLocked, locked.VmId.ToString(CultureInfo.InvariantCulture)), HealthSeverity.Warning, () => Messages.Sante_Category_Vm,
                     () => string.Format(CultureInfo.CurrentCulture, Messages.Health_Locked, locked.Name, locked.VmId, locked.Lock),
-                    null, $"{link}/vms/{locked.VmId}");
+                    locked.Lock == GuestLockRules.Rollback ? () => Messages.Lock_RollbackHalfway : null, $"{link}/vms/{locked.VmId}");
         });
         guard.Run(() => Messages.Sante_Check_DuplicateNames, () => CheckDuplicateNames(link, guests, Add));
         await guard.RunAsync(() => Messages.Sante_Check_Token, () => CheckTokenExpiryAsync(reader, dc, Add, ct));
         // Module checks (IHealthContribution, registered by default), each isolated.
         foreach (var contribution in contributions ?? [])
             await guard.RunAsync(() => contribution.Name, () => contribution.CheckDatacenterAsync(dc, Add, ct));
-        await guard.RunAsync(() => Messages.Sante_Check_Snapshots, () => CheckOldSnapshotsAsync(reader, dc, guests, Add, ct));
-        await guard.RunAsync(() => Messages.Sante_Check_BackupExclusions, () => CheckBackupExclusionsAsync(reader, dc, guests, Add, ct));
+        await guard.RunAsync(() => Messages.Sante_Check_Snapshots, () => CheckOldSnapshotsAsync(reader, dc, guests, Add, skipped, ct));
+        await guard.RunAsync(() => Messages.Sante_Check_BackupExclusions, () => CheckBackupExclusionsAsync(reader, dc, guests, Add, skipped, ct));
 
         guard.Run(() => Messages.Sante_Check_Balloon, () => CheckBalloon(dc, overview.Nodes, guests, Add));
         guard.Run(() => Messages.Sante_Check_RamAssigned, () => CheckRamAssigned(dc, overview.Nodes, guests, Add));
@@ -323,7 +333,7 @@ internal sealed partial class HealthService(
 
         await guard.RunAsync(() => Messages.Sante_Check_Tasks, () => CheckTasksAsync(reader, dc, guests, Add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Backups, () => CheckBackupsAsync(reader, dc, overview.Nodes, guests, Add, skipped, ct));
-        await guard.RunAsync(() => Messages.Sante_Check_BackupJobs, () => CheckBackupJobsAsync(reader, dc, overview.Nodes, guests, overview.Storages, Add, ct));
+        await guard.RunAsync(() => Messages.Sante_Check_BackupJobs, () => CheckBackupJobsAsync(reader, dc, overview.Nodes, guests, overview.Storages, Add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Certificates, () => CheckCertificatesAsync(reader, dc, overview.Nodes, Add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_NodeIoWait, () => CheckIoWaitAsync(reader, dc, overview.Nodes, Add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Ceph, () => CheckCephAsync(dc, overview.Nodes, Add, skipped, ct));
@@ -332,7 +342,7 @@ internal sealed partial class HealthService(
         await guard.RunAsync(() => Messages.Sante_Check_SshScript, () => CheckSshScriptAsync(dc, overview.Nodes, Add, ct));
         await guard.RunAsync(() => Messages.Sante_Check_Services,
             () => CheckNodeServicesAsync(reader, dc, overview.Nodes, overview.Health.ClusterName is not null, Add, skipped, ct));
-        await guard.RunAsync(() => Messages.Sante_Check_SdnPending, () => CheckSdnPendingAsync(reader, dc, Add, ct));
+        await guard.RunAsync(() => Messages.Sante_Check_SdnPending, () => CheckSdnPendingAsync(reader, dc, Add, skipped, ct));
         await guard.RunAsync(() => Messages.Sante_Check_SdnAudit, () => CheckSdnAuditAsync(reader, dc, overview.Nodes, Add, logger, ct));
         // Host consistency, PBS storages and 2FA (HealthService.Hotes.cs).
         await guard.RunAsync(() => Messages.Sante_Check_Hosts, () => CheckHostsAsync(reader, dc, overview.Nodes, Add, skipped, guard, ct));
@@ -455,6 +465,7 @@ internal sealed partial class HealthService(
         var findings = new List<HealthFindingDto>();
         var skipped = new List<LocalText>();
         var guard = new CheckGuard(server.Name, skipped, logger, ct);
+        await guard.RunAsync(() => Messages.Sante_Check_WilcoState, async () => findings.AddRange(await CheckAutomaticTasksAsync(server, ct)));
         var overview = await pbs.GetOverviewAsync(server.Id, AppUser.System, refresh: true, ct);
         var previous = overview.Reachable ? null : PreviousSection(server.Id);
         var since = HealthUnreachableRules.Since(previous, Now());
@@ -480,6 +491,12 @@ internal sealed partial class HealthService(
         });
         return (overview.Reachable ? findings : HealthUnreachableRules.Carry(findings, previous, since), skipped);
     }
+
+    public DateTimeOffset? UnreachableAt(string targetId) =>
+        PreviousSection(targetId) is { } last && last.Findings.Any(HealthUnreachableRules.IsUnreachable) ? last.FinishedAt : null;
+
+    public DateTimeOffset? ServiceFailedAt(string targetId) =>
+        PreviousSection(targetId) is { } last && last.Findings.Any(f => f.Check == HealthCheckIds.ServiceFailed) ? last.FinishedAt : null;
 
     /// <summary>Block of this datacenter or PBS at the previous check (kept in memory), null if there is none.</summary>
     private HealthSectionDto? PreviousSection(string targetId)
@@ -720,8 +737,8 @@ internal sealed partial class HealthService(
     /// </summary>
     private async Task<IReadOnlyList<HealthFindingDto>> SingleEntryPointAsync(DatacenterRecord endpoint, string link, CancellationToken ct)
     {
-        // Pinned CA or fingerprint (or TLS not verified): the connector goes through the other cluster members by default.
-        var membersAsDoors = !string.IsNullOrWhiteSpace(endpoint.TlsCaCertificate) || !string.IsNullOrEmpty(endpoint.TlsFingerprint) || !endpoint.VerifyTls;
+        // Pinned CA or fingerprint: the connector goes through the other cluster members by default.
+        var membersAsDoors = !string.IsNullOrWhiteSpace(endpoint.TlsCaCertificate) || !string.IsNullOrEmpty(endpoint.TlsFingerprint);
         if (endpoint.Kind != EndpointKind.Pve || membersAsDoors || (await inventory.GetNodesAsync(endpoint, ct)).Count < 2)
             return [];
 
@@ -756,6 +773,14 @@ internal sealed partial class HealthService(
     ///     (<see cref="ApiException.Text" />); otherwise the message as is.
     /// </summary>
     internal static LocalText Reason(Exception ex) => ex is ApiException api ? api.Text : ex.Message;
+
+    /// <summary>A VM whose answer is unlike any other (unexpected error): said in "Checks not done", the other VMs are judged.</summary>
+    private void SkipGuest(List<LocalText> skipped, DatacenterRecord dc, GuestSummary guest, Func<string> check, Exception ex)
+    {
+        logger.LogError(ex, "Santé de {Target} : vérification « {Check} » impossible pour {Guest}", dc.Name, LanguageScope.Render(Languages.French, check), guest.Name);
+        lock (skipped)
+            skipped.Add(LocalText.Format(() => Messages.Sante_CheckFailed, $"{dc.Name}, {guest.Name}", new LocalText(check), Reason(ex)));
+    }
 
     /// <summary>Check that produces an item and object concerned (null: the whole block): the stable key of the alert.</summary>
     internal readonly record struct AlertId(string Check, string? Subject = null);
@@ -990,11 +1015,11 @@ internal sealed partial class HealthService(
 
     /// <summary>
     ///     Disabled scheduled backup (GET /cluster/backup, "enabled=0"): its VMs are no longer backed up by it, warning.
-    ///     Unreadable list (missing right): no alert, one log line (VMs without a backup are reported separately). Same
+    ///     Unreadable list (missing right): said in "Checks not done" (VMs without a backup are reported separately). Same
     ///     reading: fleecing whose storage is missing on a host.
     /// </summary>
     private async Task CheckBackupJobsAsync(ProxmoxClient reader, DatacenterRecord dc, IReadOnlyList<NodeSummary> nodes, IReadOnlyList<GuestSummary> guests,
-        IReadOnlyList<StorageSummary> storages, AddFinding add, CancellationToken ct)
+        IReadOnlyList<StorageSummary> storages, AddFinding add, List<LocalText> skipped, CancellationToken ct)
     {
         JsonElement jobs;
         try
@@ -1004,6 +1029,7 @@ internal sealed partial class HealthService(
         catch (ApiException ex)
         {
             logger.LogInformation("Santé de {Datacenter} : sauvegardes programmées illisibles ({Message})", dc.Name, ex.Message);
+            skipped.Add(LocalText.Format(() => Messages.Sante_CheckFailed, dc.Name, new LocalText(() => Messages.Sante_Check_BackupJobs), ex.Text));
             return;
         }
 
@@ -1207,7 +1233,12 @@ internal sealed partial class HealthService(
                         : string.Format(CultureInfo.CurrentCulture, Messages.Health_Unreachable, server.Server.Name),
                     PbsReachRules.Sentence(PbsReachRules.Classify(server.Error?.Code, server.Error?.Message, server.Error?.TechnicalDetails)) is { } cause
                         ? $"{cause}\n{server.Error?.Message}"
-                        : server.Error?.Message);
+                        : server.Error?.Message) with
+                    {
+                        Link = ProxmoxValidator.IsUnverified(server.Server.VerifyTls, server.Server.TlsFingerprint, server.Server.TlsCaCertificate)
+                            ? AppLinks.AcceptCertificate(server.Server.Id)
+                            : link
+                    };
                 continue;
             }
 

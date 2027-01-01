@@ -115,6 +115,16 @@ public sealed class GuestMask
     public bool Names(string? text) =>
         !string.IsNullOrEmpty(text) && ((_Pattern?.IsMatch(text) ?? false) || (_NodePattern?.IsMatch(text) ?? false));
 
+    /// <summary>Does the text hold the number of a masked VM on its own ("…:qmigrate:102:", "/vms/102", "qm stop 102")?</summary>
+    public bool MentionsNumber(string? text) => !string.IsNullOrEmpty(text) && _Number.Matches(text).Any(HidesNumber);
+
+    /// <summary>Text of a masked step: like <see cref="Text(string)" />, and the number of a masked VM alone also becomes "another VM".</summary>
+    public string TextWithoutNumbers(string text) => _Number.Replace(Text(text), m => HidesNumber(m) ? Messages.Maintenance_Hidden_Guest : m.Value);
+
+    private static readonly Regex _Number = new(@"(?<![\w.])[0-9]{1,9}(?!\w|\.[0-9])", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
+    private bool HidesNumber(Match number) => _Ids.Contains(int.Parse(number.ValueSpan, System.Globalization.CultureInfo.InvariantCulture));
+
     /// <summary>Text where each masked VM becomes "another VM", each masked node (name or address) "another node".</summary>
     public string Text(string text)
     {

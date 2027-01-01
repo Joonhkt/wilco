@@ -3,12 +3,14 @@ using System.Net.Http.Json;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
+using Entities.Settings;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.Api.Data;
 using Wilco.Api.Services;
 using Wilco.Api.Tests.Support;
+using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -401,6 +403,68 @@ public sealed class GuestPackagesIntegrationTests
         });
     }
 
+    /// <summary>Tunnel or node cut for longer than ten reads during the update: apt goes on inside the VM, wilco picks up its output on return.</summary>
+    [Test]
+    public async Task Start_WhenTheNodeIsCutForAMomentDuringTheUpdate_ShouldFollowItToItsEnd()
+    {
+        // Clock ×10, a read every 2 s: about 25 reads fail.
+        var job = await StartWithACutAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(job.Steps.Select(s => s.State), Has.None.EqualTo(JobState.Error), string.Join(" ; ", job.Steps.Select(s => $"{s.Label} : {s.Message}")));
+    }
+
+    [Test]
+    public async Task Start_WhenTheCutLastsLongerThanTheSetting_ShouldStopFollowingAndSayForHowLong()
+    {
+        var setting = $"/api/settings/{PaquetsSettings.FollowCutMinutes.Key}";
+        (await _Client.PutAsJsonAsync(setting, new SettingUpdateRequest { Value = "1" }, ApiFactory.Json)).EnsureSuccessStatusCode();
+        try
+        {
+            // Clock ×10: 9 s make 90 s, more than the minute allowed.
+            var job = await StartWithACutAsync(TimeSpan.FromSeconds(9));
+
+            Assert.That(job.Steps.Where(s => s.State == JobState.Error).Select(s => s.Message), Has.Some.Contains("illisible depuis 1 min"));
+        }
+        finally
+        {
+            (await _Client.DeleteAsync(setting)).EnsureSuccessStatusCode();
+        }
+    }
+
+    /// <summary>Update whose node stops answering right after the launch, for this time (real time).</summary>
+    private async Task<JobDto> StartWithACutAsync(TimeSpan duration)
+    {
+        var guest = AutoGuest(1);
+        var state = _Factory.FakePveState;
+        var cut = new TaskCompletionSource();
+        state.OnWrite = (_, path) =>
+        {
+            if (!path.EndsWith("/fake-ssh", StringComparison.Ordinal))
+                return WriteFault.None;
+            state.OnWrite = null;
+            state.UnreadablePath = "/fake-ssh";
+            cut.SetResult();
+            return WriteFault.None;
+        };
+        try
+        {
+            var response = await _Client.PostAsJsonAsync("/api/guest-packages", new GuestPackagesRequest
+            {
+                Targets = [new GuestTarget { DatacenterId = _Datacenter.Id, VmId = guest.VmId }], Mode = PackageUpdateMode.Security, Snapshot = false
+            }, ApiFactory.Json);
+            var body = (await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!;
+            Assert.That(body.Success, Is.True, body.Error?.Message);
+            await cut.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            await Task.Delay(duration);
+            state.UnreadablePath = null;
+            return await WaitForJobAsync(body.Data!.Id);
+        }
+        finally
+        {
+            (state.OnWrite, state.UnreadablePath) = (null, null);
+        }
+    }
+
     [Test]
     public async Task Start_WhenTheAgentStopsAnswering_ShouldRefuseBeforeLaunching()
     {
@@ -583,6 +647,35 @@ public sealed class GuestPackagesIntegrationTests
         await using (var db = await contexts.CreateDbContextAsync())
             await db.SnapshotExpiries.Where(x => x.Id == id).ExecuteUpdateAsync(x => x.SetProperty(y => y.DueAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
         await _Api.Services.GetRequiredService<ISnapshotExpiryService>().RunDueAsync(CancellationToken.None);
+    }
+
+    /// <summary>wilco stopped in the middle of the update: at the set time, the snapshot stays, the only way back.</summary>
+    [Test]
+    public async Task RunDueAsync_WhenTheUpdateWasInterrupted_ShouldKeepTheSnapshot()
+    {
+        var guest = AutoGuest(1);
+        var (job, summary) = await StartAutoAsync(guest, SnapshotAutoDelete.Hour);
+        var planned = summary.AutoDeletes.Single();
+        await SetJobStateAsync(job.Id, JobState.Interrupted);
+
+        await RunDueAsync(planned.Id);
+        var after = (await _Client.GetFromJsonAsync<ApiResponse<GuestPackagesJobDto>>($"/api/guest-packages/jobs/{job.Id}", ApiFactory.Json))!.Data!.AutoDeletes.Single();
+        var left = await SnapshotNamesAsync(guest.VmId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(planned.State, Is.EqualTo(SnapshotAutoState.Planned));
+            Assert.That(after.State, Is.EqualTo(SnapshotAutoState.Kept), after.Detail);
+            Assert.That(left, Has.Some.EqualTo(planned.Snapshot), "snapshot de retour supprimé");
+        });
+        await DeleteKeptSnapshotsAsync(job.Id);
+    }
+
+    /// <summary>State of the job in the database, as another start of the API reads it.</summary>
+    private async Task SetJobStateAsync(string jobId, JobState state)
+    {
+        await using var db = await _Api.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        Assert.That(await db.Jobs.Where(j => j.Id == jobId).ExecuteUpdateAsync(j => j.SetProperty(x => x.State, state)), Is.EqualTo(1));
     }
 
     /// <summary>"0 min": successful update, VM rebooted, the QEMU agent answers (ping and simple command): the snapshot is deleted at the end of the job.</summary>

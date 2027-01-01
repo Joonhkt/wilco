@@ -12,6 +12,10 @@
                 @* In order: what broke, then what can be done about it; "Retry" goes to the right when reading again makes sense. *@
                 <span class="aea-advice">@advice</span>
             }
+            @if (error is { Code: ModuleErrorCodes.OutcomeUnknown, Context: { Length: > 0 } number })
+            {
+                <span class="aea-advice">@T("Numéro de l'ordre : {0}", number)</span>
+            }
             @if (HasDetails(error))
             {
                 <button type="button" class="aea-more" @onclick="OpenDetailsAsync">@T("Détails techniques")</button>
@@ -37,7 +41,7 @@
     [Parameter]
     public string? CssClass { get; set; }
 
-    /// <summary>Reads again what failed; if given, it makes "Retry" appear (except for a missing or forbidden page, where reading again would change nothing).</summary>
+    /// <summary>Reads again what failed; if given, it makes "Retry" appear (except for a missing or forbidden page, where reading again would change nothing, and for an order whose end nobody knows).</summary>
     [Parameter]
     public EventCallback OnRetry { get; set; }
 
@@ -47,7 +51,7 @@
 
     private static bool HasDetails(ErrorDetail error) => !string.IsNullOrWhiteSpace(error.TechnicalDetails) || !string.IsNullOrWhiteSpace(error.Context);
 
-    private bool CanRetry(ErrorDetail error) => OnRetry.HasDelegate && error.Code is not (ApiErrorCodes.NotFound or ApiErrorCodes.Forbidden);
+    private bool CanRetry(ErrorDetail error) => OnRetry.HasDelegate && error.Code is not (ApiErrorCodes.NotFound or ApiErrorCodes.Forbidden) && error.Code != ModuleErrorCodes.OutcomeUnknown;
 
     private Task OpenDetailsAsync() => Error is { } error && _Details is { } window ? window.ShowAsync(Messages.Label_Error, error) : Task.CompletedTask;
 }

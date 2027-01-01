@@ -82,7 +82,8 @@ public static class JobJournal
         result.AddRange(step.EndedAt is null ? SummarizeLive(output, step.Index, label) : Summarize(output, step.Index, label));
         if (step.EndedAt is { } ended)
         {
-            var state = StateText(step.State);
+            // Skipped by a person, sometimes while it ran: never "not started".
+            var state = JobRules.WasPassed(step) ? Messages.Journal_State_Passed : StateText(step.State);
             result.Add(Line(ended, step.Index, label, JobJournalKind.End,
                 string.IsNullOrWhiteSpace(step.Message)
                     ? string.Format(CultureInfo.CurrentCulture, Messages.Journal_Ended, state)
@@ -175,7 +176,7 @@ public static class JobJournal
             : null;
     }
 
-    /// <summary>Log to copy for a ticket: the title, a blank line, then "time  [step]  text" (UPID following), one line per entry.</summary>
+    /// <summary>Log to copy for a ticket: the title, a blank line, then "time  [step]  text" (UPID following); the next lines of a message are indented under its first one.</summary>
     public static string CopyText(string title, JobJournalDto journal)
     {
         ArgumentNullException.ThrowIfNull(journal);
@@ -183,7 +184,7 @@ public static class JobJournal
         {
             l.At is { } at ? at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "        ",
             l.StepLabel.Length > 0 ? "[" + l.StepLabel + "]" : "",
-            l.Text,
+            l.Text.ReplaceLineEndings("\n          "),
             l.Upid ?? ""
         }.Where(p => p.Length > 0)));
         return $"{title}\n\n{string.Join('\n', lines)}";
@@ -203,10 +204,10 @@ public static class JobJournal
         _ => Messages.Journal_State_Pending
     };
 
-    /// <summary>Log line: text masked (never a secret) and cut.</summary>
+    /// <summary>Log line: text masked (never a secret) and cut. An output line stays one line; a message keeps one object per line.</summary>
     private static JobJournalLineDto Line(DateTimeOffset? at, int step, string label, JobJournalKind kind, string text, string? upid = null)
     {
-        var clean = AiExplainRules.RedactSecrets(text ?? "").ReplaceLineEndings(" ");
+        var clean = AiExplainRules.RedactSecrets(text ?? "").ReplaceLineEndings(kind == JobJournalKind.Output ? " " : "\n");
         if (clean.Length > MaxLineLength)
             clean = clean[..MaxLineLength];
         return new JobJournalLineDto { At = at, Step = step, StepLabel = label, Kind = kind, Text = clean, Upid = upid };

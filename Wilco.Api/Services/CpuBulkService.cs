@@ -107,11 +107,25 @@ internal sealed class CpuBulkService(
         await guests.SetCpuAsync(datacenter.Id, vmId, decision.Form, user, ct);
         // wilco write without a task: the identity baseline is taken again on the VM afterwards (digest changed), like the OS type.
         gate.Own(target, null);
-        await context.ReportAsync(CpuBulkRules.DoneMessage(decision.Item));
         if (!decision.Reboots)
+        {
+            await context.ReportAsync(CpuBulkRules.DoneMessage(decision.Item));
             return null;
+        }
+
         await gate.PassAsync(target, ct);
-        return (await guests.PowerAsync(datacenter.Id, vmId, PowerAction.Reboot, user, ct)).Upid;
+        return await RestartedAsync(datacenter, vmId, (await guests.PowerAsync(datacenter.Id, vmId, PowerAction.Reboot, user, ct)).Upid,
+            CpuBulkRules.DoneMessage(decision.Item), context, ct);
+    }
+
+    /// <summary>"Restarted" only said once the VM is seen running again (a CPU that the node refuses only shows at its start).</summary>
+    private async Task<string?> RestartedAsync(DatacenterRecord datacenter, int vmId, string? upid, string done, JobStepContext context, CancellationToken ct)
+    {
+        if (upid is not null)
+            await context.FollowAsync(upid);
+        if (await guests.EnsureRestartedAsync(datacenter.Id, vmId, upid, ct))
+            await context.ReportAsync(done);
+        return upid;
     }
 
     /// <summary>"Reboot" from the result: only a VM still running (a stopped VM is never started).</summary>
@@ -126,8 +140,8 @@ internal sealed class CpuBulkService(
         }
 
         await gate.PassAsync(new GuestTarget { DatacenterId = datacenter.Id, VmId = planned.VmId, Name = planned.Name }, ct);
-        await context.ReportAsync(planned.Ha ? Messages.CpuBulk_Done_ViaHa : Messages.CpuBulk_Done_Restarted);
-        return (await guests.PowerAsync(datacenter.Id, planned.VmId, PowerAction.Reboot, user, ct)).Upid;
+        return await RestartedAsync(datacenter, planned.VmId, (await guests.PowerAsync(datacenter.Id, planned.VmId, PowerAction.Reboot, user, ct)).Upid,
+            planned.Ha ? Messages.CpuBulk_Done_ViaHa : Messages.CpuBulk_Done_Restarted, context, ct);
     }
 
     /// <summary>Request revalidated by the API: bounds, and a type accepted by all nodes (or host).</summary>

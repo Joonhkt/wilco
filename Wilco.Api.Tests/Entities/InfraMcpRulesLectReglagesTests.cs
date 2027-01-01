@@ -190,6 +190,17 @@ public sealed class InfraMcpRulesLectReglagesTests
         return [.. found.OrderBy(t => t.Name, StringComparer.Ordinal)];
     }
 
+    /// <summary>An agent reads why a node is refused, not the word "No" next to an empty list.</summary>
+    [Test]
+    public void Describe_WhenACandidateNodeCarriesItsCheck_ShouldSayTheVerdictAndTheReasons()
+    {
+        var reason = new MoveReason(MoveCodes.StorageMissing, true, new Dictionary<string, string> { ["host"] = "pve-02", ["storage"] = "local-zfs" });
+
+        var text = InfraMcpRules.Describe(new { Candidates = new[] { new MigrationCandidate { Node = "pve-02", Move = new MoveCheck { Reasons = [reason] } } } }, 10);
+
+        Assert.That(text, Does.Contain(MoveTexts.Sentence(reason)).And.Contain(InfraMcpRules.ValueLabel(typeof(MoveVerdict), "No")!));
+    }
+
     [Test]
     public void Describe_WhenTheSecretFlagsOptionReachesAListOfObjects_ShouldKeepHidingTheStringSecrets()
     {

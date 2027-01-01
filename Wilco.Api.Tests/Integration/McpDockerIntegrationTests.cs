@@ -42,6 +42,7 @@ public sealed partial class McpDockerIntegrationTests
         _Factory = new ApiFactory(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true", ["Wilco:SimulatedDocker"] = "true" });
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
+        await ArmingApproval.AddPasskeyAsync(_Factory);
         _Test = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
         await _Client.PostAsync("/api/node-ssh/key", null);
         foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03" })
@@ -156,6 +157,44 @@ public sealed partial class McpDockerIntegrationTests
             Assert.That(string.Concat(applied.Content.OfType<TextContentBlock>().Select(c => c.Text)), Does.Contain("n'a pas ce droit"));
             Assert.That(audit.Any(a => a.Action is AuditActions.AccessDenied or AuditActions.ParameterRefused && a.EntityId == "MCP apply_docker_host"), Is.True, "refus tracé");
         });
+    }
+
+    /// <summary>
+    ///     Free command by an agent in production: the person approves the exact command (text and SHA-256 fingerprint on the request page), and
+    ///     the approval covers this command only, once; another command, or the same one again, is a new request.
+    /// </summary>
+    [Test]
+    public async Task RunGuestCommand_WhenOneCommandIsGranted_ShouldRunThatCommandOnceAndNothingElse()
+    {
+        const string command = "systemctl restart nginx\nrm -f /tmp/verrou";
+        foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03" })
+            await _Client.PostAsync($"/api/node-ssh/test/{_Production.Id}/{node}", null);
+        await using var mcp = await ConnectAsync(_CommandsToken);
+
+        var asked = await TextAsync(mcp, "run_guest_command", On(_Production, ("command", command)));
+        var request = await PendingAsync(_Production.Id);
+        var seen = (await _Client.GetFromJsonAsync<ApiResponse<TokenArmingRequestDto>>($"/api/datacenters/{_Production.Id}/arming-requests/{request.Id}", ApiFactory.Json))!.Data!;
+        await ArmingApproval.GrantAsync(_Client, $"/api/datacenters/{_Production.Id}/arming-requests/{request.Id}/grant");
+        var other = await AnswerAsync("rm -rf /srv");
+        var ran = await AnswerAsync(command);
+        var again = await AnswerAsync(command);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(asked, Does.StartWith("Rien n'est fait"));
+            Assert.That(other, Does.StartWith("Rien n'est fait"), "autre commande sur la même VM : nouvelle demande");
+            Assert.That(ran, Does.Contain("guest-run"), "la commande accordée part vers le nœud");
+            Assert.That(again, Does.StartWith("Rien n'est fait"), "accord valable une fois");
+            Assert.That(seen.Summary, Does.Contain("systemctl restart nginx").And.Contain("rm -f /tmp/verrou")
+                .And.Contain(global::Entities.Services.GuestCommandRules.Fingerprint(command)), "la commande entière et son empreinte, dans la page de la demande");
+        });
+
+        // The simulated node does not play a free command: its error ("guest-run … code 2") shows that the command was sent.
+        async Task<string> AnswerAsync(string text)
+        {
+            var result = await mcp.CallToolAsync("run_guest_command", On(_Production, ("command", text)));
+            return string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
+        }
     }
 
     [Test]

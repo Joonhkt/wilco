@@ -85,6 +85,9 @@ public sealed record HostBackupDto
     /// <summary>Nightly backup enabled (Settings), time ("03:10") and copies kept.</summary>
     public bool Nightly { get; init; }
 
+    /// <summary>Why no copy leaves at night although it is enabled; "Back up now" goes on working.</summary>
+    public string? NightHeld { get; init; }
+
     public string Time { get; init; } = "";
     public int Keep { get; init; }
 }

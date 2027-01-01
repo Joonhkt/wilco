@@ -345,7 +345,7 @@
         Monitors = [.. _Monitors],
         Managers = [.. _Managers],
         Network = TextRules.NullIfBlank(_Network),
-        Disks = [.. _Disks.Select(k => k.Split('|', 2)).Select(p => new CephDiskRef { Node = p[0], DevPath = p[1] })],
+        Disks = [.. _Disks.Select(k => k.Split('|', 2)).Select(p => CephOsdBatchRules.Shown(plan, p[0], p[1]))],
         CreatePool = _CreatePool && !plan.HasDataPool,
         IgnoreConsistency = _Ignore
     };

@@ -57,6 +57,7 @@ dotnet run --project Wilco.Web --launch-profile http         # interface, http:/
 ```
 
 - **Database**: by default, `Host=localhost;Port=5433;Database=wilco;Username=wilco`, in `trust`. For another one, set `ConnectionStrings__Wilco`, and `WILCO_TEST_POSTGRES` for the tests.
+- **PostgreSQL tools**: the backup and restore tests run `pg_dump`, `pg_restore`, `psql` and `createdb` (client package of PostgreSQL, same version as the database or newer). Without them, they are not played and say which one is missing.
 - **New table**: create a partial file `Data/WilcoDbContext.<Feature>.cs`, modelled on `WilcoDbContext.Sante.cs`. It holds the `DbSet`, the `internal sealed class …Row` line and its `IEntityTypeConfiguration<…Row>`.
 - **Migration**: `dotnet tool restore && dotnet ef migrations add <Name> -p Wilco.Api -o Data/Migrations`. Make one per change, and never modify it after deployment.
 - **Test databases**: a template database (`wilco_tpl_<pid>`) is migrated once per run, copied by each factory, then deleted at the end.

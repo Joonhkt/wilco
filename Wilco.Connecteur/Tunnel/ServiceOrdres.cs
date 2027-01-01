@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Wilco.Connecteur.Flux;
 using Wilco.Connecteur.Proxmox;
+using Wilco.Connecteur.Ssh;
 using Wilco.Connecteur.Zone;
 using Wilco.Contrats;
 
@@ -37,14 +38,24 @@ public sealed class ServiceOrdres(IConnecteurZone connecteur, JournalOrdres jour
                 return (new Trame(Trame.CanalOrdres, TypeTrame.Resultat, SerialisationContrat.Ecrire(resultat)), flux);
             case TypeTrame.DemandeIssue:
                 var id = Encoding.UTF8.GetString(trame.Charge.Span);
-                var issue = NumeroOrdre.EstValide(id) ? journal.Issue(id) : null;
-                if (issue is null && _EnExecution.ContainsKey(id))
+                var (enCours, issue) = IssueConnue(() => _EnExecution.ContainsKey(id), () => NumeroOrdre.EstValide(id) ? journal.Issue(id) : null);
+                if (issue is null && enCours)
                     return (null, null); // Still running: never "unknown"; its result will go on the current link.
                 return (new Trame(Trame.CanalOrdres, TypeTrame.Issue,
                     SerialisationContrat.Ecrire(issue ?? new Resultat(id, StatutResultat.Erreur, CodesTunnel.Inconnu, null, null, null, null, 0))), null);
             default:
                 return (null, null);
         }
+    }
+
+    /// <summary>
+    ///     State of an order: "running" read first, then the journal. An order is written in the journal before it stops running: read the other
+    ///     way round, one that ends in between would look unknown.
+    /// </summary>
+    internal static (bool EnCours, Resultat? Issue) IssueConnue(Func<bool> enExecution, Func<Resultat?> journal)
+    {
+        var enCours = enExecution();
+        return (enCours, journal());
     }
 
     /// <summary>
@@ -138,8 +149,8 @@ public sealed class ServiceOrdres(IConnecteurZone connecteur, JournalOrdres jour
         var numeroSuivi = trame.Type is TypeTrame.Ordre or TypeTrame.Autoriser
             ? Correlation.LireNonVerifie(SerialisationContrat.LireEnveloppe(trame.Charge.Span))?.Id
             : null;
-        if (numeroSuivi is not null)
-            _EnExecution.TryAdd(numeroSuivi, 0);
+        // Number received twice: only the first one carries the "running" mark, the refused copy never removes it.
+        var suivi = numeroSuivi is not null && _EnExecution.TryAdd(numeroSuivi, 0);
         var sortie = lien;
         try
         {
@@ -165,8 +176,8 @@ public sealed class ServiceOrdres(IConnecteurZone connecteur, JournalOrdres jour
         }
         finally
         {
-            if (numeroSuivi is not null)
-                _EnExecution.TryRemove(numeroSuivi, out _);
+            if (suivi)
+                _EnExecution.TryRemove(numeroSuivi!, out _);
             if (flux is not null)
                 await flux.DisposeAsync();
             if (canal is not null)
@@ -288,6 +299,11 @@ public sealed class ServiceOrdres(IConnecteurZone connecteur, JournalOrdres jour
         {
             logger.LogWarning("Flux de l'ordre {Id} impossible à ouvrir : {Raison}", correlation, ex.Message);
             resultat = new Resultat(correlation, StatutResultat.Erreur, CodesTunnel.FluxImpossible, null, ex.Message, null, null, 0);
+        }
+        catch (NodeShellHostKeyException ex)
+        {
+            logger.LogWarning("Ordre {Id} : le nœud montre une autre clé d'hôte ({Empreinte})", correlation, ex.Seen);
+            resultat = new Resultat(correlation, StatutResultat.Erreur, CodesTunnel.AutreCleHote, null, null, null, null, 0) { Details = ex.Seen };
         }
         catch (Exception ex)
         {

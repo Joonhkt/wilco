@@ -16,7 +16,7 @@ public sealed class SerialisationContratTests
         yield return new OuvrirFlux(NatureFlux.Telechargement, "local:iso/debian.iso", 9, 30);
         yield return new Provisionner("oid-2", "ops@example.com", "operateur");
         yield return new Config(["https://10.0.0.1:8006", "https://10.0.0.2:8006"], ["AB:CD"], "prod");
-        yield return new CommandeNoeud("join", "pve4", ["10.0.0.1 --link0 10.0.0.4"], 3600, new ContenuEnvoye(11, "text/plain; charset=utf-8", 12));
+        yield return new CommandeNoeud("join", "pve4", ["10.0.0.1 --link0 10.0.0.4"], DelaiSecondes: 3600, Entree: new ContenuEnvoye(11, "text/plain; charset=utf-8", 12));
         yield return new LectureCarte(NatureLectureCarte.IpmiJournal, "10.0.1.1:623", Nombre: 50);
         yield return new LectureCarte(NatureLectureCarte.Redfish, "https://10.0.1.2", "/redfish/v1/Systems/1");
         yield return new ProvisionnerZone([new SouhaitIdentite("Entra", "oid-1", "jules@example.com", "operateur", true, "entra:oid-1")], 90, 3600);
@@ -33,7 +33,7 @@ public sealed class SerialisationContratTests
     [Test]
     public void Ecrire_WhenNodeCommandHasInput_ShouldAnnounceOnlyItsChannel()
     {
-        var corps = new CommandeNoeud("join", "pve4", ["10.0.0.1"], null, new ContenuEnvoye(3, "text/plain; charset=utf-8", 8));
+        var corps = new CommandeNoeud("join", "pve4", ["10.0.0.1"], Entree: new ContenuEnvoye(3, "text/plain; charset=utf-8", 8));
 
         string json = Encoding.UTF8.GetString(SerialisationContrat.Ecrire(Fabrique.Ordre(Fabrique.T0, corps: corps)));
 

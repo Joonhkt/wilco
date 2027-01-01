@@ -2,6 +2,7 @@ extern alias WilcoWeb;
 
 using System.Reflection;
 using Entities.Constants;
+using Entities.Models;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
 using Wilco.Api.Services.Connexion;
@@ -46,6 +47,38 @@ public sealed class ConsoleRelayRightsTests
         {
             Assert.That(console?.AccountActive, Is.False, "console, terminal, journaux Docker");
             Assert.That(shell?.AccountActive, Is.False, "shell d'un nœud");
+        });
+    }
+
+    [TestCase(Capabilities.VmConsole, false)]
+    [TestCase(Capabilities.VmCommand, true)]
+    public async Task ConsoleCheck_WhenOnlyOneFunctionIsLeft_ShouldKeepTheTerminalOnlyWithVmCommand(string left, bool open)
+    {
+        // Docker terminal: opened with "VM command" (root in the guest); "VM console" alone does not keep it open.
+        var resolver = Substitute.For<IAccessResolver>();
+        resolver.ResolveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new EffectiveAccessDto { PrincipalId = "u", Active = true, Grants = [new AccessGrant(left, ScopeType.Vm, "dc/100", null)] });
+        var inventory = Substitute.For<IInventoryService>();
+        inventory.FindGuestAsync("dc", 100, Arg.Any<CancellationToken>()).Returns(new GuestContext(Wilco.Api.Tests.Support.TestData.Datacenter("dc"),
+            new GuestSummary { DatacenterId = "dc", DatacenterName = "DC", VmId = 100, Name = "vm100", Node = "pve1" }));
+
+        var check = await Hubs.ConsoleRelay.CheckAsync(new AccessInputs("u", "Marie", [], []), "dc", 100, resolver, inventory,
+            Substitute.For<Microsoft.Extensions.Logging.ILogger>(), CancellationToken.None, function: Capabilities.VmCommand);
+
+        Assert.That(check?.CanOperate, Is.EqualTo(open));
+    }
+
+    [Test]
+    public void DockerRelay_WhenItRechecksTheRights_ShouldUseTheFunctionOfTheSession()
+    {
+        // Set at the opening, passed on at each recheck: the test above covers what the recheck does with it.
+        var relay = File.ReadAllText(Path.Combine(RepositoryFiles.RepositoryRoot(), "Wilco.Api", "Hubs", "DockerRelay.cs"));
+        var service = File.ReadAllText(Path.Combine(RepositoryFiles.RepositoryRoot(), "Wilco.Api", "Services", "DockerService.Actions.cs"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(relay, Does.Contain("function: session.Function"));
+            Assert.That(service, Does.Contain("Function = terminal ? Capabilities.VmCommand : Capabilities.VmConsole"));
         });
     }
 

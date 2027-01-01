@@ -29,6 +29,40 @@ public sealed class McpArmingCodesTests
         _Settings = Substitute.For<ISettingsService>();
         _Settings.GetInteger(SecuritySettings.ArmingCodeAttempts).Returns(3);
         _Settings.GetInteger(SecuritySettings.ArmingCodeSeconds).Returns(120);
+        _Settings.GetInteger(SecuritySettings.ArmingCodeDayAttempts).Returns(10);
+    }
+
+    /// <summary>A key whose owner arms often, or that waits for the end of each block, does not get endless tries at a 4-digit code.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Answer_WhenWrongCodesArePacedOverTheDay_ShouldStopTheKeyAtTheDailyCap(bool rightCodeBetween)
+    {
+        var codes = new McpArmingCodes(_Settings, _Time);
+        var wrong = 0;
+        for (var request = 1; request <= 40 && !codes.KeyBarred(Token); request++)
+        {
+            var code = codes.Start(Request(request), Token, User);
+            for (var i = 0; i < 2; i++)
+            {
+                if (codes.Answer(code.ChallengeId, Token, User, Wrong(code.Code), _Time.GetUtcNow().AddMinutes(10)).Outcome is McpArmingCodeOutcome.Wrong or McpArmingCodeOutcome.TooMany)
+                    wrong++;
+            }
+
+            if (rightCodeBetween)
+                codes.Answer(code.ChallengeId, Token, User, code.Code, _Time.GetUtcNow().AddMinutes(10));
+            _Time.Advance(TimeSpan.FromMinutes(11));
+        }
+
+        var barred = codes.KeyBarred(Token);
+        _Time.Advance(TimeSpan.FromHours(24));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(barred, Is.True, $"{wrong} codes faux acceptés dans la journée");
+            Assert.That(wrong, Is.EqualTo(10));
+            Assert.That(codes.KeyBarred(Token + 1), Is.False, "une autre clé n'est pas touchée");
+            Assert.That(codes.KeyBarred(Token), Is.False, "le lendemain, la clé retrouve ses essais");
+        });
     }
 
     [Test]

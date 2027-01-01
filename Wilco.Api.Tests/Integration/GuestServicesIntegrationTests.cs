@@ -3,7 +3,11 @@ using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.TestHost;
+using Wilco.Api.Proxmox;
+using Wilco.Connecteur.Ssh;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Integration;
@@ -85,6 +89,78 @@ public sealed class GuestServicesIntegrationTests
             Assert.That(containers.Select(c => c.Kernel), Has.All.Matches<string?>(k => k is { Length: > 0 }), "conteneur : noyau du nœud");
             Assert.That(containers.Select(c => c.OsFull), Has.All.Matches<string?>(k => k is { Length: > 0 }), "conteneur : os-release déjà lu");
             Assert.That(vm.Services.Any(s => s.New), Is.False, "une seconde lecture sans changement : rien de nouveau");
+        });
+    }
+
+    [Test]
+    public async Task RefreshAll_WhenTheNetworkWasNeverRead_ShouldAskEachVmItsAddressAndGiveTheWebLinks()
+    {
+        _Factory = await _Hosts.GetAsync(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true" });
+        await _Factory.InitializeFakePveAsync();
+        _Client = _Factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03" })
+            await _Client.PostAsync($"/api/node-ssh/test/{dc.Id}/{node}", null);
+        var services = _Factory.Services.GetRequiredService<IGuestServicesService>();
+        var network = _Factory.Services.GetRequiredService<INetworkService>();
+        async Task<IReadOnlyList<GuestServicesDto>> ReadAsync()
+        {
+            await services.RefreshAllAsync(onlyNew: true, CancellationToken.None);
+            return (await _Client.GetFromJsonAsync<ApiResponse<DatacenterServicesDto>>($"/api/datacenters/{dc.Id}/services", ApiFactory.Json))!.Data!.Guests;
+        }
+
+        static List<int> Dead(IEnumerable<GuestServicesDto> guests) =>
+            [.. guests.Where(g => g.Services.Any(s => s is { Kind: GuestServiceKind.Web, Internal: false, Url: null })).Select(g => g.VmId)];
+
+        Assert.That(network.LatestGuestIps(dc.Id), Is.Empty, "datacenter just added: the Network report has not read it yet");
+        var first = await ReadAsync();
+        await network.RefreshAllAsync(CancellationToken.None);
+        var known = network.LatestGuestIps(dc.Id).Where(g => GuestServiceRules.ServiceAddress(g.Ips) is not null).Select(g => g.VmId).ToHashSet();
+        var again = await ReadAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Where(g => known.Contains(g.VmId)).SelectMany(g => g.Services).Where(s => s.Url is not null), Is.Not.Empty);
+            Assert.That(Dead(first).Where(known.Contains), Is.Empty, "every web service has its link from the first reading");
+            Assert.That(again.Select(g => (g.VmId, g.ReadAt)), Is.EquivalentTo(first.Select(g => (g.VmId, g.ReadAt))), "same addresses in the Network report: nobody is read again");
+        });
+    }
+
+    [Test]
+    public async Task RefreshAll_WhenAVmWasReadByHandAfterItsAddressChanged_ShouldKeepTheNewLinkUntilTheNetworkReport()
+    {
+        _Factory = await _Hosts.GetAsync(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true" });
+        await _Factory.InitializeFakePveAsync();
+        _Client = _Factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        foreach (var node in new[] { "pve-node-01", "pve-node-02", "pve-node-03" })
+            await _Client.PostAsync($"/api/node-ssh/test/{dc.Id}/{node}", null);
+        var services = _Factory.Services.GetRequiredService<IGuestServicesService>();
+        var network = _Factory.Services.GetRequiredService<INetworkService>();
+        async Task<GuestServicesDto> NextMinuteAsync(int vmId)
+        {
+            await services.RefreshAllAsync(onlyNew: true, CancellationToken.None);
+            return services.GetGuest(dc.Id, vmId)!;
+        }
+
+        const string address = "10.99.99.9";
+        await network.RefreshAllAsync(CancellationToken.None);
+        var before = await NextMinuteAsync(104);
+        _Factory.FakePveState.Guest(before.Node, "qemu", 104).Config["ipconfig0"] = $"ip={address}/24";
+
+        var byHand = await services.RefreshGuestAsync(dc.Id, 104, CancellationToken.None);
+        var nextMinute = await NextMinuteAsync(104);
+        await network.RefreshAllAsync(CancellationToken.None);
+        var afterTheReport = await NextMinuteAsync(104);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before.Address, Is.Not.Empty.And.Not.EqualTo(address));
+            Assert.That(byHand.Address, Is.EqualTo(address));
+            Assert.That(nextMinute.Address, Is.EqualTo(address), "the Network report, read before the VM, still has the old address");
+            Assert.That(nextMinute.Services.Where(s => s.Url is not null).Select(s => s.Url), Is.Not.Empty.And.All.Contains(address));
+            Assert.That(afterTheReport.ReadAt, Is.EqualTo(nextMinute.ReadAt), "same address in the new report: not read again");
         });
     }
 
@@ -273,5 +349,57 @@ public sealed class GuestServicesIntegrationTests
             Assert.That(all.StatusCode, Is.EqualTo(HttpStatusCode.OK), "Tous : aucune borne en arrière, l'historique n'est jamais purgé");
             Assert.That(future.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "la fin au plus demain");
         });
+    }
+
+    [Test]
+    public async Task RefreshAll_WhenOneGuestWritesWithoutEnd_ShouldCutItAndStillReadTheOthersOfItsGroup()
+    {
+        await using var plain = new ApiFactory();
+        await plain.InitializeFakePveAsync();
+        FloodingShell? shell = null;
+        await using var factory = plain.WithWebHostBuilder(builder => builder.ConfigureTestServices(s =>
+            s.AddSingleton<INodeShell>(sp => shell = new FloodingShell(new SimulatedNodeShell(sp.GetRequiredService<IProxmoxClientFactory>())))));
+        _Client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        await _Client.PostAsync($"/api/node-ssh/test/{dc.Id}/pve-node-03", null);
+        shell!.Guest = 102;
+
+        await factory.Services.GetRequiredService<IGuestServicesService>().RefreshAllAsync(onlyNew: false, CancellationToken.None);
+
+        var guests = (await _Client.GetFromJsonAsync<ApiResponse<DatacenterServicesDto>>($"/api/datacenters/{dc.Id}/services", ApiFactory.Json))!.Data!.Guests
+            .Where(g => g.Node == "pve-node-03").ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(shell.Delivered, Is.LessThan(FloodingShell.Lines), "la commande est coupée, pas lue jusqu'au bout");
+            Assert.That(guests.Single(g => g.VmId == 102).Error, Is.EqualTo(string.Format(CultureInfo.CurrentCulture, Messages.Docker_OutputTooLarge, "pve-node-03", 4)));
+            Assert.That(guests.Where(g => g.VmId != 102).Select(g => g.Error), Is.Not.Empty.And.Some.Null, "les autres VM du groupe sont lues");
+            Assert.That(guests.Where(g => g.VmId != 102 && g.Error?.Contains("Mo", StringComparison.Ordinal) == true), Is.Empty, "la limite ne touche que la VM en cause");
+        });
+    }
+
+    /// <summary>Fake nodes, except one VM that prints short lines without end, as root of a container can.</summary>
+    private sealed class FloodingShell(INodeShell inner) : INodeShell
+    {
+        public const int Lines = 1_000_000;
+
+        public int Guest { get; set; }
+
+        /// <summary>Most lines delivered by one command.</summary>
+        public int Delivered { get; private set; }
+
+        public async Task<NodeShellResult> ExecuteAsync(NodeShellTarget target, string command, Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+        {
+            if (Guest > 0 && command.StartsWith("listen ", StringComparison.Ordinal) && command.Contains(Guest.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            {
+                for (var i = 1; i <= Lines; i++)
+                {
+                    await onLines(["LISTEN 0 128 0.0.0.0:22"]);
+                    Delivered = Math.Max(Delivered, i);
+                }
+            }
+
+            return await inner.ExecuteAsync(target, command, onLines, ct);
+        }
     }
 }

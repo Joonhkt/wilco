@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 @inject IJSRuntime _Js
 @implements IDisposable
@@ -15,10 +16,31 @@
     <ChildContent>
         @if (!IsRootTotp && _Finding is { } finding)
         {
-            <div class="hs-alert">
-                <span class="hs-alert-category">@finding.Category</span>
-                <strong>@finding.Title</strong>
-            </div>
+            @if (_Fix?.LeftOff is { } off)
+            {
+                @* VM left off: the title names it, three facts are enough before "Start". *@
+                <dl class="hs-off">
+                    <div><dt>@T("Datacenter")</dt><dd>@finding.DatacenterName</dd></div>
+                    <div><dt>@T("Éteinte depuis")</dt><dd>@DisplayFormat.DateTimeMinutes(off.Since)</dd></div>
+                    @if (off.During is { } during)
+                    {
+                        <div><dt>@Messages.Health_GuestLeftOff_During</dt><dd>@during</dd></div>
+                    }
+                </dl>
+                @if (off.RollbackHalfway)
+                {
+                    <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div>@Messages.Guest_RollbackHalfway</div>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="hs-alert">
+                    <span class="hs-alert-category">@finding.Category</span>
+                    <strong>@finding.Title</strong>
+                </div>
+            }
             @if (_Loading)
             {
                 <p class="text-muted"><LoadingSpinner Inline="true"/> @T("Diagnostic en cours")</p>
@@ -33,7 +55,7 @@
                 {
                     <HealthFixReclaim Reclaim="reclaim" Checked="_Checked" CheckedChanged="checkedNow => _Checked = checkedNow"/>
                 }
-                else if (!BlockedCorosync(fix) && !string.Equals(fix.Cause, _Finding?.Title, StringComparison.Ordinal))
+                else if (fix.LeftOff is null && !BlockedCorosync(fix) && !string.Equals(fix.Cause, _Finding?.Title, StringComparison.Ordinal))
                 {
                     <p class="hs-cause"><ObjectLines Text="@fix.Cause"/></p>
                 }
@@ -229,7 +251,7 @@
                         <label class="form-label" for="hs-qd-host">@T("Hôte du QDevice")</label>
                         @if (QHostOptions(qdevice).Count > 0)
                         {
-                            <SingleSelect TValue="string" Id="hs-qd-host" Icon="bi-hdd-network" Options="QHostOptions(qdevice)" @bind-Value="_QHost"/>
+                            <SingleSelect TValue="string" Id="hs-qd-host" Icon="bi-hdd-network" Options="QHostOptions(qdevice)" @bind-Value="_QHost" @bind-Value:after="ReadQServerAsync"/>
                         }
                         <small class="text-muted">@T("Hôtes connus, hors du cluster, joints par la clé SSH.")</small>
                         @foreach (var host in qdevice.Hosts.Where(h => h.Blocker is not null))
@@ -294,7 +316,7 @@
                         <small class="text-muted">@T("L'état cible vient de l'abonnement de chaque nœud, jamais de la majorité. Un nœud à la fois ; si apt update échoue, ses dépôts sont remis comme avant.")</small>
                     </div>
                 }
-                @if (_Why.Count > 0 && !IsCorosync(fix) && fix.Reclaim is null)
+                @if (_Why.Count > 0 && !IsCorosync(fix) && fix.Reclaim is null && fix.LeftOff is null)
                 {
                     <ul class="hs-why">
                         @foreach (var line in _Why)
@@ -313,7 +335,8 @@
                 }
                 else if (fix.Gesture is not null && !BlockedCorosync(fix) && CanRun && _Datacenter is { } datacenter)
                 {
-                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(datacenter, fix.TargetLabel ?? finding.Title, _Kind, Passkey: PasskeyPlan.ForCodes([OperationCodes.ForAudit(AuditActions.HealthAutoFix, null)!.Value, OperationCodes.ForTool(ToolIds.Rebalance), OperationCodes.ForTool(ToolIds.RepositoriesSafe), OperationCodes.ForTool(ToolIds.QDeviceAdd), OperationCodes.ForTool(ToolIds.StorageReclaim), OperationCodes.ForTool(ToolIds.CpuGovernor), OperationCodes.ForTool(ToolIds.DiskMove), OperationCodes.ForTool(ToolIds.NetworkAlign), OperationCodes.ForTool(ToolIds.SubscriptionNag)])))"
+                    <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(datacenter, fix.TargetLabel ?? finding.Title, _Kind, Passkey: HealthFixSignature.Of(fix, ShownOf(fix, null), _Kind)))"
+                                         Also="@(_QServer is { } server ? new OperationTarget(server, T("Hôte du QDevice"), EndpointKind.Pbs, Passkey: PasskeyPlan.ForTool(ToolIds.QDeviceAdd)) : null)"
                                          HeavyTargetName="@(HeavyName ?? NameToRetype(fix))" ReadyChanged="@(ready => _Ready = ready)"/>
                 }
             }
@@ -415,7 +438,7 @@
             }
             @if (_TotpStep < 3 && _Totp is { } aim)
             {
-                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(totpDc, T("compte root@pam · posé sur {0}", aim.Node), _Kind, Passkey: PasskeyPlan.ForAudits([AuditActions.RootTwoFactor], count: 1)))"
+                <OperationTargetCard @ref="_TargetCard" Target="@(new OperationTarget(totpDc, T("compte root@pam · posé sur {0}", aim.Node), _Kind, Passkey: HealthFixSignature.ForRootTotp(aim.Node)))"
                                      ReadyChanged="@(ready => _Ready = ready)"/>
             }
         }
@@ -450,7 +473,7 @@
                         <i class="bi bi-copy" aria-hidden="true"></i> @T("Copier les codes")
                     </button>
                 }
-                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="CloseAsync">
+                <button type="button" class="btn btn-primary vm-dialog-primary" @onclick="CodesNotedAsync">
                     <i class="bi bi-check2" aria-hidden="true"></i> @(shown.RecoveryCodes.Count > 0 ? T("J'ai noté les codes") : T("Fermer"))
                 </button>
             }
@@ -492,7 +515,7 @@
         else if (_Fix is { Gesture: { } gesture } shown && CanRun && _Datacenter is not null)
         {
             <DisabledReason Reason="@shown.Blocker">
-                <ArmedSubmit Ready="_Ready" Busy="@(_Busy || _Checking)" Blocked="@(shown.Blocker is not null || Stale || _AddressErrors.Count > 0 || (shown.Repos.Count > 0 && _KeepRepos) || (shown.QDevice is not null && string.IsNullOrEmpty(_QHost)) || (shown.Arrival is not null && _Arrival is null) || (shown.ZfsArc is { } arcShown && ArcError(arcShown) is not null))" OnClick="RunAsync"
+                <ArmedSubmit Ready="@(_Ready && (shown.QDevice is null || _QServer is not null))" Busy="@(_Busy || _Checking)" Blocked="@(_Error is not null || shown.Blocker is not null || Stale || _AddressErrors.Count > 0 || (shown.Repos.Count > 0 && _KeepRepos) || (shown.QDevice is not null && string.IsNullOrEmpty(_QHost)) || (shown.Arrival is not null && _Arrival is null) || (shown.ZfsArc is { } arcShown && ArcError(arcShown) is not null))" OnClick="RunAsync"
                              Tone="@ToneOf(shown)">
                     <i class="bi @(shown.Icon ?? "bi-wrench-adjustable")" aria-hidden="true"></i> @T(gesture)
                 </ArmedSubmit>
@@ -526,6 +549,24 @@
     /// <summary>QDevice: chosen qnetd host (identifier of the PBS), carried into "Shown".</summary>
     private string? _QHost;
 
+    /// <summary>The PBS chosen as the host, armed next to the datacenter; null until it is read.</summary>
+    private DatacenterRef? _QServer;
+
+    private async Task ReadQServerAsync()
+    {
+        (_QServer, _Error) = (null, null);
+        if (string.IsNullOrEmpty(_QHost))
+            return;
+        var ct = _Rereads.Renew();
+        var read = await _Api.GetPbsServerAsync(_QHost, ct);
+        if (ct.IsCancellationRequested)
+            return;
+        if (read is { Success: true, Data: { } server })
+            _QServer = new DatacenterRef(server.Id, server.Name, server.Protection);
+        else
+            _Error = read.Error?.Message ?? T("Lecture impossible");
+    }
+
     /// <summary>Health migration: destination storage of the local disks chosen in the window (null: not chosen yet).</summary>
     private string? _Arrival;
 
@@ -555,6 +596,7 @@
     /// <summary>"Free space on backup-nas"; "Why" without an action with AI ("Explain" is its button), "Explain" without AI; "Fix"
     /// otherwise.</summary>
     private string DialogTitle => _Fix?.Reclaim is { } reclaim ? T("Libérer de la place sur {0}", reclaim.Storage)
+        : _Fix?.LeftOff is { } off ? T("Démarrer {0}", off.Name)
         : NoGesture && _Fix is not null ? (AiAvailable ? T("Pourquoi") : T("Expliquer")) : T("Régler");
 
     /// <summary>"Delete 4 backups (177 GB)": the number checked and what it frees, updated live.</summary>
@@ -617,6 +659,7 @@
 
     private RootTotpSecretDto? _Totp;
     private RootTotpResultDto? _TotpDone;
+    private bool _CodesNoted;
     private int _TotpStep = 1;
     private string? _Code;
     private string? _TotpError;
@@ -748,6 +791,9 @@
                 return;
             if (target is not null)
                 _Datacenter = new DatacenterRef(target.Id, target.Name, target.Protection);
+            await ReadQServerAsync();
+            if (ct.IsCancellationRequested)
+                return;
         }
         else
         {
@@ -805,11 +851,41 @@
         if (_Totp is not { } totp || _TargetId is not { } targetId || _Code is not { } code || CodeState != true)
             return;
         (_Busy, _TotpError) = (true, null);
+        var opening = _Reads.Token;
+        var (fix, datacenter, kind, finding) = (_Fix, _Datacenter, _Kind, _Finding);
         var done = await _Runner.RunValueInFormAsync(() => _Api.ApplyRootTotpAsync(targetId, new RootTotpRequest { Uri = totp.Uri, Code = code }),
-            T("Poser la 2FA de root"), T("2FA de root posée sur {0}.", _Datacenter?.Name ?? ""), error => _TotpError = error?.Message ?? T("Échec"));
+            T("Poser la 2FA de root"), T("2FA de root posée sur {0}.", _Datacenter?.Name ?? ""), error =>
+            {
+                if (opening.IsCancellationRequested)
+                    _Toasts.ShowError(error, T("Poser la 2FA de root"));
+                else
+                    _TotpError = error?.Message ?? T("Échec");
+            });
+        if (opening.IsCancellationRequested)
+        {
+            if (done is not { RecoveryCodes.Count: > 0 })
+                return;
+            // Closed during the sending: opened again with the recovery codes, given only this once.
+            _Reads.Renew();
+            _Rereads.Cancel();
+            (_Fix, _Datacenter, _Kind, _Finding, _TargetId, _Error, _Loading, _Ran) = (fix, datacenter, kind, finding, targetId, null, false, false);
+        }
+
         _Busy = false;
-        if (done is not null)
-            (_TotpDone, _Totp, _Code, _TotpStep) = (done, null, null, 3);
+        if (done is null)
+            return;
+        (_TotpDone, _Totp, _Code, _TotpStep, _CodesNoted) = (done, null, null, 3, false);
+        if (!opening.IsCancellationRequested)
+            return;
+        StateHasChanged();
+        await _Dialog.ShowAsync();
+    }
+
+    /// <summary>"I noted the codes": only this closes the window that shows them.</summary>
+    private Task CodesNotedAsync()
+    {
+        _CodesNoted = true;
+        return CloseAsync();
     }
 
     private async Task CopyAsync(string text) => await _Js.InvokeAsync<bool>("clipboardHelper.copy", text);
@@ -823,14 +899,26 @@
         if (_Busy)
             return;
 
-        if (_Fix is not { Gesture: { } gesture } fix || _TargetId is not { } targetId)
+        // The diagnosis read again for another choice failed: the action of the one before is no longer the one on screen.
+        if (_Checking || _Error is not null || _Fix is not { Gesture: { } gesture } fix || _TargetId is not { } targetId)
             return;
         _Busy = true;
+        // Choices taken before arming: closing the window empties them.
+        var (opening, choice) = (_Reads.Token, ShownOf(fix, diskChoice));
         var label = fix.Reclaim is { } reclaim ? ReclaimLabel(reclaim) : IsDisk(fix) ? DiskGestureOf(diskChoice ?? _DiskChoice) : T(gesture);
         (_RunError, _Console) = (null, null);
         // Failure: rendered in the window with the script console (technical details), not in a toast that the window covers.
-        var done = await _Runner.RunInFormAsync(() => _Api.ApplyHealthFixAsync(targetId, fix.Check, fix.Subject, ShownOf(fix, diskChoice)), label,
-            (ErrorDetail? error) => (_RunError, _Console) = (error, error?.TechnicalDetails));
+        var done = await _Runner.RunInFormAsync(() => _Api.ApplyHealthFixAsync(targetId, fix.Check, fix.Subject, choice), label,
+            (ErrorDetail? error) =>
+            {
+                if (opening.IsCancellationRequested)
+                    _Toasts.ShowError(error, label);
+                else
+                    (_RunError, _Console) = (error, error?.TechnicalDetails);
+            });
+        // Window closed, or opened on another point, during the action: this answer no longer concerns it.
+        if (opening.IsCancellationRequested)
+            return;
         _Busy = false;
         // Done with a console: the window stays open (console collapsed, "Close" only); without a console, it closes as before.
         if (done is { Output.Length: > 0 })
@@ -965,11 +1053,18 @@
         _ => null
     };
 
-    private void OnClosed()
+    private async Task OnClosed()
     {
+        // Recovery codes on screen: Escape or any other closing opens the window again with them.
+        if (_TotpDone is { RecoveryCodes.Count: > 0 } && !_CodesNoted)
+        {
+            await _Dialog.ShowAsync();
+            return;
+        }
+
         _Reads.Cancel();
         _Rereads.Cancel();
-        (_Fix, _Datacenter, _Ask, _Network, _Addresses, _AddressErrors) = (null, null, null, "", new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+        (_Fix, _Datacenter, _QServer, _Ask, _Network, _Addresses, _AddressErrors) = (null, null, null, null, "", new(StringComparer.Ordinal), new(StringComparer.Ordinal));
         _Checked = new HashSet<string>(StringComparer.Ordinal);
         // Secret and recovery codes forgotten on close: never kept in the page.
         (_Totp, _TotpDone, _TotpStep, _Code, _TotpError) = (null, null, 1, null, null);

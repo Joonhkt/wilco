@@ -32,8 +32,8 @@ public sealed partial class ProxmoxApiClient
         GetAsync<TokenArmingRequestDto>($"{ArmingRequests(kind, targetId)}/{id.ToString(CultureInfo.InvariantCulture)}", ct);
 
     public Task<ApiResponse<TokenArmingRequestDto>> DecideTargetArmingRequestAsync(TokenArmingTarget kind, string targetId, long id, bool grant, string? link,
-        CancellationToken ct = default) =>
+        PasskeyResponseRequest? signature = null, CancellationToken ct = default) =>
         SendApiAsync<TokenArmingRequestDto>(() => http.PostAsync(
             Url($"{ArmingRequests(kind, targetId)}/{id.ToString(CultureInfo.InvariantCulture)}/{(grant ? "grant" : "refuse")}" + (link is null ? "" : $"?lien={E(link)}")),
-            null, ct), ct);
+            signature is null ? null : System.Net.Http.Json.JsonContent.Create(signature, options: _PostOptions), ct), ct);
 }

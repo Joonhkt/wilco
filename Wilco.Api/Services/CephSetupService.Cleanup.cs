@@ -40,7 +40,7 @@ internal sealed partial class CephSetupService
         try
         {
             EnsureIdle(datacenter.Id);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.CephCleanup, null), ct);
             foreach (var command in chosen.Select(g => Command(g.Kind)).Distinct())
                 await clients.EnsureNodeCommandArmedAsync(datacenter, user, command, ct);
         }
@@ -86,6 +86,10 @@ internal sealed partial class CephSetupService
         {
             if (node is null)
                 throw ApiException.InvalidState(Messages.CephClean_NoNode);
+            // A trash is emptied for good: what was shown must still be what it holds.
+            if (gesture.Kind == CephCleanupKind.TrashPurge
+                && !CephCleanupRules.TrashAsShown(plan.View.Pools, (await CleanupPlanAsync(datacenter.Id, null, token)).View.Pools, gesture.Target))
+                throw await RefuseCreateAsync(datacenter, user, AuditActions.CephCleanup, gesture.Label, ApiException.InvalidState(Messages.CephClean_Changed));
             var run = await ssh.RunAsync(datacenter, node, command, user, lines => context.AppendOutputAsync(lines), token, argument,
                 auditDetails: gesture.Label, auditAction: AuditActions.CephCleanup);
             if (!run.Success)

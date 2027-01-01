@@ -348,7 +348,7 @@ internal sealed class NodeService(
 
         // Tasks launched from the application carry the author and a label: they take precedence over the raw Proxmox line. Target:
         // the VM name ("Backup · web-01"), read from the inventory, rather than its number.
-        var tracked = tracker.GetRecent().ToDictionary(t => t.Upid, StringComparer.Ordinal);
+        var tracked = tracker.GetRecent().Where(t => t.DatacenterId == record.Id).ToDictionary(t => t.Upid, StringComparer.Ordinal);
         var guests = await inventory.GetGuestsAsync(record, ct);
         var names = guests.GroupBy(g => g.VmId).ToDictionary(g => g.Key, g => g.First().Name);
         // Member node of an object group: the tasks of a VM they do not see stay hidden.

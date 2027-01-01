@@ -95,16 +95,20 @@ internal sealed class NetworkAccessStore(IDbContextFactory<WilcoDbContext> conte
         row.Username = username;
         row.SkipTlsVerification = request.Mode == FirewallAccessMode.Api && request.SkipTlsVerification;
         // Secret in the connector vault: empty column, except in rollback to a version without a vault.
+        Action? vault = null;
         if (request.Mode == FirewallAccessMode.Ssh)
         {
-            secrets.Effacer(SecretsIntegrations.Firewalls, row.Id);
+            vault = () => secrets.Effacer(SecretsIntegrations.Firewalls, row.Id);
             row.Secret = null;
         }
         else if (!string.IsNullOrEmpty(request.Secret))
-            row.Secret = secrets.Ranger(SecretsIntegrations.Firewalls, row.Id, request.Secret);
+        {
+            vault = () => secrets.Ecrire(SecretsIntegrations.Firewalls, row.Id, request.Secret);
+            row.Secret = secrets.Colonne(request.Secret);
+        }
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = by;
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(vault, ct);
         return ToDto(row);
     }
 
@@ -123,11 +127,10 @@ internal sealed class NetworkAccessStore(IDbContextFactory<WilcoDbContext> conte
     public async Task PinHostKeyAsync(string id, string fingerprint, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var row = await db.NetworkFirewalls.FindAsync([id], ct);
-        if (row is null || row.HostKey is not null)
-            return;
-        (row.HostKey, row.HostKeyPinnedAt) = (fingerprint, time.GetUtcNow());
-        await db.SaveChangesAsync(ct);
+        var now = time.GetUtcNow();
+        // Only while empty, in one statement: of two first connections at once, the first key stays.
+        await db.NetworkFirewalls.Where(r => r.Id == id && r.HostKey == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.HostKey, fingerprint).SetProperty(r => r.HostKeyPinnedAt, now), ct);
     }
 
     public async Task<IReadOnlyList<NetworkUnifiControllerDto>> GetUnifiAsync(CancellationToken ct)
@@ -160,10 +163,10 @@ internal sealed class NetworkAccessStore(IDbContextFactory<WilcoDbContext> conte
         row.Site = request.Site.Trim();
         row.SkipTlsVerification = request.SkipTlsVerification;
         if (!string.IsNullOrEmpty(request.ApiKey))
-            row.ApiKey = secrets.Ranger(SecretsIntegrations.Unifi, row.Id, request.ApiKey);
+            row.ApiKey = secrets.Colonne(request.ApiKey);
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = by;
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(string.IsNullOrEmpty(request.ApiKey) ? null : () => secrets.Ecrire(SecretsIntegrations.Unifi, row.Id, request.ApiKey), ct);
         return ToDto(row);
     }
 

@@ -249,7 +249,7 @@ else
             }
             @if (remains is { Backups.Count: 0, Jobs.Count: 0, HaSid: null, Client: null })
             {
-                <p class="vgo-clean"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Rien à nettoyer, elle est partie proprement.")</p>
+                <p class="vgo-clean"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Rien à nettoyer à la dernière lecture.")</p>
             }
             @if (remains.Unreadable.Count > 0)
             {
@@ -257,7 +257,7 @@ else
             }
             else if (remains.Backups.Count > 0)
             {
-                <span class="vgo-hint">@T("Les sauvegardes restent : c'est la dernière chance de la récupérer.")</span>
+                <span class="vgo-hint">@T("Les sauvegardes restent : elles permettent de la restaurer.")</span>
             }
         }
     </section>
@@ -599,6 +599,8 @@ else
     /// <summary>Removes the HA resource left without a VM: a window, target and arming.</summary>
     private async Task CleanHaAsync(string sid)
     {
+        if (_Busy)
+            return;
         if (_Datacenter is not { } datacenter)
             return;
         _Busy = true;

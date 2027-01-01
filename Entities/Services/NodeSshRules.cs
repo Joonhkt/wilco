@@ -12,7 +12,7 @@ namespace Entities.Services;
 /// <summary>
 ///     Commands the application's SSH key can run on a node or a PBS: the only ones the installed script accepts. Adding a command:
 ///     a case in <see cref="NodeSshRules.NodeScript(string)" /> (with the check of its argument), its word in
-///     <see cref="NodeSshRules.Wire(NodeSshCommand)" />, its minimum version in <see cref="NodeSshRules.MinVersion" /> (the wilco
+///     <see cref="NodeSshRules.Wire(NodeSshCommand)" />, its minimum version in <see cref="NodeSshRules.MinVersion" /> (the script
 ///     version that ships it, <see cref="NodeScriptVersion.Of" />): the nodes already reached receive the new script through
 ///     <see cref="SelfUpdate" />.
 /// </summary>
@@ -160,8 +160,9 @@ public enum NodeSshCommand
 
     /// <summary>
     ///     "helper-lxc script:n:name:vcpu:ram:disk:storage:template-storage:bridge:ip/length:gateway:minutes" runs the LXC script
-    ///     ct/&lt;script&gt;.sh of community-scripts (downloaded that day, address fixed in the node script) without prompting (mode=default,
-    ///     values in var_* variables), in a detached systemd unit; first answers "script-sha=" (its version).
+    ///     ct/&lt;script&gt;.sh of community-scripts (downloaded that day, address fixed in the node script) without prompting (mode=generated,
+    ///     values in var_* variables), in a detached systemd unit; first answers "script-sha=" (its version), last "helper=" once the
+    ///     container exists.
     /// </summary>
     HelperScript,
 
@@ -243,8 +244,7 @@ public enum NodeSshCommand
 
     /// <summary>
     ///     "pkg-update n:mode:id[:package,…]", update of the packages of a VM (QEMU agent, qm guest exec) or a container (pct exec),
-    ///     detached in the VM: returns at once, its output is read again with <see cref="PkgStatus" />; see
-    ///     <see cref="NodeSshRules.PackagesProbe" />.
+    ///     detached in the VM: returns at once, its output is read again with <see cref="PkgStatus" />.
     /// </summary>
     PkgUpdate,
 
@@ -347,13 +347,13 @@ public enum NodeSshCommand
 
     /// <summary>
     ///     "defender-set n:on|off", turns real-time protection of Windows Defender of a Windows VM back on or off, then reads the state
-    ///     again; see <see cref="NodeSshRules.DefenderCommands" />.
+    ///     again.
     /// </summary>
     DefenderSet,
 
     /// <summary>
     ///     "guest-run ct|vm&lt;n&gt;:&lt;s&gt;:&lt;bytes&gt;:&lt;base64&gt;", free-form command in a VM or a container (MCP tool
-    ///     run_guest_command); see <see cref="NodeSshRules.GuestRunCommands" />.
+    ///     run_guest_command).
     /// </summary>
     GuestRun,
 
@@ -542,7 +542,7 @@ public enum NodeSshCommand
 
     /// <summary>
     ///     "dist-upgrade n:from:to:id[:file,…]", major version upgrade of a Debian VM, detached in the VM like "pkg-update" (output read
-    ///     again with <see cref="PkgStatus" />); see <see cref="NodeSshRules.DistUpgradeProbe" />.
+    ///     again with <see cref="PkgStatus" />).
     /// </summary>
     DistUpgrade,
 
@@ -637,7 +637,19 @@ public enum NodeSshCommand
     ///     another file commented out), initramfs rebuilt if the root is on ZFS. Refused at or below the minimum of the ARC, or not
     ///     below the RAM.
     /// </summary>
-    ZfsArcMax
+    ZfsArcMax,
+
+    /// <summary>
+    ///     Read only: "packages-busy", packages being installed or removed on the node, whoever started them (dpkg lock held): the node
+    ///     must not stop meanwhile. Answers "packages-busy=0" or "packages-busy=1".
+    /// </summary>
+    PackagesBusy,
+
+    /// <summary>
+    ///     "upgrade-only pkg[,pkg…]": the update of the node for these packages alone, in the same unit as "upgrade". Simulated first: nothing is
+    ///     installed if a package would be removed.
+    /// </summary>
+    UpgradeOnly
 }
 
 /// <summary>State of the script of a reached node, compared with the application's.</summary>
@@ -686,14 +698,14 @@ public static partial class NodeSshRules
     public const string CheckAnswer = "wilco-maint ";
 
     /// <summary>
-    ///     Version of the script embedded by the application (installed by the installation command, or by "self-update"): that of
-    ///     wilco, as a <see cref="NodeScriptVersion" /> rank; each wilco version installs its script. An old script carries an integer,
-    ///     always older.
+    ///     Version of the script embedded by the application (installed by the installation command, or by "self-update"), as a
+    ///     <see cref="NodeScriptVersion" /> rank: its own number, which rises only when the script changes. An old script carries an
+    ///     integer, always older.
     /// </summary>
-    public static int ScriptVersion => NodeScriptVersion.App;
+    public static int ScriptVersion => NodeScriptVersion.Script;
 
-    /// <summary>Version of the embedded script, as text ("1.0.0"): that of wilco, written in the script header.</summary>
-    public static string ScriptVersionText => NodeScriptVersion.Text(ScriptVersion);
+    /// <summary>Version of the embedded script, as text ("1.0.0"), written in the script header.</summary>
+    public static string ScriptVersionText => NodeScriptVersion.ScriptText;
 
     /// <summary>"fw-guard", "fw-keep", "fw-revert" (automatic rollback of the firewall).</summary>
     public const int FwGuardSince = 67;
@@ -728,6 +740,18 @@ public static partial class NodeSshRules
     /// <summary>"host-packages", installed packages of the node (vulnerabilities of the hosts).</summary>
     public const int HostPackagesSince = 36;
 
+    /// <summary>First script shared with the Rust version: "packages-busy", and "cidr6" in the plan of "net-apply".</summary>
+    public static int SharedScriptSince { get; } = NodeScriptVersion.Parse("1.0.0-beta.4") ?? NodeScriptVersion.Script;
+
+    /// <summary>"helper-lxc" that asks nothing of the script that it runs, and only says "helper=" of a container that exists.</summary>
+    public static int HelperScriptSince { get; } = NodeScriptVersion.Parse("1.0.0-beta.5") ?? NodeScriptVersion.Script;
+
+    /// <summary>"upgrade-only", a few packages of the node instead of all of them.</summary>
+    public static int UpgradeOnlySince { get; } = NodeScriptVersion.Parse("1.0.0-beta.6") ?? NodeScriptVersion.Script;
+
+    /// <summary>Answer of "packages-busy": packages are being installed or removed; false for any other answer.</summary>
+    public static bool IsPackagesBusy(string? output) => OutputNumber(output, "packages-busy") == 1;
+
     /// <summary>Error output (stderr) of a command that is kept: at most its last lines.</summary>
     public const int StderrLines = 20;
 
@@ -742,7 +766,8 @@ public static partial class NodeSshRules
     public static string Stderr(IEnumerable<string>? lines)
     {
         var kept = (lines ?? []).Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(StderrLines).ToList();
-        var text = string.Join(" · ", kept);
+        // Cleaned while its lines are still apart: a configuration is seen line by line.
+        var text = ErrorText.Clean(string.Join('\n', kept)).Replace("\n", " · ", StringComparison.Ordinal);
         return text.Length <= StderrMax ? text : "…" + text[^(StderrMax - 1)..];
     }
 
@@ -850,6 +875,8 @@ public static partial class NodeSshRules
         NodeSshCommand.CephEventsClear => "ceph-events-clear",
         NodeSshCommand.RunReadonly => "run-readonly",
         NodeSshCommand.HostPackages => "host-packages",
+        NodeSshCommand.PackagesBusy => "packages-busy",
+        NodeSshCommand.UpgradeOnly => "upgrade-only",
         NodeSshCommand.DefenderStatus => "defender-status",
         NodeSshCommand.DefenderSet => "defender-set",
         NodeSshCommand.GuestRun => "guest-run",
@@ -937,7 +964,7 @@ public static partial class NodeSshRules
         NodeSshCommand.CrushRulePrune => 13,
         NodeSshCommand.Unlock => 14,
         NodeSshCommand.Dirs => 16,
-        NodeSshCommand.HelperScript => 18,
+        NodeSshCommand.HelperScript => HelperScriptSince,
         NodeSshCommand.HostBackup or NodeSshCommand.HostRestore => 19,
         NodeSshCommand.SnippetAgent => AgentSnippetQgaSince,
         NodeSshCommand.CephUpgrade => CephUpgradeSince,
@@ -949,6 +976,8 @@ public static partial class NodeSshRules
         NodeSshCommand.CephEventsClear => CephEventsSince,
         NodeSshCommand.RunReadonly => AiReadOnlySince,
         NodeSshCommand.HostPackages => HostPackagesSince,
+        NodeSshCommand.PackagesBusy or NodeSshCommand.NetApply => SharedScriptSince,
+        NodeSshCommand.UpgradeOnly => UpgradeOnlySince,
         NodeSshCommand.DefenderStatus or NodeSshCommand.DefenderSet => DefenderSince,
         NodeSshCommand.GuestRun => GuestCommandRules.Since,
         NodeSshCommand.NicPin or NodeSshCommand.NicPinCheck or NodeSshCommand.NicPinVerify or NodeSshCommand.NicPinUndo => NicPinSince,
@@ -1002,7 +1031,13 @@ public static partial class NodeSshRules
             or NodeSshCommand.NicPinCheck or NodeSshCommand.NicPinVerify or NodeSshCommand.CorosyncPing or NodeSshCommand.CorosyncConfRead
             or NodeSshCommand.PbsProbe or NodeSshCommand.SysUsage or NodeSshCommand.CorosyncLinks or NodeSshCommand.CephPoolQuotas
             or NodeSshCommand.ChronyTracking or NodeSshCommand.RootPubkey or NodeSshCommand.NicSpeeds or NodeSshCommand.DiskSedScan or NodeSshCommand.DistCheck or NodeSshCommand.Pve8to9
-            or NodeSshCommand.BootFacts or NodeSshCommand.DmiMemory or NodeSshCommand.VhostFacts or NodeSshCommand.CephOkToStop or NodeSshCommand.CephSpace);
+            or NodeSshCommand.BootFacts or NodeSshCommand.DmiMemory or NodeSshCommand.VhostFacts or NodeSshCommand.CephOkToStop or NodeSshCommand.CephSpace
+            or NodeSshCommand.PackagesBusy);
+
+    /// <summary>The command installs or removes packages of the node: the node must not stop while it runs.</summary>
+    public static bool InstallsPackages(NodeSshCommand command) =>
+        command is NodeSshCommand.Upgrade or NodeSshCommand.UpgradeOnly or NodeSshCommand.PveUpgrade or NodeSshCommand.CephUpgrade or NodeSshCommand.KernelPurge
+            or NodeSshCommand.QDeviceInstall or NodeSshCommand.QDeviceUninstall or NodeSshCommand.QnetdInstall;
 
     /// <summary>
     ///     Node targeted by a command run from another node (node removal: "delnode", "conf-move"…), according to its argument; null for
@@ -1205,6 +1240,7 @@ public static partial class NodeSshRules
     public static string ManualEquivalent(NodeSshCommand command, string node) => command switch
     {
         NodeSshCommand.Upgrade => "apt update && apt full-upgrade",
+        NodeSshCommand.UpgradeOnly => "apt update && apt install --only-upgrade <paquets>",
         NodeSshCommand.HaEnable => $"ha-manager crm-command node-maintenance enable {node}",
         NodeSshCommand.HaDisable => $"ha-manager crm-command node-maintenance disable {node}",
         NodeSshCommand.Delnode => $"pvecm delnode {node}",
@@ -1261,6 +1297,7 @@ public static partial class NodeSshRules
         NodeSshCommand.CephBalancerUpmap => "ceph balancer mode upmap && ceph balancer on",
         NodeSshCommand.BootFacts => "df -Pk /boot /boot/efi ; proxmox-boot-tool status ; efibootmgr ; cat /proc/spl/kstat/zfs/arcstats",
         NodeSshCommand.DmiMemory => "dmidecode -t memory",
+        NodeSshCommand.PackagesBusy => "fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock",
         NodeSshCommand.VhostFacts => "cat /sys/module/vhost/parameters/max_mem_regions",
         NodeSshCommand.CephOkToStop => "ceph osd ok-to-stop <n° des OSD>  (mon, mds : idem)",
         NodeSshCommand.ZfsArcMax => "echo <octets> > /sys/module/zfs/parameters/zfs_arc_max ; options zfs zfs_arc_max=<octets> dans /etc/modprobe.d/zfs.conf ; update-initramfs -u -k all (racine sur ZFS)",
@@ -1339,11 +1376,12 @@ public static partial class NodeSshRules
         : throw new ArgumentException("clé de signature invalide", nameof(signingKey))).Replace("@SCRIPTHASH@", ScriptHash, StringComparison.Ordinal)
         .Replace("@SIGNKEY@", signingKey ?? "", StringComparison.Ordinal);
 
-    private static string NodeScriptBody() => WithZfsArc(WithCephCleanup(WithCrushRules(WithBootCeph(WithDistUpgrade(WithSed(WithHealthGestures(WithCorosync(WithDependencies(WithCephRescue(WithStorageIo(WithCephUpgrade(WithSnippets(WithPackages(WithGuestRun(WithDefender(WithSoftware(BaseScript())))))))))))))))));
+    private static string NodeScriptBody() => _MaintenanceBody.Value.Replace("@VERSION@", ScriptVersionText, StringComparison.Ordinal);
 
     /// <summary>
-    ///     Body of the maintenance script: embedded file <c>Scripts/wilco-maintenance.sh</c>, read once. The @…@ markers are replaced
-    ///     here; the function slots (@CEPHCOMMANDS@…) are filled by the <c>With*</c> methods.
+    ///     Body of the maintenance script: embedded file <c>Scripts/wilco-maintenance.sh</c>, read once. This file is shared with the
+    ///     other wilco application, byte for byte: only its marks @VERSION@, @SCRIPTHASH@ and @SIGNKEY@ are filled here. The limits it
+    ///     carries are written in it. Any change of its text raises the version in <c>Scripts/node_script.txt</c>.
     /// </summary>
     private static readonly Lazy<string> _MaintenanceBody = new(ReadMaintenanceBody);
 
@@ -1354,23 +1392,6 @@ public static partial class NodeSshRules
         using var reader = new StreamReader(stream, new UTF8Encoding(false));
         return reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n');
     }
-
-    private static string BaseScript() =>
-        _MaintenanceBody.Value
-            .Replace("@VERSION@", ScriptVersionText, StringComparison.Ordinal)
-            .Replace("@SCRIPT@", ScriptPath, StringComparison.Ordinal)
-            .Replace("@SIGMARKER@", NodeScriptSigning.Marker, StringComparison.Ordinal)
-            .Replace("@MAXHOPS@", RouteMaxHops.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXWAIT@", RouteMaxWait.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXTARGETS@", RouteMaxTargets.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXGUESTS@", ListenMaxGuests.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXDIRS@", DirsMaxEntries.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXPATH@", DirsMaxPath.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXREDIRS@", ListenMaxRedirects.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXMINUTES@", HelperScriptRules.MaxMinutesLimit.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@HELPERBASE@", HelperScriptRules.ScriptBase, StringComparison.Ordinal)
-            .Replace("@MINREVERT@", NetRevertMinSeconds.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("@MAXREVERT@", NetRevertMaxSeconds.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
     /// <summary>
     ///     Command to paste as root on each node or PBS: installs the restricted script, then the key line in

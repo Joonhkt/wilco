@@ -9,6 +9,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Controllers;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 using Wilco.Api.Tests.Support;
 
@@ -27,6 +28,7 @@ public sealed class ActionPlanRunnerTests
     private DatacenterRecord _Datacenter = null!;
     private ActionPlanRunner _Runner = null!;
     private IMaintenanceService _Maintenance = null!;
+    private MaintenanceRegistry _Maintenances = null!;
     private readonly IClusterPowerService _ClusterPower = Substitute.For<IClusterPowerService>();
     private readonly IClusterNodeOpsService _NodeOps = Substitute.For<IClusterNodeOpsService>();
     private IPbsServerRepository _PbsServers = null!;
@@ -60,19 +62,108 @@ public sealed class ActionPlanRunnerTests
         _Maintenance = Substitute.For<IMaintenanceService>();
         _Audit = Substitute.For<IAuditService>();
         _Runner = new ActionPlanRunner(_Inventory, _Guests, _Packages, _Maintenance, _Hardware, Substitute.For<IToolsService>(),
-            Substitute.For<INodeSshService>(), Substitute.For<INodeTuningService>(), Substitute.For<IHostBackupService>(), _ClusterPower, _NodeOps, _Ceph, Substitute.For<IPbsService>(), Substitute.For<IDockerService>(), Substitute.For<IDatacenterActionsService>(), Substitute.For<IPbsHostService>(), _Tracker, _Jobs, _Arming, _PbsServers, _Resolver,
-            _Audit, settings, TimeProvider.System, NullLogger<ActionPlanRunner>.Instance);
+            Substitute.For<INodeTuningService>(), Substitute.For<IHostBackupService>(), _ClusterPower, _NodeOps, _Ceph, Substitute.For<IPbsService>(), Substitute.For<IDockerService>(), Substitute.For<IDatacenterActionsService>(), Substitute.For<IPbsHostService>(), _Tracker, _Jobs, _Arming, _PbsServers, _Resolver,
+            _Audit, settings, TimeProvider.System, NullLogger<ActionPlanRunner>.Instance, maintenances: _Maintenances = new MaintenanceRegistry(_Jobs, Substitute.For<IProxmoxClientFactory>()));
     }
 
     private static ActionPlanRun Run(params ActionStepDto[] steps) => new(1, "Nuit", "dc1", [101, 102, 103],
         steps.Length == 0 ? [new ActionStepDto { Kind = ActionStepKind.Reboot }] : steps, DateTimeOffset.UtcNow, DatacenterProtection.Production,
         new AppUser("u1", "u1@x", [], null, null), new AccessInputs("u1", "u1@x", [], []));
 
+    /// <summary>The same, left at its set time under the approval of its author.</summary>
+    private static ActionPlanRun Approved(ActionPlanRun run) => run with { User = run.User with { Automated = true }, ApprovedBy = ScheduleArmedBy.Code };
+
     private static JobStepContext Context(List<string> messages) => new("job1", 0, m =>
     {
         messages.Add(m);
         return Task.CompletedTask;
     }, _ => Task.CompletedTask);
+
+    /// <summary>Two runs at once would go back twice to "the last snapshot", or cut a VM twice.</summary>
+    [Test]
+    public async Task LaunchAsync_WhenTheFormerRunOfTheScheduleIsNotFinished_ShouldRefuseUntilItEnds()
+    {
+        _Arming.IsArmed("u1", _Datacenter).Returns(true);
+        var job = new JobDto { Id = "job1", Title = "t", Tool = ToolIds.ActionPlanner, DatacenterId = "dc1", DatacenterName = "DC 1", RequestedBy = "u1@x" };
+        _Jobs.Get("job1").Returns(job with { State = JobState.Running });
+
+        var first = await _Runner.LaunchAsync(Run(), CancellationToken.None);
+        var second = await _Runner.LaunchAsync(Run(), CancellationToken.None);
+        var other = await _Runner.LaunchAsync(Run() with { ScheduleId = 2 }, CancellationToken.None);
+        _Jobs.Get("job1").Returns(job with { State = JobState.Ok });
+        var after = await _Runner.LaunchAsync(Run(), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Job, Is.Not.Null);
+            Assert.That(second.Job, Is.Null, "le passage précédent tourne encore");
+            Assert.That(second.Refusal, Does.Contain("précédent"));
+            Assert.That(other.Job, Is.Not.Null, "une autre programmation n'attend pas");
+            Assert.That(after.Job, Is.Not.Null);
+        });
+    }
+
+    /// <summary>The first failure stops the node: the message names the VM that failed and those that were not handled.</summary>
+    [TestCase(202, "Échec sur vm202 (202) : ", "plein. La suite du nœud n'a pas été traitée : vm203 (203)", new[] { 201, 202 })]
+    [TestCase(201, "Échec sur vm201 (201) : ", "plein. La suite du nœud n'a pas été traitée :\nvm202 (202)\nvm203 (203)", new[] { 201 })]
+    [TestCase(203, "Échec sur vm203 (203) : ", "plein.", new[] { 201, 202, 203 })]
+    public async Task NodeStep_WhenAVmFails_ShouldStopThereAndNameTheRest(int failing, string start, string end, int[] handled)
+    {
+        List<int> moved = [];
+        _Arming.IsArmed("u1", _Datacenter).Returns(true);
+        _Resolver.ResolveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new EffectiveAccessDto { PrincipalId = "u1", Grants = [new AccessGrant(Capabilities.VmDisks, ScopeType.All, null, null)] });
+        _Inventory.GetNodesAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([new NodeSummary { DatacenterId = "dc1", DatacenterName = "DC 1", Name = "pve1" }]);
+        _Inventory.GetGuestsAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([Guest(203), Guest(201), Guest(202)]);
+        _Inventory.FindGuestAsync("dc1", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c => new GuestContext(_Datacenter, Guest(c.ArgAt<int>(1))));
+        _Guests.GetDetailAsync("dc1", Arg.Any<int>(), false, Arg.Any<CancellationToken>()).Returns(c => new GuestDetailDto
+        {
+            Datacenter = new DatacenterRef("dc1", "DC 1", DatacenterProtection.Production), Summary = Guest(c.ArgAt<int>(1)),
+            Disks = [new GuestDisk { Key = "scsi0", Storage = "local", Movable = true }]
+        });
+        _Guests.MoveDisksAsync("dc1", Arg.Any<int>(), Arg.Any<MoveDisksRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(c =>
+        {
+            moved.Add(c.ArgAt<int>(1));
+            return c.ArgAt<int>(1) == failing ? throw ApiException.InvalidState("Stockage plein.") : FinishedJob();
+        });
+        await _Runner.LaunchAsync(Run(new ActionStepDto { Kind = ActionStepKind.MoveDisks, Storage = "fast" }) with { VmIds = [], TargetKind = PlanTargetKind.Node, NodeNames = ["pve1"] },
+            CancellationToken.None);
+        var steps = (IReadOnlyList<JobStep>)_Jobs.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IJobRunner.StartAsync)).GetArguments()[4]!;
+
+        var error = (await Assert.ThrowsAsync<InvalidOperationException>(() => steps.Single().Run!(Context([]), CancellationToken.None)))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error.Message, Does.StartWith(start).And.EndWith(end));
+            Assert.That(moved, Is.EqualTo(handled), "les suivantes ne sont pas touchées");
+        });
+    }
+
+    /// <summary>A node says once, at its end, how many actions were done on all its VMs.</summary>
+    [Test]
+    public async Task NodeStep_WhenSeveralVmsAreHandled_ShouldCountTheirActionsTogether()
+    {
+        _Arming.IsArmed("u1", _Datacenter).Returns(true);
+        _Resolver.ResolveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new EffectiveAccessDto { PrincipalId = "u1", Grants = [new AccessGrant(Capabilities.VmDisks, ScopeType.All, null, null)] });
+        _Inventory.GetNodesAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([new NodeSummary { DatacenterId = "dc1", DatacenterName = "DC 1", Name = "pve1" }]);
+        _Inventory.GetGuestsAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([Guest(201), Guest(202)]);
+        _Inventory.FindGuestAsync("dc1", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns(c => new GuestContext(_Datacenter, Guest(c.ArgAt<int>(1))));
+        _Guests.GetDetailAsync("dc1", Arg.Any<int>(), false, Arg.Any<CancellationToken>()).Returns(c => new GuestDetailDto
+        {
+            Datacenter = new DatacenterRef("dc1", "DC 1", DatacenterProtection.Production), Summary = Guest(c.ArgAt<int>(1)),
+            Disks = [new GuestDisk { Key = "scsi0", Storage = "local", Movable = true }]
+        });
+        _Guests.MoveDisksAsync("dc1", Arg.Any<int>(), Arg.Any<MoveDisksRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(_ => FinishedJob());
+        await _Runner.LaunchAsync(Run(new ActionStepDto { Kind = ActionStepKind.MoveDisks, Storage = "fast" }) with { VmIds = [], TargetKind = PlanTargetKind.Node, NodeNames = ["pve1"] },
+            CancellationToken.None);
+        var steps = (IReadOnlyList<JobStep>)_Jobs.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IJobRunner.StartAsync)).GetArguments()[4]!;
+        var messages = new List<string>();
+
+        await steps.Single().Run!(Context(messages), CancellationToken.None);
+
+        Assert.That(messages.Where(m => m.StartsWith("Terminé", StringComparison.Ordinal)), Is.EqualTo(new[] { "Terminé : 2 actions faites" }));
+    }
 
     [Test]
     public async Task RunChainAsync_WhenMoveDisks_ShouldKeepTheOldVolumes()
@@ -101,12 +192,16 @@ public sealed class ActionPlanRunnerTests
             ("RunChainAsync_WhenTheFinishedEventIsMissed_ShouldReadTheJobStateAgain", RunChainAsync_WhenTheFinishedEventIsMissed_ShouldReadTheJobStateAgain),
             ("RunChainAsync_WhenAnActionFails_ShouldStopThisVmOnly", RunChainAsync_WhenAnActionFails_ShouldStopThisVmOnly),
             ("RunChainAsync_WhenRollbackLastDeleteWithoutSnapshotInTheChain_ShouldUseTheLatestOfTheVmThenDeleteIt", RunChainAsync_WhenRollbackLastDeleteWithoutSnapshotInTheChain_ShouldUseTheLatestOfTheVmThenDeleteIt),
+            ("LaunchAsync_WhenASnapshotIsTakenAfterTheStart_ShouldGoBackToTheOneOfTheStart", LaunchAsync_WhenASnapshotIsTakenAfterTheStart_ShouldGoBackToTheOneOfTheStart),
+            ("RunChainAsync_WhenTheSnapshotsWereUnreadableAtTheStart_ShouldFailWithoutGoingBack", RunChainAsync_WhenTheSnapshotsWereUnreadableAtTheStart_ShouldFailWithoutGoingBack),
+            ("LaunchAsync_WhenMadeByAKey_ShouldStartTheJobUnderTheKey", LaunchAsync_WhenMadeByAKey_ShouldStartTheJobUnderTheKey),
             ("RunObjectStepAsync_WhenCephAlign_ShouldAlignEachNodeBehindInTurn", RunObjectStepAsync_WhenCephAlign_ShouldAlignEachNodeBehindInTurn),
             ("LaunchAsync_WhenThePbsFunctionIsOnlyOnTheDatacenter_ShouldRefuse", LaunchAsync_WhenThePbsFunctionIsOnlyOnTheDatacenter_ShouldRefuse),
             ("LaunchAsync_WhenDatacenterTarget_ShouldReadItsVmsOfTheMoment", LaunchAsync_WhenDatacenterTarget_ShouldReadItsVmsOfTheMoment),
             ("LaunchAsync_WhenClusterTarget_ShouldRunOneObjectStep", LaunchAsync_WhenClusterTarget_ShouldRunOneObjectStep),
             ("ActionPlannerController_WhenMutating_ShouldRequireScheduleRolesAndStrictLimit", () => { ActionPlannerController_WhenMutating_ShouldRequireScheduleRolesAndStrictLimit(); return Task.CompletedTask; }),
             ("RunNodeStepAsync_WhenNodeStarted_ShouldWaitUntilItIsOnline", RunNodeStepAsync_WhenNodeStarted_ShouldWaitUntilItIsOnline),
+            ("RunNodeStepAsync_WhenItStopsANode_ShouldLeaveItsStartFree", RunNodeStepAsync_WhenItStopsANode_ShouldLeaveItsStartFree),
             ("RunChainAsync_WhenThePackagesJobEndsInWarning_ShouldGoOn", RunChainAsync_WhenThePackagesJobEndsInWarning_ShouldGoOn),
             ("RunChainAsync_WhenVmDeleted_ShouldReportAndSkip", RunChainAsync_WhenVmDeleted_ShouldReportAndSkip),
             ("LaunchAsync_WhenArmed_ShouldStartOneJobWithOneStepPerVm", LaunchAsync_WhenArmed_ShouldStartOneJobWithOneStepPerVm),
@@ -118,9 +213,12 @@ public sealed class ActionPlanRunnerTests
             ("LaunchAsync_WhenThePbsWasNotMemorizedArmed_ShouldKeepTheFormerBehaviourWithoutHoldingThePbs", LaunchAsync_WhenThePbsWasNotMemorizedArmed_ShouldKeepTheFormerBehaviourWithoutHoldingThePbs),
             ("LaunchAsync_WhenThePbsWasArmedButTheDatacenterIsNot_ShouldStillRefuse", LaunchAsync_WhenThePbsWasArmedButTheDatacenterIsNot_ShouldStillRefuse),
             ("RunNodeStepAsync_WhenNodeCertificate_ShouldRenewThatNodeOnly", RunNodeStepAsync_WhenNodeCertificate_ShouldRenewThatNodeOnly),
+            ("RunNodeStepAsync_WhenNodeSshScript_ShouldUpdateThatNodeInAJobOfItsOwn", RunNodeStepAsync_WhenNodeSshScript_ShouldUpdateThatNodeInAJobOfItsOwn),
+            ("RunNodeStepAsync_WhenTheScriptIsUpToDate_ShouldSkip", RunNodeStepAsync_WhenTheScriptIsUpToDate_ShouldSkip),
             ("LaunchAsync_WhenNodesTarget_ShouldRunOneStepPerNodeOneAtATime", LaunchAsync_WhenNodesTarget_ShouldRunOneStepPerNodeOneAtATime),
             ("LaunchAsync_WhenRightWithdrawn_ShouldRefuse", LaunchAsync_WhenRightWithdrawn_ShouldRefuse),
             ("LaunchAsync_WhenTheKeyThatMadeItIsRevoked_ShouldRefuseAndAuditItAsTheKeys", LaunchAsync_WhenTheKeyThatMadeItIsRevoked_ShouldRefuseAndAuditItAsTheKeys),
+            ("LaunchAsync_WhenAKeyMadeItAndOnlyItsPersonIsArmed_ShouldRefuse", LaunchAsync_WhenAKeyMadeItAndOnlyItsPersonIsArmed_ShouldRefuse),
             ("LaunchAsync_WhenTheKeyNoLongerOpensTheGesture_ShouldRefuseAndAuditItAsTheKeys", LaunchAsync_WhenTheKeyNoLongerOpensTheGesture_ShouldRefuseAndAuditItAsTheKeys),
             ("RunNodeStepAsync_WhenNodeStaysOffline_ShouldFailAfterTheDelay", () => { RunNodeStepAsync_WhenNodeStaysOffline_ShouldFailAfterTheDelay(); return Task.CompletedTask; }));
 
@@ -128,16 +226,14 @@ public sealed class ActionPlanRunnerTests
         {
             var server = TestData.Datacenter("pbs1");
             _PbsServers.GetAsync("pbs1", Arg.Any<CancellationToken>()).Returns(server);
-            _Arming.IsArmed("u1", _Datacenter).Returns(true);
-            _Arming.IsArmed("u1", server).Returns(false);
 
             IReadOnlyList<JobStep> steps = [];
             _Jobs.StartAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<DatacenterRecord>(), Arg.Any<AppUser>(), Arg.Do<IReadOnlyList<JobStep>>(s => steps = s), Arg.Any<int>(),
                 Arg.Any<string?>(), Arg.Any<global::Entities.Services.OperationCode?>()).Returns(new JobDto { Id = "job1", Title = "t", Tool = ToolIds.ActionPlanner, DatacenterId = "dc1", DatacenterName = "DC 1", RequestedBy = "u1@x" });
 
-            var launch = await _Runner.LaunchAsync(PbsRun(pbsArmed: true), CancellationToken.None);
+            var launch = await _Runner.LaunchAsync(Approved(PbsRun(pbsArmed: true)), CancellationToken.None);
             // Nothing is set after the launch (the job is already running); the PBS guard is set by the step, before its first write.
-            var afterLaunch = _Arming.ReceivedCalls().Count(c => c.GetMethodInfo().Name is nameof(IArmingService.HoldForJob) or nameof(IArmingService.HoldForScheduledJob));
+            var afterLaunch = _Arming.ReceivedCalls().Count(c => (string?)c.GetArguments().FirstOrDefault() == "job1");
             // The step then fails on the fake PBS service: only the guard, set before, matters.
             await Assert.ThatAsync(() => steps[0].Run!(Context([]), CancellationToken.None), Throws.InstanceOf<InvalidOperationException>());
 
@@ -162,8 +258,7 @@ public sealed class ActionPlanRunnerTests
             var messages = new List<string>();
             await _Runner.RunChainAsync(run, new AppUser("u1", "u1@x", [], null, null), 101, "t", Context(messages), timeout.Token);
 
-            Assert.That(messages[^1], Is.EqualTo(string.Format(System.Globalization.CultureInfo.CurrentCulture,
-                global::Entities.Resources.Messages.ActionPlanner_Step_Done, 1)));
+            Assert.That(messages[^1], Is.EqualTo("Terminé : 1 action faite"));
         }
 
         async Task RunChainAsync_WhenAnActionFails_ShouldStopThisVmOnly()
@@ -186,18 +281,60 @@ public sealed class ActionPlanRunnerTests
         async Task RunChainAsync_WhenRollbackLastDeleteWithoutSnapshotInTheChain_ShouldUseTheLatestOfTheVmThenDeleteIt()
         {
             _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(_Datacenter, Guest(101)));
-            _Guests.GetSnapshotsAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns([
-                new SnapshotDto { Name = "ancien", Created = DateTimeOffset.UtcNow.AddDays(-2) }, new SnapshotDto { Name = "recent", Created = DateTimeOffset.UtcNow }
-            ]);
+            var recent = new SnapshotDto { Name = "recent", Created = DateTimeOffset.UtcNow };
             _Guests.RollbackSnapshotAsync("dc1", 101, "recent", Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new OperationResult());
-            _Guests.DeleteSnapshotAsync("dc1", 101, "recent", "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new OperationResult());
+            _Guests.DeleteSnapshotAsync("dc1", 101, "recent", "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>(), recent.Created).Returns(new OperationResult());
 
-            await _Runner.RunChainAsync(Run(new ActionStepDto { Kind = ActionStepKind.RollbackLastDelete }), new AppUser("u1", "u1@x", [], null, null), 101, "t",
+            await _Runner.RunChainAsync(Run(new ActionStepDto { Kind = ActionStepKind.RollbackLastDelete }) with { LastSnapshots = new Dictionary<int, SnapshotsAtStart> { [101] = new(recent, recent.Created) } }, new AppUser("u1", "u1@x", [], null, null), 101, "t",
                 Context([]), CancellationToken.None);
 
-            await _Guests.Received(1).RollbackSnapshotAsync("dc1", 101, "recent", Arg.Is<SnapshotRollbackRequest>(r => r.StartAfter && r.ConfirmName == "vm101"),
+            await _Guests.Received(1).RollbackSnapshotAsync("dc1", 101, "recent", Arg.Is<SnapshotRollbackRequest>(r => r.StartAfter && r.ConfirmName == "vm101" && r.Created == recent.Created),
                 Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
-            await _Guests.Received(1).DeleteSnapshotAsync("dc1", 101, "recent", "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+            await _Guests.Received(1).DeleteSnapshotAsync("dc1", 101, "recent", "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>(), recent.Created);
+        }
+
+        async Task LaunchAsync_WhenASnapshotIsTakenAfterTheStart_ShouldGoBackToTheOneOfTheStart()
+        {
+            _Arming.IsArmed("u1", _Datacenter).Returns(true);
+            _Inventory.GetGuestsAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([Guest(101)]);
+            _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(_Datacenter, Guest(101)));
+            _Guests.GetSnapshotsAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns([new SnapshotDto { Name = "wanted", Created = DateTimeOffset.UtcNow.AddDays(-1) }]);
+            _Guests.RollbackSnapshotAsync("dc1", 101, Arg.Any<string>(), Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new OperationResult());
+
+            var launch = await _Runner.LaunchAsync(Run(new ActionStepDto { Kind = ActionStepKind.RollbackLast }) with { VmIds = [101] }, CancellationToken.None);
+            var steps = (IReadOnlyList<JobStep>)_Jobs.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IJobRunner.StartAsync)).GetArguments()[4]!;
+            // Somebody takes a snapshot while the job waits for its turn.
+            _Guests.GetSnapshotsAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns([
+                new SnapshotDto { Name = "wanted", Created = DateTimeOffset.UtcNow.AddDays(-1) }, new SnapshotDto { Name = "later", Created = DateTimeOffset.UtcNow }
+            ]);
+            await steps[0].Run!(Context([]), CancellationToken.None);
+
+            Assert.That(launch.Job, Is.Not.Null, launch.Refusal);
+            await _Guests.Received(1).RollbackSnapshotAsync("dc1", 101, "wanted", Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+            await _Guests.DidNotReceive().RollbackSnapshotAsync("dc1", 101, "later", Arg.Any<SnapshotRollbackRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+        }
+
+        async Task RunChainAsync_WhenTheSnapshotsWereUnreadableAtTheStart_ShouldFailWithoutGoingBack()
+        {
+            _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(_Datacenter, Guest(101)));
+            _Guests.GetSnapshotsAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns([new SnapshotDto { Name = "recent", Created = DateTimeOffset.UtcNow }]);
+
+            await Assert.ThatAsync(() => _Runner.RunChainAsync(Run(new ActionStepDto { Kind = ActionStepKind.RollbackLast }) with { LastSnapshots = new Dictionary<int, SnapshotsAtStart>() },
+                new AppUser("u1", "u1@x", [], null, null), 101, "t", Context([]), CancellationToken.None), Throws.Exception);
+
+            await _Guests.DidNotReceiveWithAnyArgs().RollbackSnapshotAsync(default!, default, default!, default!, default!, default);
+        }
+
+        async Task LaunchAsync_WhenMadeByAKey_ShouldStartTheJobUnderTheKey()
+        {
+            _Resolver.KeyNowAsync(7, Arg.Any<CancellationToken>()).Returns(new KeyNow(true, null, "plan"));
+            _Arming.IsArmed(AppUser.ArmingIdOf("u1", 7), _Datacenter).Returns(true);
+
+            var launch = await _Runner.LaunchAsync(Run() with { Inputs = new AccessInputs("u1", "u1@x", [], [], null, 7) }, CancellationToken.None);
+            var user = (AppUser)_Jobs.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IJobRunner.StartAsync)).GetArguments()[3]!;
+
+            Assert.That(launch.Job, Is.Not.Null, launch.Refusal);
+            Assert.That((user.TokenId, user.ArmingId), Is.EqualTo(((long?)7, AppUser.ArmingIdOf("u1", 7))));
         }
 
         async Task RunObjectStepAsync_WhenCephAlign_ShouldAlignEachNodeBehindInTurn()
@@ -280,6 +417,29 @@ public sealed class ActionPlanRunnerTests
             await _Inventory.Received(2).GetNodesAsync(_Datacenter, Arg.Any<CancellationToken>());
         }
 
+        // Stopped in the evening, started in the morning: the maintenance of the stop stays open until the node is back.
+        async Task RunNodeStepAsync_WhenItStopsANode_ShouldLeaveItsStartFree()
+        {
+            _Jobs.Get("stop").Returns(Job("stop", JobState.Waiting));
+            _Jobs.Get("hand").Returns(Job("hand", JobState.Waiting));
+            _Maintenance.StartAsync("dc1", "pve1", Arg.Any<MaintenanceRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>(), true).Returns(_ =>
+            {
+                _Maintenances.Register("dc1", "pve1", "stop");
+                return Job("stop", JobState.Running);
+            });
+            var done = await _Runner.RunNodeStepAsync(Run() with { TargetKind = PlanTargetKind.Node }, new AppUser("u1", "u1@x", [], null, null), _Datacenter, "pve1",
+                new ActionStepDto { Kind = ActionStepKind.NodeShutdown }, "t", Context([]), CancellationToken.None);
+            _Maintenances.Register("dc1", "pve2", "hand");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(done, Is.True);
+                Assert.That(_Maintenances.Active("dc1", "pve1"), Is.Not.Null, "still in maintenance for everything else");
+                Assert.That(_Maintenances.StartRefusal("dc1", "pve1"), Is.Null);
+                Assert.That(_Maintenances.StartRefusal("dc1", "pve2"), Is.Not.Null);
+            });
+        }
+
         async Task RunChainAsync_WhenThePackagesJobEndsInWarning_ShouldGoOn()
         {
             _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(_Datacenter, Guest(101)));
@@ -328,6 +488,18 @@ public sealed class ActionPlanRunnerTests
             Assert.That(launch.Refusal, Does.Contain("ci"));
             await _Jobs.DidNotReceiveWithAnyArgs().StartAsync(default!, default!, default!, default!, default!, default, default, default);
             AssertAuditedAsKeyRefusal();
+        }
+
+        // The person's arming is for what they do themselves, never for what one of their keys has scheduled.
+        async Task LaunchAsync_WhenAKeyMadeItAndOnlyItsPersonIsArmed_ShouldRefuse()
+        {
+            _Arming.IsArmed("u1", _Datacenter).Returns(true);
+            _Resolver.KeyNowAsync(7, Arg.Any<CancellationToken>()).Returns(new KeyNow(true, null, "ci"));
+
+            var launch = await _Runner.LaunchAsync(Run() with { Inputs = new AccessInputs("u1", "u1@x", [], [], null, 7) }, CancellationToken.None);
+
+            Assert.That(launch.Job, Is.Null);
+            await _Jobs.DidNotReceiveWithAnyArgs().StartAsync(default!, default!, default!, default!, default!, default, default, default);
         }
 
         // Key tightened since scheduling: its limit of today (not that of the creation) closes the action.
@@ -391,8 +563,7 @@ public sealed class ActionPlanRunnerTests
                 CancellationToken.None);
             await _Guests.DidNotReceiveWithAnyArgs().PowerAsync(default!, default, default, default!, default);
             Assert.That(messages, Does.Contain(string.Format(System.Globalization.CultureInfo.CurrentCulture, global::Entities.Resources.Messages.ClusterPower_GuestAlreadyStopped, stopped.Name)));
-            Assert.That(messages, Does.Contain(string.Format(System.Globalization.CultureInfo.CurrentCulture, global::Entities.Resources.Messages.ActionPlanner_Step_Done, 0)));
-            Assert.That(messages, Does.Not.Contain(string.Format(System.Globalization.CultureInfo.CurrentCulture, global::Entities.Resources.Messages.ActionPlanner_Step_Done, 1)));
+            Assert.That(messages[^1], Is.EqualTo("Terminé : 0 action faite"));
         }
 
         async Task LaunchAsync_WhenNotArmed_ShouldRefuseWithoutJob()
@@ -435,6 +606,24 @@ public sealed class ActionPlanRunnerTests
             await _NodeOps.Received(1).StartCertificatesAsync("dc1", Arg.Any<AppUser>(), Arg.Any<CancellationToken>(), "pve1");
         }
 
+        async Task RunNodeStepAsync_WhenNodeSshScript_ShouldUpdateThatNodeInAJobOfItsOwn()
+        {
+            _NodeOps.StartScriptsAsync("dc1", Arg.Any<NodeScriptsRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(_ => FinishedJob());
+            Assert.That(await ScriptStepAsync(), Is.True);
+            await _NodeOps.Received(1).StartScriptsAsync("dc1", Arg.Is<NodeScriptsRequest>(r => r.Nodes.Single() == "pve1" && r.UpdateScript && !r.RemoveNag),
+                Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+        }
+
+        async Task RunNodeStepAsync_WhenTheScriptIsUpToDate_ShouldSkip()
+        {
+            _NodeOps.StartScriptsAsync("dc1", Arg.Any<NodeScriptsRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>())
+                .Returns<JobDto>(_ => throw ApiException.InvalidState(global::Entities.Resources.Messages.ClusterOps_NothingToDo));
+            Assert.That(await ScriptStepAsync(), Is.False);
+        }
+
+        Task<bool> ScriptStepAsync() => _Runner.RunNodeStepAsync(Run() with { TargetKind = PlanTargetKind.Node }, new AppUser("u1", "u1@x", [], null, null), _Datacenter, "pve1",
+            new ActionStepDto { Kind = ActionStepKind.NodeSshScript }, "t", Context([]), CancellationToken.None);
+
         async Task LaunchAsync_WhenNodesTarget_ShouldRunOneStepPerNodeOneAtATime()
         {
             _Arming.IsArmed("u1", _Datacenter).Returns(true);
@@ -472,6 +661,45 @@ public sealed class ActionPlanRunnerTests
 
     private static JobDto Job(string id, JobState state) =>
         new() { Id = id, Title = "MAJ", Tool = ToolIds.GuestPackages, DatacenterId = "dc1", DatacenterName = "DC 1", RequestedBy = "u1@x", State = state };
+
+    /// <summary>"Shut down, Back up, Start" whose backup fails: the VM is started again if it is still the same one, and the message says what became of it.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RunChainAsync_WhenTheBackupFailsAfterTheShutdown_ShouldStartTheSameVmAgainOrSayItIsOff(bool replaced)
+    {
+        GivenAVmShutDownThenABackupThatFails();
+        if (replaced)
+            _Guests.EnsureSameGuestAsync(Arg.Any<GuestIdentity?>(), Arg.Any<CancellationToken>(), true).ThrowsAsync(new GuestReplacedException("autre machine"));
+        _Guests.StartStoppedGuestAsync("dc1", 101, "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new StoppedGuestStart(true, "vm101 redémarrée."));
+        var run = Run(new ActionStepDto { Kind = ActionStepKind.Shutdown }, new ActionStepDto { Kind = ActionStepKind.Backup, Storage = "pbs" },
+            new ActionStepDto { Kind = ActionStepKind.Start });
+
+        var error = (await Assert.ThrowsAsync<InvalidOperationException>(() => _Runner.RunChainAsync(run, run.User, 101, "t", Context([]), CancellationToken.None)))!;
+
+        Assert.That(error.Message, Does.Contain("Stockage plein. ").And.EndWith(replaced ? "vm101, arrêtée par ce passage, n'a pas été redémarrée : autre machine" : "vm101 redémarrée."));
+        await _Guests.Received(replaced ? 0 : 1).StartStoppedGuestAsync("dc1", 101, "vm101", Arg.Any<AppUser>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>No "Start" in the sequence: never started by wilco, but said off.</summary>
+    [Test]
+    public async Task RunChainAsync_WhenTheBackupFailsAndNoStartWasPlanned_ShouldOnlySayTheVmIsOff()
+    {
+        GivenAVmShutDownThenABackupThatFails();
+        var run = Run(new ActionStepDto { Kind = ActionStepKind.Shutdown }, new ActionStepDto { Kind = ActionStepKind.Backup, Storage = "pbs" });
+
+        var error = (await Assert.ThrowsAsync<InvalidOperationException>(() => _Runner.RunChainAsync(run, run.User, 101, "t", Context([]), CancellationToken.None)))!;
+
+        Assert.That(error.Message, Does.EndWith("vm101, arrêtée par ce passage, reste éteinte."));
+        await _Guests.DidNotReceiveWithAnyArgs().StartStoppedGuestAsync(default!, default, default!, default!, default);
+    }
+
+    private void GivenAVmShutDownThenABackupThatFails()
+    {
+        _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(_Datacenter, Guest(101)));
+        _Guests.PowerAsync("dc1", 101, PowerAction.Shutdown, Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new OperationResult());
+        _Guests.BackupAsync("dc1", 101, Arg.Any<BackupRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).ThrowsAsync(ApiException.InvalidState("Stockage plein."));
+        _Guests.LiveStateAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestLiveState(false, false));
+    }
 
     private static GuestSummary Guest(int vmId) => new()
     {

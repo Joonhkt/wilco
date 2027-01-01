@@ -41,7 +41,7 @@ public sealed class GuestConfigIntegrationTests
 
         var response = await _Client.PutAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/guests/109/config", new GuestConfigUpdateRequest
         {
-            MemoryMb = before.MemoryMb + 2048, DiskResizes = [new DiskResize { Disk = "scsi0", AddGb = 10 }]
+            MemoryMb = before.MemoryMb + 2048, DiskResizes = [new DiskResize { Disk = "scsi0", AddGb = 10, FromBytes = disk.SizeBytes }]
         });
         var body = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
         Assert.That(body!.Success, Is.True, body.Error?.Message);
@@ -52,6 +52,45 @@ public sealed class GuestConfigIntegrationTests
         {
             Assert.That(after.MemoryMb, Is.EqualTo(before.MemoryMb + 2048));
             Assert.That(after.Disks.First(d => d.Key == "scsi0").SizeBytes, Is.EqualTo(disk.SizeBytes + (10L << 30)));
+        });
+    }
+
+    /// <summary>Without its starting size, a growth sent again would add up: refused, the current size said to write it.</summary>
+    [Test]
+    public async Task UpdateConfig_WhenAGrowthDoesNotSayItsStartingSize_ShouldRefuseAndSayTheCurrentOne()
+    {
+        var disk = (await GetGuestAsync(109)).Disks.First(d => d.Key == "scsi0");
+
+        var response = await _Client.PutAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/guests/109/config",
+            new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = "scsi0", AddGb = 1 }] }, ApiFactory.Json);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.BadRequest));
+            Assert.That(body!.Error!.Message, Does.Contain("fromBytes").And.Contain(disk.SizeBytes!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        });
+    }
+
+    /// <summary>Answer lost, growth asked again from the size shown before: the disk grows once.</summary>
+    [Test]
+    public async Task UpdateConfig_WhenTheSameGrowthIsSentTwice_ShouldGrowTheDiskOnce()
+    {
+        var shown = (await GetGuestAsync(108)).Disks.First(d => d.Key == "scsi0").SizeBytes;
+        var request = new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = "scsi0", AddGb = 5, FromBytes = shown }] };
+
+        using var first = await _Client.PutAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/guests/108/config", request);
+        await WaitUntilAsync(async () => (await GetGuestAsync(108)).Disks.First(d => d.Key == "scsi0").SizeBytes > shown);
+        using var again = await _Client.PutAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/guests/108/config", request);
+        if (again.IsSuccessStatusCode)
+            await WaitUntilAsync(async () => (await GetGuestAsync(108)).Disks.First(d => d.Key == "scsi0").SizeBytes > shown + (5L << 30));
+        var after = (await GetGuestAsync(108)).Disks.First(d => d.Key == "scsi0").SizeBytes;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(again.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(after, Is.EqualTo(shown + (5L << 30)));
         });
     }
 
@@ -445,6 +484,29 @@ public sealed class GuestConfigIntegrationTests
         });
     }
 
+    /// <summary>Grouped actions that stop VMs or remove a safeguard: a VM without the name that was shown is refused before anything.</summary>
+    [Test]
+    public async Task BulkGestures_WhenATargetHasNoShownName_ShouldRefuseWhatStopsOrRemovesASafeguard()
+    {
+        IReadOnlyList<GuestTarget> targets = [new GuestTarget { DatacenterId = _Datacenter.Id, VmId = 108 }];
+        async Task<HttpStatusCode> PostAsync(string path, object body)
+        {
+            using var response = await _Client.PostAsJsonAsync($"/api/guests/{path}", body, ApiFactory.Json);
+            return response.StatusCode;
+        }
+
+        var disabled = await PostAsync("bulk-ha", new BulkHaRequest { Action = BulkHaAction.Disabled, Targets = targets });
+        var disabledJob = await PostAsync("bulk-ha-job", new BulkHaRequest { Action = BulkHaAction.Disabled, Targets = targets });
+        var removed = await PostAsync("bulk-ha-job", new BulkHaRequest { Action = BulkHaAction.Remove, Targets = targets });
+        var unprotected = await PostAsync("bulk-protection-job", new BulkProtectionRequest { Protected = false, Targets = targets });
+        var ram = await PostAsync("bulk-ram-reduction", new BulkMemoryRequest
+        {
+            RestartNow = true, Items = [new GuestMemoryTarget { DatacenterId = _Datacenter.Id, VmId = 108, MemoryMb = 512 }]
+        });
+
+        Assert.That(new[] { disabled, disabledJob, removed, unprotected, ram }, Is.All.EqualTo(HttpStatusCode.BadRequest));
+    }
+
     /// <summary>
     ///     Proxmox protection: set from the page (no. 1139), it shows on the page and the Delete window refuses it in advance;
     ///     removed in bulk (a job, one step per VM, same number), it disappears.
@@ -453,7 +515,9 @@ public sealed class GuestConfigIntegrationTests
     public async Task SetProtection_WhenSetOnTheSheetThenRemovedInBulk_ShouldShowItRefuseDeleteThenClearIt()
     {
         int[] ids = [111, 108];
-        var targets = ids.Select(id => new GuestTarget { DatacenterId = _Datacenter.Id, VmId = id }).ToList();
+        var targets = new List<GuestTarget>();
+        foreach (var id in ids)
+            targets.Add(new GuestTarget { DatacenterId = _Datacenter.Id, VmId = id, Name = (await GetGuestAsync(id)).Summary.Name });
 
         using var set = await _Client.PutAsJsonAsync($"/api/datacenters/{_Datacenter.Id}/guests/111/protection", new GuestProtectionRequest { Protected = true });
         var setBody = (await set.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!;

@@ -236,6 +236,33 @@ public sealed class CephConsistencyIntegrationTests
         });
     }
 
+    [TestCase("mon-dir:pve-node-03")]
+    [TestCase("conf")]
+    public async Task Repair_WhenCephNoLongerAnswersAtTheStep_ShouldFailAndTouchNothing(string issue)
+    {
+        var dc = await SetUpAsync();
+        var state = _Factory.FakePveState;
+        state.LeaveStaleMonitor("pve-node-03", directory: true);
+        // Read for the launch, then no longer: an empty list of monitors proves nothing.
+        (state.UnreadableThen, state.UnreadableAfter) = ("/ceph/", "/ceph/cfg/raw");
+        JobDto job;
+        try
+        {
+            job = await WaitAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/consistency/repair", new CephRepairRequest { IssueId = issue })).Id);
+        }
+        finally
+        {
+            (state.UnreadableAfter, state.UnreadablePath) = (null, null);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.EqualTo(JobState.Error), Steps(job));
+            Assert.That(state.CephDirsSetAside, Is.Empty);
+            Assert.That(state.CephConfWrites, Is.Empty);
+        });
+    }
+
     [Test]
     public async Task Repair_WhenTheKeyIsNotReadyOnTheNodes_ShouldStillSayTheConfGapButNotRepairIt()
     {

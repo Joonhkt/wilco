@@ -105,6 +105,8 @@ No variable is required. To change a value, put it in the environment or in a `.
 | `WILCO_API_MEMOIRE`, `WILCO_API_PROCESSUS` | Maximum memory and processes of the API | 2g, 1024 |
 | `WILCO_WEB_MEMOIRE`, `WILCO_WEB_PROCESSUS` | Same for the interface | 1g, 512 |
 | `WILCO_PORTAIL_MEMOIRE`, `WILCO_PORTAIL_PROCESSUS` | Same for the portal | 512m, 256 |
+| `WILCO_POSTGRES_MEMOIRE` | Maximum memory of the PostgreSQL database | 1g |
+| `WILCO_JOURNAUX_TAILLE`, `WILCO_JOURNAUX_FICHIERS` | Log of each container: size of a file and number of files kept, the oldest goes first | 10m, 5 |
 | `WILCO_SCRIPTS_AUTO` | `true`: at startup, the scripts of nodes and PBS older than {app} are updated ([Maintenance SSH key](integrations.md#cle-ssh-de-maintenance)) | `false` |
 
 - **API memory**: the .NET heap is capped at 75% of `WILCO_API_MEMOIRE`, the rest is for native code (SSH, TLS). Under load, raise `WILCO_API_MEMOIRE` (3g) rather than lowering this cap. A pause longer than 500 ms is written to the log (“Pause de l'API”, settings `observabilite.pauses.*`).
@@ -185,7 +187,7 @@ The portal starts with the kit, once the core is healthy. It has no database and
 - Each gesture runs with the client's Proxmox account, `wilco-client-<code>@wilco`, limited to its pool. [Proxmox identities](architecture.md#identites-proxmox) must be on for the clients' datacenter, and “See the preparation” replayed (`wilco-portail` role). Otherwise, gestures are refused and Health says so.
 - **Restore** is not allowed by default: tick it in Settings › Security › *Gestures allowed to clients*.
 - **Current limit**: Proxmox also asks for `Datastore.AllocateSpace` on the backup and server storages. The client's account does not have this right, so a restore through the portal is refused until that right is decided.
-- Clients only see the backups made since the server was created, within the limit of *Backups shown to clients*. Only one restore runs at a time per server.
+- Clients only see the backups made since the server was created, within the limit of *Backups shown to clients*. On a storage used by several datacenters, a backup whose origin is not proven stays hidden. Only one restore runs at a time per server.
 - **Alongside** (recommended, “À côté” on the portal) creates a “<server>-restauration” copy in the client's pool.
 - **In place** (“Sur place”) stops the server then replaces it, **with no way back**. The client retypes the name to confirm, and the **Stop** gesture must be allowed. {app} waits 120 s for the stop (*Wait for shutdown before an in-place restore*).
 
@@ -201,13 +203,17 @@ The local connector, shipped with the stack, serves the datacenters that the sta
 
 Each one opens the tunnel to the core itself, on port **7424** (mTLS, internal CA only), with no inbound port. This section shows how to install it, update it and manage its certificates.
 
-1. Open the tunnel in Settings › Connectors, with the core address as seen from the productions: `wss://<core name>:7424/tunnel`. In the firewall, open 7424 to the production VMs only.
+1. Open the tunnel in Settings › Security: tick *Other-site connectors: listener open*, and give the core address as seen from the productions, `wss://<core name>:7424/tunnel`. Then restart {app}. In the firewall, open 7424 to the production VMs only.
 2. In *Administration*, click *Add a production*. Copy the `docker run … enroler …` command shown onto the VM, then compare the linking code. To prepare the VM, see [First steps](premiers-pas.md#connecteur-d-une-prod).
 
 - The token in the command works only once, for one hour. The CA fingerprint is pinned in it.
+- **Self-signed certificate** (the default one): add `--empreinte-tls <fingerprint>` at the end of the command. The fingerprint is given by `docker compose logs web | grep "empreinte SHA-256"`, on the {app} server.
+- The address after `--coeur` is the one of your browser: replace it if the VM reaches {app} under another name.
 - The image is `ghcr.io/<owner>/wilco-connecteur:<version>` (public), or the kit's own (`wilco-connecteur:<WILCO_VERSION>`, `WILCO_REGISTRY` in front). `WILCO_CONNECTEUR_IMAGE` changes the name quoted by the command.
 - **Production armed by [passkey](architecture.md#passkeys-archi)**: its administrator places the `passkeys.json` file (trusted public keys) on the VM, next to the certificate. They also set `OriginePasskeys`, the {app} address where the passkeys are signed.
+- **Client portal**: no client gesture is accepted until the administrator of the production writes two things in `connecteur.json`. These are the pools of the clients (`PoolsClients`, on the datacenter) and the gestures allowed (`securite.portail.gestes`, in `Reglages`). A server outside these pools is refused.
 - The counter of signed writes, `portees-comptees.json`, is in the data volume: back it up, never erase it.
+- A linked production stays served by its connector, even a stopped one: no screen gives it back to the local connector yet.
 
 The connector installs in three ways. *Add a production* shows the enrolment command of each, in the *Docker* and *LXC* tabs.
 
@@ -249,7 +255,15 @@ As root on a Proxmox node, run the command of the *LXC* tab: `bash -c "$(curl -f
 - It asks its questions with default values. You can also give variables (`CTID`, `STOCKAGE`, `PONT`, `IP`), all listed by `--aide`.
 - The script address is set in *Settings › Security › Connector LXC install script*. If it is empty, the *LXC* tab shows the `pct exec` command.
 
+### SSH keys of the nodes {#connecteur-cles-hotes}
+
+- The connector has its own maintenance key: **Create the key** in Integrations is not needed for the nodes it serves.
+- At the first read of a node, the connector keeps its host key in `cles-hotes.json`, in its state folder. Before that, it refuses any command that changes the node: click **Try** first in [Integrations](integrations.md).
+- Another key is then refused. If the node was reinstalled, remove its line from this file, then click **Forget** and **Try** in Integrations.
+
 ### Connector update {#connecteur-maj}
+
+Update the connector before the scripts of its nodes. An older connector may refuse the new script: until it is updated, the commands that change a node are refused too.
 
 The core shows the state and asks for **Update in the next window** ([{app} status](etat-wilco.md)). The connector VM is the one that decides:
 
@@ -268,7 +282,7 @@ On a Docker VM, the `wilco-connecteur-maj` tool runs every 5 minutes. In LXC the
 ### Core keys on the connector {#connecteur-cles-coeur}
 
 - An accepted rotation or a revocation is written in `/var/lib/wilco-connecteur/cles-coeur`, read before `/etc/wilco-connecteur`. The revocations of both folders add up. A new enrolment starts again from the key it receives.
-- To revoke the core key, run `wilco-connecteur revoquer-coeur` (LXC) or `docker compose --profile connecteur run --rm connecteur revoquer-coeur` (stack).
+- To revoke the core key, run `wilco-connecteur revoquer-coeur` (LXC) or `docker compose --profile connecteur run --rm connecteur revoquer-coeur` (stack). The link closes within about 2 seconds, with the open screens, terminals and file transfers, and stays closed until a new enrolment.
 - If this trust store is damaged, the connector refuses to start rather than going back to an older key. Restore it, delete it to start again from `/etc`, or enrol the connector again.
 
 ## Connecting the systems {#brancher-les-systemes}
@@ -329,12 +343,19 @@ There is no account to create. In *Status Pages › New Status Page*, create the
 
 ## Data and backup {#donnees-et-sauvegarde}
 
-Everything {app} keeps is in Docker volumes. Back up these four items together, because **they only work as a set**:
+Everything {app} keeps is in Docker volumes. One command backs up what it takes to get everything back:
 
-- the database, with `docker compose exec postgres pg_dump -U wilco wilco > wilco.sql`;
-- the `connecteur-data` volume, the **vault** of Proxmox tokens and keys: losing it means re-entering every token;
-- the `api-data` volume: linked connectors, passkeys and files of the app templates;
-- the `cles` volume (**database password, master key, signing key**), to keep separately, offline: without it, the database and the vault are unreadable.
+```sh
+deploy/backup.sh
+```
+
+{app} stops during the copy, then starts again. The backup goes to `../wilco-backups/<date>`, or to the folder given to the command. Its files **only work as a set**:
+
+- `wilco.dump`: the database;
+- `connecteur-data.tgz`: the **vault** of Proxmox tokens and keys. Losing it means re-entering every token;
+- `api-data.tgz`: linked connectors, passkeys and files of the app templates;
+- `env` and `version`: the version of {app} and its pinned images;
+- `cles.tgz` (**database password, master key, signing key**): move it elsewhere, offline. Without it, the database and the vault are unreadable.
 
 The other volumes:
 
@@ -348,12 +369,31 @@ The other volumes:
 
 ## Updating the application {#mise-a-jour-de-lapplication}
 
-First get the sources of the new version (`git pull`). An update then builds the new images and restarts the kit. Back up the database first ([Data and backup](#donnees-et-sauvegarde)).
+> **Back up first.** {app} 1.0.0-beta.3 does not start on a database updated by 1.0.0-beta.4 or later: without the backup, there is no way back.
+
+1. Get the sources of the new version (`git pull`).
+2. Back up, build the new images and restart the kit. If a step fails, the next ones do not run:
 
 ```sh
-deploy/build-images.sh <version> && WILCO_VERSION=<version> docker compose up -d
+deploy/backup.sh && deploy/build-images.sh <version> && WILCO_VERSION=<version> docker compose up -d
 ```
 
 - The script pins the new images in the `.env` ([Pinned images](#images-epinglees)).
 - The database is migrated when the API starts, and the volumes are kept.
 - If a client carries a reserved code (alerts, support), an application page would hide its record. The API log names it at start: give it a new code.
+
+### Going back to the version before {#revenir-a-la-version-d-avant}
+
+Everything done since the backup is lost. {app} is down during the operation.
+
+```sh
+deploy/restore.sh ../wilco-backups/<date>
+```
+
+- The script checks the whole backup before changing anything, and refuses a file that is missing or cut.
+- It then asks to type `yes`. Any other answer stops it, and nothing is changed.
+- It also backs up the present state, in `before-restore-<date>`, next to it.
+- At the end, it gives the commands that start the version before, with its sources and its images.
+- The keys (`cles`) do not change: the return is done on the original installation.
+
+If the version before does not start, `docker compose logs api` says why. "This database was updated…": the backup was not put back.

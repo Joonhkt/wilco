@@ -16,7 +16,7 @@ public sealed class StorageAddServiceTests
     {
         var pbs = Substitute.For<IPbsServerRepository>();
         pbs.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
-        return new StorageAddService(Substitute.For<IInventoryService>(), clients, pbs, null!, null!, null!, null!, TimeProvider.System,
+        return new StorageAddService(Substitute.For<IInventoryService>(), clients, pbs, null!, null!, null!, null!, null!, TimeProvider.System,
             NullLogger<StorageAddService>.Instance, (_, _) => Task.FromResult(resolved));
     }
 
@@ -45,7 +45,7 @@ public sealed class StorageAddServiceTests
         clients.CreateForTest(Arg.Any<Wilco.Connecteur.Proxmox.ProxmoxConnection>(), Arg.Any<Wilco.Connecteur.Proxmox.CertificateCapture>(),
                 Arg.Do<Func<DnsEndPoint, CancellationToken, ValueTask<Stream>>?>(c => connect = c))
             .Returns(_ => throw new InvalidOperationException("sonde arrêtée par le test"));
-        var service = new StorageAddService(Substitute.For<IInventoryService>(), clients, pbs, null!, null!, null!, null!, TimeProvider.System,
+        var service = new StorageAddService(Substitute.For<IInventoryService>(), clients, pbs, null!, null!, null!, null!, null!, TimeProvider.System,
             NullLogger<StorageAddService>.Instance, (_, _) => Task.FromResult(answers.Dequeue()));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.PbsFingerprintAsync("dc1", "pbs.example.test", CancellationToken.None));

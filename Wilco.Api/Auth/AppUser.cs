@@ -60,6 +60,9 @@ public sealed record AppUser(string Id, string Email, IReadOnlyList<string> Role
     /// </summary>
     public bool Automated { get; init; }
 
+    /// <summary>Someone at the screen: neither an API key, nor a scheduled action, nor the application itself.</summary>
+    internal bool IsPerson => TokenId is null && !Automated && Id != System.Id;
+
     internal static string? ResolveId(ClaimsPrincipal principal) =>
         principal.FindFirst("oid")?.Value
         ?? principal.FindFirst(ObjectIdClaim)?.Value

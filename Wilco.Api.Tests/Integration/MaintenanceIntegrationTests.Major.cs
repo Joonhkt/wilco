@@ -82,6 +82,55 @@ public sealed partial class MaintenanceIntegrationTests
         });
     }
 
+    [TestCase("repos=pending", "encore en place", "remis comme avant")]
+    [TestCase("packages=idle", "remis comme avant", "encore en place")]
+    public async Task Major_WhenAptRefusesTheNewRepositories_ShouldSayWhetherTheOldOnesAreBack(string fact, string said, string unsaid)
+    {
+        var dc = await MajorSetUpAsync();
+        Assert.That((await MajorValidateAsync(dc)).ValidatedAt, Is.Not.Null);
+        _Factory.FakePveState.SshAnswers[(ConsoleNode, "pve-upgrade")] = () => new FakeShellAnswer(4, []) { Errors = ["apt-get update"] };
+        _Factory.FakePveState.SshAnswers[(ConsoleNode, "facts")] = () => new FakeShellAnswer(0, ["version=1.0.0", $"node={ConsoleNode}", fact]);
+
+        var started = await MajorStartAsync(dc, []);
+        Assert.That(started.Success, Is.True, started.Error?.Message);
+        var done = await WaitAsync(started.Data!.Id, j => j.IsFinished || j.Phases.Any(p => p.AwaitingDecision));
+
+        Assert.That(done.Steps.First(s => s.State == JobState.Error).Message, Does.Contain(said).And.Not.Contain(unsaid));
+    }
+
+    [Test]
+    public async Task Major_WhenAVmComesBackDuringPve8to9_ShouldStopBeforeAnyWrite()
+    {
+        var dc = await MajorSetUpAsync();
+        Assert.That((await MajorValidateAsync(dc)).ValidatedAt, Is.Not.Null);
+        var state = _Factory.FakePveState;
+        var back = state.RunningGuests()[0];
+        var upgrades = 0;
+        state.SshAnswers[(ConsoleNode, "pve8to9")] = () =>
+        {
+            // Read by the job, once the node is empty.
+            if (!state.GuestsOn(ConsoleNode).Intersect(state.RunningGuests()).Any())
+                state.Guest(back)!.Node = ConsoleNode;
+            return state.DistUpgradeSsh(ConsoleNode, "pve8to9")!;
+        };
+        state.SshAnswers[(ConsoleNode, "pve-upgrade")] = () =>
+        {
+            Interlocked.Increment(ref upgrades);
+            return state.DistUpgradeSsh(ConsoleNode, "pve-upgrade bookworm:trixie")!;
+        };
+
+        var started = await MajorStartAsync(dc, []);
+        Assert.That(started.Success, Is.True, started.Error?.Message);
+        var done = await WaitAsync(started.Data!.Id, j => j.IsFinished || j.Phases.Any(p => p.AwaitingDecision));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Guest(back)!.Node, Is.EqualTo(ConsoleNode), "témoin : la VM est revenue");
+            Assert.That(upgrades, Is.Zero, "aucun paquet touché");
+            Assert.That(done.Steps.FirstOrDefault(s => s.State == JobState.Error)?.Message, Does.Contain($"({back})"));
+        });
+    }
+
     [Test]
     public async Task Major_WhenBootIsShort_ShouldBlockValidate()
     {

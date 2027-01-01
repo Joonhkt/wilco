@@ -158,7 +158,7 @@ internal sealed class ConnectorHttp(IHttpClientFactory http, ISettingsService se
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw ApiException.ConnectorUnavailable(F(Messages.Error_Connector_Timeout, label, (int)timeout.TotalSeconds), ex.GetType().Name);
+            throw ApiException.ConnectorUnavailable(F(Messages.Error_Connector_Timeout, label, (int)timeout.TotalSeconds), ex.GetType().Name, answerLost: true);
         }
         catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError)
         {
@@ -166,9 +166,13 @@ internal sealed class ConnectorHttp(IHttpClientFactory http, ISettingsService se
         }
         catch (HttpRequestException ex)
         {
-            throw ApiException.ConnectorUnavailable(F(Messages.Error_Connector_Unreachable, label, integration.Url, ex.Message), Details(ex));
+            throw ApiException.ConnectorUnavailable(F(Messages.Error_Connector_Unreachable, label, integration.Url, ex.Message), Details(ex), answerLost: !NeverSent(ex));
         }
     }
+
+    /// <summary>Did the request never leave (name unknown, connection not opened)? Any other cut leaves the service free to have received it.</summary>
+    private static bool NeverSent(HttpRequestException ex) => ex.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+        or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError or HttpRequestError.VersionNegotiationError or HttpRequestError.UserAuthenticationError;
 
     /// <summary>
     ///     Does the service answer at the configured address? Call to a public endpoint (<paramref name="path" />, without account or token): successful

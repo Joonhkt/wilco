@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute.ExceptionExtensions;
 using Wilco.Api.Configuration;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
 
@@ -20,6 +21,9 @@ public sealed class ConfigurationDatabaseServiceTests
         .AddInMemoryCollection(new Dictionary<string, string?> { ["Encryption:MasterKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)) })
         .Build());
     private static readonly byte[] _Incoming = [2, 2, 2];
+
+    /// <summary>Changes asked on the restored database: with the file, never with the backup put back.</summary>
+    private static readonly Func<WilcoDbContext, CancellationToken, Task> _Hold = (_, _) => Task.CompletedTask;
     private string _Folder = "";
 
     [SetUp]
@@ -62,7 +66,7 @@ public sealed class ConfigurationDatabaseServiceTests
         {
             var engine = Engine();
             byte[]? restored = null;
-            engine.RestoreAsync(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(call =>
+            engine.RestoreAsync(Arg.Any<byte[]>(), Arg.Any<Func<WilcoDbContext, CancellationToken, Task>?>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
                 var dump = call.Arg<byte[]>();
                 if (ReferenceEquals(dump, _Incoming))
@@ -71,7 +75,7 @@ public sealed class ConfigurationDatabaseServiceTests
                 return Task.CompletedTask;
             });
 
-            await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, CancellationToken.None));
+            await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, _Hold, CancellationToken.None));
 
             var onDisk = File.ReadAllBytes(Directory.GetFiles(Backups).Single());
             Assert.Multiple(() =>
@@ -86,20 +90,22 @@ public sealed class ConfigurationDatabaseServiceTests
         {
             var engine = Engine();
 
-            var backup = await Service(engine).ReplaceAsync(_Incoming, CancellationToken.None);
+            var backup = await Service(engine).ReplaceAsync(_Incoming, _Hold, CancellationToken.None);
 
             Assert.Multiple(() =>
             {
                 Assert.That(backup, Does.StartWith("pre-import-").And.EndWith(".dump.enc"));
                 Assert.That(_Encryption.DecryptBytes(File.ReadAllBytes(Path.Combine(Backups, backup))), Is.EqualTo(_Before), "la base d'avant, sauvegardée");
+                if (!OperatingSystem.IsWindows())
+                    Assert.That(File.GetUnixFileMode(Path.Combine(Backups, backup)), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite), "lisible du seul service");
             });
             Received.InOrder(() =>
             {
                 engine.DumpAsync(Arg.Any<CancellationToken>());
-                engine.RestoreAsync(_Incoming, Arg.Any<CancellationToken>());
+                engine.RestoreAsync(_Incoming, _Hold, Arg.Any<CancellationToken>());
                 engine.MigrateAsync(Arg.Any<CancellationToken>());
             });
-            await engine.DidNotReceive().RestoreAsync(_Before, Arg.Any<CancellationToken>());
+            await engine.DidNotReceive().RestoreAsync(_Before, Arg.Any<Func<WilcoDbContext, CancellationToken, Task>?>(), Arg.Any<CancellationToken>());
         }
 
         void Purge_WhenMoreBackupsThanKept_ShouldDeleteTheOldestAndThoseTooOld()
@@ -124,12 +130,12 @@ public sealed class ConfigurationDatabaseServiceTests
         async Task ReplaceAsync_WhenImportFails_ShouldPutThePreviousDatabaseBack()
         {
             var engine = Engine();
-            engine.RestoreAsync(_Incoming, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("restauration : erreur"));
+            engine.RestoreAsync(_Incoming, _Hold, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("restauration : erreur"));
 
-            var error = await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, CancellationToken.None));
+            var error = await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, _Hold, CancellationToken.None));
 
             Assert.That(error!.Message, Is.EqualTo(global::Entities.Resources.Messages.Configuration_DatabaseFailed));
-            await engine.Received(1).RestoreAsync(Arg.Is<byte[]>(b => b.SequenceEqual(_Before)), Arg.Any<CancellationToken>());
+            await engine.Received(1).RestoreAsync(Arg.Is<byte[]>(b => b.SequenceEqual(_Before)), null, Arg.Any<CancellationToken>());
         }
 
         async Task ReplaceAsync_WhenMigrationsFail_ShouldPutThePreviousDatabaseBack()
@@ -137,9 +143,9 @@ public sealed class ConfigurationDatabaseServiceTests
             var engine = Engine();
             engine.MigrateAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException("migration")), Task.CompletedTask);
 
-            await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, CancellationToken.None));
+            await Assert.ThrowsAsync<ApiException>(() => Service(engine).ReplaceAsync(_Incoming, _Hold, CancellationToken.None));
 
-            await engine.Received(1).RestoreAsync(Arg.Is<byte[]>(b => b.SequenceEqual(_Before)), Arg.Any<CancellationToken>());
+            await engine.Received(1).RestoreAsync(Arg.Is<byte[]>(b => b.SequenceEqual(_Before)), null, Arg.Any<CancellationToken>());
         }
     }
 }

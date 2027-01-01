@@ -93,21 +93,27 @@ internal sealed class NodeJoinService(
         await _Launch.WaitAsync(ct);
         try
         {
+            using var reserved = maintenances.Reserve(datacenter);
             if (Running(datacenter.Id) is { } running)
                 throw ApiException.Conflict(F(Messages.ClusterPower_Busy, running.Title), JobRules.PagePath(running.Id));
             var (preview, join) = await SurveyAsync(datacenter, request, user, ct);
             if (preview.Blocked is { } blocked)
                 throw ApiException.InvalidState(blocked);
+            await EnsureAcceptedAsync(datacenter, request, ct);
             // Second link only if the cluster has two: pvecm add refuses a link that the cluster does not have.
             var argument = join is null ? null : NodeJoinRules.JoinArgument(join.Address, join.Fingerprint, request.Address, preview.Links > 1 ? request.Link1 : null);
             if (argument is null)
                 throw ApiException.InvalidState(Messages.NodeJoin_JoinInfoUnreadable);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.NodeAdd), ct);
+            // Compared by the person for this addition: what is written on the new node from now on may go.
+            await ssh.ConfirmHostAsync(datacenter.Id, request.Name, request.HostKey!, user, ct);
 
             var name = request.Name;
             var (address, password) = (request.Address, request.Password);
             var phases = Phases(datacenter, name, async (context, token) =>
             {
+                // Forgotten then tried again since the launch, the node may show another key.
+                await EnsureAcceptedAsync(datacenter, request, token);
                 // Password on standard input only: neither in the command, nor in the audit, nor in the output.
                 var run = await ssh.RunAsync(datacenter, name, NodeSshCommand.Join, user, lines => context.AppendOutputAsync(lines), token, argument, address,
                     password + "\n");
@@ -137,6 +143,13 @@ internal sealed class NodeJoinService(
         }
     }
 
+    /// <summary>The root password only leaves for the host key that the person compared; the connector refuses any other than the one kept.</summary>
+    private async Task EnsureAcceptedAsync(DatacenterRecord datacenter, NodeJoinRequest request, CancellationToken ct)
+    {
+        if (NodeJoinRules.HostKeyRefusal(request.Name, await ssh.HostKeyAsync(datacenter.Id, request.Name, ct), request.HostKey) is { } refusal)
+            throw ApiException.InvalidState(refusal);
+    }
+
     public async Task<JobDto> ResumeAsync(string datacenterId, string jobId, AppUser user, CancellationToken ct)
     {
         var stored = await jobs.GetAsync(jobId, ct);
@@ -152,6 +165,7 @@ internal sealed class NodeJoinService(
         await _Launch.WaitAsync(ct);
         try
         {
+            using var reserved = maintenances.Reserve(datacenter);
             if (Running(datacenter.Id) is { } running)
                 throw ApiException.Conflict(F(Messages.ClusterPower_Busy, running.Title), JobRules.PagePath(running.Id));
             var job = await jobs.ResumePhasesAsync(stored, datacenter, user,
@@ -284,7 +298,9 @@ internal sealed class NodeJoinService(
         {
             Datacenter = datacenter.ToRef(), ClusterName = clusterName, Links = links, Member = member?.Name, Checks = checks,
             Blocked = running is not null ? F(Messages.ClusterPower_Busy, running.Title) : NodeJoinRules.Blocked(checks),
-            InstallCommand = install, ActiveJobId = running is { Tool: ToolIds.NodeAdd } ? running.Id : null, Version = facts?.PveVersion
+            InstallCommand = install, ActiveJobId = running is { Tool: ToolIds.NodeAdd } ? running.Id : null, Version = facts?.PveVersion,
+            // Kept by the reading above, or before it.
+            HostKey = facts is null ? null : await ssh.HostKeyAsync(datacenter.Id, request.Name, ct)
         }, member);
     }
 

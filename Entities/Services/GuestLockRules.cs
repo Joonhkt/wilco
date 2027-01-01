@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Entities.Constants;
 using Entities.Models;
@@ -13,6 +15,9 @@ namespace Entities.Services;
 /// </summary>
 public static partial class GuestLockRules
 {
+    /// <summary>Left without a task: the rollback stopped halfway, some disks may be back at the snapshot and others not.</summary>
+    public const string Rollback = "rollback";
+
     /// <summary>
     ///     Proxmox refusal of a write on a VM locked between the reading of its lock and the write (two actions at the same instant):
     ///     "VM is locked (migrate)", "VM 103 is locked (backup)", "CT 103 is locked (snapshot)". Returns the lock, null for another refusal.
@@ -22,6 +27,41 @@ public static partial class GuestLockRules
 
     [GeneratedRegex(@"\b(?:VM|CT)(?: \d+)? is locked \((?<lock>[a-z-]+)\)")]
     private static partial Regex ProxmoxLocked();
+
+    /// <summary>
+    ///     Changes whose lines are written whole from the configuration read before (a disk line names its volume): never sent after a wait
+    ///     during which the configuration changed.
+    /// </summary>
+    private static readonly HashSet<string> _FromReading = new(StringComparer.Ordinal)
+    {
+        AuditActions.UpdateConfig, AuditActions.ResizeDisk, AuditActions.AddDisk, AuditActions.RemoveDisk, AuditActions.EditDisk, AuditActions.DetachDisk,
+        AuditActions.AttachDisk, AuditActions.BootOrder, AuditActions.Cdrom, AuditActions.AddNetwork, AuditActions.NetworkEdit, AuditActions.NetworkRemove,
+        AuditActions.GuestNicLink, AuditActions.GuestIoLimit, AuditActions.CloudInit, AuditActions.CloudInitMigrate, AuditActions.AddCloudInitDrive,
+        AuditActions.GuestDeviceAdd, AuditActions.MountPointAdd, AuditActions.ContainerOptions, AuditActions.SetCpu, AuditActions.SetCpuType, AuditActions.GuestTags
+    };
+
+    /// <summary>Lines that Proxmox moves by itself (lock, its digest, snapshot in progress): not a change of the machine.</summary>
+    private static readonly HashSet<string> _MovingLines = new(StringComparer.Ordinal) { "lock", "digest", "parent", "snaptime", "vmstate" };
+
+    /// <summary>The action writes lines built from a reading of the configuration (<see cref="LinesChanged" /> then decides after a wait).</summary>
+    public static bool BuiltFromReading(string auditAction) => _FromReading.Contains(auditAction);
+
+    /// <summary>A line of the configuration was added, removed or changed between two readings.</summary>
+    public static bool LinesChanged(IReadOnlyDictionary<string, string> before, IReadOnlyDictionary<string, string> now)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(now);
+        return before.Keys.Union(now.Keys, StringComparer.Ordinal).Where(k => !_MovingLines.Contains(k))
+            .Any(k => !string.Equals(before.GetValueOrDefault(k), now.GetValueOrDefault(k), StringComparison.Ordinal));
+    }
+
+    /// <summary>Version of the lines of a configuration, apart from those Proxmox moves by itself: what a window shows, sent back with its change.</summary>
+    public static string ConfigVersion(IReadOnlyDictionary<string, string> config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var lines = config.Where(c => !_MovingLines.Contains(c.Key)).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}");
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))))[..16];
+    }
 
     /// <summary>Configuration locks that do not signal a running task.</summary>
     private static readonly HashSet<string> _Idle = new(StringComparer.Ordinal) { "suspended" };
@@ -136,6 +176,23 @@ public static partial class GuestLockRules
     ///     which resumes it; the reason for the greyed actions, null otherwise. Starting remains allowed.
     /// </summary>
     public static string? HibernatedReason(string? lockName) => lockName == "suspended" ? Messages.Ui_Guest_HibernatedTooltip : null;
+
+    /// <summary>
+    ///     Why nothing is started on this VM, apart from a task that holds it: hibernated, or copy of a move whose rest never came (Proxmox lists it as
+    ///     running, but it can neither be shut down, backed up nor moved); null otherwise.
+    /// </summary>
+    public static string? BlockedReason(GuestDetailDto guest)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        return HibernatedReason(guest.Summary.Lock) ?? (IsHalfCopy(guest) ? Messages.Ui_Guest_HalfCopyTooltip : null);
+    }
+
+    /// <summary>The VM waits for the rest of its copy (move in progress, or cut on its way).</summary>
+    public static bool IsHalfCopy(GuestDetailDto guest)
+    {
+        ArgumentNullException.ThrowIfNull(guest);
+        return GuestFacts.EffectiveStatus(guest.Summary.Status, guest.QmpStatus) == GuestStatuses.InMigrate;
+    }
 
     /// <summary>
     ///     Operation already waiting for this VM to be released (job "pending" not finished, launched from its page): only one at a time;

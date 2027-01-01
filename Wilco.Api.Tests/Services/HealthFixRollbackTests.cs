@@ -33,6 +33,18 @@ public sealed class HealthFixRollbackTests
     }
 
     [Test]
+    public async Task RunAllAsync_WhenTheNodeRefusesTheCommand_ShouldSayItIsNotPutBack()
+    {
+        var left = await HealthFixRollback.RunAllAsync(
+        [
+            ("n1", () => Task.FromResult(new NodeSshRun(false, "code 1", null))),
+            ("n2", () => Task.FromResult(new NodeSshRun(true, null, null)))
+        ]);
+
+        Assert.That(left, Is.EqualTo(new[] { "n1" }));
+    }
+
+    [Test]
     public async Task RunAllAsync_WhenAStepTimesOut_ShouldNotStopTheOthersAndSayWhichFailed()
     {
         var done = new List<string>();

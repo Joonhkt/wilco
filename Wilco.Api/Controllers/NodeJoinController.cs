@@ -1,5 +1,6 @@
 using Entities.Constants;
 using Entities.Models;
+using Entities.Resources;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -18,7 +19,7 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.AddClusterNodes)]
 [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Datacenter)]
-public sealed class NodeJoinController(INodeJoinService join, ICurrentUserAccessor users) : ControllerBase
+public sealed class NodeJoinController(INodeJoinService join, INodeSshService ssh, ICurrentUserAccessor users) : ControllerBase
 {
     /// <summary>Checks (cluster, then new node through the SSH key, read-only); nothing is changed, the password is ignored.</summary>
     /// <param name="datacenterId">Datacenter.</param>
@@ -30,6 +31,23 @@ public sealed class NodeJoinController(INodeJoinService join, ICurrentUserAccess
     [ProducesResponseType(typeof(ApiResponse<NodeJoinPreviewDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<NodeJoinPreviewDto>>> PreviewAsync(string datacenterId, [FromBody] NodeJoinRequest request, CancellationToken ct) =>
         Ok(ApiResponse<NodeJoinPreviewDto>.Ok(await join.PreviewAsync(datacenterId, request with { Password = null }, users.Current, ct)));
+
+    /// <summary>The person compared the SSH fingerprint of the new node (<see cref="NodeJoinRequest.HostKey" />): it may be prepared, then added; audited.</summary>
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="request">New node and fingerprint shown.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">Fingerprint confirmed, now or before.</response>
+    /// <response code="403">API key.</response>
+    /// <response code="409">Another fingerprint is retained.</response>
+    [HttpPost("host-key")]
+    [EnableRateLimiting("strict")]
+    [NotByToken(nameof(Messages.Error_ApiToken_NoHostKey))]
+    [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<bool>>> ConfirmHostKeyAsync(string datacenterId, [FromBody] NodeJoinRequest request, CancellationToken ct)
+    {
+        await ssh.ConfirmHostAsync(datacenterId, request.Name.Trim(), request.HostKey ?? "", users.Current, ct);
+        return Ok(ApiResponse<bool>.Ok(true));
+    }
 
     /// <summary>Adds the node: checks redone, then pvecm add (cluster root password on standard input) and wait for it to arrive.</summary>
     /// <param name="datacenterId">Datacenter.</param>

@@ -279,11 +279,17 @@ public sealed class PbsIntegrationTests
     [Test]
     public async Task GarbageCollect_WhenOneIsAlreadyRunning_ShouldFollowItInsteadOfFailing()
     {
-        var server = await CreatePbsAsync("PBS nettoyage en double");
+        // Long enough to still run when the second is asked for.
+        await using var factory = new ApiFactory();
+        await factory.InitializeFakePveAsync(pbs: o => o with { TaskDuration = TimeSpan.FromSeconds(90) });
+        using var client = factory.CreateClient();
+        var created = await client.PostAsJsonAsync("/api/pbs", ApiFactory.FakePbsServer());
+        var server = (await created.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json))!.Data!;
+        await client.ArmPbsAsync(server.Id);
         var url = $"/api/pbs/{server.Id}/datastores/backups/gc";
 
-        var first = await _Client.PostAsync(url, null);
-        var second = await _Client.PostAsync(url, null);
+        var first = await client.PostAsync(url, null);
+        var second = await client.PostAsync(url, null);
         var firstUpid = (await first.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!.Upid;
         var secondUpid = (await second.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json))!.Data!.Upid;
 

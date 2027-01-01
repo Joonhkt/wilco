@@ -1,0 +1,219 @@
+@using System.Text.Json
+@inject IProxmoxApiClient _Api
+
+@*
+    A place that a module has on its own, linked by hand to a server that the core already knows. The module only gives a name: the person compares, nothing
+    is chosen for them. When the module cannot show that they are the same server, what is known on both sides is shown and the question is asked again.
+*@
+<ArmedDialog @ref="_Dialog" Title="@T("Relier {0}", _Place.Label)" TitleIcon="bi-link-45deg" CssClass="mdl-remove" CloseLabel="@(_Kept is null ? T("Annuler") : T("Fermer"))">
+    <ChildContent>
+        @if (_Kept is { } kept)
+        {
+            <PlaceNote IsGood="true" Text="@T("Le lien est fait.")"/>
+            <PlaceNote IsGood="false" Text="@T("Le secret gardé par {app} n'est pas effacé : {0}", kept)"/>
+        }
+        else
+        {
+            if (_Unproven is { } unproven)
+            {
+                <p>@T("Rien ne prouve que c'est le même serveur : comparez vous-même.")</p>
+                <dl class="mdl-link-sides">
+                    <div>
+                        <dt>@T("Dans {app}")</dt>
+                        <dd>@unproven.Server<small class="font-mono">@unproven.Address</small></dd>
+                    </div>
+                    <div>
+                        <dt>@T("Dans le module {0}", unproven.Module)</dt>
+                        <dd>
+                            @unproven.Place
+                            @if (unproven.PlaceAddress is { } address)
+                            {
+                                <small class="font-mono">@address</small>
+                            }
+                            else
+                            {
+                                <small>@T("adresse non donnée")</small>
+                            }
+                        </dd>
+                    </div>
+                </dl>
+            }
+            else
+            {
+                <p>@T("Le module ne donne que le nom « {0} ». L'adresse est celle que connaît {app} : vérifiez que c'est le même serveur.", _Place.Label)</p>
+                if (_Servers is null)
+                {
+                    if (_Error is null)
+                    {
+                        <LoadingSpinner/>
+                    }
+                }
+                else if (_Servers.Count == 0)
+                {
+                    <p>@T("Aucun serveur de {app} à relier.")</p>
+                }
+                else
+                {
+                    <fieldset class="mdl-link-choice">
+                        <legend>@T("Quel serveur est-ce ?")</legend>
+                        @foreach (var server in _Servers)
+                        {
+                            <label @key="server.Record">
+                                <input type="radio" name="mdl-link" class="form-check-input" disabled="@_Busy" checked="@(_Chosen == server)" @onchange="() => Choose(server)"/>
+                                <span>@server.Name<small class="font-mono">@server.Address</small></span>
+                            </label>
+                        }
+                    </fieldset>
+                }
+            }
+            if (_Chosen is { } chosen)
+            {
+                if (chosen.Schedules > 0 && Module.Proof == "passkey")
+                {
+                    <PlaceNote IsGood="false" Text="@Words.Format(chosen.Schedules, T("{0} programmation de ce serveur sera refusée : ce module demande une passkey à chaque ordre."), T("{0} programmations de ce serveur seront refusées : ce module demande une passkey à chaque ordre."))"/>
+                }
+                if (_HasSecret)
+                {
+                    <label class="form-check mt-3">
+                        <input type="checkbox" class="form-check-input" @bind="_Forget" disabled="@_Busy"/>
+                        <span>
+                            @T("Effacer le secret gardé par {app}")
+                            <small class="form-text d-block">@T("Revenir en arrière demandera de le retaper.")</small>
+                            @if (Module.Product == "pbs")
+                            {
+                                <small class="form-text d-block">@T("La sauvegarde de la configuration des nœuds vers ce PBS, sa restauration et la restauration sans clé s'arrêtent.")</small>
+                                <small class="form-text d-block">@T("Avec l'armement par passkey, les clés d'API et les tâches de fond qui passent par {app} s'arrêtent aussi sur ce serveur.")</small>
+                            }
+                        </span>
+                    </label>
+                }
+                <label class="form-check mt-3">
+                    <input type="checkbox" class="form-check-input" @bind="_Same" disabled="@_Busy"/> @T("« {0} » et {1} ({2}) sont le même serveur", _Place.Label, chosen.Name, chosen.Address)
+                </label>
+            }
+            <ModuleArming @ref="_Arming" Scope="@T("Relier {0}", _Place.Label)" Server="@_Server" OnChanged="StateHasChanged"/>
+            @if (_Error is { } error)
+            {
+                <div role="alert"><ApiErrorAlert Error="error"/></div>
+            }
+        }
+    </ChildContent>
+    <Footer>
+        @if (_Kept is null)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_Busy || !_Same || _Chosen is null || _Arming is { IsMissing: true })" @onclick="LinkAsync">
+                @if (_Busy)
+                {
+                    <LoadingSpinner Inline="true"/>
+                }
+                else
+                {
+                    <i class="bi bi-link-45deg" aria-hidden="true"></i>
+                }
+                @T("Relier")
+            </button>
+        }
+    </Footer>
+</ArmedDialog>
+
+@code {
+    private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web);
+
+    private ArmedDialog? _Dialog;
+    private ModuleArming? _Arming;
+    private ModulePlaceDto _Place = new();
+    private IReadOnlyList<ModuleFreeServerDto>? _Servers;
+    private ModuleFreeServerDto? _Chosen;
+
+    /// <summary>What to compare, once the API could not tell by itself.</summary>
+    private ModulePlaceUnprovenDto? _Unproven;
+
+    /// <summary>Linked, and why the secret is still there.</summary>
+    private string? _Kept;
+
+    private ErrorDetail? _Error;
+    private bool _Forget;
+    private bool _Same;
+    private bool _Busy;
+
+    [Parameter, EditorRequired]
+    public ModuleDto Module { get; set; } = new();
+
+    [Parameter]
+    public EventCallback OnLinked { get; set; }
+
+    /// <summary>wilco reaches a Docker host and an HAProxy with its own key, never a secret of theirs.</summary>
+    private bool _HasSecret => Module.Product is "pbs" or "traefik";
+
+    /// <summary>Whose arming the API asks for; null for a proxy: any production.</summary>
+    private string? _Server => (Module.Product, _Chosen) switch
+    {
+        ("pbs", { } server) => server.Record,
+        ("docker", { } host) => host.Record.Split('/')[0],
+        _ => null
+    };
+
+    public async Task OpenAsync(ModulePlaceDto place)
+    {
+        _Place = place;
+        await ReadAsync(null, () => _Dialog!.ShowAsync());
+    }
+
+    private async Task ReadAsync(ErrorDetail? error, Func<Task>? first = null)
+    {
+        var place = _Place;
+        (_Servers, _Chosen, _Unproven, _Kept, _Error, _Forget, _Same, _Busy) = (null, null, null, null, error, false, false, false);
+        _Arming?.Forget();
+        StateHasChanged();
+        if (first is not null)
+            await first();
+        var answer = await _Api.GetServersToLinkAsync(Module.Id);
+        if (_Place != place)
+            return;
+        (_Servers, _Error) = (answer.Data, error ?? answer.Error);
+        StateHasChanged();
+    }
+
+    /// <summary>What was ticked and armed was about the other one.</summary>
+    private void Choose(ModuleFreeServerDto server)
+    {
+        (_Chosen, _Same, _Forget, _Error) = (server, false, false, null);
+        _Arming?.Forget();
+    }
+
+    private async Task LinkAsync()
+    {
+        if (_Busy || !_Same)
+            return;
+        if (_Chosen is not { } server)
+            return;
+        (_Busy, _Error) = (true, null);
+        var request = new ModulePlaceLinkRequest
+        {
+            Kind = Module.Product, Record = server.Record, Place = _Place.Id, ForgetSecret = _HasSecret && _Forget, Confirmed = _Unproven is not null
+        };
+        var answer = await _Arming!.SendAsync(() => _Api.LinkPlaceAsync(request));
+        _Busy = false;
+        if (answer?.Data is { } linked)
+        {
+            _Kept = linked.SecretKept;
+            if (_Kept is null)
+                await _Dialog!.CloseAsync();
+            await OnLinked.InvokeAsync();
+            return;
+        }
+
+        switch (answer?.Error)
+        {
+            case { Code: ModuleErrorCodes.PlaceUnproven, Context: { Length: > 0 } known } when _Unproven is null:
+                (_Unproven, _Same) = (JsonSerializer.Deserialize<ModulePlaceUnprovenDto>(known, _Json), false);
+                break;
+            case { Code: ModuleErrorCodes.OtherServer or ModuleErrorCodes.PlaceNotFree } refused:
+                await ReadAsync(refused);
+                break;
+            case { } error:
+                _Error = error;
+                break;
+        }
+    }
+}

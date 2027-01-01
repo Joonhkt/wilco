@@ -260,8 +260,9 @@ public static partial class DatacenterSheetRules
 
     /// <summary>
     ///     Net Ceph space (tile of the datacenter page): replication deducted from the stored data (raw consumed / data,
-    ///     to a tenth, 1 at least), then raw used and total divided by it; same used share as raw. Null if Ceph does not give
-    ///     its stored data (nothing to deduce: raw only).
+    ///     to a tenth, 1 at least), then raw used divided by it. The total is divided by the copies of the pools when they are more: data
+    ///     that takes less room than its copies (zeros, compression) does not make the cluster larger. Null if Ceph does not give its
+    ///     stored data (nothing to deduce: raw only).
     /// </summary>
     public static CephNetSpace? CephNet(CephCapacityDto capacity)
     {
@@ -272,7 +273,7 @@ public static partial class DatacenterSheetRules
         // 197.5 GB next to "Stored data" 199.1 GB).
         var exact = Math.Max(1, (double)capacity.Used / capacity.Stored);
         var replication = Math.Max(1, Math.Round(exact, 1, MidpointRounding.AwayFromZero));
-        return new CephNetSpace(replication, (long)Math.Round(capacity.Used / exact), (long)Math.Round(capacity.Total / exact));
+        return new CephNetSpace(replication, (long)Math.Round(capacity.Used / exact), (long)Math.Round(capacity.Total / Math.Max(exact, capacity.Copies ?? 0)));
     }
 
     /// <summary>

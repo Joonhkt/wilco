@@ -505,8 +505,33 @@ internal static class ProxmoxIdentityRules
     }
 
     /// <summary>
+    ///     Part of <paramref name="plan" /> that goes through while a group or a right is doubtful: what removes (departure, ACL or group taken
+    ///     away), never what gives. A replacement (renewed token, new UPN) waits as a whole: removing the old one alone would cut a person
+    ///     who stays.
+    /// </summary>
+    public static IReadOnlyList<ProxmoxIdentityAction> Withdrawals(IReadOnlyList<ProxmoxIdentityAction> plan, IEnumerable<ProxmoxActualUser> actual)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(actual);
+        var renewed = plan.Where(a => a.Kind == ProxmoxIdentityActionKind.CreateToken).Select(a => (a.UserId, a.TokenName)).ToHashSet();
+        var arriving = plan.Where(a => a.Kind == ProxmoxIdentityActionKind.CreateUser).Select(a => a.Comment).ToHashSet(StringComparer.Ordinal);
+        var replaced = actual.Where(u => arriving.Contains(u.Comment)).Select(u => u.UserId).ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. plan.Where(a => a.Kind switch
+            {
+                ProxmoxIdentityActionKind.Refuse or ProxmoxIdentityActionKind.RevokeAcl => true,
+                ProxmoxIdentityActionKind.UpdateGroup => a.Group is "",
+                ProxmoxIdentityActionKind.DeleteToken => !replaced.Contains(a.UserId) && !renewed.Contains((a.UserId, a.TokenName)),
+                ProxmoxIdentityActionKind.DeleteUser => !replaced.Contains(a.UserId),
+                _ => false
+            })
+        ];
+    }
+
+    /// <summary>
     ///     Check: a "wilco-*" group with a member outside the wilco realm, or whose ACL carries Permissions.Modify, Sys.Modify
-    ///     or Administrator. A non-empty list blocks provisioning and raises an alert.
+    ///     or Administrator. A non-empty list blocks what gives a right (<see cref="Withdrawals" />) and raises an alert.
     /// </summary>
     public static IReadOnlyList<ProxmoxGroupIssue> AuditGroups(IEnumerable<ProxmoxActualGroup> groups)
     {

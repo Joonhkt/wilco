@@ -70,6 +70,8 @@ internal sealed class NodeUpgradeRunner(
         SemaphoreTaskDto task;
         try
         {
+            // Semaphore is not Proxmox: nothing else judges this launch, and the maintenance may have waited for hours since its own checks.
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.NodeUpgrade, AuditEntityTypes.Node), ct);
             task = await client.StartTaskAsync(project, template, null, extraVars, ct);
             await audit.LogAsync(user, AuditActions.NodeUpgrade, AuditEntityTypes.Node, node, new AuditContext
             {
@@ -83,6 +85,13 @@ internal sealed class NodeUpgradeRunner(
             {
                 EntityName = node, Datacenter = datacenter, Success = false, Detail = AuditDetail.Failure(details, ex.Message)
             });
+            // The update may be running on the node: a person looks, the step is neither launched again nor skipped.
+            if (ex is SemaphoreLaunchUnknownException)
+            {
+                throw new JobManualActionRequiredException(new JobManualAction(F(Messages.Maintenance_Semaphore_Unknown, node, ex.Message), ManualCommand,
+                    CanSkip: false));
+            }
+
             throw;
         }
 
@@ -96,7 +105,9 @@ internal sealed class NodeUpgradeRunner(
             try
             {
                 task = await client.GetTaskAsync(project, task.Id, ct);
-                var output = await client.GetTaskOutputAsync(project, task.Id, ct);
+                var output = task.IsFinished
+                    ? (await client.GetWholeOutputAsync(project, task, time, ct)).Lines
+                    : await client.GetTaskOutputAsync(project, task.Id, ct);
                 if (output.Count > lines.Count)
                 {
                     var fresh = output.Skip(lines.Count).Select(o => o.Output).ToList();

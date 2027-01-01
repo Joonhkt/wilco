@@ -91,6 +91,24 @@ public sealed class InfraScopeTasksTests
     }
 
     [Test]
+    public async Task FilterTasks_WhenTheDatacenterIsGone_ShouldNotPassItsTasksForThoseOfABackupServer()
+    {
+        var access = Substitute.For<IAccessContext>();
+        access.Scope(Capabilities.Infrastructure).Returns(AccessScope.Of([], Capabilities.Infrastructure));
+        access.Scope(Capabilities.Pbs).Returns(AccessScope.Of([new AccessGrant(Capabilities.Pbs, ScopeType.All, null, null)], Capabilities.Pbs));
+        var datacenters = Substitute.For<IDatacenterRepository>();
+        datacenters.GetAllAsync(Arg.Any<CancellationToken>()).Returns([]);
+        var scope = new InfraScope(access, Substitute.For<IInventoryService>(), datacenters, new GuestCreationCache(TimeProvider.System),
+            Substitute.For<IProxmoxClientFactory>(), Substitute.For<IAuditRepository>(), Substitute.For<ISettingsService>(), TimeProvider.System);
+
+        TaskDto Task(string upid, EndpointKind kind) =>
+            new() { Upid = upid, DatacenterId = upid, DatacenterName = upid, Node = "n1", EndpointKind = kind, StartedAt = DateTimeOffset.UtcNow };
+        var seen = await scope.FilterTasksAsync([Task("removed-datacenter", EndpointKind.Pve), Task("backup-server", EndpointKind.Pbs)], CancellationToken.None);
+
+        Assert.That(seen.Select(t => t.Upid), Is.EqualTo(new[] { "backup-server" }));
+    }
+
+    [Test]
     public async Task FilterTasks_WhenTheTaskIsTheCreationOfTheVisibleVm_ShouldKeepIt()
     {
         // MCP: the birth recorded in the log (time to the millisecond) follows the start of the creation task (UPID, to the second);

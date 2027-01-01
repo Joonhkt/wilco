@@ -71,6 +71,9 @@ public sealed record NodeRemovalPlanDto
     public bool Online { get; init; }
     public IReadOnlyList<NodeRemovalStepDto> Steps { get; init; } = [];
 
+    /// <summary>Objects that the removal changes, as a passkey names them ("nodes/pve3", "qemu/104", "osd/5").</summary>
+    public IReadOnlyList<string> Targets { get; init; } = [];
+
     /// <summary>"Quorum without pve-demo3: 2 votes out of 2, kept."</summary>
     public string? Quorum { get; init; }
 
@@ -79,6 +82,9 @@ public sealed record NodeRemovalPlanDto
 
     /// <summary>Online node, reached through the maintenance SSH key, that will run "pvecm delnode"; null: none (the reason is a refusal).</summary>
     public string? Runner { get; init; }
+
+    /// <summary>Offline node whose power-off could not be checked from here: typing its name confirms it (<see cref="NodeRemovalRequest.PoweredOff" />).</summary>
+    public bool OffUnproven { get; init; }
 
     /// <summary>Operation in progress on the datacenter that prevents acting (maintenance, Ceph, another removal).</summary>
     public string? RunningJobId { get; init; }
@@ -100,4 +106,10 @@ public sealed record NodeRemovalPageDto
 public sealed record NodeRemovalRequest
 {
     public string Confirm { get; init; } = "";
+
+    /// <summary>
+    ///     The plan shown said that nothing proves the node is powered off (<see cref="NodeRemovalPlanDto.OffUnproven" />): the typed name confirms
+    ///     it. Not sent while nothing proves it: refused.
+    /// </summary>
+    public bool PoweredOff { get; init; }
 }

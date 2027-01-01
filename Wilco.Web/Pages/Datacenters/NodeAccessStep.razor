@@ -4,7 +4,7 @@
     "Add a node", Access step: name and address of the new host (second Corosync link if the cluster has two), how
     wilco reaches it (SSH key, API through the key, optional IPMI), "Check" (preview of the addition: key, name, version,
     empty host, quorum, Corosync network). All good: a green line; otherwise the blocker, and the key command to paste if it is missing.
-    Nothing is changed on the host at this step.
+    Its SSH fingerprint is compared here, once: the next steps write on it. Nothing is changed on the host at this step.
 *@
 <div class="nw-fields">
     <div class="vmx-section">
@@ -90,6 +90,19 @@ else if (_Preview is { } preview)
             <i class="bi bi-check-lg" aria-hidden="true"></i>
             <span>@T("{0} répond : Proxmox VE {1}, vide, même réseau Corosync.", Wizard.Name.Trim(), preview.Version ?? "?")</span>
         </div>
+        @if (preview.HostKey is { } hostKey)
+        {
+            <div class="nw-card">
+                <div class="nw-row">
+                    <span class="nw-dot @(Wizard.Compared ? "ok" : "warn")" aria-hidden="true"></span>
+                    <b>@T("Empreinte SSH")</b>
+                    <label class="nw-msg">
+                        <input type="checkbox" checked="@(Wizard.Compared || _Confirming)" disabled="@(Wizard.Compared || _Confirming)" @onchange="ConfirmAsync"/>
+                        @T("{0}, comparée sur {1} ({2})", hostKey, Wizard.Name.Trim(), NodeJoinRules.HostKeyCommand)
+                    </label>
+                </div>
+            </div>
+        }
     }
 }
 <p class="nw-hint">@T("Rien n'est changé sur le nœud avant un « Corriger » ou « Appliquer ».")</p>
@@ -98,6 +111,7 @@ else if (_Preview is { } preview)
     private NodeJoinPreviewDto? _Preview;
     private ErrorDetail? _Error;
     private bool _Checking;
+    private bool _Confirming;
 
     [Parameter, EditorRequired]
     public NodeWizard Wizard { get; set; } = null!;
@@ -118,10 +132,23 @@ else if (_Preview is { } preview)
         // A check in flight concerns the old name or address: its answer no longer holds.
         _Epoch++;
         _Preview = null;
+        Wizard.Compared = false;
         await Changed.InvokeAsync();
     }
 
     private int _Epoch;
+
+    /// <summary>Box ticked: the fingerprint shown is confirmed; refused if another one is kept in the meantime.</summary>
+    private async Task ConfirmAsync()
+    {
+        var epoch = _Epoch;
+        (_Confirming, _Error) = (true, null);
+        var response = await _Api.ConfirmNodeJoinHostKeyAsync(Wizard.Datacenter.Id, Wizard.Request);
+        _Confirming = false;
+        if (epoch == _Epoch)
+            (Wizard.Compared, _Error) = (response.Success, response.Error);
+        await Changed.InvokeAsync();
+    }
 
     public async Task CheckAsync()
     {
@@ -139,7 +166,11 @@ else if (_Preview is { } preview)
 
         (_Checking, _Preview, _Error) = (false, response.Data, response.Error);
         if (_Preview is { } preview)
-            Wizard.Links = preview.Links;
+        {
+            Wizard.Compared &= Wizard.HostKey == preview.HostKey;
+            (Wizard.Links, Wizard.HostKey) = (preview.Links, preview.HostKey);
+        }
+
         await Changed.InvokeAsync();
     }
 }

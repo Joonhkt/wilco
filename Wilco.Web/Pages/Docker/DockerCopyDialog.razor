@@ -65,14 +65,14 @@
                         @foreach (var host in hosts)
                         {
                             var origin = Same(host, source);
-                            var denied = !origin && !CanConfigureOn(host);
+                            var denied = !origin && !CanCommandOn(host);
                             var read = ReadOf(host);
                             <label class="radio-card dkx-host @(Same(host, _Target) ? "selected" : "") @(origin || denied ? "dkx-off" : "")">
                                 <input type="radio" class="form-check-input" name="dkx-host" checked="@Same(host, _Target)" disabled="@(origin || denied)"
                                        @onchange="() => Pick(host)"/>
                                 <span class="dkx-host-txt">
                                     <strong>@host.VmName</strong>
-                                    <small>@(origin ? T("Hôte d'origine") : denied ? T("Pas le droit de configurer cet hôte") : HostMeta(host, read))</small>
+                                    <small>@(origin ? T("Hôte d'origine") : denied ? T("Pas le droit de lancer des commandes sur cet hôte") : HostMeta(host, read))</small>
                                 </span>
                                 @if (!origin && read?.Containers.Count is > 0 and var count)
                                 {
@@ -202,11 +202,11 @@
             }
             @if (_Step < 2)
             {
-                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanGoOn)" @onclick="() => _Step++">@T("Suivant") <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(!CanGoOn)" @onclick="GoOn">@T("Suivant") <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
             }
             else
             {
-                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready)" @onclick="CopyAsync">
+                <button type="button" class="btn btn-primary vm-dialog-primary" disabled="@(_Busy || !_Ready || NameError is not null || !CanGoOn)" title="@NameError" @onclick="CopyAsync">
                     <i class="bi bi-copy" aria-hidden="true"></i> <span class="dkx-long">@T("Copier vers {0}", _Target?.VmName ?? "")</span><span class="dkx-short">@T("Copier")</span>
                 </button>
             }
@@ -255,9 +255,9 @@
     [Parameter]
     public EventCallback<JobDto> OnCopied { get; set; }
 
-    /// <summary>The person can configure this host ("Configuration" function on its VM): only these hosts can be chosen as destination.</summary>
+    /// <summary>The person can run commands on this host ("VM command" function: a compose file is root in the VM): only these hosts can be chosen as destination.</summary>
     [Parameter]
-    public Func<DockerHostDto, bool> CanConfigureOn { get; set; } = _ => true;
+    public Func<DockerHostDto, bool> CanCommandOn { get; set; } = _ => true;
 
     private IReadOnlyList<string> StepLabels => [_Step > 0 && _Target is { } t ? t.VmName : T("Destination"), T("Variables et volumes"), T("Copier")];
 
@@ -273,6 +273,13 @@
         : DockerValidator.Name(DockerTargetKind.Stack, Name) is { } invalid ? invalid
         : TakenNames.Contains(Name) ? T("Une pile {0} existe déjà sur {1}.", Name, target.VmName)
         : null;
+
+    // Checked again on the click: a value typed just before it may have been refused since.
+    private void GoOn()
+    {
+        if (CanGoOn && _Step < 2)
+            _Step++;
+    }
 
     private bool CanGoOn => _Target is not null
                             && (_Step == 0 ? NameError is null : _HostPorts.Values.All(p => p is > 0 and <= 65535 && !TakenPorts.Contains(p)) && _HostPorts.Values.Distinct().Count() == _HostPorts.Count);
@@ -322,9 +329,9 @@
         var ct = _Reads.Renew();
         (_Source, _Stack, _Target, _Name, _Step, _Start, _Ready, _Busy) = (source, stack, null, stack, 0, true, false, false);
         (_Files, _Error, _CopyError, _Job, _End) = (null, null, null, null, null);
-        // First host of another datacenter if there is one, otherwise another host: the suggested destination (a host the person cannot configure is
+        // First host of another datacenter if there is one, otherwise another host: the suggested destination (a host where the person cannot run commands is
         // not suggested).
-        var other = Hosts.Where(h => !Same(h, source) && CanConfigureOn(h)).OrderBy(h => h.DatacenterId == source.DatacenterId).FirstOrDefault();
+        var other = Hosts.Where(h => !Same(h, source) && CanCommandOn(h)).OrderBy(h => h.DatacenterId == source.DatacenterId).FirstOrDefault();
         if (other is not null)
             Pick(other);
         StateHasChanged();
@@ -372,7 +379,7 @@
     /// <summary>"Copy to …": a single window (target and arming here); refusal shown in the window, otherwise the job followed in place.</summary>
     private async Task CopyAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready || NameError is not null || !CanGoOn)
             return;
 
         if (_Source is not { } source || _Target is not { } target || _Files is not { } files)

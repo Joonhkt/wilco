@@ -263,11 +263,18 @@ else
         await LoadAsync();
     }
 
+    /// <summary>Last reading asked: an older answer never replaces a newer one.</summary>
+    private int _Reads;
+
     private async Task LoadAsync()
     {
+        var read = ++_Reads;
         var response = await _Api.GetAllLaboEnvironmentsAsync();
+        if (read != _Reads)
+            return;
+        // A new reading that fails keeps the list displayed, the error is added above.
         _Error = response.Error;
-        _Environments = response.Data;
+        _Environments = response.Data ?? _Environments;
         _Capacity = (await _Api.GetLaboCapacityAsync()).Data;
         _Settings = (await _Api.GetLaboSettingsAsync()).Data;
         _CapDays = (await _Api.GetAccueilLaboAsync()).Data?.ExtensionCapDays;
@@ -312,20 +319,20 @@ else
         return nodes.Length == 0 ? labo : T("{0} ; {1} (plafond par nœud {2} %)", labo, nodes, capacity.NodeRamMaxPercent);
     }
 
-    private OperationTarget? Target(LaboEnvironmentDto env) =>
-        _Datacenter is { } datacenter ? new OperationTarget(datacenter, T("environnement « {0} » de {1} ({2})", env.Name, env.OwnerName, Words.N(env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true) : null;
+    private OperationTarget? Target(LaboEnvironmentDto env, PasskeyPlan plan) =>
+        _Datacenter is { } datacenter ? new OperationTarget(datacenter, T("environnement « {0} » de {1} ({2})", env.Name, env.OwnerName, Words.N(env.Vms.Count, T("VM"), T("VM@@pluriel"))), Labo: true, Passkey: plan) : null;
 
-    private async Task RunAsync(LaboEnvironmentDto env, ConfirmDialogRequest? confirm, Func<Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null)
+    private async Task RunAsync(LaboEnvironmentDto env, PasskeyPlan plan, ConfirmDialogRequest? confirm, Func<Task<ApiResponse<LaboEnvironmentDto>>> call, string label, string? icon = null, bool started = false)
     {
         _MenuFor = null;
-        if (Target(env) is not { } target)
+        if (Target(env, plan) is not { } target)
             return;
-        if (await _Runner.RunLaboAsync(confirm, target, call, label, icon) is not null)
+        if (await _Runner.RunLaboAsync(confirm, target, call, label, icon, started) is not null)
             await LoadAsync();
     }
 
     private Task PowerAsync(LaboEnvironmentDto env, LaboPowerAction action) =>
-        RunAsync(env, action switch
+        OnceAsync(() => RunAsync(env, PasskeyPlan.ForLaboPower(action, env), action switch
         {
             LaboPowerAction.Shutdown => new ConfirmDialogRequest(T("Éteindre {0} ?", env.Name),
                 env.Vms.Count == 1 ? T("La VM s'éteint proprement ; ce qui n'est pas enregistré dedans est perdu.") : T("Les VM s'éteignent proprement ; ce qui n'est pas enregistré dedans est perdu."),
@@ -339,18 +346,35 @@ else
             LaboPowerAction.Start => T("Démarrer {0}", env.Name),
             LaboPowerAction.Shutdown => T("Arrêter {0}", env.Name),
             _ => T("Redémarrer {0}", env.Name)
-        }, CommandIcons.LaboPower(action));
+        }, CommandIcons.LaboPower(action), started: true));
 
     private Task ResetAsync(LaboEnvironmentDto env) =>
-        RunAsync(env, new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", env.Name),
+        OnceAsync(() => RunAsync(env, PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Rollback, env), new ConfirmDialogRequest(T("Revenir à l'état propre de {0} ?", env.Name),
                 env.Vms.Count == 1
                     ? T("La VM de {0} revient à son état propre du {1:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", PersonNames.Display(env.OwnerName), env.CleanAt?.ToLocalTime())
                     : T("Les {0} VM de {1} reviennent à leur état propre du {2:dd/MM HH:mm} : tout ce qui a changé depuis est perdu. Les snapshots perso restent.", env.Vms.Count, PersonNames.Display(env.OwnerName), env.CleanAt?.ToLocalTime()),
                 T("Revenir à l'état propre"), Danger: true, Icon: CommandIcons.CleanState),
-            () => _Api.LaboResetAsync(env.Id), T("État propre de {0}", env.Name));
+            () => _Api.LaboResetAsync(env.Id), T("État propre de {0}", env.Name)));
 
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
+
+    private async Task OnceAsync(Func<Task> send)
+    {
+        _MenuFor = null;
+        if (_Sending)
+            return;
+
+        _Sending = true;
+        try
+        {
+            await send();
+        }
+        finally
+        {
+            _Sending = false;
+        }
+    }
 
     private async Task ExtendAsync(LaboEnvironmentDto env)
     {
@@ -371,7 +395,7 @@ else
                 return;
             }
 
-            await RunAsync(env, new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(settings.ExtensionDays)),
+            await RunAsync(env, PasskeyPlan.ForLaboExtension(env), new ConfirmDialogRequest(T("Prolonger {0} de {1} ?", env.Name, LaboUi.Days(settings.ExtensionDays)),
                     LaboUi.ExtendNote(env, settings.ExtensionDays, capDays, settings.GraceDays, DateTimeOffset.UtcNow) + " " +
                     (env.ExtensionsLeft > 0
                         ? T("Il restera {0} en libre-service à {1}.", Words.N(env.ExtensionsLeft - 1, T("prolongation"), T("prolongations")), PersonNames.Display(env.OwnerName))
@@ -385,10 +409,10 @@ else
     }
 
     private Task DeleteAsync(LaboEnvironmentDto env) =>
-        RunAsync(env, new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » de {1} ?", env.Name, env.OwnerName),
+        OnceAsync(() => RunAsync(env, PasskeyPlan.ForLabo(OperationCodes.LaboGestures.Delete, env), new ConfirmDialogRequest(T("Supprimer l'environnement « {0} » de {1} ?", env.Name, env.OwnerName),
                 env.Vms.Count == 1 ? T("Sa VM et ses disques sont supprimés de Proxmox. C'est définitif.") : T("Ses {0} VM et leurs disques sont supprimés de Proxmox. C'est définitif.", env.Vms.Count),
                 T("Supprimer"), Danger: true, Icon: CommandIcons.Delete, HeavyTargetName: env.Name),
-            () => _Api.DeleteLaboEnvironmentAsync(env.Id), T("Suppression de {0}", env.Name));
+            () => _Api.DeleteLaboEnvironmentAsync(env.Id), T("Suppression de {0}", env.Name)));
 
     // An operation started here (or elsewhere) that finishes reads the list again: state, VMs and dates up to date.
     private void OnJobUpdated(JobDto job) => _ = InvokeAsync(async () =>

@@ -27,7 +27,8 @@ public sealed class BackupsPbsPagesGuardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(save, Does.Contain("KeepError is not null"), "Enregistrer reste grisé tant que la rétention est refusée");
+            Assert.That(save, Is.EqualTo("!CanSave"));
+            Assert.That(source, Does.Match(@"bool CanSave => [^;]*\bKeepError is null\b"), "Enregistrer reste grisé tant que la rétention est refusée");
             Assert.That(source, Does.Contain("Messages.Validation_BackupKeep"), "message de la ressource traduite, jamais la clé brute");
             Assert.That(File.ReadAllText(Path.Combine(RepositoryRoot(), "Entities", "Resources", "Messages.en.resx")), Does.Contain("name=\"Validation_BackupKeep\""));
         });

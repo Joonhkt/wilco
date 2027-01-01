@@ -47,6 +47,20 @@ public sealed class CloudTemplatesIntegrationTests
     }
 
     [Test]
+    public async Task Options_ShouldGiveTheCoresOfEachNodeAndThoseAlreadyAllocated()
+    {
+        var body = await _Client.GetFromJsonAsync<ApiResponse<CloudTemplateOptionsDto>>($"{Root}/options", ApiFactory.Json);
+        var nodes = body!.Data!.Nodes;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(nodes, Is.Not.Empty);
+            Assert.That(nodes.Where(n => n.Online).Select(n => n.Cores), Is.All.GreaterThan(0));
+            Assert.That(nodes.Sum(n => n.AllocatedCores), Is.GreaterThan(0), "cœurs des VM du nœud, comme dans « Nouvelle VM »");
+        });
+    }
+
+    [Test]
     public async Task Fix_WhenTheAgentIsMissing_ShouldEnableIt()
     {
         var before = (await ListAsync()).Single(t => t.VmId == 9011);

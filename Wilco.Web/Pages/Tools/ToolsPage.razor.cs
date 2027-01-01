@@ -175,6 +175,8 @@ public sealed partial class ToolsPage
     /// <summary>Reopened schedule not found (started or cancelled in the meantime): said at the top of the wizard.</summary>
     private bool _ScheduleMissing;
 
+    private ErrorDetail? _ScheduleError;
+
     private IReadOnlyList<NodeMaintenanceStatusDto> _NodeStatuses = [];
 
     /// <summary>Datacenter whose servers are read in <see cref="_NodeStatuses" /> (another one: list being read).</summary>
@@ -232,6 +234,9 @@ public sealed partial class ToolsPage
         var tool = ToolCatalog.Find(ToolId);
         if (tool is { Window: true })
         {
+            // Prerendering (F5, typed address): the window opens once the page is interactive, a redirection of the first HTML would lose it.
+            if (!RendererInfo.IsInteractive)
+                return;
             _OpenWindow = ToolsPageRules.WindowRequest(tool.Id, tool.Window, Dc, Choice);
             Navigate(Dc, null, null);
             return;
@@ -282,7 +287,8 @@ public sealed partial class ToolsPage
         _PreviewRequest++;
         _Loading = false;
         _Target = "";
-        _Preview = null;
+        // The error of the previous tool or datacenter goes away with its preview.
+        (_Preview, _Error) = (null, null);
         _Selected.Clear();
         // HA maintenance depends on the node: its choice does not carry over from one node to another.
         _Chosen.Remove(ToolOptionIds.HaMaintenance);
@@ -299,16 +305,30 @@ public sealed partial class ToolsPage
         if (_Tool is { Wizard: true } && !string.IsNullOrEmpty(Dc))
         {
             // Only a pending schedule can be edited; started, running or cancelled in the meantime: we say so.
-            _Schedule = ScheduleId is { } id && (await _Api.GetScheduledMaintenancesAsync()).Data is { } scheduled
-                ? scheduled.FirstOrDefault(s => s.Id == id && s.DatacenterId == Dc && s.Node == Choice && s.State == ScheduledMaintenanceState.Pending)
-                : null;
-            _ScheduleMissing = ScheduleId is not null && _Schedule is null;
+            await LoadScheduleAsync();
             await LoadNodeStatusesAsync();
         }
         else if (_Tool is { IsNodeJoin: true } && _Datacenter is not null)
             await LoadJoinNodesAsync();
         else if (_Tool is { Optimization: false, Setup: false, OpensOwnScreen: false } && _Datacenter is not null)
             await LoadPreviewAsync();
+    }
+
+    /// <summary>
+    ///     Schedule to edit. Unreadable: said, with "Retry", and the wizard waits: without it, it would open empty and save a second schedule
+    ///     beside the first one.
+    /// </summary>
+    private async Task LoadScheduleAsync()
+    {
+        (_Schedule, _ScheduleMissing, _ScheduleError) = (null, false, null);
+        if (ScheduleId is not { } id)
+            return;
+        var response = await _Api.GetScheduledMaintenancesAsync();
+        if (id != ScheduleId)
+            return;
+        _ScheduleError = response.Success ? null : response.Error;
+        _Schedule = response.Data?.FirstOrDefault(s => s.Id == id && s.DatacenterId == Dc && s.Node == Choice && s.State == ScheduledMaintenanceState.Pending);
+        _ScheduleMissing = response.Data is not null && _Schedule is null;
     }
 
     /// <summary>Nodes of the datacenter for the maintenance wizard (VMs to bring back, maintenance in progress).</summary>
@@ -339,6 +359,9 @@ public sealed partial class ToolsPage
     // Number of the last requested preview: the response of a click overtaken by another is ignored, as for the node states.
     private int _PreviewRequest;
 
+    /// <summary>The preview shown is no longer the one of the choices made: being read again, or its reading failed.</summary>
+    private bool _PreviewStale;
+
     private async Task LoadPreviewAsync()
     {
         var request = ++_PreviewRequest;
@@ -347,7 +370,7 @@ public sealed partial class ToolsPage
         if (_Tool is null or { Wizard: true } or { Optimization: true } or { Setup: true } || string.IsNullOrEmpty(Dc))
             return;
         var tool = _Tool;
-        _Loading = true;
+        _Loading = _PreviewStale = true;
         _Error = null;
         StateHasChanged();
         // Opened from Health with VMs and without a source: the source is the one that holds these VMs.
@@ -370,6 +393,7 @@ public sealed partial class ToolsPage
         }
 
         _Preview = response.Data;
+        _PreviewStale = false;
         // The choices (nodes, source storages) and their hints feed step 2. Tool with a source and a target (move disks): with
         // a source, the preview only gives the targets; the sources are re-read once (preview without a choice).
         if (tool.TargetLabel is null || string.IsNullOrEmpty(Choice))
@@ -537,7 +561,7 @@ public sealed partial class ToolsPage
 
     private async Task ApplyAsync()
     {
-        if (_Tool is not { } tool || _Preview is null || _Datacenter is null)
+        if (_Tool is not { } tool || _Preview is null || _PreviewStale || _Datacenter is null)
             return;
         var items = _Preview.Items.Where(i => i.Applicable && Refusal(i) is null && _Selected.Contains(Key(i))).ToList();
         if (items.Count == 0)
@@ -559,7 +583,8 @@ public sealed partial class ToolsPage
             + T("L'opération peut être interrompue : les étapes en cours vont alors à leur terme."),
             T("Lancer"), Danger: tool.Danger,
             Target: new OperationTarget(new DatacenterRef(_Datacenter.Id, _Datacenter.Name, _Datacenter.Protection),
-                ObjectList.Values(items.Take(8).Select(i => $"{i.VmId} {i.Name}")) + (items.Count > 8 ? $" … (+{items.Count - 8})" : ""), Passkey: PasskeyPlan.ForTool(tool.Id)),
+                ObjectList.Values(items.Take(8).Select(i => tool.Id == ToolIds.Rebalance ? $"{i.VmId} {i.Name} → {i.Argument}" : $"{i.VmId} {i.Name}")) + (items.Count > 8 ? $" … (+{items.Count - 8})" : ""),
+                Passkey: tool.Id == ToolIds.OsType ? PasskeyPlan.ForOsType([.. items.Select(i => i.VmId)]) : PasskeyPlan.ForTool(tool.Id)),
             Icon: CommandIcons.Start));
         if (!confirmed)
             return;

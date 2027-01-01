@@ -118,8 +118,8 @@ public sealed class ReverseProxyAgentGuardTests
                 Assert.That(rule, Does.Not.Contain("/dev/stdin").And.Not.Contain("/proc/").And.Not.Contain("^").And.Not.Contain("*").And.Not.Contain("install"),
                     "aucun joker, aucune source ouverte par root");
             Assert.That(haproxy, Is.EqualTo(traefik), "HAProxy : le même script root de l'instance, rechargement compris");
-            Assert.That(string.Join('\n', ReverseProxyAgentRules.HaproxyHelper("/etc/haproxy/haproxy.cfg")!), Does.Not.Contain("/dev/stdin").And.Not.Contain("/proc/")
-                .And.Contain("mv -fT -- \"$n\" \"$c\"").And.Contain("(set -C; head -c 1048577 > \"$n\")").And.Contain("systemctl reload haproxy &&"));
+            Assert.That(string.Join('\n', ReverseProxyAgentRules.HaproxyHelper("/etc/haproxy/haproxy.cfg")!), Does.Not.Contain("/dev/stdin").And.Not.Contain("/proc/self")
+                .And.Contain("mv -fT -- \"$n\" \"$c\"").And.Contain("cp -p -- \"$c\" \"$n\" || exit 1; head -c 1048577 > \"$n\"").And.Contain("reload && exit 0;"));
             Assert.That(helper, Does.Not.Contain("/dev/stdin").And.Not.Contain("/proc/").And.Contain("mv -fT -- \"$t\" \"$f\"").And.Contain("head -c 1048577 > \"$t\""),
                 "contenu lu sur l'entrée par read(), jamais dans un dossier");
             Assert.That(ReverseProxyAgentRules.Sudoers("wilco", ReverseProxyKind.Traefik, null, "../x"), Is.Null, "étiquette sûre seulement");
@@ -286,7 +286,7 @@ public sealed class ReverseProxyAgentGuardTests
             string old = $"ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYOLDOLDOLD {ReverseProxyAgentRules.InstanceComment(Tag)}",
                 legacy = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYLEGACY wilco-maintenance",
                 other = $"ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYOTHER {ReverseProxyAgentRules.InstanceComment(TagB)}";
-            File.WriteAllText(keys, $"ssh-rsa AAAAB3ADMIN admin@poste\n{old}\n{legacy}\n{other}\n");
+            File.WriteAllText(keys, $"ssh-rsa AAAAB3ADMIN admin@poste\n{old}\nrestrict,command=\"/usr/local/lib/wilco/proxy-{Tag} gate\" {old}\n{legacy}\n{other}\n");
             Run(home, ReverseProxyAgentRules.KeyScript(newKey, Tag)!);
             var installed = File.ReadAllLines(keys);
             Run(home, ReverseProxyAgentRules.KeyScript(newKey, Tag)!);
@@ -296,7 +296,7 @@ public sealed class ReverseProxyAgentGuardTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(installed, Is.EqualTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", other, ReverseProxyAgentRules.InstanceKeyLine(newKey, Tag) }),
+                Assert.That(installed, Is.EqualTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", other, WriteLine(newKey, Tag) }),
                     "ancienne clé de l'instance et ancienne ligne commune retirées, l'autre instance gardée");
                 Assert.That(again, Is.EqualTo(installed), "rejouée : une seule ligne");
                 Assert.That(File.ReadAllLines(keys), Is.EqualTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", other }), "retrait : anciennes clés de l'instance comprises");
@@ -340,6 +340,8 @@ public sealed class ReverseProxyAgentGuardTests
         var deep = ReverseProxyValidator.HaproxyDirectory + string.Concat(Enumerable.Repeat("a/", 100))[..(ReverseProxyValidator.PathMax - ReverseProxyValidator.HaproxyDirectory.Length - 5)] + "b.cfg";
         string user = "w" + new string('x', 31), reader = "r" + new string('y', 31);
         var longDirectory = ReverseProxyAgentRules.TraefikBound + "/" + new string('d', ReverseProxyValidator.PathMax - ReverseProxyAgentRules.TraefikBound.Length - 1);
+        var longStatic = "/etc/traefik/" + new string('s', ReverseProxyValidator.PathMax - "/etc/traefik/".Length - "/a.yaml".Length) + "/a.yaml";
+        Assert.That(ReverseProxyValidator.IsTraefikStaticConfigPath(longStatic), longStatic);
         var failures = new List<string>();
         foreach (var culture in new[] { "fr-FR", "en-US" })
         {
@@ -351,6 +353,7 @@ public sealed class ReverseProxyAgentGuardTests
                 {
                     ["traefik"] = ReverseProxyAgentRules.TraefikParts(user, key, Static, "/etc/traefik/dynamic", Tag, 65536),
                     ["traefik, dossier long"] = ReverseProxyAgentRules.TraefikParts(user, key, Static, longDirectory, Tag, 65536),
+                    ["traefik, tout long"] = ReverseProxyAgentRules.TraefikParts(user, key, longStatic, longDirectory, Tag, 65536),
                     ["haproxy"] = ReverseProxyAgentRules.HaproxyParts(user, key, cfg, Tag, 65536),
                     ["lecture"] = [ReverseProxyAgentRules.ReadCommand(reader, cfg, key, Tag)!],
                     ["les deux"] = ReverseProxyAgentRules.ReadWriteParts(reader, cfg, user, key, Tag, 65536),
@@ -486,7 +489,7 @@ public sealed class ReverseProxyAgentGuardTests
         }
     }
 
-    /// <summary>HAProxy bench: "haproxy" folder with haproxy.cfg (0640, "old"), fake haproxy (refuses "wilco_site_broken") and fake systemctl (recorded; refuses the 1st call if systemctl.fail).</summary>
+    /// <summary>HAProxy bench: "haproxy" folder with haproxy.cfg (0640, "old"), fake haproxy (refuses "wilco_site_broken") and fake systemctl (reload recorded, one more worker; refuses the 1st one if systemctl.fail).</summary>
     private static (string Config, string Bin) HaproxyBench(string root)
     {
         var dir = Directory.CreateDirectory(Path.Combine(root, "haproxy")).FullName;
@@ -496,7 +499,7 @@ public sealed class ReverseProxyAgentGuardTests
         File.SetUnixFileMode(cfg, (UnixFileMode)0b110_100_000);
         File.WriteAllText(Path.Combine(bin, "haproxy"), "#!/bin/sh\ngrep -q wilco_site_broken \"$3\" && { echo '[ALERT] Fatal errors found in configuration.'; exit 1; }\nexit 0\n");
         File.WriteAllText(Path.Combine(bin, "systemctl"),
-            "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n[ -f \"$0.fail\" ] && [ $(wc -l < \"$0.calls\") -eq 1 ] && exit 1\nexit 0\n");
+            "#!/bin/sh\n[ \"$1\" = reload ] || { echo 100; exit 0; }\necho \"$*\" >> \"$0.calls\"\n[ -f \"$0.fail\" ] && [ $(wc -l < \"$0.calls\") -eq 1 ] && exit 1\nprintf '%s ' $$ >> \"$0.workers\"\n");
         foreach (var tool in new[] { "haproxy", "systemctl" })
             File.SetUnixFileMode(Path.Combine(bin, tool), (UnixFileMode)0b111_101_101);
         return (cfg, bin);
@@ -511,8 +514,9 @@ public sealed class ReverseProxyAgentGuardTests
             .Where(l => guardBound is not null || !l.StartsWith("wguard \"", StringComparison.Ordinal))
             .Select(l => l.StartsWith("PATH=", StringComparison.Ordinal) ? l.Replace("PATH=", $"PATH={bin}:", StringComparison.Ordinal)
                 : l.StartsWith("c=", StringComparison.Ordinal) ? $"c='{cfg}'; n=\"$c.wilco-new\"; p=\"$c.wilco-prev\"; o=$(id -u)"
+                : l.StartsWith("sock=", StringComparison.Ordinal) ? $"sock={bin}/none"
                 : guardBound is not null && l.StartsWith("wguard \"", StringComparison.Ordinal) ? l.Replace("'/etc/haproxy'", $"'{guardBound}'", StringComparison.Ordinal)
-                : l)];
+                : l.Replace("\"/proc/$m/task/$m/children\"", $"\"{bin}/systemctl.workers\"", StringComparison.Ordinal).Replace("sleep 2", "sleep 0.1", StringComparison.Ordinal))];
 
     /// <summary>The root script pointed at a working folder, without the folder check (the test is not root).</summary>
     private static IReadOnlyList<string> Harness(string dir, string staticConfig, int maxKiB = ReverseProxyAgentRules.DefaultWriteMaxKiB) =>
@@ -539,8 +543,16 @@ public sealed class ReverseProxyAgentGuardTests
             foreach (var a in args)
                 start.ArgumentList.Add(a);
             using var process = Process.Start(start)!;
-            process.StandardInput.Write(input ?? "");
-            process.StandardInput.Close();
+            try
+            {
+                process.StandardInput.Write(input ?? "");
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // Script that refused and ended before it read its input: its exit code says the rest.
+            }
+
             var (output, error) = (process.StandardOutput.ReadToEnd(), process.StandardError.ReadToEnd());
             process.WaitForExit();
             return (output, error, process.ExitCode);
@@ -575,8 +587,8 @@ public sealed class ReverseProxyAgentGuardTests
             {
                 Assert.That(lineA, Is.Not.EqualTo(lineB).And.Not.Contain("wilco-maintenance"));
                 Assert.That(ReverseProxyAgentRules.InstanceComment(ReverseProxyAgentRules.InstanceTag("x")!), Does.Match("^wilco-[0-9a-f]{12}$"));
-                Assert.That(both, Is.EquivalentTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", lineB, lineA }), "chaque instance garde la clé de l'autre, une fois chacune");
-                Assert.That(afterDrop, Is.EqualTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", lineA }), "retrait de B : la clé de A reste");
+                Assert.That(both, Is.EquivalentTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", WriteLine(KeyB, TagB), WriteLine(KeyA, Tag) }), "chaque instance garde la clé de l'autre, une fois chacune");
+                Assert.That(afterDrop, Is.EqualTo(new[] { "ssh-rsa AAAAB3ADMIN admin@poste", WriteLine(KeyA, Tag) }), "retrait de B : la clé de A reste");
                 Assert.That(File.ReadAllLines(keys), Is.EqualTo(new[]
                 {
                     "ssh-rsa AAAAB3ADMIN admin@poste", "command=\"cat /etc/haproxy/haproxy.cfg\",restrict " + lineB, "command=\"cat /etc/haproxy/haproxy.cfg\",restrict " + lineA
@@ -588,6 +600,10 @@ public sealed class ReverseProxyAgentGuardTests
             Directory.Delete(home, true);
         }
     }
+
+    /// <summary>Line of the write account: the key only gives the root script of its instance, which sorts the orders (<c>gate</c>).</summary>
+    private static string WriteLine(string key, string tag) =>
+        $"restrict,command=\"/usr/local/lib/wilco/proxy-{tag} gate\" {ReverseProxyAgentRules.InstanceKeyLine(key, tag)}";
 
     [TestCase("/etc/traefik/traefik.toml")]
     public void TraefikStaticConfig_WhenToml_ShouldBeRefusedByTheAgentAndThePaste(string path)

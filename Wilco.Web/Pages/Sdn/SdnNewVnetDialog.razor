@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
+@inject IToastService _Toasts
 @inject AccessState _Access
 @inject HubService _Hub
 
@@ -66,7 +67,7 @@
             }
             else
             {
-                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(SdnRules.NewVnetRefusals(Page, Request).Count > 0 || !AlsoReady)" OnClick="RunAsync">
+                <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@Refused" OnClick="RunAsync">
                     <i class="bi bi-diagram-3" aria-hidden="true"></i> @(Chosen.Count > 0 ? T("Créer et appliquer sur {0} datacenters", Chosen.Count + 1) : T("Créer et appliquer à tous les nœuds"))
                 </ArmedSubmit>
             }
@@ -82,6 +83,9 @@
     private ErrorDetail? _Error;
     private int _Step;
     private JobDto? _Job;
+
+    /// <summary>Changes at each opening and closing: an answer asked before does not land in the window opened since.</summary>
+    private int _Opening;
 
     /// <summary>"Add a subnet" to an existing VNet: step 3 only.</summary>
     private bool _ExistingVnet;
@@ -155,7 +159,8 @@
     /// </summary>
     public async Task ShowAsync(string? zone = null, string? vnet = null)
     {
-        (_Open, _Ready, _Busy, _Error, _Job) = (true, false, false, null, null);
+        var opening = ++_Opening;
+        (_Open, _Ready, _Busy, _Error, _Job, _Also) = (true, false, false, null, null, []);
         (_NewType, _NewPeers, _Alias, _Dhcp) = ("vlan", null, null, false);
         (_Tag, _Vnet, _Cidr, _Gateway, _AutoTag, _AutoVnet, _AutoCidr, _AutoGateway) = (null, "", "", null, null, "", "", null);
         _NewName = _AutoNewName = SdnRules.FreeZoneName(Page.Zones.Select(z => z.Name), _NewType);
@@ -184,9 +189,8 @@
 
         StateHasChanged();
         await _Dialog.ShowAsync();
-        _Also = [];
         if (!_ExistingVnet)
-            await LoadAlsoAsync();
+            await LoadAlsoAsync(opening);
     }
 
     private void GoTo(int step)
@@ -195,7 +199,10 @@
             ProposeVnet();
         else if (step == 2)
             ProposeSubnet();
-        (_Step, _Error) = (Math.Clamp(step, 0, 2), null);
+        // The target cards are drawn again with the last step: what they said before leaving it no longer holds.
+        (_Step, _Error, _Ready) = (Math.Clamp(step, 0, 2), null, false);
+        foreach (var also in _Also)
+            also.Ready = false;
     }
 
     /// <summary>Number and name suggested for the chosen zone (kept if they were changed).</summary>
@@ -519,9 +526,12 @@
                 <li><strong>@also.Datacenter.Name</strong>@T(" : ")@T("{0} dans {1}, {2}, appliqué sur {3}", _Vnet.Trim(), zone?.Name ?? _NewName, also.Cidr.Trim(), Words.N(also.Page!.Nodes.Count, T("nœud"), T("nœuds")))</li>
             }
         </ul>
-        @if (SdnRules.UnreachableNodes(Page.Nodes) is { Count: > 0 } unreachable)
+        @if (SdnRules.UnreachableNodes(Page.Nodes).Concat(SdnRules.NodeNetworkRefusals(Page)).Append(SdnRules.OthersPendingRefusal(Page, Request)).OfType<string>().ToList() is { Count: > 0 } blocked)
         {
-            <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@string.Join(Words.Semicolon, unreachable)</div></div>
+            <div class="alert alert-warning"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div>@foreach (var reason in blocked)
+                 {
+                     <ObjectLines Text="@reason"/>
+                 }</div></div>
         }
         @* Refusal inside the window, with its details (a toast went behind the open window). *@
         <ApiErrorAlert Error="_Error"/>
@@ -601,25 +611,38 @@
         }
     };
 
+    /// <summary>The same rule for the button and for the click, which may come from an earlier display.</summary>
+    private bool Refused => SdnRules.NewVnetRefusals(Page, Request).Count > 0 || !AlsoReady;
+
     private async Task RunAsync()
     {
-        if (_Busy)
+        if (_Busy || !_Ready || Refused)
             return;
 
         (_Busy, _Error) = (true, null);
-        var id = Page.Datacenter.Id;
+        var (id, opening, title) = (Page.Datacenter.Id, _Opening, Title);
         var request = Request;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateSdnVnetAsync(id, request), Title, null, error => _Error = error);
-        _Busy = false;
+        // The other datacenters and their subnets leave as they were at the click, whatever changes in the window meanwhile.
+        var others = Chosen.Select(a => (Also: a, Request: AlsoRequest(a))).ToList();
+        var job = await _Runner.RunClientInFormAsync(() => _Api.CreateSdnVnetAsync(id, request), title, null, error =>
+        {
+            if (opening == _Opening)
+                _Error = error;
+            else
+                _Toasts.ShowError(error, title);
+        });
+        if (opening == _Opening)
+            (_Busy, _Job) = (false, job);
         if (job is null)
             return;
-        _Job = job;
         await OnLaunched.InvokeAsync(job);
         // Also on: the same request in each other chosen datacenter, with its subnet; one job each, followed here.
-        foreach (var also in Chosen)
+        foreach (var (also, asked) in others)
         {
-            var other = await _Api.CreateSdnVnetAsync(also.Datacenter.Id, AlsoRequest(also));
+            var other = await _Api.CreateSdnVnetAsync(also.Datacenter.Id, asked);
             (also.Job, also.Error) = (other.Data, other.Data is null ? other.Error ?? ErrorDetail.FromMessage("?") : null);
+            if (also.Error is not null && opening != _Opening)
+                _Toasts.ShowError(also.Error, title, also.Datacenter.Name);
         }
     }
 
@@ -661,7 +684,7 @@
 
     private void ChooseAlso(AlsoOn also, bool chosen)
     {
-        also.Chosen = chosen;
+        (also.Chosen, also.Ready) = (chosen, false);
         if (chosen && also.Page is { } page && also.Cidr == also.AutoCidr)
         {
             (also.Cidr, also.Gateway) = SdnAlsoOnRules.Proposed(page, Number);
@@ -678,14 +701,18 @@
     }
 
     /// <summary>The other datacenters and their SDN page, read once on opening (Also on).</summary>
-    private async Task LoadAlsoAsync()
+    private async Task LoadAlsoAsync(int opening)
     {
         var datacenters = (await _Api.GetDatacentersAsync()).Data ?? [];
+        if (opening != _Opening)
+            return;
         _Also = [.. datacenters.Where(d => d.Id != Page.Datacenter.Id).Select(d => new AlsoOn(new DatacenterRef(d.Id, d.Name, d.Protection)))];
         StateHasChanged();
         foreach (var also in _Also)
         {
             var sdn = await _Api.GetSdnAsync(also.Datacenter.Id);
+            if (opening != _Opening)
+                return;
             (also.Page, also.ReadError) = (sdn.Data, sdn.Success ? null : sdn.Error?.Message ?? T("Lecture impossible"));
             StateHasChanged();
         }
@@ -705,5 +732,9 @@
 
     private Task CloseAsync() => _Dialog.CloseAsync();
 
-    private void OnClosed() => (_Open, _Job, _Also) = (false, null, []);
+    private void OnClosed()
+    {
+        _Opening++;
+        (_Open, _Job, _Also) = (false, null, []);
+    }
 }

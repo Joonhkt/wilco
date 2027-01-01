@@ -28,9 +28,9 @@ Three steps are enough for Claude Code to answer about your estate. Details, the
 
 ## Good to know {#bon-a-savoir}
 
-- **Arming**: in production, an armed gesture does nothing on the first call. The tool returns a link, and a person approves the request.
+- **Arming**: in production, an armed gesture does nothing on the first call. The tool returns a link, and a person approves the request with their passkey.
 - **Typed name**: to delete or remove, the person types the exact name of the object themselves.
-- **Preview**: some gestures first return a preview and its `previewId`. They only act with that `previewId`.
+- **Preview**: some gestures first return a preview and its `previewId`. They only act with that `previewId`, which is only valid for the key that asked for it, until the API restarts.
 - **Secrets**: a password, a token or a private key is never returned.
 
 ## Infrastructure {#infrastructure}
@@ -603,7 +603,7 @@ This area covers the notifications, the probes, the trash and the webhooks. Clau
 | `erase_trash` | Erases a trash item for good, its name typed. |
 | `empty_trash` | Empties the trash: preview, then its id to erase. |
 | `add_webhook` | Declares a webhook (address and secret never returned). |
-| `update_webhook` | Changes a webhook, the rest kept (address and secret included). |
+| `update_webhook` | Changes a webhook, the rest kept (address and secret included). Another address needs the secret again. |
 | `delete_webhook` | Deletes a webhook, its name typed. |
 | `test_webhook_new` | Sends a test to a webhook not saved yet. |
 | `test_webhook` | Sends a test to a saved webhook. |
@@ -654,7 +654,7 @@ Here you will find the PBS servers, their datastores, groups, backups, jobs and 
 | Tool | Effect |
 |---|---|
 | `create_pbs` | Adds a PBS server, connection tested (secret never returned). |
-| `update_pbs` | Edits a PBS server, the rest kept; leaving production is armed. |
+| `update_pbs` | Edits a PBS server, the rest kept; in production, its connection and leaving production are armed. |
 | `delete_pbs` | Removes a PBS server from {app}, its name typed. |
 | `test_pbs` | Tests a PBS connection without saving it. |
 | `power_pbs` | Reboots or shuts down a PBS, its name typed. |
@@ -662,7 +662,7 @@ Here you will find the PBS servers, their datastores, groups, backups, jobs and 
 | `garbage_pbs_collect` | Cleans a datastore now. |
 | `verify_pbs` | Verifies the backups of a datastore. |
 | `prune_pbs` | Runs the scheduled prunes of a datastore: preview, then its id. |
-| `run_pbs_groups` | Deletes, verifies, prunes, protects or gives back groups: a job. |
+| `run_pbs_groups` | Deletes, verifies, prunes, protects or gives back groups: a job. To delete, a first call returns what each group holds. |
 | `run_pbs_snapshot` | Deletes, protects or notes one backup of a group. |
 | `create_pbs_namespace` | Creates a namespace in a datastore. |
 | `create_pbs_datastore` | Creates a datastore (folder, or disk formatted with its name typed). |
@@ -857,10 +857,10 @@ Here you will find the mapping, adding and removing a node, its settings, its SS
 |---|---|
 | `create_node_device_mapping` | Creates a PCI or USB mapping of the datacenter, one device per node. |
 | `preview_node_join` | Checks before adding a node, nothing changes. |
-| `join_node_join` | Adds the node to the cluster (pvecm add over the SSH key), one job. |
+| `join_node_join` | Adds the node to the cluster (pvecm add over the SSH key), one job; asks for its SSH fingerprint, compared by a person. |
 | `resume_node_join` | Resumes an add stopped after the node entered the cluster. |
 | `fix_node_onboarding` | Fixes a check of the new host over the SSH key. |
-| `remove_node_removal` | Removes a node from the cluster in one job, its name typed. |
+| `remove_node_removal` | Removes a node from the cluster in one job, its name typed. Dead node that nothing shows as off: `poweredOff`, once the person checked it. |
 | `fix_node_setting` | Sets the repositories, NTP or DNS of a node like the others. |
 | `create_node_ssh_key` | Creates the maintenance SSH key (the private one stays in {app}). |
 | `delete_node_ssh_key` | Deletes the key and the fingerprints, its fingerprint typed. |
@@ -908,7 +908,7 @@ Claude acts on the Docker hosts, their stacks and their containers. Connecting a
 | `save_docker_host` | Connects a VM as Docker host (or changes its connection), then tries it. |
 | `try_docker_host` | Tries a Docker connection without keeping it (version, stacks, fingerprint). |
 | `test_docker_host` | Tests the saved connection of a Docker host. |
-| `forget_docker_host` | Forgets the connection of a Docker host; VM name typed. |
+| `forget_docker_host` | Forgets the connection of a Docker host; VM name typed, armed in production. |
 | `bulk_docker_host_power` | Starts, stops or restarts containers: preview then `previewId`. |
 | `change_docker_host` | Updates or removes a stack or container; name typed to remove. |
 | `bulk_docker_host_change` | Updates or removes containers: preview, `previewId`, number typed. |
@@ -922,12 +922,12 @@ Claude acts on the Docker hosts, their stacks and their containers. Connecting a
 
 ## Sensitive gestures: datacenters {#gestes-datacenters}
 
-Adding, editing or removing a datacenter is done in {app} only. Taking a datacenter out of production asks for arming. The token secret can be written but not read back. The address of the application can only be changed on the screen.
+Adding, editing or removing a datacenter is done in {app} only. Changing the connection of a production datacenter, taking it out of production or removing it asks for arming. The token secret can be written but not read back. The address of the application can only be changed on the screen.
 
 | Tool | Effect |
 |---|---|
-| `create_datacenter` | Adds a datacenter after a connection test; secret never returned. |
-| `update_datacenter` | Edits a datacenter, the rest kept; leaving production is armed. |
+| `create_datacenter` | Adds a datacenter after a connection test; secret never returned. Refused if another {app} acted there recently: add it in the interface. |
+| `update_datacenter` | Edits a datacenter, the rest kept; in production, its connection and leaving production are armed. |
 | `set_datacenter_color` | Picks the color of a datacenter in the palette. |
 | `delete_datacenter` | Removes a datacenter from {app} (nothing in Proxmox); its name typed. |
 | `test_datacenter` | Tests a Proxmox connection without saving it. |

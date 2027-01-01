@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 
@@ -12,6 +13,11 @@ internal static class WilcoDbContextOptions
     // Migration history table: data identifier already applied in the database, never to be renamed.
     public static DbContextOptionsBuilder Configure(DbContextOptionsBuilder options, string connectionString) =>
         options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__ef_migrations"))
+            .UseSnakeCaseNamingConvention();
+
+    /// <summary>On a connection already open (its owner closes it): replacement of the whole database in one transaction.</summary>
+    public static DbContextOptionsBuilder Configure(DbContextOptionsBuilder options, DbConnection connection) =>
+        options.UseNpgsql(connection, npgsql => npgsql.MigrationsHistoryTable("__ef_migrations"))
             .UseSnakeCaseNamingConvention();
 }
 

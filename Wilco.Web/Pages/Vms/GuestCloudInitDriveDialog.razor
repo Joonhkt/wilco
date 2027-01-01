@@ -1,13 +1,11 @@
-@inject IProxmoxApiClient _Api
-@inject GuestActionRunner _Runner
-@inject AccessState _Access
+@inherits GuestPanelForm
 
 @*
     "Add a cloud-init drive" window (VM page, from "Boot order"): storage of the drive as
     squares, ide bus at the first free number, fixed size (4 MiB, created empty). Its fields (user, SSH key, IP) are then set in
     "Cloud-init". Target and arming at the bottom, a single window.
 *@
-<DetailDialog @ref="_Dialog" Title="@T("Ajouter un lecteur cloud-init")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+<DetailDialog @ref="_Dialog" Title="@T("Ajouter un lecteur cloud-init")" CssClass="vm-dialog" OnClose="OnClosed" CloseLabel="@T("Annuler")">
     <ChildContent>
         <ApiErrorAlert Error="_Error" OnRetry="LoadStoragesAsync"/>
         @if (_Loading)
@@ -37,7 +35,7 @@
         </p>
 
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.AddCloudInitDrive))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.AddCloudInitDrive))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
         <span class="vm-dialog-hint">@VmDetail.DiskHotplugHint(Guest)</span>
@@ -52,46 +50,18 @@
 @code {
     private const long DriveBytes = 4L << 20;
 
-    private DetailDialog? _Dialog;
-    private ErrorDetail? _ActionError;
-    private OperationTargetCard? _TargetCard;
     private IReadOnlyList<StorageSummary> _Storages = [];
     private ErrorDetail? _Error;
     private string? _Storage;
     private bool _Loading;
-    private bool _Busy;
-    private bool _Ready;
 
-    [Parameter, EditorRequired]
-    public GuestDetailDto Guest { get; set; } = null!;
+    private bool CanAdd => CanAct && _Storage is not null && _Storages.Any(s => s.Storage == _Storage);
 
-    [Parameter, EditorRequired]
-    public DatacenterRef Datacenter { get; set; } = null!;
-
-    [Parameter]
-    public bool Locked { get; set; }
-
-    [Parameter]
-    public EventCallback OnChanged { get; set; }
-
-    private bool CanAdd => _Storage is not null && _Storages.Any(s => s.Storage == _Storage) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
-
-    public async Task ShowAsync()
-    {
-        _Busy = false;
-        (_Storage, _Busy, _ActionError) = (null, false, null);
-        StateHasChanged();
-        if (_Dialog is not null)
-            await _Dialog.ShowAsync();
-        if (_TargetCard is not null)
-            await _TargetCard.ResetAsync();
-        await LoadStoragesAsync();
-    }
+    protected override Task OnInitializedAsync() => LoadStoragesAsync();
 
     private async Task LoadStoragesAsync()
     {
         _Loading = true;
-        StateHasChanged();
         var response = await _Api.GetDiskTargetStoragesAsync(Datacenter.Id, Guest.Summary.VmId, "config");
         (_Storages, _Error) = response.Success ? (response.Data ?? [], null) : (_Storages, response.Error);
         // Proposed: the storage of the first data disk, otherwise the one with the most space.
@@ -99,26 +69,14 @@
         _Storage = _Storages.FirstOrDefault(s => s.Storage == first && DiskMovePlanner.Fits(s, DriveBytes))?.Storage
                    ?? _Storages.OrderByDescending(DiskMovePlanner.Free).FirstOrDefault()?.Storage;
         _Loading = false;
-        StateHasChanged();
     }
 
     private async Task AddAsync()
     {
-        if (_Busy)
-            return;
-
         if (!CanAdd || _Storage is not { } storage)
             return;
         var g = Guest.Summary;
-        _Busy = true;
-        _ActionError = null;
-        var result = await _Runner.RunInFormAsync(() => _Api.AddCloudInitDriveAsync(Datacenter.Id, g.VmId, new AddCloudInitDriveRequest { Storage = storage }),
-            T("Lecteur cloud-init — {0}", g.Name), onError: error => _ActionError = error);
-        _Busy = false;
-        if (result is null)
-            return;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnChanged.InvokeAsync();
+        await SendAsync(() => _Runner.RunInFormAsync(() => _Api.AddCloudInitDriveAsync(Datacenter.Id, g.VmId, new AddCloudInitDriveRequest { Storage = storage }),
+            T("Lecteur cloud-init — {0}", g.Name), onError: Refused));
     }
 }

@@ -37,6 +37,7 @@ public sealed class VulnerabilitiesReportRulesTests
             ("FreshText_WhenTodayOrBefore_ShouldGiveTimeOrDay", FreshText_WhenTodayOrBefore_ShouldGiveTimeOrDay),
             ("AwaitingTitle_WhenOneOrMany_ShouldCountTheMachinesAndNeverSpeakForTheWholeReport", AwaitingTitle_WhenOneOrMany_ShouldCountTheMachinesAndNeverSpeakForTheWholeReport),
             ("Targets_WhenNodesAndDuplicates_ShouldKeepEachVmOnce", Targets_WhenNodesAndDuplicates_ShouldKeepEachVmOnce),
+            ("Hosts_WhenVmsAndNodes_ShouldKeepEachHostOnceAndNoVm", Hosts_WhenVmsAndNodes_ShouldKeepEachHostOnceAndNoVm),
             ("ResolveBlocked_WhenViewingNothingFixableMixedOrTooMany_ShouldGiveTheReason", ResolveBlocked_WhenViewingNothingFixableMixedOrTooMany_ShouldGiveTheReason),
             ("ActiveMutes_WhenReviewIsPast_ShouldDropItAndSortByReviewDate", ActiveMutes_WhenReviewIsPast_ShouldDropItAndSortByReviewDate),
             ("VmName_WhenInSoftwareGuestsOrUnread_ShouldFindIt", VmName_WhenInSoftwareGuestsOrUnread_ShouldFindIt));
@@ -194,6 +195,14 @@ public sealed class VulnerabilitiesReportRulesTests
     {
         var targets = VulnerabilitiesReportRules.Targets([Guest("lab", 1), Guest("lab", 1), Guest("lab", 0, node: "pve1"), Guest("prod", 1)]);
         Assert.That(targets.Select(t => (t.DatacenterId, t.VmId)), Is.EqualTo(new[] { ("lab", 1), ("prod", 1) }));
+    }
+
+    private static void Hosts_WhenVmsAndNodes_ShouldKeepEachHostOnceAndNoVm()
+    {
+        var hosts = VulnerabilitiesReportRules.Hosts([Guest("lab", -2, "pve2", "pve2"), Guest("lab", 1), Guest("lab", -1, "pve1", "pve1"), Guest("lab", -2, "pve2", "pve2"), Guest("site", -1, "pve1", "pve1")]);
+
+        Assert.That(hosts.Select(h => (h.DatacenterId, h.Node)), Is.EqualTo(new[] { ("lab", "pve1"), ("site", "pve1"), ("lab", "pve2") }));
+        Assert.That(VulnerabilitiesReportRules.Hosts([Guest("lab", 1)]), Is.Empty);
     }
 
     private static VulnerableSoftwareDto Soft(string name, FixDto? fix, params GuestRefDto[] guests) => new() { Key = name.ToLowerInvariant(), Name = name, Version = "1", Fix = fix, Guests = guests };

@@ -3,10 +3,12 @@ using Wilco.Contrats;
 using System.Text.Json;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Entities.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
 using Wilco.Api.Connectors;
+using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 using Wilco.Api.Tests.Support;
@@ -24,6 +26,7 @@ public sealed class NodeUpgradeRunnerTests
 
     private ISemaphoreClient _Semaphore = null!;
     private IServiceProvider _Services = null!;
+    private IProxmoxClientFactory _Clients = null!;
     private IAuditService _Audit = null!;
     private ISettingsService _Settings = null!;
 
@@ -35,6 +38,7 @@ public sealed class NodeUpgradeRunnerTests
         _Services = Substitute.For<IServiceProvider>();
         _Services.GetService(typeof(ISemaphoreClient)).Returns(_Semaphore);
         _Audit = Substitute.For<IAuditService>();
+        _Clients = Substitute.For<IProxmoxClientFactory>();
         _Settings = CatalogSettings.With((MaintenanceSettings.SemaphoreProject, 3), (MaintenanceSettings.SemaphoreTemplate, 7), (MaintenanceSettings.PollSeconds, 0),
             (MaintenanceSettings.SemaphoreNodeVariable, " pve_node "));
     }
@@ -46,7 +50,10 @@ public sealed class NodeUpgradeRunnerTests
             SetUp,
             null,
             ("SemaphoreAsync_ShouldLaunchTheTemplateForTheNodeAndCopyItsLogUntilSuccess", SemaphoreAsync_ShouldLaunchTheTemplateForTheNodeAndCopyItsLogUntilSuccess),
+            ("SemaphoreAsync_WhenTheLastLinesComeAfterTheEnd_ShouldCopyThemToo", SemaphoreAsync_WhenTheLastLinesComeAfterTheEnd_ShouldCopyThemToo),
             ("SemaphoreAsync_WhenTheTaskFails_ShouldStopOnAManualActionWithTheEndOfTheLog", SemaphoreAsync_WhenTheTaskFails_ShouldStopOnAManualActionWithTheEndOfTheLog),
+            ("SemaphoreAsync_WhenTheAnswerOfTheLaunchIsLost_ShouldAskAPersonAndNeverOfferToSkip", SemaphoreAsync_WhenTheAnswerOfTheLaunchIsLost_ShouldAskAPersonAndNeverOfferToSkip),
+            ("SemaphoreAsync_WhenTheArmingIsGoneAtTheStep_ShouldLaunchNothingAndAuditTheRefusal", SemaphoreAsync_WhenTheArmingIsGoneAtTheStep_ShouldLaunchNothingAndAuditTheRefusal),
             ("SemaphoreAvailabilityAsync_ShouldSayWhatIsMissing", SemaphoreAvailabilityAsync_ShouldSayWhatIsMissing),
             ("TerminalTarget_ShouldTargetTheVncWebsocketOfTheNodeWithTheTicketEscaped", () => { TerminalTarget_ShouldTargetTheVncWebsocketOfTheNodeWithTheTicketEscaped(); return Task.CompletedTask; }));
 
@@ -77,6 +84,18 @@ public sealed class NodeUpgradeRunnerTests
             });
         }
 
+        async Task SemaphoreAsync_WhenTheLastLinesComeAfterTheEnd_ShouldCopyThemToo()
+        {
+            _Semaphore.StartTaskAsync(3, 7, null, Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(new SemaphoreTaskDto { Id = 44, Status = SemaphoreTaskStatus.Running });
+            _Semaphore.GetTaskAsync(3, 44, Arg.Any<CancellationToken>()).Returns(new SemaphoreTaskDto { Id = 44, Status = SemaphoreTaskStatus.Success });
+            _Semaphore.GetTaskOutputAsync(3, 44, Arg.Any<CancellationToken>()).Returns([Line("TASK [apt full-upgrade]")], [Line("TASK [apt full-upgrade]"), Line("PLAY RECAP")]);
+            var (context, output, _) = Context();
+
+            await Runner().SemaphoreAsync(TestData.Datacenter(), "pve-node-02", _User, context, CancellationToken.None);
+
+            Assert.That(output, Is.EqualTo(new[] { "TASK [apt full-upgrade]", "PLAY RECAP" }));
+        }
+
         async Task SemaphoreAsync_WhenTheTaskFails_ShouldStopOnAManualActionWithTheEndOfTheLog()
         {
             _Semaphore.StartTaskAsync(3, 7, null, Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(new SemaphoreTaskDto { Id = 43, Status = SemaphoreTaskStatus.Running });
@@ -94,6 +113,37 @@ public sealed class NodeUpgradeRunnerTests
                 Assert.That(manual.Action.Context, Is.EqualTo("fatal: [pve-node-02]: FAILED!"));
                 Assert.That(manual.Action.Instruction, Does.Contain("43"));
             });
+        }
+
+        async Task SemaphoreAsync_WhenTheAnswerOfTheLaunchIsLost_ShouldAskAPersonAndNeverOfferToSkip()
+        {
+            _Semaphore.StartTaskAsync(3, 7, null, Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                .Returns<SemaphoreTaskDto>(_ => throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)"));
+            var (context, _, _) = Context();
+
+            var manual = await Assert.ThrowsAsync<JobManualActionRequiredException>(() =>
+                Runner().SemaphoreAsync(TestData.Datacenter(), "pve-node-02", _User, context, CancellationToken.None));
+
+            var audit = (AuditContext)_Audit.ReceivedCalls().Single().GetArguments()[4]!;
+            Assert.Multiple(() =>
+            {
+                Assert.That(manual!.Action.CanSkip, Is.False, "the node may be updating right now");
+                Assert.That(manual.Action.Instruction, Does.Contain("pve-node-02").And.Contain("pas de réponse"));
+                Assert.That(audit.Success, Is.False);
+            });
+        }
+
+        async Task SemaphoreAsync_WhenTheArmingIsGoneAtTheStep_ShouldLaunchNothingAndAuditTheRefusal()
+        {
+            var datacenter = TestData.Datacenter();
+            _Clients.EnsureArmedAsync(datacenter, _User, Arg.Any<OperationCode?>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(ApiException.Locked("pas armé", datacenter.Name)));
+            var (context, _, _) = Context();
+
+            await Assert.ThatAsync(() => Runner().SemaphoreAsync(datacenter, "pve-node-02", _User, context, CancellationToken.None), Throws.InstanceOf<ApiException>());
+
+            var audit = (AuditContext)_Audit.ReceivedCalls().Single().GetArguments()[4]!;
+            Assert.That(audit.Success, Is.False);
+            await _Semaphore.DidNotReceiveWithAnyArgs().StartTaskAsync(default, default, default, default, default);
         }
 
         async Task SemaphoreAvailabilityAsync_ShouldSayWhatIsMissing()
@@ -142,8 +192,8 @@ public sealed class NodeUpgradeRunnerTests
 
     // ------------------------------------------------------------------------------------------------
 
-    private NodeUpgradeRunner Runner() => new(Substitute.For<IProxmoxClientFactory>(), _Audit, _Settings,
-        _Services, TimeProvider.System, NullLogger<NodeUpgradeRunner>.Instance);
+    private NodeUpgradeRunner Runner() => new(_Clients, _Audit, _Settings,
+        _Services, new InstantTimeProvider(DateTimeOffset.UtcNow), NullLogger<NodeUpgradeRunner>.Instance);
 
     private static SemaphoreOutputLine Line(string text) => new() { Output = text };
 

@@ -19,6 +19,10 @@ public static class GuestPowerRules
         if (isTemplate)
             return [];
 
+        // A VM that waits for the rest of its copy has no system to shut down or restart: only the stop, to delete it.
+        if (status == GuestStatuses.Running && qmpStatus == GuestStatuses.InMigrate)
+            return [PowerAction.Stop];
+
         var paused = status is GuestStatuses.Paused or GuestStatuses.Suspended || qmpStatus is GuestStatuses.Paused or GuestStatuses.Suspended or "prelaunch";
 
         if (status == GuestStatuses.Running && !paused)
@@ -71,10 +75,10 @@ public static class GuestPowerRules
 
     /// <summary>
     ///     Test datacenter: Start goes in one click, without a window (toast and banner only); in production, the window (target and arming)
-    ///     remains.
+    ///     remains. An action that comes from the address (<paramref name="fromAddress" />) is always asked: following a link starts nothing.
     /// </summary>
-    public static bool StartsInOneClick(PowerAction action, DatacenterProtection protection) =>
-        action == PowerAction.Start && protection == DatacenterProtection.Test;
+    public static bool StartsInOneClick(PowerAction action, DatacenterProtection protection, bool fromAddress = false) =>
+        action == PowerAction.Start && protection == DatacenterProtection.Test && !fromAddress;
 
     /// <summary>"Autostart" of a test VM: in one click, without a window, like Start.</summary>
     public static bool OnbootInOneClick(DatacenterProtection protection) => protection == DatacenterProtection.Test;

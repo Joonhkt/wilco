@@ -157,8 +157,8 @@
                 <div class="apf-step" style="--ap-tone:@ActionPlannerForm.ToneVar(step.Kind)">
                     <span class="apf-step-num">@(i + 1)</span>
                     <div class="apf-step-body">
-                        <strong>@ActionScheduleRules.Label(step.Kind)</strong>
-                        <span class="apf-hint">@Hint(step.Kind)</span>
+                        <strong>@(NodeGuests(step.Kind) is { } guests ? T(guests.Label) : ActionScheduleRules.Label(step.Kind))</strong>
+                        <span class="apf-hint">@(NodeGuests(step.Kind) is { } hint ? T(hint.Hint) : Hint(step.Kind))</span>
                         @switch (step.Kind)
                         {
                             case ActionStepKind.Snapshot:
@@ -245,7 +245,11 @@
                 }
             </div>
             <p class="apf-hint">
-                @if (_Next is { } next)
+                @if (!_Form.Active)
+                {
+                    <span>@T("En pause : elle ne part pas, même enregistrée, tant qu'on ne la reprend pas.") </span>
+                }
+                else if (_Next is { } next)
                 {
                     <span>@T("Prochaine exécution :") <strong>@DisplayFormat.DayAt(next)</strong>. </span>
                 }
@@ -291,7 +295,7 @@
                     </button>
                 }
                 <button type="button" class="btn btn-secondary btn-cmd" @onclick="CancelAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler")</button>
-                <ArmedSubmit Ready="_Ready || Target is null" Busy="_Busy" Blocked="@(_Problem is not null)" CssClass="btn-cmd" OnClick="SaveAsync">
+                <ArmedSubmit Ready="_Ready || Target is null" Busy="_Busy" Blocked="@(_Problem is not null)" Unavailable="@(_NoTarget is not null)" Title="@_NoTarget" CssClass="btn-cmd" OnClick="SaveAsync">
                     <i class="bi bi-calendar-plus" aria-hidden="true"></i> @(Id is null ? T("Armer et programmer") : T("Enregistrer"))
                 </ArmedSubmit>
             </div>

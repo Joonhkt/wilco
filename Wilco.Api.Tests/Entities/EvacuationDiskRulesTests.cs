@@ -171,4 +171,24 @@ public sealed class EvacuationDiskRulesTests
             Assert.That(EvacuationIdentityRules.ProvedOther(null, evacuated, evacuated.AddHours(2)), Is.True, "née après l'évacuation");
         });
     }
+
+    [Test]
+    public void Copied_WhenTheLogOfAFinishedMigrationNamesTheVolumes_ShouldGiveBackTheOriginOfTheDisksStillThere()
+    {
+        string[] log =
+        [
+            "2026-12-01 10:00:00 starting migration of VM 101 to node 'pve2' (10.0.0.2)",
+            "2026-12-01 10:00:09 volume 'local-lvm:vm-101-disk-0' is 'ceph-vm:vm-101-disk-0' on the target",
+            "2026-12-01 10:00:19 volume 'local-lvm:vm-101-disk-1' is 'ceph-vm:vm-101-disk-1' on the target",
+            "2026-12-01 10:00:29 volume 'local-zfs:vm-101-disk-2' is 'local-zfs:vm-101-disk-2' on the target"
+        ];
+        GuestDisk[] now =
+        [
+            new() { Key = "scsi0", Storage = "ceph-vm", Volume = "vm-101-disk-0" }, new() { Key = "scsi1", Storage = "nfs", Volume = "vm-101-disk-1" },
+            new() { Key = "scsi2", Storage = "local-zfs", Volume = "vm-101-disk-2" }, new() { Key = "scsi3", Storage = "ceph-vm", Volume = "vm-101-disk-9" }
+        ];
+
+        // scsi1: moved again since; scsi2: same storage on the other node; scsi3: not in the log.
+        Assert.That(EvacuationDiskRules.Copied(log, now), Is.EqualTo(new[] { new EvacuatedDisk("scsi0", "local-lvm") }));
+    }
 }

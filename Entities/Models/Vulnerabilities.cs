@@ -550,6 +550,12 @@ public sealed record PortSoftwareDto
     public string? Exposed { get; init; }
 
     public SoftwareRisk Risk { get; init; }
+
+    /// <summary>Key of the software that carries <see cref="Risk" /> ("nginx"), null without a risk.</summary>
+    public string? Key { get; init; }
+
+    /// <summary>The update of this software that wilco can run; null: none (no fix yet, not a package, end of support).</summary>
+    public FixDto? Fix { get; init; }
 }
 
 /// <summary>Software of the ports of a VM (Reports › Services).</summary>

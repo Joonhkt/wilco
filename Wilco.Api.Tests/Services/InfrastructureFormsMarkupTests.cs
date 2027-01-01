@@ -6,18 +6,12 @@ namespace Wilco.Api.Tests.Services;
 [TestFixture]
 public sealed partial class InfrastructureFormsMarkupTests
 {
-    /// <summary>Security: ISOs without a datacenter seen in full, nothing read (no error, no spinner); mandate without a requested code, title
-    /// without "code".</summary>
+    /// <summary>Security: ISOs without a datacenter seen in full, nothing read (no error, no spinner).</summary>
     [Test]
-    public void IsoPageAndMandate_WhenNoWholeDatacenterOrNoCode_ShouldNotLoadNorTitleACode()
+    public void IsoPage_WhenNoWholeDatacenter_ShouldNotLoad()
     {
         var iso = Read("Wilco.Web", "Pages", "Isos", "IsoPage.razor");
-        var mandate = Read("Wilco.Web", "Pages", "Account", "ApiTokenMandateDialog.razor");
-        Assert.Multiple(() =>
-        {
-            Assert.That(iso, Does.Contain("if (string.IsNullOrEmpty(Dc) || !_Access.ReadsWholeDatacenter(Dc))"), "ISO lues seulement sur un datacenter entier");
-            Assert.That(mandate, Does.Contain("_Challenge?.Challenge is { Required: true } ? T(\"Confirmer avec votre code\") : T(\"Confirmer le mandat\")"));
-        });
+        Assert.That(iso, Does.Contain("if (string.IsNullOrEmpty(Dc) || !_Access.ReadsWholeDatacenter(Dc))"), "ISO lues seulement sur un datacenter entier");
     }
 
     [Test]

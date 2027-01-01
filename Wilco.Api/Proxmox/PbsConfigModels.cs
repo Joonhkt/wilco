@@ -100,6 +100,10 @@ internal sealed record PbsDiskItem
 
     public string? Status { get; init; }
     public bool? Gpt { get; init; }
+
+    /// <summary>Datastore that it carries: told by a module only, PBS tells the mounts instead.</summary>
+    public string? Datastore { get; init; }
+
     public List<PbsPartitionItem>? Partitions { get; init; }
 }
 

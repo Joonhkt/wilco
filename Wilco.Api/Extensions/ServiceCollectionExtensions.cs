@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.SignalR;
 using Wilco.Api.Auth;
 using Wilco.Api.Configuration;
 using Wilco.Api.Data;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Modules;
 using Wilco.Api.Modules.Journaux;
 using Wilco.Api.Modules.Rapports;
@@ -41,9 +42,13 @@ internal static class ServiceCollectionExtensions
             // Separate accounts: the application and the audit each have their own account; the owner only serves migrations and the database.
             var accounts = DatabaseAccounts.FromConfiguration(configuration);
             services.AddSingleton(accounts);
-            services.AddPooledDbContextFactory<WilcoDbContext>(options => WilcoDbContextOptions.Configure(options, accounts.App));
+            // One connection always open: a core that starts sees this one, even idle (CoreLock).
+            var app = new Npgsql.NpgsqlConnectionStringBuilder(accounts.App) { MinPoolSize = 1 }.ConnectionString;
+            services.AddPooledDbContextFactory<WilcoDbContext>(options => WilcoDbContextOptions.Configure(options, app));
             services.AddPooledDbContextFactory<AuditDbContext>(options => AuditDbContext.Configure(options, accounts.Audit));
             services.AddSingleton<DatabaseInitializer>();
+            services.AddSingleton<CoreLock>();
+            services.AddHostedService(sp => sp.GetRequiredService<CoreLock>());
             // Vault of the zone secrets: in the connector volume, key outside the core database.
             services.AddSingleton<Wilco.Connecteur.Coffre.ICoffreSecrets>(sp => new Wilco.Connecteur.Coffre.CoffreFichier(
                 sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WilcoOptions>>().Value.VaultPath,
@@ -57,11 +62,14 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IEndpointResolver, EndpointResolver>();
             services.AddSingleton<IEvacuationRepository, EvacuationRepository>();
             services.AddSingleton<IMaintenanceShutdownStore, MaintenanceShutdownStore>();
+            services.AddSingleton<IGuestStopStore, GuestStopStore>();
+            services.AddSingleton<ISignOutStore, SignOutStore>();
             services.AddSingleton<IHaPutBackStore, HaPutBackStore>();
             services.AddSingleton<IQemuDiskAwayStore, QemuDiskAwayStore>();
             services.AddSingleton<IRamReclaimInflationStore, RamReclaimInflationStore>();
             services.AddSingleton<IPasskeyJobScopeStore, PasskeyJobScopeStore>();
             services.AddSingleton<IPasskeyRemoteRevocationStore, PasskeyRemoteRevocationStore>();
+            services.AddSingleton<IModuleStore, ModuleStore>();
             services.AddHostedService<HaPutBackResume>();
             services.AddSingleton<IGuestServicePortRepository, GuestServicePortRepository>();
             services.AddSingleton<IGuestLinkRepository, GuestLinkRepository>();
@@ -94,8 +102,12 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IRoleCatalog, RoleCatalog>();
             services.AddHostedService<RolesSeeder>();
             services.AddSingleton<FunctionGuard>();
+            services.AddSingleton<QueuedRight>();
             services.AddSingleton<FunctionFilter>();
             services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options => options.Filters.AddService<FunctionFilter>());
+            // Audit that cannot be written: every action that writes is refused, except disarming, revoking and signing out.
+            services.AddSingleton<AuditWritableFilter>();
+            services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options => options.Filters.AddService<AuditWritableFilter>());
             // Rights of a restricted API token: before any other check.
             services.AddSingleton<ApiTokenScopeFilter>();
             services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
@@ -168,8 +180,31 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IPasskeyService, PasskeyService>();
             services.AddSingleton<IPasskeyTokenScopes, PasskeyTokenScopes>();
             services.AddSingleton<IArmingService, ArmingService>();
+            services.AddSingleton<SignedChanges>();
+            services.AddSingleton<ModulePasskeys>();
+            services.AddSingleton<ModulePlaces>();
+            services.AddSingleton<TakeBackCommand>();
+            services.AddSingleton<PlaceClasses>();
+            services.AddSingleton<RecordKeepers>();
+            services.AddSingleton<ArmingProofs>();
+            services.AddHostedService(sp => sp.GetRequiredService<ArmingProofs>());
+            services.AddSingleton<ModuleService>();
+            services.AddSingleton<ModuleOrders>();
+            services.AddSingleton<DockerModules>();
+            services.AddSingleton<DockerWorkOutput>();
+            services.AddSingleton<PbsModules>();
+            services.AddSingleton<ProxyModules>();
+            services.AddSingleton<ModuleServers>();
+            services.AddSingleton<PlaceTrials>();
+            services.AddSingleton<PlaceLinks>();
+            services.AddSingleton<ProductServers>();
+            services.AddSingleton<FirstConnectorLink>();
+            services.AddSingleton<FirstLinksRefused>();
+            services.AddHostedService<FirstLinks>();
+            services.AddHostedService<PasskeysToModules>();
             services.AddSingleton<PasskeyJobRevocations>();
             services.AddHostedService(sp => sp.GetRequiredService<PasskeyJobRevocations>());
+            services.AddHostedService<KeyApprovalRevocations>();
             // Arming requested by an API token, approved through a link: grants read by the veto, due requests lapsed in the background.
             services.AddSingleton<ITokenArmingGrants, TokenArmingGrants>();
             services.AddSingleton<TokenArmingService>();
@@ -250,6 +285,8 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IGuestStateKeeper>(sp => sp.GetRequiredService<IFirewallProfileStore>());
             // Environment and role, open vulnerabilities, service ports, Docker connection, compose and images of the former VM of the number.
             services.AddSingleton<IGuestStateKeeper, GuestRowsKeeper>();
+            // Security: the rights given on an ended VM do not go to the next VM of the number.
+            services.AddSingleton<IGuestStateKeeper, EndedRights>();
             // Security: a schedule does not keep the number of an ended VM (its action would run on the new VM of the number).
             services.AddSingleton<IGuestStateKeeper, ActionScheduleGuests>();
             // Security: a relocation does not keep the number of an ended kept VM ("Delete the kept VM" would destroy the new VM of the number).
@@ -260,6 +297,7 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IResourceScope, ResourceScope>();
             services.AddSingleton(sp => new EndpointUrlRules(sp.GetRequiredService<NetworkApplianceHttp>().AllowsLocalAddresses));
             services.AddSingleton<IClusterIdentityGuard, ClusterIdentityGuard>();
+            services.AddSingleton<OtherWilco>();
             services.AddSingleton<IDatacenterService, DatacenterService>();
             services.AddSingleton<IDatacenterTokenBootstrap, DatacenterTokenBootstrapService>();
             services.AddSingleton<IPbsServerService, PbsServerService>();
@@ -339,6 +377,7 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<MaintenanceHostBackupStep>();
             services.AddHostedService<HostBackupScheduler>();
             // Removing a dead node from the cluster (node page): pvecm delnode through the SSH key, from another node, as one job.
+            services.AddSingleton<NodeOffProbe>();
             services.AddSingleton<INodeRemovalService, NodeRemovalService>();
             // Adding a node (pvecm add through the SSH key on the new node); ordered full shutdown of the cluster and restart.
             services.AddSingleton<INodeJoinService, NodeJoinService>();
@@ -349,6 +388,7 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<INodeDevicesService, NodeDevicesService>();
             // Datacenter page: datacenter firewall, certificates and SSH script on all nodes (jobs).
             services.AddSingleton<FirewallGuardService>();
+            services.AddSingleton<OwnVmFirewall>();
             services.AddSingleton<IClusterFirewallService, ClusterFirewallService>();
             // Firewall profiles (Tools): in the database, applied to VMs, nodes and datacenters as a job.
             services.AddSingleton<IFirewallProfileStore, FirewallProfileStore>();
@@ -360,6 +400,10 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IMaintenanceScheduleService, MaintenanceScheduleService>();
             services.AddHostedService<MaintenanceScheduler>();
             services.AddSingleton<IDatacenterActionsService, DatacenterActionsService>();
+            services.AddSingleton<ScheduleSeals>();
+            services.AddSingleton<ScheduleNotices>();
+            services.AddSingleton<ScheduleUpgrade>();
+            services.AddSingleton<ISchedulePasskeys, SchedulePasskeys>();
             services.AddSingleton<IActionPlanRunner, ActionPlanRunner>();
             services.AddSingleton<IActionPlannerService, ActionPlannerService>();
             services.AddHostedService<ActionPlannerScheduler>();
@@ -381,6 +425,8 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<CephInstallRunner>();
             services.AddSingleton<ICephSetupService, CephSetupService>();
             // Adding a storage (NFS or PBS) to the whole cluster, access checked on each node: one job.
+            services.AddSingleton<StorageKeptKeys>();
+            services.AddHostedService(sp => sp.GetRequiredService<StorageKeptKeys>());
             services.AddSingleton<IStorageAddService, StorageAddService>();
             services.AddSingleton<IStorageEditService, StorageEditService>();
             services.AddSingleton<IStoragePurgeService, StoragePurgeService>();
@@ -456,6 +502,7 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<AppInstallPlans>();
             services.AddSingleton<AppTemplateService>();
             services.AddSingleton<IAppTemplateService>(sp => sp.GetRequiredService<AppTemplateService>());
+            services.AddHostedService<AppUploadLeftovers>();
             // Logs: reading on demand, pattern alerts and their background re-reading.
             services.AddWilcoModule<JournauxModule>();
             // Prometheus: fine-grained history of the graphs (fallback to Proxmox) and /metrics measurements page.
@@ -501,7 +548,7 @@ internal static class ServiceCollectionExtensions
             {
                 client.DefaultRequestHeaders.UserAgent.ParseAdd(Entities.Constants.Product.Id);
                 OutboundHttp.Bound(sp, client);
-            });
+            }).ConfigurePrimaryHttpMessageHandler(Integrations.WebhookSender.CreateGuardedHandler);
             services.AddSingleton<IHelperScriptSource>(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Configuration.WilcoOptions>>().Value.SimulatedNodeShell
                 ? ActivatorUtilities.CreateInstance<SimulatedHelperScriptSource>(sp)
                 : ActivatorUtilities.CreateInstance<HttpHelperScriptSource>(sp));
@@ -511,7 +558,7 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<ICloudTemplateService>(sp => sp.GetRequiredService<CloudTemplateService>());
             // Cloud-init templates (ISOs and images › Templates): date of the images read on the official site (demo: simulated dates), refreshed on their own.
             services.AddSingleton<ICloudModelService>(sp => sp.GetRequiredService<CloudTemplateService>());
-            services.AddHttpClient(HttpCloudImageFeed.HttpClientName);
+            services.AddHttpClient(HttpCloudImageFeed.HttpClientName).ConfigurePrimaryHttpMessageHandler(Integrations.WebhookSender.CreateGuardedHandler);
             services.AddSingleton<ICloudImageFeed>(sp =>
                 string.Equals(sp.GetRequiredService<IConfiguration>()["Ui:Edition"], AiExplainService.DemoEdition, StringComparison.Ordinal)
                     ? new DemoCloudImageFeed(sp.GetRequiredService<TimeProvider>())
@@ -558,11 +605,13 @@ internal static class ServiceCollectionExtensions
             services.AddSingleton<IPartnersService, PartnersService>();
             services.AddSingleton<Wilco.Api.Portail.CapaciteServeurs>();
             services.AddSingleton<Wilco.Api.Portail.CreationsServeurs>();
+            services.AddSingleton<Wilco.Api.Portail.OriginesSauvegardes>();
             services.AddSingleton<IHealthClientTagger, HealthClientTagger>();
             services.AddSingleton<IBackupInventoryReader, BackupInventoryReader>();
             services.AddSingleton<IClientState, ClientState>();
             // Datacenter page: last backup and last vzdump failure of each VM (shared readings above and PBS).
             services.AddSingleton<IDatacenterBackupsService, DatacenterBackupsService>();
+            services.AddSingleton<PrunedBackups>();
             services.AddSingleton<IClusterConfigService, ClusterConfigService>();
             services.AddSingleton<IPoolsService, PoolsService>();
             // Fleecing of a scheduled backup: host folders read through the SSH key of the nodes (read-only).

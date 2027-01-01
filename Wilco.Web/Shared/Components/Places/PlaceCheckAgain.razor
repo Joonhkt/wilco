@@ -1,0 +1,21 @@
+@inject AccessState _Access
+
+<button type="button" class="btn @CssClass" disabled="@(Place.IsBusy || _Access.IsViewingAs)" @onclick="Place.CheckAgainAsync">
+    @if (Place.IsBusy)
+    {
+        <LoadingSpinner Inline/>
+    }
+    else
+    {
+        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+    }
+    @T("Revérifier")
+</button>
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceSession Place { get; set; } = null!;
+
+    [Parameter]
+    public string CssClass { get; set; } = "btn-primary";
+}

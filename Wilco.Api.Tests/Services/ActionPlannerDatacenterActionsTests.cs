@@ -1,10 +1,13 @@
 using Entities.Models;
 using Entities.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 using Wilco.Api.Tests.Support;
+using Wilco.Connecteur.Proxmox;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -20,13 +23,28 @@ public sealed class ActionPlannerDatacenterActionsTests
     private readonly IDatacenterService _Datacenters = Substitute.For<IDatacenterService>();
     private readonly ITokenRightsService _Rights = Substitute.For<ITokenRightsService>();
     private readonly IAuditService _Audit = Substitute.For<IAuditService>();
+    private readonly IProxmoxClientFactory _Clients = Substitute.For<IProxmoxClientFactory>();
     private readonly DatacenterRecord _Datacenter = TestData.Datacenter();
     private readonly AppUser _User = new("u1", "u1@x", [], null, null);
 
-    private DatacenterActionsService Service() => new(_Inventory, _Config, _Reports, _Vulnerabilities, _Services, _Datacenters, _Rights, _Audit);
+    private DatacenterActionsService Service() => new(_Inventory, _Config, _Reports, _Vulnerabilities, _Services, _Datacenters, _Rights, _Audit, _Clients);
 
     private Task<bool> RunAsync(ActionStepKind kind, string? job = null, bool enabled = true) =>
         Service().RunAsync(_Datacenter, new ActionStepDto { Kind = kind, BackupJob = job, JobEnabled = enabled }, _User, CancellationToken.None);
+
+    /// <summary>GET /cluster/nextid?vmid=N like Proxmox: 400 for the number that is taken.</summary>
+    private sealed class TakenNumber(int taken) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var refused = request.RequestUri!.Query.Contains($"vmid={taken}", StringComparison.Ordinal);
+            return Task.FromResult(new HttpResponseMessage(refused ? System.Net.HttpStatusCode.BadRequest : System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(refused ? $$$"""{"data":null,"errors":{"vmid":"VM {{{taken}}} already exists"}}""" : """{"data":"999"}""", System.Text.Encoding.UTF8, "application/json"),
+                RequestMessage = request
+            });
+        }
+    }
 
     [Test]
     public async Task BackupUncovered_WhenJobsReadFails_ShouldFailTheStep()
@@ -44,6 +62,17 @@ public sealed class ActionPlannerDatacenterActionsTests
             Assert.That(cleanup!.Message, Does.Contain("droit retiré"));
             Assert.That(switched!.Message, Does.Contain("droit retiré"), "pas « job introuvable » : la lecture a échoué");
         });
+    }
+
+    [Test]
+    public async Task RunAsync_WhenVulnerabilityScan_ShouldAuditItInWords()
+    {
+        _Vulnerabilities.StartAsync(_User, Arg.Any<CancellationToken>(), _Datacenter.Id).Returns(new VulnerabilityScanStartDto { Count = 12, JobId = "j-7" });
+
+        await RunAsync(ActionStepKind.VulnerabilityScan);
+
+        await _Audit.Received(1).LogAsync(_User, AuditActions.VulnerabilityScan, Arg.Any<string>(), _Datacenter.Id,
+            Arg.Is<AuditContext>(c => (c.Details ?? c.Detail!.ToString()).Contains("12") && !(c.Details ?? c.Detail!.ToString()).Contains("VulnerabilityScanStartDto")));
     }
 
     [Test]
@@ -66,10 +95,14 @@ public sealed class ActionPlannerDatacenterActionsTests
             _Inventory.GetGuestsAsync(_Datacenter, Arg.Any<CancellationToken>()).Returns([new GuestSummary { VmId = 101, Name = "a", Node = "pve1", DatacenterId = "dc1", DatacenterName = "DC 1" }]);
             _Config.GetBackupJobsAsync(_Datacenter.Id, Arg.Any<CancellationToken>()).Returns(new BackupJobsDto
             {
-                Jobs = [new BackupJobDto { Id = "backup-1", Selection = BackupSelection.VmIds, VmIds = [101, 999] }, new BackupJobDto { Id = "backup-2", Selection = BackupSelection.VmIds, VmIds = [101] }]
+                Jobs = [new BackupJobDto { Id = "backup-1", Selection = BackupSelection.VmIds, VmIds = [101, 200, 999] }, new BackupJobDto { Id = "backup-2", Selection = BackupSelection.VmIds, VmIds = [101] }]
             });
+            // 200: in the cluster, but the token no longer sees it; 999: deleted.
+            _Clients.CreateReader(_Datacenter).Returns(_ => DirectProxmox.Client(new ProxmoxConnection { DatacenterId = "dc1", DatacenterName = "DC 1", ApiUrl = "http://pve.test:8006", TokenId = "wilco@pve!t", TokenSecret = "s" },
+                new HttpClient(new TakenNumber(200)) { BaseAddress = new Uri("http://pve.test:8006/api2/json/") }, new EntryFailover(["http://pve.test:8006"], TimeProvider.System),
+                (_, _) => Task.CompletedTask, NullLogger.Instance, TimeSpan.FromMinutes(1)));
             Assert.That(await RunAsync(ActionStepKind.BackupJobsCleanup), Is.True);
-            await _Config.Received(1).SaveBackupJobAsync(_Datacenter.Id, "backup-1", Arg.Is<BackupJobRequest>(r => r.VmIds.SequenceEqual(new[] { 101 })), _User, Arg.Any<CancellationToken>());
+            await _Config.Received(1).SaveBackupJobAsync(_Datacenter.Id, "backup-1", Arg.Is<BackupJobRequest>(r => r.VmIds.SequenceEqual(new[] { 101, 200 })), _User, Arg.Any<CancellationToken>());
             await _Config.DidNotReceive().SaveBackupJobAsync(_Datacenter.Id, "backup-2", Arg.Any<BackupJobRequest>(), _User, Arg.Any<CancellationToken>());
         }
 

@@ -105,6 +105,9 @@
     private ErrorDetail? _RestoreError;
     private BackupFileRestoreResult? _Result;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private bool _Ready;
 
     [Parameter, EditorRequired]
@@ -129,6 +132,7 @@
     /// <summary>Opens the window on a backup; the other PBS backups of the VM are chosen at the top.</summary>
     public async Task ShowAsync(BackupDto backup, IReadOnlyList<BackupDto> backups)
     {
+        _Openings.Next();
         _Busy = false;
         _Backups = backups.Where(BackupFileRules.IsBrowsable).OrderByDescending(b => b.Created).ToList();
         _Step = Step.Browse;
@@ -383,10 +387,30 @@
 
     private async Task DownloadAsync()
     {
+        if (_Busy)
+            return;
         if (_Backup is not { } backup || Selection is not { Count: > 0 } selection)
             return;
         var name = BackupFileRules.DownloadName(selection, _Path);
         (_Downloaded, _DownloadError) = (null, null);
+        // Production armed by passkey: these files are signed before the browser asks for them; nothing to sign, or signed already: straight away.
+        if (Datacenter.Protection == DatacenterProtection.Production)
+        {
+            var opening = _Openings.Current;
+            _Busy = true;
+            var request = new BackupFilesPasskeyRequest { Volume = backup.VolId, Paths = [.. selection.Select(e => e.Path)] };
+            var refusal = await PasskeyBrowser.SignOpeningAsync(_Js, _Api.PasskeyBackupFilesChallengeAsync(Datacenter.Id, Guest.Summary.VmId, request),
+                r => _Api.PasskeyBackupFilesAsync(Datacenter.Id, Guest.Summary.VmId, r));
+            if (!_Openings.IsCurrent(opening))
+                return;
+            _Busy = false;
+            if (refusal is not null)
+            {
+                _DownloadError = refusal.Message;
+                return;
+            }
+        }
+
         var url = BackupFilesDownloadEndpoint.Url(Datacenter.Id, Guest.Summary.VmId, backup.VolId, selection.Select(e => (e.Path, e.Kind != BackupFileKind.File)));
         if (await _Js.TryAsync(false, "downloadNative", url, name))
             _Downloaded = name;
@@ -416,6 +440,10 @@
     private string Written(BackupFileEntry file) =>
         _Mode == BackupFileRestoreMode.Beside ? file.Name + BackupFileRules.BesideSuffix : file.Name;
 
+    /// <summary>What the passkey signs: this file of this backup, read then written in this VM.</summary>
+    private PasskeyPlan? Passkey(BackupFileEntry file) =>
+        _Backup is { } backup ? PasskeyPlan.ForBackupFileRestore(Guest.Summary.Type, Guest.Summary.VmId, backup.VolId, file.Path) : null;
+
     private async Task RestoreAsync()
     {
         if (_Busy)
@@ -424,12 +452,14 @@
         if (_Backup is not { } backup || _RestoreEntry is not { } file)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         _RestoreError = null;
         var request = new BackupFileRestoreRequest { Volume = backup.VolId, Path = file.Path, TargetDirectory = _TargetDirectory.Trim(), Mode = _Mode };
         var result = await _Runner.RunClientInFormAsync(() => _Api.RestoreBackupFileAsync(Datacenter.Id, Guest.Summary.VmId, request),
-            T("Restaurer {0} — {1}", file.Name, Guest.Summary.Name), T("{0} remis dans {1}", file.Name, Guest.Summary.Name), error => _RestoreError = error);
-        _Busy = false;
-        if (result is not null)
+            T("Restaurer {0} — {1}", file.Name, Guest.Summary.Name), T("{0} remis dans {1}", file.Name, Guest.Summary.Name), error => _RestoreError = _Openings.IsCurrent(opening) ? error : _RestoreError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
+        if (result is not null && _Openings.IsCurrent(opening))
         {
             _Result = result;
             _Step = Step.Done;
@@ -806,7 +836,7 @@
             <li><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Relu et comparé ; tracé sous un n° d'opération")</li>
         </ul>
         <ApiErrorAlert Error="_RestoreError"/>
-        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.BackupFileRestore))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: Passkey(file))" ReadyChanged="@(ready => _Ready = ready)"/>
     </text>;
 
     /// <summary>Step 3: the file written, read back and compared.</summary>

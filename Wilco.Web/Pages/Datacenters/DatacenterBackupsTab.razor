@@ -320,8 +320,9 @@ else
 
         // Other datacenter: nothing from the old one; same datacenter read again: the old list stays displayed meanwhile (a transient error fixes
         // itself).
+        // The checked VMs go with their datacenter: the same numbers are other VMs on the next one.
         if (Datacenter.Id != _LoadedId)
-            (_Jobs, _ReloadError) = (null, null);
+            (_Jobs, _ReloadError, _Picked) = (null, null, null);
         (_LoadedId, _LoadedBackups) = (Datacenter.Id, Backups);
         var reading = ++_Reads;
         var read = await _Api.GetBackupJobsAsync(_LoadedId);
@@ -360,37 +361,44 @@ else
     /// <summary>After a change: the list read again.</summary>
     private async Task ReloadJobsAsync()
     {
-        if (Datacenter is null)
+        if (Datacenter is not { } datacenter)
             return;
-        var read = await _Api.GetBackupJobsAsync(Datacenter.Id);
+        var read = await _Api.GetBackupJobsAsync(datacenter.Id);
         if (read.Data is { } jobs)
+            Keep(datacenter, jobs);
+    }
+
+    /// <summary>List returned after a change: kept only if the page still shows that datacenter.</summary>
+    private void Keep(DatacenterRef datacenter, BackupJobsDto jobs)
+    {
+        if (Datacenter?.Id == datacenter.Id)
             (_Jobs, _ReloadError) = (jobs, null);
     }
 
     /// <summary>"Run now": the whole backup starts right away, one confirmation with the target datacenter and the arming.</summary>
     private async Task RunAsync(BackupJobDto job)
     {
-        if (Datacenter is null)
+        if (Datacenter is not { } datacenter)
             return;
         var done = await _Runner.RunClientAsync(
             new ConfirmDialogRequest(T("Lancer {0} maintenant", BackupPlannerRules.Name(job)),
                 T("Les VM de cette sauvegarde sont sauvegardées tout de suite, sur leur nœud, avec ses réglages. Elle garde son horaire."), T("Lancer"),
-                Target: new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJobRun], count: 1)), Icon: "bi-play-circle"),
-            () => _Api.RunBackupJobAsync(Datacenter.Id, job.Id), T("Lancement de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} lancée", BackupPlannerRules.Name(job)));
+                Target: new OperationTarget(datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJobRun], count: 1)), Icon: "bi-play-circle"),
+            () => _Api.RunBackupJobAsync(datacenter.Id, job.Id), T("Lancement de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} lancée", BackupPlannerRules.Name(job)));
         if (done is not null)
-            (_Jobs, _ReloadError) = (done, null);
+            Keep(datacenter, done);
     }
 
     private async Task DeleteAsync(BackupJobDto job)
     {
-        if (Datacenter is null)
+        if (Datacenter is not { } datacenter)
             return;
         var deleted = await _Runner.RunClientAsync(
             new ConfirmDialogRequest(T("Supprimer {0}", BackupPlannerRules.Name(job)), T("Ces VM ne seront plus sauvegardées par elle. Les sauvegardes faites restent."),
-                T("Supprimer"), Danger: true, HeavyTargetName: job.Id, Target: new OperationTarget(Datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)), Icon: CommandIcons.Delete),
-            () => _Api.DeleteBackupJobAsync(Datacenter.Id, job.Id, _Dialogs.Typed), T("Suppression de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} supprimée", BackupPlannerRules.Name(job)));
+                T("Supprimer"), Danger: true, HeavyTargetName: job.Id, Target: new OperationTarget(datacenter, T("Sauvegardes"), Passkey: PasskeyPlan.ForAudits([AuditActions.BackupJob], count: 1)), Icon: CommandIcons.Delete),
+            () => _Api.DeleteBackupJobAsync(datacenter.Id, job.Id, _Dialogs.Typed), T("Suppression de {0}", BackupPlannerRules.Name(job)), T("Sauvegarde {0} supprimée", BackupPlannerRules.Name(job)));
         if (deleted is not null)
-            (_Jobs, _ReloadError) = (deleted, null);
+            Keep(datacenter, deleted);
     }
 
     // Checked uncovered VMs; null: the suggested selection (all except the test VMs, prefixes excluded from coverage).

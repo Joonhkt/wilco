@@ -90,6 +90,7 @@
     private DotNetObjectReference<AiConsoleBlock>? _Self;
     private string? _Status;
     private bool _Started;
+    private bool _Opening;
     private bool _Arming;
     private bool _Ready;
     private bool _TermReady;
@@ -171,10 +172,21 @@
 
     private async Task OpenArmedAsync()
     {
-        if (_TargetCard is null || !_Ready || !await _TargetCard.ArmAsync())
+        // One session at a time: a second click while it opens would leave the first shell without a screen.
+        if (_TargetCard is null || !_Ready || _Opening)
             return;
-        _Arming = false;
-        await StartAsync();
+        _Opening = true;
+        try
+        {
+            if (!await _TargetCard.ArmAsync())
+                return;
+            _Arming = false;
+            await StartAsync();
+        }
+        finally
+        {
+            _Opening = false;
+        }
     }
 
     /// <summary>Session opened by the API (arming veto, "Node maintenance" right, audit), then linked to the terminal.</summary>

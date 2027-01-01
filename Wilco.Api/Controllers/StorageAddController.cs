@@ -58,8 +58,9 @@ public sealed class StorageAddController(IStorageAddService storages, ICurrentUs
         Ok(ApiResponse<JobDto>.Ok(await storages.AddAsync(datacenterId, request, users.Current, ct)));
 
     /// <summary>
-    ///     Adds a PBS encrypted with a key that Proxmox generates: the key comes back only once, in this response (never kept,
-    ///     read again, logged or audited), then the job checks access on each node.
+    ///     Adds a PBS encrypted with a key that Proxmox generates: the key comes back in this response only (never logged nor audited),
+    ///     then the job checks access on each node. Answer lost: the same request, sent again by the same person within "stockage.ajout.cle", gives
+    ///     the key back and adds nothing.
     /// </summary>
     /// <param name="datacenterId">Datacenter.</param>
     /// <param name="request">As for a PBS, "Generate a key" encryption, optional master key.</param>

@@ -83,6 +83,24 @@ public sealed class FirewallProfilesIntegrationTests
     }
 
     [Test]
+    public async Task Apply_WhenTheSameProfileIsChosenTwice_ShouldRefuseIt()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var name = (await GetAsync<GuestDetailDto>(client, $"/api/datacenters/{dc.Id}/guests/{VmId}")).Summary.Name;
+
+        using var twice = await client.PostAsJsonAsync("/api/firewall-profiles/apply", new FirewallProfileApplyRequest
+        {
+            Targets = [new FirewallProfileTarget { Kind = FirewallTargetKind.Guest, DatacenterId = dc.Id, VmId = VmId, GuestName = name }],
+            Profiles = [new FirewallProfileChoice { Key = "sortie-minimale" }, new FirewallProfileChoice { Key = "sortie-minimale" }]
+        }, ApiFactory.Json);
+
+        Assert.That(twice.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+    }
+
+    [Test]
     public async Task Profiles_WhenANodeRuleWouldCutWilco_ShouldBeRefusedInThePreview()
     {
         var factory = await _Hosts.GetAsync();

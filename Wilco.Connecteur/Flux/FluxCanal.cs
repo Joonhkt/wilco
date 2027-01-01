@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using Entities.Services;
 using Wilco.Contrats;
 
 namespace Wilco.Connecteur.Flux;
@@ -243,6 +244,9 @@ public static class PompeFlux
             message = ex is OperationCanceledException ? "" : ex.Message;
         }
 
+        // A reason of ours goes back to the person; what Proxmox says when it closes does not.
+        if (amont.CloseStatusDescription == WebSocketRelay.SignatureEndedReason)
+            message = WebSocketRelay.SignatureEndedReason;
         await canal.FermerAsync(message, CancellationToken.None);
         if (amont.State is WebSocketState.Open or WebSocketState.CloseReceived)
         {

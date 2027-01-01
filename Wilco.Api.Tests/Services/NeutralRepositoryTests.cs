@@ -28,8 +28,8 @@ public sealed partial class NeutralRepositoryTests
         "microsoft.com", "office.com", "office365.com", "microsoftonline.com", "azure.com", "windows.net", "aka.ms",
         "debian.org", "ubuntu.com", "launchpad.net", "proxmox.com", "rockylinux.org", "almalinux.org", "centos.org", "redhat.com",
         "fedorapeople.org", "fedoraproject.org", "alpinelinux.org", "postgresql.org", "zabbix.com", "docker.com", "docker.io", "ghcr.io",
-        "github.com", "githubusercontent.com", "jsdelivr.net", "w3.org", "schemastore.org", "adaptivecards.io", "letsencrypt.org",
-        "osv.dev", "endoflife.date", "cisa.gov", "nist.gov", "first.org", "cloudbase.it", "ntp.org", "slack.com", "google.com",
+        "github.com", "githubusercontent.com", "w3.org", "schemastore.org", "adaptivecards.io", "letsencrypt.org",
+        "osv.dev", "endoflife.date", "cisa.gov", "cyber.gouv.fr", "nist.gov", "first.org", "cloudbase.it", "ntp.org", "slack.com", "google.com",
         "googleapis.com", "googleusercontent.com", "prometheus.io", "grafana.com", "haproxy.org", "openssh.com", "truenas.com",
         "opentofu.org", "draw.io", "axllent.org", "community-scripts.org", "nip.io", "apalrd.net", "gnu.org", "fsf.org"
     ];

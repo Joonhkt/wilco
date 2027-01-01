@@ -73,6 +73,38 @@ public sealed class MigrationAndCloneGesturesIntegrationTests
     }
 
     [Test]
+    public async Task Migrate_WhenTheVmIsUnderHaAndAnArrivalStorageIsChosen_ShouldRefuseBeforeDeletingAnySnapshot()
+    {
+        // Proxmox hands the move to the HA manager, which ignores the chosen storage: the snapshots would be lost for a move that may not happen.
+        var state = _Factory.FakePveState;
+        var nodes = state.NodeStates().Select(n => n.Name).ToList();
+        var inventory = _Factory.Services.GetRequiredService<IInventoryService>();
+        var datacenter = await inventory.GetDatacenterAsync(_Datacenter.Id, CancellationToken.None);
+        var summary = (await inventory.GetGuestsAsync(datacenter, CancellationToken.None))
+            .First(g => g is { Type: GuestType.Qemu, IsTemplate: false, IsRunning: true, HaState: null } && g.Node == nodes[0]);
+        var guest = state.Guest(summary.Node, "qemu", summary.VmId);
+        guest.Config["scsi1"] = $"zfs-fast:vm-{guest.VmId}-disk-1,size=4G";
+        using var created = await _Client.PostAsJsonAsync($"{Guests(guest.VmId)}/snapshots", new SnapshotCreateRequest { Name = "avant-ha" });
+        await ApiCalls.WaitUntilAsync(async () => (await _Client.GetDataAsync<IReadOnlyList<SnapshotDto>>($"{Guests(guest.VmId)}/snapshots")).Any(s => s.Name == "avant-ha"),
+            15 * ApiFactory.SlowMachineFactor, "snapshot jamais créé");
+        state.SetHa($"vm:{guest.VmId}", "started", null, create: true);
+        inventory.Invalidate(_Datacenter.Id);
+        var accepted = (await _Client.GetDataAsync<IReadOnlyList<SnapshotDto>>($"{Guests(guest.VmId)}/snapshots")).Select(s => s.Name).ToList();
+
+        using var response = await _Client.PostAsJsonAsync($"{Guests(guest.VmId)}/migrate",
+            new MigrateRequest { TargetNode = nodes[1], TargetStorage = "ceph-vm", DeleteSnapshots = accepted }, ApiFactory.Json);
+        var body = await response.Content.ReadFromJsonAsync<ApiResponse<OperationResult>>(ApiFactory.Json);
+
+        var snapshots = await _Client.GetDataAsync<IReadOnlyList<SnapshotDto>>($"{Guests(guest.VmId)}/snapshots");
+        state.RemoveHa($"vm:{guest.VmId}");
+        Assert.Multiple(() =>
+        {
+            Assert.That(body?.Error?.Message, Does.Contain("Elle est sous HA").And.Contain("Retirez-la de la HA"));
+            Assert.That(snapshots.Select(s => s.Name), Does.Contain("avant-ha"));
+        });
+    }
+
+    [Test]
     public async Task BulkMigrate_WhenOnlyOneVmAndAnArrivalStorage_ShouldSayItInTheJobTitle()
     {
         var guest = await _Client.GetDataAsync<GuestDetailDto>(Guests(102));

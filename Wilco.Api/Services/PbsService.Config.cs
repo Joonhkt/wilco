@@ -9,6 +9,7 @@ using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using Wilco.Connecteur.Proxmox;
 using static Entities.Localization.Text;
@@ -84,7 +85,7 @@ internal sealed partial class PbsService
         Name = d.Name, DevPath = d.Devpath, Size = d.Size ?? 0, Model = d.Model, Vendor = d.Vendor, Serial = d.Serial, Used = d.Used ?? "",
         DiskType = d.DiskType, Smart = d.Status, Gpt = d.Gpt == true,
         Partitions = [.. (d.Partitions ?? []).Select(p => new PbsPartitionDto { Name = p.Name, Size = p.Size ?? 0, Used = p.Used, Filesystem = p.Filesystem, Mounted = p.Mounted == true })],
-        Datastore = d.Devpath is { Length: > 0 } dev ? PbsConfigRules.DatastoreOn(dev, mounts, stores) : null
+        Datastore = d.Datastore ?? (d.Devpath is { Length: > 0 } dev ? PbsConfigRules.DatastoreOn(dev, mounts, stores) : null)
     };
 
     // ------------------------------------------------------------------ jobs
@@ -108,8 +109,35 @@ internal sealed partial class PbsService
         var details = $"{type}/{request.Id} ; {(existing is null ? "créé" : "modifié")} ; " +
                       string.Join(", ", form.Where(f => f.Key != "id").Select(f => $"{f.Key}={f.Value}"));
         var id = Uri.EscapeDataString(request.Id);
-        return await ConfigWriteAsync(server, user, AuditActions.PbsJob, $"{type}/{request.Id}", details,
+        return await ConfigWriteAsync(server, user, AuditActions.PbsJob, $"{type}/{request.Id}", details, SaveOrder(request),
             client => existing is null ? CreateJobAsync(client, type, form, request.Id, ct) : client.PutAsync($"config/{type}/{id}", form, ct), ct);
+    }
+
+    /// <summary>The function of the module that saves this job: it reads the job again itself, and asks PBS to delete what is emptied.</summary>
+    private static PbsOrder.Asked SaveOrder(PbsJobRequest request)
+    {
+        static int? Positive(int? value) => value > 0 ? value : null;
+        var order = new Dictionary<string, object?>
+        {
+            ["id"] = request.Id, ["existing"] = request.Existing, ["store"] = request.Store, ["namespace"] = request.Ns, ["schedule"] = request.Schedule.Trim(),
+            ["comment"] = request.Comment?.Trim() ?? "", ["depth"] = request.MaxDepth
+        };
+        switch (request.Kind)
+        {
+            case PbsJobKind.Sync:
+                (order["remote"], order["remote-store"], order["remote-namespace"]) = (request.Remote, request.RemoteStore, request.RemoteNs);
+                (order["remove-vanished"], order["confirm"], order["rate"]) = (request.RemoveVanished, request.Confirm, Positive(request.RateIn));
+                return new PbsOrder.Asked("job.save-sync", order);
+            case PbsJobKind.Prune:
+                (order["keep-last"], order["keep-hourly"], order["keep-daily"]) = (Positive(request.KeepLast), Positive(request.KeepHourly), Positive(request.KeepDaily));
+                (order["keep-weekly"], order["keep-monthly"], order["keep-yearly"]) = (Positive(request.KeepWeekly), Positive(request.KeepMonthly), Positive(request.KeepYearly));
+                return new PbsOrder.Asked("job.save-prune", order);
+            case PbsJobKind.Verify:
+                (order["ignore-verified"], order["outdated-after"]) = (request.IgnoreVerified, Positive(request.OutdatedAfter));
+                return new PbsOrder.Asked("job.save-verify", order);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(request), request.Kind, null);
+        }
     }
 
     /// <summary>Creation of a job: the same identifier set at the same time by another submission is reported in French, not with PBS's sentence.</summary>
@@ -138,6 +166,7 @@ internal sealed partial class PbsService
             throw await RefuseConfigAsync(user, AuditActions.PbsJob, server, jobId,
                 ApiException.NotFound(F(Messages.PbsConfig_JobNotFound, jobId)), ct);
         return await ConfigWriteAsync(server, user, AuditActions.PbsJob, $"{type}/{jobId}", $"{type}/{jobId} ; supprimé",
+            new PbsOrder.Asked("job.delete", new { kind = type, id = jobId }),
             client => client.DeleteAsync($"config/{type}/{Uri.EscapeDataString(jobId)}", ct: ct), ct);
     }
 
@@ -148,11 +177,14 @@ internal sealed partial class PbsService
         var server = await GetServerAsync(serverId, ct);
         var reader = clients.CreateReader(server);
         var retention = PbsConfigRules.Retention(request);
-        var namespaces = await OptionalAsync(() => reader.GetAsync<List<PbsNamespaceItem>>(DatastorePath(request.Store) + "/namespace", ct: ct));
+        var (namespaces, isPartial) = await NamespacesAsync(reader, request.Store, ct);
+        // What it would remove is told whole, or not at all.
+        if (isPartial)
+            throw NotWhole();
         var nsList = (namespaces ?? []).Select(n => PbsContentRules.Namespace(n.Ns)).Prepend("").Distinct(StringComparer.Ordinal)
             .Where(ns => PbsPruneSimulator.Covers(retention, ns)).ToList();
         var perNamespace = await PerNamespaceAsync(nsList, async ns =>
-            (await reader.GetAsync<List<PbsSnapshot>>(DatastorePath(request.Store) + "/snapshots", NsQuery(ns), HeavyTimeout, ct))
+            (await AllSnapshotsAsync(reader, request.Store, NsQuery(ns), ct))
             .Select(s => new PbsPruneSnapshot(ns, s.BackupType, s.BackupId, s.BackupTime, s.Size ?? 0, s.Protected == true, Finished: s.Size is not null, s.Comment)), ct);
         var snapshots = perNamespace.SelectMany(p => p).ToList();
         var dedup = (await OverviewAsync(server, user, false, ct)).Datastores.FirstOrDefault(d => d.Name == request.Store)?.DedupFactor;
@@ -230,6 +262,11 @@ internal sealed partial class PbsService
         var details = $"{request.Name} ; ajouté ; {request.Host.Trim()}{(request.Port is { } p ? ":" + p.ToString(CultureInfo.InvariantCulture) : "")} ; " +
                       $"{request.AuthId.Trim()} ; empreinte {(string.IsNullOrWhiteSpace(request.Fingerprint) ? "—" : request.Fingerprint.Trim().ToLowerInvariant())}";
         return await ConfigWriteAsync(server, user, AuditActions.PbsRemote, request.Name, details,
+            new PbsOrder.Asked("remote.add", new
+            {
+                name = request.Name, host = request.Host.Trim(), port = request.Port, account = request.AuthId.Trim(), secret = request.Password,
+                fingerprint = TextRules.NullIfBlank(request.Fingerprint)?.ToLowerInvariant(), comment = TextRules.NullIfBlank(request.Comment)
+            }),
             client => client.PostAsync("config/remote", PbsConfigRules.RemoteForm(request), ct), ct);
     }
 
@@ -243,7 +280,7 @@ internal sealed partial class PbsService
             throw await RefuseConfigAsync(user, AuditActions.PbsRemote, server, name, ApiException.InvalidState(Unreadable(unreadable)), ct);
         if (PbsConfigRules.RemoteDeleteRefusal(name, config.Remotes, config.Jobs) is { } refusal)
             throw await RefuseConfigAsync(user, AuditActions.PbsRemote, server, name, ApiException.InvalidState(refusal), ct);
-        return await ConfigWriteAsync(server, user, AuditActions.PbsRemote, name, $"{name} ; retiré",
+        return await ConfigWriteAsync(server, user, AuditActions.PbsRemote, name, $"{name} ; retiré", new PbsOrder.Asked("remote.delete", new { name }),
             client => client.DeleteAsync($"config/remote/{Uri.EscapeDataString(name)}", ct: ct), ct);
     }
 
@@ -264,6 +301,7 @@ internal sealed partial class PbsService
         var name = request.Name;
         var gc = TextRules.NullIfBlank(request.GcSchedule);
         var steps = new List<JobStep>();
+        var ready = await modules.ForJobAsync(user, server, DatastoreOrders(request, config, gc), ct);
         if (request.Source == PbsDatastoreSource.Disk)
         {
             var disk = config.Disks.First(d => d.Name == request.Disk);
@@ -274,15 +312,20 @@ internal sealed partial class PbsService
             {
                 new("disk", disk.Name), new("name", name), new("filesystem", request.Filesystem), new("add-datastore", "true")
             };
-            steps.Add(new JobStep(F(Messages.PbsConfig_StepFormat, disk.Name, request.Filesystem, name),
-                async token => (await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, details,
-                    client => client.PostAsync("nodes/localhost/disks/directory", form, token), token)).Upid));
+            steps.Add(new JobStep(F(Messages.PbsConfig_StepFormat, disk.Name, request.Filesystem, name), async token =>
+            {
+                // Right before formatting: still the chosen disk under this name, and still free.
+                if (await FormatRefusalAsync(server, request, disk, token) is { } refusal)
+                    throw await RefuseConfigAsync(user, AuditActions.PbsDatastoreCreate, server, details, ApiException.InvalidState(refusal), token);
+                return (await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, details, ready?.Orders[0],
+                    client => client.PostAsync("nodes/localhost/disks/directory", form, token), token)).Upid;
+            }));
             // PBS takes no scheduled garbage collection when creating on a disk: set right afterwards, on the newborn datastore.
             if (gc is not null)
             {
                 steps.Add(new JobStep(F(Messages.PbsConfig_StepGc, name, gc), async token =>
                 {
-                    await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, $"{name} ; nettoyage planifié : {gc}",
+                    await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, $"{name} ; nettoyage planifié : {gc}", ready?.Orders[1],
                         client => client.PutAsync($"config/datastore/{Uri.EscapeDataString(name)}", [new("gc-schedule", gc)], token), token);
                     return null;
                 }));
@@ -297,13 +340,32 @@ internal sealed partial class PbsService
             if (!string.IsNullOrWhiteSpace(request.Comment))
                 form.Add(new("comment", request.Comment.Trim()));
             steps.Add(new JobStep(F(Messages.PbsConfig_StepDirectory, name, path),
-                async token => (await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, $"{name} ; dossier {path}{(gc is null ? "" : " ; nettoyage " + gc)}",
+                async token => (await ConfigWriteAsync(server, user, AuditActions.PbsDatastoreCreate, name, $"{name} ; dossier {path}{(gc is null ? "" : " ; nettoyage " + gc)}", ready?.Orders[0],
                     client => client.PostAsync("config/datastore", form, token), token)).Upid));
         }
 
-        var job = await jobs.StartAsync(ToolIds.PbsDatastore, F(Messages.PbsConfig_DatastoreTitle, name), server, user,
-            steps, 1, $"/pbs/{Uri.EscapeDataString(server.Id)}?tab=datastores");
+        var job = await StartJobAsync(ToolIds.PbsDatastore, F(Messages.PbsConfig_DatastoreTitle, name), server, user,
+            steps, $"/pbs/{Uri.EscapeDataString(server.Id)}?tab=datastores", ready?.IsSigned == true);
         return new OperationResult { Job = job };
+    }
+
+    /// <summary>The steps of a creation for the module, in the same order. The disk is said as it was read: the module refuses another one.</summary>
+    private static List<PbsOrder.Asked> DatastoreOrders(PbsDatastoreRequest request, PbsConfigDto config, string? schedule)
+    {
+        var store = request.Name;
+        if (request.Source != PbsDatastoreSource.Disk)
+            return [new PbsOrder.Asked("datastore.create", new { store, path = request.Path!.Trim().TrimEnd('/'), schedule, comment = TextRules.NullIfBlank(request.Comment) })];
+        var disk = config.Disks.First(d => d.Name == request.Disk);
+        List<PbsOrder.Asked> orders =
+        [
+            new("disk.format", new Dictionary<string, object?>
+            {
+                ["store"] = store, ["disk"] = disk.Name, ["filesystem"] = request.Filesystem, ["shown-serial"] = disk.Serial, ["shown-size"] = disk.Size
+            })
+        ];
+        if (schedule is not null)
+            orders.Add(new PbsOrder.Asked("datastore.schedule-cleanup", new { store, schedule }));
+        return orders;
     }
 
     public async Task<OperationResult> CreateNamespaceAsync(string serverId, string store, PbsNamespaceRequest request, AppUser user, CancellationToken ct)
@@ -331,6 +393,7 @@ internal sealed partial class PbsService
         try
         {
             return await ConfigWriteAsync(server, user, AuditActions.PbsNamespace, $"{store}/{full}", $"{store}/{full} ; créé",
+                new PbsOrder.Asked("namespace.create", new { store, parent = request.Parent, name = request.Name }),
                 client => client.PostAsync(DatastorePath(store) + "/namespace", form, ct), ct);
         }
         finally
@@ -342,6 +405,18 @@ internal sealed partial class PbsService
     // ------------------------------------------------------------------
 
     private static string Unreadable(string reason) => F(Messages.PbsConfig_Unreadable, reason);
+
+    /// <summary>Configuration and disks read again at the step: what prevents formatting <paramref name="chosen" />; null if nothing has changed.</summary>
+    private async Task<string?> FormatRefusalAsync(DatacenterRecord server, PbsDatastoreRequest request, PbsDiskDto chosen, CancellationToken ct)
+    {
+        var now = await ReadConfigAsync(server, ct);
+        if ((now.DatastoresError ?? now.DisksError) is { } unreadable)
+            return Unreadable(unreadable);
+        var disk = now.Disks.FirstOrDefault(d => d.Name == chosen.Name);
+        return disk is null || DiskIdentity.Of(disk.Serial, null, disk.Model, disk.Size) != DiskIdentity.Of(chosen.Serial, null, chosen.Model, chosen.Size)
+            ? F(Messages.PbsConfig_DiskChanged, chosen.Name)
+            : PbsConfigRules.DatastoreRefusal(request, now.Datastores, now.Disks);
+    }
 
     /// <summary>Refusal before any write: audited on the PBS server (action, object, reason), then the error.</summary>
     private async Task<ApiException> RefuseConfigAsync(AppUser user, string action, DatacenterRecord server, string entity, ApiException refusal, CancellationToken ct)
@@ -358,7 +433,8 @@ internal sealed partial class PbsService
     ///     Configuration write under the server's arming (<see cref="IProxmoxClientFactory.CreateWriter" />): audited on success as on
     ///     failure; a UPID (creation of a datastore) is followed as a task.
     /// </summary>
-    private async Task<OperationResult> ConfigWriteAsync(DatacenterRecord server, AppUser user, string action, string entity, string details,
+    // order: the same for the module of this PBS, see PbsModules.WriteAsync.
+    private async Task<OperationResult> ConfigWriteAsync(DatacenterRecord server, AppUser user, string action, string entity, string details, PbsOrder? order,
         Func<ProxmoxClient, Task<string?>> operation, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -366,13 +442,13 @@ internal sealed partial class PbsService
         var context = new AuditContext { EntityName = $"{server.Name}/{entity}", Datacenter = server, Details = details };
         try
         {
-            var upid = await operation(clients.CreateWriter(server, user));
+            var upid = await modules.WriteAsync(user, server, order, () => operation(clients.CreateWriter(server, user)), ct);
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed, Upid = upid });
             if (upid is null || !upid.StartsWith("UPID:", StringComparison.Ordinal))
                 return new OperationResult();
             return new OperationResult { Upid = upid, Task = await tracker.TrackAsync(server, upid, $"{entity} ({server.Name})", user) };
         }
-        catch (ApiException ex)
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
         {
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id, context.Failed(ex.Message, stopwatch.Elapsed));
             throw;

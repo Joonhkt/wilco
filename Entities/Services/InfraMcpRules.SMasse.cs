@@ -19,7 +19,7 @@ public static partial class InfraMcpRules
     ///     a changed state or snapshot give another identifier: the application then refuses and returns the new preview.
     /// </summary>
     public static string MassPreviewId(string tool, string datacenterId, IEnumerable<McpMassItem> items, string? choice = null, bool option = false) =>
-        McpPreviewRules.Id(tool, datacenterId, items.Select(i => string.Create(CultureInfo.InvariantCulture, $"{i.VmId}={i.Detail}")), choice, option);
+        McpPreviewRules.Id(tool, datacenterId, items.Select(i => string.Create(CultureInfo.InvariantCulture, $"{i.VmId}={i.Name}={i.Detail}")), choice, option);
 
     /// <summary>
     ///     Preview of a mass action: the action and the number of VMs, one line per permitted VM, those left aside (named: the person

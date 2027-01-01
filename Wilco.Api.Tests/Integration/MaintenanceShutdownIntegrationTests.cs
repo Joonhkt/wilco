@@ -137,6 +137,23 @@ public sealed class MaintenanceShutdownIntegrationTests
         });
     }
 
+    [Test]
+    public async Task Maintenance_WhenAPausedVmStaysOnTheNode_ShouldNameItAndNotRebootTheNode()
+    {
+        var dc = await SetUpAsync();
+        var onNode = (await GuestsAsync(dc.Id)).Where(g => g is { Node: Node, IsRunning: true, Type: GuestType.Qemu }).ToList();
+        // Left on the node by the person; HA would move it away before the reboot.
+        var paused = onNode.First(g => g.HaState is null);
+        _Factory.FakePveState.Guest(Node, "qemu", paused.VmId).Status = "paused";
+
+        var job = await StartAsync(dc.Id, onNode.First(g => g != paused).VmId,
+            new MaintenanceRequest { Operations = MaintenanceOperations.Evacuate | MaintenanceOperations.Reboot, Reboot = MaintenanceRebootMode.Always, StoppedStayVmIds = [paused.VmId] });
+        var held = await WaitAsync(job.Id, j => j.IsFinished || j.Phases.Any(p => p.AwaitingDecision));
+
+        Assert.That(held.Steps.Where(s => s.State == JobState.Error).Select(s => s.Message), Has.Some.Contains($"({paused.VmId}, {Messages.Ui_GuestStatus_Paused})"), Failures(held));
+        Assert.That(_Factory.FakePveState.Guest(Node, "qemu", paused.VmId).Status, Is.EqualTo("paused"), "its memory is kept: the node was not rebooted");
+    }
+
     private async Task StopByHandAsync(int vmId)
     {
         using var pve = _Factory.CreateFakePveClient();

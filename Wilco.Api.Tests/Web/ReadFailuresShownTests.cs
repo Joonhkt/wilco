@@ -25,6 +25,12 @@ public sealed class ReadFailuresShownTests
     [TestCase("Wilco.Web/Pages/Tools/ToolsPage.razor", "_DatacentersError", null)]
     [TestCase("Wilco.Web/Pages/Tools/ToolsPage.razor.cs", "_DatacentersError = datacenters.Data is null ? datacenters.Error", null)]
     [TestCase("Wilco.Web/Pages/ReadableRoute.razor", "ApiErrorCodes.ValidationError", "(await _Api.GetDatacentersAsync()).Data ?? []")]
+    [TestCase("Wilco.Web/Pages/Jobs/JobPage.razor", "<ApiErrorAlert Error=\"_StillStoppedError\" OnRetry=\"LoadStillStoppedAsync\"", ".ToHashSet() : new HashSet<int>()")]
+    [TestCase("Wilco.Web/Pages/Tools/ToolsPage.razor", "<ApiErrorAlert Error=\"_ScheduleError\" OnRetry=\"LoadScheduleAsync\"", null)]
+    [TestCase("Wilco.Web/Pages/Tools/ToolsPage.razor.cs", "_ScheduleError = ", "(await _Api.GetScheduledMaintenancesAsync()).Data is")]
+    [TestCase("Wilco.Web/Pages/Tools/ActionPlannerPage.razor", "<ApiErrorAlert Error=\"_MaintenancesError\" OnRetry=\"LoadMaintenancesAsync\"", "?? new Dictionary<int, ScheduledMaintenanceDto>()")]
+    [TestCase("Wilco.Web/Pages/Tools/ActionPlannerPage.razor", "_Backups ??=", "?? new BackupPlannerDto()")]
+    [TestCase("Wilco.Web/Pages/Settings/IdentityIntegrations.razor", "<ApiErrorAlert Error=\"_Error\" OnRetry=\"LoadAsync\"", ".ToList() ?? []")]
     public void Read_WhenTheApiFails_ShouldShowTheErrorNotAnEmptyState(string path, string shown, string? swallowed)
     {
         var source = RepositoryFiles.ReadSource(Path.Combine(RepositoryFiles.RepositoryRoot(), path));

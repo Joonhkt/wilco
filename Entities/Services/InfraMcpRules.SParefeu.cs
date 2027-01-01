@@ -20,9 +20,9 @@ public static partial class InfraMcpRules
         : TextRules.NullIfBlank(vnet) is { } v ? "vnets/" + v.Trim()
         : "cluster";
 
-    /// <summary>Object named in the arming request: the scope then what is targeted and the wanted value ("cluster #3 IN ACCEPT * → tcp/443").</summary>
+    /// <summary>Object named in the arming request: the scope then what is targeted and the wanted value ("cluster #3 IN ACCEPT * → tcp/443"), never cut without its hash.</summary>
     public static string FirewallObject(string scope, params string?[] parts) =>
-        TokenArmingRules.ObjectName(string.Join(' ', new[] { scope }.Concat(parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()))));
+        ArmingName(string.Join(' ', new[] { scope }.Concat(parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()))));
 
     /// <summary>Wanted rule described as in the audit ("IN ACCEPT 10.0.0.0/8 → tcp/22"), move included.</summary>
     public static string FirewallRuleText(FirewallRuleRequest request, int pos = 0)

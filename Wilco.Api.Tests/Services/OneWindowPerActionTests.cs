@@ -12,7 +12,6 @@ public sealed class OneWindowPerActionTests
     {
         "RightsPage.razor", // reset, disable, delete: menus of the list
         "IsoPage.razor", // send, delete: page buttons
-        "GuestCdromDialog.razor", // eject: button of the CD line on the page, outside the "Insert" dialog
         "CloudModelsPanel.razor", // complete: button of the list of other templates
         "AppTemplatesPage.razor" // delete: button of the template card, outside the editor dialog
     };

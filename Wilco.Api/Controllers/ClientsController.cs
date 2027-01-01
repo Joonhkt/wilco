@@ -141,7 +141,7 @@ public sealed class ClientsController(IClientsService clients, IClientsSupportSe
 
     /// <summary>
     ///     Console of a running VM of the client's pool (Support): single-use session, to be connected by WebSocket to /api/console/{sessionId}
-    ///     within 60 s. Exempt from arming (ArmingExemptions), recorded with the client (name and code in the detail), checked again on the client.
+    ///     within 60 s. Exempt from arming (ArmingExemptions), signed on a production armed by passkey, recorded with the client (name and code in the detail), checked again on the client.
     /// </summary>
     /// <param name="code">Client code.</param>
     /// <param name="vmId">VMID.</param>
@@ -156,6 +156,42 @@ public sealed class ClientsController(IClientsService clients, IClientsSupportSe
     [ProducesResponseType(typeof(ApiResponse<ConsoleTicketDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<ConsoleTicketDto>>> OpenConsoleAsync(string code, int vmId, CancellationToken ct) =>
         Ok(ApiResponse<ConsoleTicketDto>.Ok(await clients.OpenConsoleAsync(code, vmId, users.Current, Access, ct)));
+
+    /// <summary>Challenge to open the screen of a VM of the client on a production under "Production arming by passkey": the passkey signs this screen only; no data: nothing to sign.</summary>
+    /// <param name="code">Client code.</param>
+    /// <param name="vmId">VMID.</param>
+    /// <param name="passkeys">Passkeys.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">Challenge.</response>
+    /// <response code="403">VM of another client, "VM access" function missing, or no active passkey.</response>
+    [NotByToken]
+    [HttpPost("{code}/vms/{vmId:int}/console/passkey/challenge")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.AccessClients)]
+    [Function(Capabilities.ClientsAccess)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto?>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto?>>> ConsolePasskeyChallengeAsync(string code, int vmId, [FromServices] IPasskeyService passkeys,
+        CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyChallengeDto?>.Ok(await passkeys.ConsoleChallengeAsync(users.Current, await clients.ConsoleGuestAsync(code, vmId, users.Current, Access, ct),
+            [ConsoleMode.Vnc], ct)));
+
+    /// <summary>Answer of the passkey: the signed screen opens for "Signed consoles and files: duration"; nothing is armed.</summary>
+    /// <param name="code">Client code.</param>
+    /// <param name="vmId">VMID.</param>
+    /// <param name="request">Answer of the browser.</param>
+    /// <param name="passkeys">Passkeys.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">End of the signature.</response>
+    /// <response code="403">VM of another client, or "VM access" function missing.</response>
+    [NotByToken]
+    [HttpPost("{code}/vms/{vmId:int}/console/passkey")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.AccessClients)]
+    [Function(Capabilities.ClientsAccess)]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyOpeningDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyOpeningDto>>> ConsolePasskeyAsync(string code, int vmId, [FromBody] PasskeyResponseRequest request,
+        [FromServices] IPasskeyService passkeys, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyOpeningDto>.Ok(await passkeys.OpenAsync(users.Current, await clients.ConsoleGuestAsync(code, vmId, users.Current, Access, ct), false, request, ct)));
 
     /// <summary>Arming of the client's datacenter for the caller.</summary>
     /// <param name="code">Client code.</param>
@@ -202,6 +238,7 @@ public sealed class ClientsController(IClientsService clients, IClientsSupportSe
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Arming state.</response>
     [HttpDelete("{code}/arming")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ArmClients)]
     [Function(Capabilities.ClientsOperate)]

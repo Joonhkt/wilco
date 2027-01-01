@@ -22,7 +22,8 @@ namespace Wilco.Api.Mcp.Tools;
 ///     optimizations (governor, subscription banner), of a datacenter or a PBS. Each tool takes over the checks of its API action
 ///     (<see cref="McpMirrorAttribute" />: roles, function and scope, node member of a group included, key limit, rate limit, refusals
 ///     audited), then the arming as on screen (object and value named in the request) and the same service. The root password of an addition
-///     is write-only: never returned, logged or audited. The SSH key, its creation and its fingerprints only write in wilco (no arming).
+///     is write-only: never returned, logged or audited. The creation of the SSH key and its fingerprints only write in wilco (no
+///     arming); deleting it cuts the maintenance of every node: a person agrees first.
 /// </summary>
 [McpServerToolType]
 [Authorize(Roles = UserRoles.ReadInventory)]
@@ -38,6 +39,7 @@ internal sealed class SNoeudsMcpTools(
     IClusterNodeOpsService ops,
     INodeTuningService tuning,
     IPbsServerRepository pbsServers,
+    IDatacenterRepository datacenters,
     IJobRunner jobs,
     ILogger<SNoeudsMcpTools> logger)
 {
@@ -99,11 +101,13 @@ internal sealed class SNoeudsMcpTools(
         [Description(NewName)] [Required] [MaxLength(63)] string name,
         [Description(NewAddress)] [Required] [MaxLength(45)] string address,
         [Description("Root password of a node of the cluster, typed by the user. Never logged, never returned.")] [Required] [MaxLength(256)] string password,
-        [Description(Link1)] [MaxLength(45)] string? link1 = null, CancellationToken ct = default) =>
+        [Description(Link1)] [MaxLength(45)] string? link1 = null,
+        [Description("SSH fingerprint of the new node (preview_node_join), compared on the node by the user, who also ticks it in the interface.")] [MaxLength(128)] string? hostKey = null,
+        CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
             var dc = await CheckedAsync(gate, GetType(), nameof(JoinNodeJoinAsync), datacenter, ct);
-            var request = JoinRequest(name, address, link1, password);
+            var request = JoinRequest(name, address, link1, password) with { HostKey = TextRules.NullIfBlank(hostKey) };
             return await ArmedAsync(gate, inventory, GetType(), nameof(JoinNodeJoinAsync), dc, TokenArmingRules.NodeJoinAdd, $"{request.Name} {request.Address}",
                 async () => InfraMcpRules.EcrJob(F(Messages.Mcp_SNoeuds_NewNode, request.Name), await join.JoinAsync(dc.Id, request, gate.User, ct)), ct);
         });
@@ -145,11 +149,12 @@ internal sealed class SNoeudsMcpTools(
 
     [McpServerTool(Name = "remove_node_removal", Title = "Remove a node from the cluster", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Remove the node from the cluster in one job (VMs, HA, Ceph, config, shutdown, delnode); see get_node_removal. The user types " +
-                 "the node name as confirmName." + Arming)]
+                 "the node name as confirmName; poweredOff only if they checked it is off." + Arming)]
     [McpMirror(typeof(NodeRemovalController), nameof(NodeRemovalController.RemoveAsync))]
     public Task<string> RemoveNodeRemovalAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(NodeHelp)] [Required] [MaxLength(64)] string node,
         [Description("The exact node name, typed by the user to confirm (never filled in by you).")] [Required] [MaxLength(64)] string confirmName,
+        [Description("Offline node whose plan says offUnproven: true once the user has checked it is powered off (never on your own).")] bool poweredOff = false,
         CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
@@ -159,7 +164,7 @@ internal sealed class SNoeudsMcpTools(
                 throw await RefusedAsync(gate, GetType(), nameof(RemoveNodeRemovalAsync), Messages.Mcp_EcrInfra_NotConfirmed);
             return await ArmedAsync(gate, inventory, GetType(), nameof(RemoveNodeRemovalAsync), dc, TokenArmingRules.NodeRemoval, name,
                 async () => InfraMcpRules.EcrJob(F(Messages.Mcp_SNoeuds_Node, name),
-                    await removal.RemoveAsync(dc.Id, name, new NodeRemovalRequest { Confirm = confirmName.Trim() }, gate.User, ct)), ct);
+                    await removal.RemoveAsync(dc.Id, name, new NodeRemovalRequest { Confirm = confirmName.Trim(), PoweredOff = poweredOff }, gate.User, ct)), ct);
         });
 
     [McpServerTool(Name = "fix_node_setting", Title = "Fix repos, NTP or DNS of a node", Destructive = false, Idempotent = false, OpenWorld = false)]
@@ -197,7 +202,7 @@ internal sealed class SNoeudsMcpTools(
 
     [McpServerTool(Name = "delete_node_ssh_key", Title = "Delete the maintenance SSH key", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Delete the maintenance SSH key and the pinned host fingerprints; it stays to remove from authorized_keys on the nodes. Ask the user " +
-                 "to type the key fingerprint as confirmName.")]
+                 "to type the key fingerprint as confirmName." + Arming)]
     [McpMirror(typeof(NodeSshController), nameof(NodeSshController.DeleteKeyAsync))]
     public Task<string> DeleteNodeSshKeyAsync(
         [Description("The key fingerprint (SHA256:…), typed by the user to confirm (never filled in by you).")] [Required] [MaxLength(128)] string confirmName,
@@ -208,12 +213,11 @@ internal sealed class SNoeudsMcpTools(
             var status = await ssh.GetStatusAsync(ct);
             if (!status.HasKey || !InfraMcpRules.ConfirmsObject(confirmName, status.Fingerprint))
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, Messages.Mcp_EcrInfra_NotConfirmed);
-            await Audited(async () =>
+            return await SensitiveMcpSteps.ArmedOnProductionAsync(gate, datacenters, TokenArmingRules.NodeSshKeyDelete, status.Fingerprint!, () => Audited(async () =>
             {
                 await ssh.DeleteKeyAsync(gate.User, ct);
-                return true;
-            });
-            return InfraMcpRules.Done(Messages.Mcp_SNoeuds_SshKey);
+                return InfraMcpRules.Done(Messages.Mcp_SNoeuds_SshKey);
+            }), ct);
         });
 
     [McpServerTool(Name = "forget_node_ssh_host", Title = "Forget the pinned fingerprint of a host", Destructive = true, Idempotent = true, OpenWorld = false)]

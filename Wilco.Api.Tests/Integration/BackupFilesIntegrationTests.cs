@@ -186,6 +186,30 @@ public sealed class BackupFilesIntegrationTests
         });
     }
 
+    /// <summary>"Instead" twice: the copy of the first original is never overwritten by the second one.</summary>
+    [Test]
+    public async Task Restore_WhenReplacedTwice_ShouldKeepEveryFormerFile()
+    {
+        await StartAsync(windows: true);
+        const string Target = @"C:\inetpub\wwwroot\web.config";
+        _Factory.FakePveState.PutAgentFile(VmId, Target, "original");
+        var request = new BackupFileRestoreRequest
+        {
+            Volume = _Volume, Path = "/drive-scsi0.img.fidx/part/2/inetpub/wwwroot/web.config", TargetDirectory = @"C:\inetpub\wwwroot\", Mode = BackupFileRestoreMode.Replace
+        };
+
+        var first = await PostAsync<BackupFileRestoreResult>($"{_Base}/restore", request);
+        _Factory.FakePveState.PutAgentFile(VmId, Target, "second");
+        var second = await PostAsync<BackupFileRestoreResult>($"{_Base}/restore", request);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((first.KeptPath, second.KeptPath), Is.EqualTo((Target + ".avant", Target + ".avant-2")));
+            Assert.That(Encoding.UTF8.GetString(_Factory.FakePveState.AgentFile(VmId, Target + ".avant")!), Is.EqualTo("original"));
+            Assert.That(Encoding.UTF8.GetString(_Factory.FakePveState.AgentFile(VmId, Target + ".avant-2") ?? []), Is.EqualTo("second"));
+        });
+    }
+
     [Test]
     public async Task Restore_WhenTheDatacenterIsInProductionAndNotArmed_ShouldRefuseBeforeWritingAnything()
     {
@@ -222,6 +246,46 @@ public sealed class BackupFilesIntegrationTests
             Assert.That((int)refused.StatusCode, Is.InRange(400, 499), "téléchargement refusé");
             Assert.That(audit.Count(e => !e.Success), Is.EqualTo(1), "le refus du téléchargement est audité comme les autres échecs");
         });
+    }
+
+    /// <summary>Page closed while the file is being written in the VM: the restore goes to its end and leaves its trace.</summary>
+    [Test]
+    public async Task Restore_WhenTheCallerLeavesDuringTheWrite_ShouldStillBeAudited()
+    {
+        await StartAsync(windows: true);
+        var request = new BackupFileRestoreRequest
+        {
+            Volume = _Volume, Path = "/drive-scsi0.img.fidx/part/2/inetpub/wwwroot/web.config", TargetDirectory = @"D:\copie"
+        };
+        using var left = new CancellationTokenSource();
+        _Factory.FakePveState.OnWrite = (_, path) =>
+        {
+            if (path.EndsWith("/agent/file-write", StringComparison.Ordinal))
+            {
+                left.Cancel();
+                Thread.Sleep(500);
+            }
+
+            return Wilco.FakePve.WriteFault.None;
+        };
+        IReadOnlyList<AuditEntryDto> audit = [];
+        try
+        {
+            Assert.That(async () => await _Client.PostAsJsonAsync($"{_Base}/restore", request, ApiFactory.Json, left.Token), Throws.InstanceOf<OperationCanceledException>());
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (audit.Count == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(200);
+                audit = (await GetAsync<AuditPage>($"/api/audit?action={AuditActions.BackupFileRestore}")).Items;
+            }
+        }
+        finally
+        {
+            _Factory.FakePveState.OnWrite = null;
+        }
+
+        Assert.That(_Factory.FakePveState.AgentFile(VmId, @"D:\copie\web.config"), Is.Not.Null, "écrit");
+        Assert.That(audit.Count(e => e.Success), Is.EqualTo(1), "jamais écrit sans trace");
     }
 
     [Test]

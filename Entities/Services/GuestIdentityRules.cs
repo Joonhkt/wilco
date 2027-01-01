@@ -16,6 +16,9 @@ public static class GuestIdentityRules
     /// <summary>Proxmox tasks that delete, recreate or restore a machine under its number (the task id is the number).</summary>
     private static readonly HashSet<string> _ReplacingTasks = new(StringComparer.Ordinal) { "qmcreate", "qmrestore", "qmdestroy", "vzcreate", "vzrestore", "vzdestroy" };
 
+    /// <summary>A task of this type deletes, recreates or restores the machine of its number.</summary>
+    public static bool IsReplacingTask(string? type) => type is not null && _ReplacingTasks.Contains(type);
+
     /// <summary>Volatile lines excluded from the configuration version: lock set and released by Proxmox, Proxmox digest (which covers it).</summary>
     private static readonly HashSet<string> _VolatileKeys = new(StringComparer.Ordinal) { "lock", "digest" };
 
@@ -140,6 +143,24 @@ public static class GuestIdentityRules
         return [.. tasks.Where(t => t.Upid is { Length: > 0 } && t.Id == id && t.Type is "qmcreate" or "qmdestroy" or "vzcreate" or "vzdestroy"
                                      && Succeeded(t.Status))
             .Select(t => t.Upid!).Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>A deletion of this number that ended well is among the tasks, and was not there at the confirmation.</summary>
+    public static bool Destroyed(IReadOnlyList<string>? atConfirm, IEnumerable<(string? Type, string? Id, string? Upid, string? Status)> tasks, int vmId)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        return RecreatingTasks(tasks.Where(t => t.Type is "qmdestroy" or "vzdestroy"), vmId).Except(atConfirm ?? [], StringComparer.Ordinal).Any();
+    }
+
+    /// <summary>
+    ///     Same identity without its vmgenid, which a rollback changes on the same machine; kept when it is the only marker (nothing else would
+    ///     prove the machine).
+    /// </summary>
+    public static GuestIdentity WithoutGeneration(GuestIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        var parts = identity.Fingerprint?.Split(';', StringSplitOptions.RemoveEmptyEntries).Where(p => !p.StartsWith("vmgenid=", StringComparison.Ordinal)).ToList() ?? [];
+        return parts.Count == 0 && identity.CreatedAt is null ? identity : identity with { Fingerprint = parts.Count == 0 ? null : string.Join(';', parts) };
     }
 
     /// <summary>

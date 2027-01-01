@@ -21,6 +21,9 @@ public sealed partial class ProxmoxApiClient
     public Task<ApiResponse<NodeJoinPreviewDto>> PreviewNodeJoinAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default) =>
         PostAsync<NodeJoinPreviewDto>($"/datacenters/{E(datacenterId)}/node-join/preview", request with { Password = null }, ct);
 
+    public Task<ApiResponse<bool>> ConfirmNodeJoinHostKeyAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default) =>
+        PostAsync<bool>($"/datacenters/{E(datacenterId)}/node-join/host-key", request with { Password = null }, ct);
+
     public Task<ApiResponse<JobDto>> JoinNodeAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default) =>
         PostAsync<JobDto>($"/datacenters/{E(datacenterId)}/node-join", request, ct);
 

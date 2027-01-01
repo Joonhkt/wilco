@@ -21,7 +21,7 @@ internal sealed class JobWaiter(ISettingsService settings, TimeProvider time, IN
 {
     /// <summary>Starting probe of a node, to take before sending its shutdown or reboot (see <see cref="NodeStopWatch" />).</summary>
     public Task<NodeStopWatch> WatchAsync(string address, CancellationToken ct) =>
-        NodeStopWatch.StartAsync(reach, address, TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(MaintenanceSettings.ReturnProbeTimeoutSeconds))),
+        NodeStopWatch.StartAsync(reach, time, address, TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(MaintenanceSettings.ReturnProbeTimeoutSeconds))),
             (int)settings.GetInteger(MaintenanceSettings.StopProofFailures), ct);
 
     /// <summary>
@@ -138,7 +138,10 @@ internal enum MoveStuckChoice
     Elsewhere,
 
     /// <summary>HA service in error: the VM leaves HA, goes to the same target, then returns under HA with the same options.</summary>
-    LeftHa
+    LeftHa,
+
+    /// <summary>The snapshots that held it back are deleted: the same migration again, to the same target.</summary>
+    SnapshotsDeleted
 }
 
 /// <summary>
@@ -146,6 +149,9 @@ internal enum MoveStuckChoice
 ///     at the end of the step; null: the planned target (its refusal leads to the next node then to the question, as before).
 /// </summary>
 internal delegate Task<EvacuationTarget?> RetargetAsync(GuestSummary guest, string planned, CancellationToken ct);
+
+/// <summary>The machine under the number is still the one of the launch, checked just before a migration order; false: it is not, the step has said so.</summary>
+internal delegate Task<bool> SameGuestAsync(JobStepContext context, CancellationToken ct);
 
 /// <summary>Node retained by the re-read; Dispose releases its reservation (the VM's RAM is then read on its node).</summary>
 internal sealed class EvacuationTarget(string node, Action release) : IDisposable
@@ -216,9 +222,10 @@ internal sealed class GuestMoveSteps(
     ///     Evacuation of a maintenance: target re-read just before the migration (node RAM read at that instant); not for a VM moved
     ///     anyway nor for a VM with local disks (their destination storage was chosen for the target of the plan).
     /// </param>
+    /// <param name="sameGuest">Identity gate passed again just before each migration order; false: another machine under the number, left where it is.</param>
     public JobStep Move(DatacenterRecord datacenter, AppUser user, string node, int vmId, string label, string target, bool evacuate, bool remember = true,
         bool moveAnyway = false, StuckAnswerAsync? whenStuck = null, int localDiskParallelism = 0, System.Collections.Concurrent.ConcurrentBag<string>? silent = null,
-        IReadOnlyDictionary<string, string>? arrivals = null, string? refusal = null, RetargetAsync? retarget = null)
+        IReadOnlyDictionary<string, string>? arrivals = null, string? refusal = null, RetargetAsync? retarget = null, SameGuestAsync? sameGuest = null)
     {
         var shutDownInstead = false;
         // VM running at the start: after its migration, the step checks that it answers (a stopped VM has nothing to answer).
@@ -270,7 +277,7 @@ internal sealed class GuestMoveSteps(
             // Tools, without a local disk: the task is followed by the job, as before.
             if (!oneAtATime && whenStuck is null)
             {
-                var (upid, sent, _) = await MigrateAsync(datacenter, user, vmId, guest, request, evacuate, whenStuck, context, token, arrivals);
+                var (upid, sent, _) = await MigrateAsync(datacenter, user, vmId, guest, request, evacuate, whenStuck, context, token, arrivals, sameGuest);
                 shutDownInstead = sent is null;
                 return upid;
             }
@@ -330,7 +337,7 @@ internal sealed class GuestMoveSteps(
                     // Backup started during the evacuation: its end is awaited, same target, without a useless attempt elsewhere.
                     if (evacuate)
                         await WaitBackupLockAsync(datacenter, vmId, $"{guest.Name} ({vmId})", request.TargetNode, context, token);
-                    var (upid, sent, arrival) = await MigrateAsync(datacenter, user, vmId, guest, request, evacuate, ask, context, token, arrivals);
+                    var (upid, sent, arrival) = await MigrateAsync(datacenter, user, vmId, guest, request, evacuate, ask, context, token, arrivals, sameGuest);
                     lastUpid = upid ?? lastUpid;
                     if (upid is null || sent is null)
                     {
@@ -394,7 +401,7 @@ internal sealed class GuestMoveSteps(
 
                         haBack ??= answer.HaBack;
                         // Another node chosen: the destination storage is that node's, never that of the previous node.
-                        sent = answer.Choice == MoveStuckChoice.LeftHa
+                        sent = answer.Choice is MoveStuckChoice.LeftHa or MoveStuckChoice.SnapshotsDeleted
                             ? sent
                             : sent with
                             {
@@ -718,17 +725,37 @@ internal sealed class GuestMoveSteps(
     }
 
     /// <summary>
+    ///     Identity gate of moves that nothing else confirms (Tools, node removal): the machines of these numbers, taken now; another one at the
+    ///     time of the order: the step fails, nothing is migrated.
+    /// </summary>
+    public async Task<Func<int, SameGuestAsync>> ConfirmAsync(DatacenterRecord datacenter, IReadOnlyCollection<int> vmIds, CancellationToken ct)
+    {
+        var targets = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => vmIds.Contains(g.VmId))
+            .Select(g => new GuestTarget { DatacenterId = datacenter.Id, VmId = g.VmId, Name = g.Name }).ToDictionary(t => t.VmId);
+        var gate = await guests.ConfirmShownAsync([.. targets.Values], ct, harmless: true);
+        return vmId => async (_, token) =>
+        {
+            if (targets.TryGetValue(vmId, out var target))
+                await gate.PassAsync(target, token);
+            return true;
+        };
+    }
+
+    /// <summary>
     ///     Migration (evacuation) or return, audited. Refusal for a target's RAM only during an evacuation: the next node that has the
     ///     room is used on its own (line "→ node (node refused: not enough RAM)"), otherwise the question. Returns the UPID and the request sent;
     ///     null request: the VM was powered off instead.
     /// </summary>
     private async Task<(string? Upid, MigrateRequest? Sent, string? Arrival)> MigrateAsync(DatacenterRecord datacenter, AppUser user, int vmId, GuestSummary guest,
         MigrateRequest request, bool evacuate, StuckAnswerAsync? whenStuck, JobStepContext context, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? arrivals = null)
+        IReadOnlyDictionary<string, string>? arrivals = null, SameGuestAsync? sameGuest = null)
     {
         var tried = new List<string>();
         while (true)
         {
+            // Before each order: hours may have gone by since the launch (question, other migrations), the number may be another machine's.
+            if (sameGuest is not null && !await sameGuest(context, ct))
+                return (null, null, null);
             try
             {
                 var result = evacuate
@@ -747,13 +774,20 @@ internal sealed class GuestMoveSteps(
                 await context.ReportAsync(stopped);
                 throw new MaintenanceGuardRailException(stopped);
             }
-            catch (MigrationRamRefusedException refused) when (evacuate && whenStuck is not null && request.Reserve != MigrateReserve.None)
+            catch (ApiException refused) when (evacuate && whenStuck is not null
+                                               && (refused is MigrationRamRefusedException && request.Reserve != MigrateReserve.None
+                                                   || refused is MigrationSnapshotsRefusedException && !HaRepairRules.InError(guest.HaState)))
             {
                 // No more room under the reserve although the plan announced some: another node that has it, otherwise the question from before the launch.
-                tried.Add(request.TargetNode);
-                var answer = await whenStuck(context, guest, tried, refused.Message, false, ct);
+                // Snapshot taken since the checks: no other node would take it either, the question at once.
+                if (!tried.Contains(request.TargetNode))
+                    tried.Add(request.TargetNode);
+                var answer = await whenStuck(context, guest, tried, refused.Message, refused is MigrationSnapshotsRefusedException, ct);
                 switch (answer.Choice)
                 {
+                    case MoveStuckChoice.SnapshotsDeleted:
+                        // The same migration again, to the same target.
+                        break;
                     case MoveStuckChoice.ShutDown:
                     case MoveStuckChoice.Ignore:
                         // Powered off during the update (already done by the answer) or ignored: it does not leave, nothing is noted for the return.
@@ -945,7 +979,7 @@ internal sealed class GuestMoveSteps(
         }) { Pass = DiskPass(datacenter, vmId, name, diskKey) };
 
     /// <summary>Disks of the VM, read from its configuration (node where it is).</summary>
-    private async Task<IReadOnlyList<GuestDisk>> DisksAsync(DatacenterRecord datacenter, int vmId, CancellationToken ct)
+    public async Task<IReadOnlyList<GuestDisk>> DisksAsync(DatacenterRecord datacenter, int vmId, CancellationToken ct)
     {
         var context = await inventory.FindGuestAsync(datacenter.Id, vmId, ct);
         var raw = await clients.CreateReader(datacenter).GetAsync<JsonElement>($"{context.Path}/config", ct: ct);
@@ -1043,7 +1077,7 @@ internal static class HaMaintenanceSteps
             }
 
             return null;
-        }, onDone);
+        }, onDone) { GivesBack = !enable };
     }
 
     /// <summary>

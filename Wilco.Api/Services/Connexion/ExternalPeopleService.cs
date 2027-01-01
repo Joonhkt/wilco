@@ -124,6 +124,12 @@ internal sealed class ExternalPeopleService(
         }
     }
 
+    /// <summary>People whose source (directory, provider) is in use: those of a disabled or removed one cannot come in, so are nobody's other admin.</summary>
+    internal static IQueryable<ExternalPersonRow> OfActiveSources(WilcoDbContext db) => db.ExternalPeople.AsNoTracking().Where(p =>
+        p.Source == SignInRules.DirectorySource
+            ? db.Directories.Any(d => d.Id == 1 && d.Enabled)
+            : p.Source == SignInRules.ConfigurationProviderId || db.SignInProviders.Any(s => s.Id == p.Source && s.Enabled));
+
     internal static async Task<Dictionary<string, string>> SourceLabelsAsync(WilcoDbContext db, CancellationToken ct)
     {
         var labels = (await db.SignInProviders.AsNoTracking().Select(p => new { p.Id, p.Kind, p.ButtonName }).ToListAsync(ct))

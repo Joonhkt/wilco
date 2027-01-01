@@ -19,7 +19,7 @@ internal sealed partial class JobRunner
 
         // No step is running any more: the whole job is rewritten (steps not started included) before being published as finished, so
         // that a job seen as finished is already in the history (a restart right after will not believe it interrupted).
-        await PersistAsync(final.Id, ct => store.SaveAsync(final, ct));
+        await PersistAsync(final.Id, ct => WriteAsync(job, () => store.SaveAsync(final, ct), ct));
         await UpdateAsync(job, _ => final);
         if (job.Audited)
             await AuditEndAsync(final, job.Datacenter, job.User);
@@ -42,7 +42,7 @@ internal sealed partial class JobRunner
         {
             var phase = job.Snapshot.Phases.FirstOrDefault(p => p.Index == step.Phase)?.Label ?? "";
             await AuditPhasedAsync(job,
-                AuditDetail.Of(nameof(Messages.AuditText_Step_End), phase, step.Label, EndDetail(state))
+                AuditDetail.Of(nameof(Messages.AuditText_Step_End), phase, step.Label, EndDetail(state, partial: false, passed: JobRules.WasPassed(step)))
                 + (string.IsNullOrEmpty(message) ? null : AuditDetail.Of(nameof(Messages.AuditText_Parenthesis), message)),
                 success: state != JobState.Error);
         }
@@ -57,10 +57,31 @@ internal sealed partial class JobRunner
         var before = job.Snapshot.Phases.ToDictionary(p => p.Index, p => p.State);
         var snapshot = await UpdateAsync(job, current => current with { Steps = current.Steps.Select(s => s.Index == index ? change(s) : s).ToList() });
         var step = snapshot.Steps.First(s => s.Index == index);
-        await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveStepAsync(snapshot.Id, step, ct), ct));
+        // Read at writing time: two changes of the same step may reach the database in the other order.
+        await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveStepAsync(snapshot.Id, Latest(job).Steps.First(s => s.Index == index), ct), ct));
         if (snapshot.Phases.FirstOrDefault(p => p.Index == step.Phase) is { } phase && before.GetValueOrDefault(phase.Index) != phase.State)
-            await PersistAsync(snapshot.Id, ct => store.SavePhaseAsync(snapshot.Id, phase, ct));
+            await SavePhaseAsync(job, phase.Index);
         return step;
+    }
+
+    /// <summary>End of the arming held by the job: shown, and written with it for a resume after a restart.</summary>
+    private async Task KeepArmedUntilAsync(RunningJob job, DateTimeOffset? until)
+    {
+        await UpdateAsync(job, current => current with { ArmedUntil = until });
+        await PersistAsync(job.Snapshot.Id, ct => WriteAsync(job, () => store.SaveAsync(Latest(job), ct), ct));
+    }
+
+    /// <summary>Person disarmed on this datacenter: their jobs hold no arming anymore, neither the running ones nor those a restart has cut.</summary>
+    internal async Task ForgetArmingAsync(string userId, string datacenterId)
+    {
+        foreach (var job in _Jobs.Values.Where(j => j.Snapshot.ArmedUntil is not null && j.User.ArmingId == userId && j.Snapshot.DatacenterId == datacenterId).ToList())
+        {
+            JobDto snapshot;
+            lock (job.Lock)
+                snapshot = job.Snapshot = job.Snapshot with { ArmedUntil = null };
+            await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveAsync(Latest(job), ct), ct));
+            await notifier.JobUpdatedAsync(snapshot);
+        }
     }
 
     /// <summary>Lifts the warnings of the finished steps for this condition (<see cref="JobRules.LiftWarning" />): the condition is resolved.</summary>
@@ -77,9 +98,12 @@ internal sealed partial class JobRunner
     {
         var snapshot = await UpdateAsync(job, current => current with { Phases = current.Phases.Select(p => p.Index == index ? change(p) : p).ToList() });
         var phase = snapshot.Phases.First(p => p.Index == index);
-        await PersistAsync(snapshot.Id, ct => store.SavePhaseAsync(snapshot.Id, phase, ct));
+        await SavePhaseAsync(job, index);
         return phase;
     }
+
+    private Task SavePhaseAsync(RunningJob job, int index) =>
+        PersistAsync(job.Snapshot.Id, ct => WriteAsync(job, () => store.SavePhaseAsync(job.Snapshot.Id, Latest(job).Phases.First(p => p.Index == index), ct), ct));
 
     /// <summary>
     ///     Changes the job in memory (subtask and job states recomputed from the steps), then broadcasts it; a job that goes "waiting"
@@ -255,38 +279,40 @@ internal sealed partial class JobRunner
             Datacenter = datacenter,
             Success = job.Failed == 0 && job.State is not (JobState.Interrupted or JobState.Error),
             Duration = (job.EndedAt ?? time.GetUtcNow()) - job.StartedAt,
-            // The readable title (no longer "action-planner") and the reason of the 1st failed step, which the ID page shows.
+            // Steps skipped by a person are not done: "0/1", as on the pages. The readable title (no longer "action-planner") and the reason of the 1st failed step, which the ID page shows.
             Details = (job.Phases.Count == 0
-                ? $"{JobName(job)} : fin du job, {EndLabel(job.State)} ({job.Done}/{job.Steps.Count} étape(s), {job.Failed} en échec)"
-                : $"{JobName(job)} : fin du job, {EndLabel(job.State)} ({JobPhases.DoneCount(job)}/{job.Phases.Count} sous-tâche(s), {job.Done}/{job.Steps.Count} " +
+                ? $"{JobName(job)} : fin du job, {EndLabel(job)} ({job.Done - JobRules.Passed(job)}/{job.StepTotal} étape(s), {job.Failed} en échec)"
+                : $"{JobName(job)} : fin du job, {EndLabel(job)} ({JobPhases.DoneCount(job)}/{job.Phases.Count} sous-tâche(s), {job.Done - JobRules.Passed(job)}/{job.StepTotal} " +
                   $"étape(s), {job.Failed} en échec)")
                       + (job.Steps.FirstOrDefault(s => s.State == JobState.Error && !string.IsNullOrWhiteSpace(s.Message)) is { } failed ? $" : {failed.Message}" : "")
         });
 
     private static string JobName(JobDto job) => string.IsNullOrWhiteSpace(job.Title) ? job.Tool : job.Title.Replace(" : ", " - ", StringComparison.Ordinal);
 
-    private static string EndLabel(JobState state) => state switch
+    private static string EndLabel(JobDto job) => job.State switch
     {
+        JobState.Ok when JobRules.OnlyPassed(job) => "passée",
         JobState.Ok => "OK",
-        JobState.Warning => "échecs partiels",
+        JobState.Warning => job.Failed == 0 ? "avec avertissements" : "échecs partiels",
         JobState.Error => "en erreur",
         JobState.Cancelled => "interrompu à la demande",
         JobState.Interrupted => "interrompu par le redémarrage de l'API",
         JobState.Skipped => "non lancée",
         JobState.Waiting => "en attente",
-        _ => state.ToString()
+        _ => job.State.ToString()
     };
 
     /// <summary>End of a job, subtask or step, in the language of whoever will read the log (<see cref="EndLabel" /> for the French text
-    /// written).</summary>
-    private static AuditDetail EndDetail(JobState state) => state switch
+    /// written). A warning is only "partial failures" when a step failed (<paramref name="partial" />); what a person skipped (<paramref name="passed" />)
+    /// is not "not started".</summary>
+    private static AuditDetail EndDetail(JobState state, bool partial, bool passed) => state switch
     {
         JobState.Ok => AuditDetail.Of(nameof(Messages.AuditText_JobState_Ok)),
-        JobState.Warning => AuditDetail.Of(nameof(Messages.AuditText_JobState_Warning)),
+        JobState.Warning => AuditDetail.Of(partial ? nameof(Messages.AuditText_JobState_Warning) : nameof(Messages.AuditText_JobState_Warned)),
         JobState.Error => AuditDetail.Of(nameof(Messages.AuditText_JobState_Error)),
         JobState.Cancelled => AuditDetail.Of(nameof(Messages.AuditText_JobState_Cancelled)),
         JobState.Interrupted => AuditDetail.Of(nameof(Messages.AuditText_JobState_Interrupted)),
-        JobState.Skipped => AuditDetail.Of(nameof(Messages.AuditText_JobState_Skipped)),
+        JobState.Skipped => AuditDetail.Of(passed ? nameof(Messages.AuditText_JobState_Passed) : nameof(Messages.AuditText_JobState_Skipped)),
         JobState.Waiting => AuditDetail.Of(nameof(Messages.AuditText_JobState_Waiting)),
         _ => state.ToString()
     };

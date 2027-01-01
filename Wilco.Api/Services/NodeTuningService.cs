@@ -95,8 +95,8 @@ internal sealed class NodeTuningService(
         IReadOnlyList<(string Name, bool Online)> nodes = kind == EndpointKind.Pbs
             ? [(NodeSshRules.PbsNode, true)]
             : (await inventory.GetNodesAsync(endpoint, ct)).Select(n => (n.Name, n.Online)).OrderBy(n => n.Name, StringComparer.Ordinal).ToList();
-        var rows = await Task.WhenAll(nodes.Select(n =>
-            ReadAsync(endpoint, n.Name, n.Online, hasKey, joined.TryGetValue(n.Name, out var version), version, preferences.GetValueOrDefault(n.Name), user, ct)));
+        var rows = await BoundedParallel.MapAsync(nodes, 8, n =>
+            ReadAsync(endpoint, n.Name, n.Online, hasKey, joined.TryGetValue(n.Name, out var version), version, preferences.GetValueOrDefault(n.Name), user, ct), ct);
         return new NodeTuningListDto
         {
             EndpointId = endpoint.Id, EndpointName = endpoint.Name, Kind = endpoint.Kind, HasKey = hasKey, Simulated = options.Value.SimulatedNodeShell,
@@ -167,11 +167,11 @@ internal sealed class NodeTuningService(
         var joined = await ssh.JoinedAsync(datacenter.Id, ct);
         var preferences = await PreferencesAsync(datacenter.Id, ct);
         var fallback = DefaultGovernor;
-        var reads = await Task.WhenAll(nodes.Where(n => n.Online && joined.ContainsKey(n.Name)).OrderBy(n => n.Name, StringComparer.Ordinal).Select(async n =>
+        var reads = await BoundedParallel.MapAsync(nodes.Where(n => n.Online && joined.ContainsKey(n.Name)).OrderBy(n => n.Name, StringComparer.Ordinal), 8, async n =>
         {
             var run = await ssh.RunAsync(datacenter, n.Name, NodeSshCommand.Facts, AppUser.System, _ => Task.CompletedTask, ct);
             return (n.Name, run, Facts: run.Success ? NodeTuningRules.ParseFacts(run.Output) : null);
-        }));
+        }, ct);
         var deviations = new List<GovernorDeviation>();
         var skipped = new List<LocalText>();
         foreach (var (node, run, facts) in reads)
@@ -199,9 +199,9 @@ internal sealed class NodeTuningService(
         if (!await ssh.IsReadyAsync(ct))
             return result;
         var joined = await ssh.JoinedAsync(datacenter.Id, ct);
-        var reads = await Task.WhenAll(nodes.Where(n => n.Online && joined.TryGetValue(n.Name, out var v) && v >= NodeSshRules.CorosyncLinksSince)
-            .OrderBy(n => n.Name, StringComparer.Ordinal).Select(async n =>
-                (n.Name, Run: await ssh.RunAsync(datacenter, n.Name, NodeSshCommand.CorosyncLinks, AppUser.System, _ => Task.CompletedTask, ct))));
+        var reads = await BoundedParallel.MapAsync(nodes.Where(n => n.Online && joined.TryGetValue(n.Name, out var v) && v >= NodeSshRules.CorosyncLinksSince)
+            .OrderBy(n => n.Name, StringComparer.Ordinal), 8, async n =>
+                (n.Name, Run: await ssh.RunAsync(datacenter, n.Name, NodeSshCommand.CorosyncLinks, AppUser.System, _ => Task.CompletedTask, ct)), ct);
         foreach (var (node, run) in reads.Where(r => r.Run.Success))
             result[node] = run.Output;
         return result;
@@ -213,9 +213,9 @@ internal sealed class NodeTuningService(
         if (!await ssh.IsReadyAsync(ct))
             return result;
         var joined = await ssh.JoinedAsync(datacenter.Id, ct);
-        var reads = await Task.WhenAll(nodes.Where(n => n.Online && joined.TryGetValue(n.Name, out var v) && v >= NodeSshRules.ChronySince)
-            .OrderBy(n => n.Name, StringComparer.Ordinal).Select(async n =>
-                (n.Name, Run: await ssh.RunAsync(datacenter, n.Name, NodeSshCommand.ChronyTracking, AppUser.System, _ => Task.CompletedTask, ct))));
+        var reads = await BoundedParallel.MapAsync(nodes.Where(n => n.Online && joined.TryGetValue(n.Name, out var v) && v >= NodeSshRules.ChronySince)
+            .OrderBy(n => n.Name, StringComparer.Ordinal), 8, async n =>
+                (n.Name, Run: await ssh.RunAsync(datacenter, n.Name, NodeSshCommand.ChronyTracking, AppUser.System, _ => Task.CompletedTask, ct)), ct);
         foreach (var (node, run) in reads.Where(r => r.Run.Success))
             if (ChronyRules.OffsetMilliseconds(run.Output) is { } ms)
                 result[node] = ms;

@@ -70,7 +70,7 @@ public sealed class ArmingExemptionsTests
     [Test]
     public void Match_WhenOneGuestIsBackedUp_ShouldReturnGuestBackup()
     {
-        var form = Form(("vmid", "100"), ("storage", "pbs"), ("mode", "snapshot"), ("notes-template", null));
+        var form = Form(("vmid", "100"), ("storage", "pbs"), ("mode", "snapshot"), ("notes-template", null), ("remove", "0"));
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.EqualTo(ArmingExemptions.GuestBackup));
     }
@@ -81,13 +81,13 @@ public sealed class ArmingExemptionsTests
     [TestCase("exclude", "101")]
     public void Match_WhenBackupStopsTheGuestOrReachesBeyondIt_ShouldRequireArming(string key, string value)
     {
-        var form = Form(("vmid", "100"), (key, value));
+        var form = Form(("vmid", "100"), ("mode", "snapshot"), ("remove", "0"));
+        form[key] = value;
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.Null);
     }
 
     [TestCase("prune-backups", "keep-last=1")]
-    [TestCase("remove", "1")]
     [TestCase("script", "/root/hook.sh")]
     [TestCase("mailto", "x@example.com")]
     [TestCase("dumpdir", "/tmp")]
@@ -96,7 +96,8 @@ public sealed class ArmingExemptionsTests
     [TestCase("Mode", "stop")]
     public void Match_WhenBackupCarriesAFieldTheApplicationNeverSends_ShouldRequireArming(string key, string value)
     {
-        var form = Form(("vmid", "100"), ("storage", "pbs"), (key, value));
+        var form = Form(("vmid", "100"), ("storage", "pbs"), ("mode", "snapshot"), ("remove", "0"));
+        form[key] = value;
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.Null);
     }
@@ -105,7 +106,7 @@ public sealed class ArmingExemptionsTests
     public void Match_WhenBackupSendsEveryFieldOfTheApplication_ShouldReturnGuestBackup()
     {
         var form = Form(("vmid", "100"), ("storage", "local"), ("mode", "suspend"), ("notes-template", "{{guestname}}"), ("protected", "1"),
-            ("compress", "zstd"));
+            ("compress", "zstd"), ("remove", "0"));
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.EqualTo(ArmingExemptions.GuestBackup));
     }
@@ -117,21 +118,21 @@ public sealed class ArmingExemptionsTests
     [TestCase("nodes/./vzdump")]
     public void Match_WhenPathCarriesParametersOrDotSegments_ShouldRequireArming(string path)
     {
-        Assert.That(ArmingExemptions.Match(HttpMethod.Post, path, Form(("vmid", "100"))), Is.Null);
+        Assert.That(ArmingExemptions.Match(HttpMethod.Post, path, Form(("vmid", "100"), ("mode", "snapshot"), ("remove", "0"))), Is.Null);
     }
 
     [TestCase("100,101")]
     [TestCase("")]
     public void Match_WhenBackupVmIdIsNotASingleNumber_ShouldRequireArming(string vmId)
     {
-        Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", Form(("vmid", vmId))), Is.Null);
+        Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", Form(("vmid", vmId), ("mode", "snapshot"), ("remove", "0"))), Is.Null);
     }
 
     [Test]
     public void Match_WhenBackupNamesNoMode_ShouldRequireArming()
     {
         // Without a mode, Proxmox applies the node default, which may stop the VM.
-        var form = Form(("vmid", "100"), ("storage", "pbs"));
+        var form = Form(("vmid", "100"), ("storage", "pbs"), ("remove", "0"));
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.Null);
     }
@@ -139,7 +140,22 @@ public sealed class ArmingExemptionsTests
     [Test]
     public void Match_WhenBackupNamesTwoModes_ShouldRequireArming()
     {
-        var form = new List<KeyValuePair<string, string?>> { new("vmid", "100"), new("mode", "snapshot"), new("mode", "suspend") };
+        var form = new List<KeyValuePair<string, string?>> { new("vmid", "100"), new("mode", "snapshot"), new("mode", "suspend"), new("remove", "0") };
+
+        Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.Null);
+    }
+
+    /// <summary>Without <c>remove=0</c>, Proxmox applies the retention of the storage: older backups would go without arming.</summary>
+    [TestCase]
+    [TestCase("1")]
+    [TestCase("")]
+    [TestCase("00")]
+    [TestCase("0", "0")]
+    [TestCase("0", "1")]
+    public void Match_WhenBackupMayEraseOlderOnes_ShouldRequireArming(params string[] removes)
+    {
+        var form = new List<KeyValuePair<string, string?>> { new("vmid", "100"), new("storage", "pbs"), new("mode", "snapshot") };
+        form.AddRange(removes.Select(r => new KeyValuePair<string, string?>("remove", r)));
 
         Assert.That(ArmingExemptions.Match(HttpMethod.Post, "nodes/pve1/vzdump", form), Is.Null);
     }

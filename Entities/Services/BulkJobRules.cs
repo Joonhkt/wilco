@@ -8,8 +8,11 @@ namespace Entities.Services;
 /// <summary>Counters of a bulk action: VMs done, in progress, failed, waiting (or not started, once the job has finished).</summary>
 public sealed record BulkJobFigures(int Done, int Running, int Failed, int Pending, int Total)
 {
-    /// <summary>Progress from 0 to 100: finished VMs (done or failed) over the total, rounded down (100% only at the end).</summary>
-    public int Percent => Total == 0 ? 100 : (Done + Failed) * 100 / Total;
+    /// <summary>VMs that a person skipped: neither done, nor "not started".</summary>
+    public int Passed { get; init; }
+
+    /// <summary>Progress from 0 to 100: finished VMs (done, failed or skipped) over the total, rounded down (100% only at the end).</summary>
+    public int Percent => Total == 0 ? 100 : (Done + Failed + Passed) * 100 / Total;
 }
 
 /// <summary>
@@ -31,7 +34,7 @@ public static class BulkJobRules
     public static BulkJobFigures Figures(JobDto job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        int done = 0, running = 0, failed = 0, pending = 0;
+        int done = 0, running = 0, failed = 0, pending = 0, passed = 0;
         foreach (var step in job.Steps)
         {
             switch (step.State)
@@ -45,13 +48,16 @@ public static class BulkJobRules
                 case JobState.Error or JobState.Interrupted:
                     failed++;
                     break;
+                case JobState.Skipped when JobRules.WasPassed(step):
+                    passed++;
+                    break;
                 default:
                     pending++;
                     break;
             }
         }
 
-        return new BulkJobFigures(done, running, failed, pending, job.Steps.Count);
+        return new BulkJobFigures(done, running, failed, pending, job.Steps.Count) { Passed = passed };
     }
 
     /// <summary>VMs in progress, except those waiting on a locked VM.</summary>
@@ -81,6 +87,8 @@ public static class BulkJobRules
             parts.Add(F(Messages.BulkJob_Failed, f.Failed));
         if (f.Pending > 0)
             parts.Add(PendingLabel(job, f.Pending));
+        if (f.Passed > 0)
+            parts.Add(Words.N(f.Passed, T("passée"), T("passées")));
         return string.Join(" · ", parts);
     }
 
@@ -100,7 +108,7 @@ public static class BulkJobRules
     {
         ArgumentNullException.ThrowIfNull(job);
         var f = Figures(job);
-        var finished = f.Done + f.Failed;
+        var finished = f.Done + f.Failed + f.Passed;
         if (job.IsFinished || finished >= f.Total)
             return null;
         if (job.Steps.Any(s => s.ExpectedSeconds is not null))

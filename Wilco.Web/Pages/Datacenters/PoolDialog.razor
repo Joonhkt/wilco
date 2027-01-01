@@ -141,7 +141,8 @@
 
     private PoolRequest Request => new()
     {
-        Id = PoolName, Comment = TextRules.NullIfBlank(_Comment), VmIds = [.. _Vms.Order()], Storages = [.. _Storages.Order(StringComparer.Ordinal)]
+        Id = PoolName, Comment = TextRules.NullIfBlank(_Comment), VmIds = [.. _Vms.Order()], Storages = [.. _Storages.Order(StringComparer.Ordinal)],
+        SeenVmIds = _Current is null ? null : [.. _Current.Vms.Select(v => v.VmId)], SeenStorages = _Current?.Storages
     };
 
     private PoolChanges Changes => PoolRules.Changes(_Current, Request);

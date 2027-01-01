@@ -9,6 +9,22 @@ namespace Wilco.Api.Tests.Entities;
 [TestFixture]
 public sealed class TokenArmingRulesTests
 {
+    [Test]
+    public void CallContent_WhenTheDescriptionSaysNeverLogged_ShouldOnlyShowAMark()
+    {
+        using var schema = System.Text.Json.JsonDocument.Parse("""{"properties":{"key":{"description":"PEM private key. Never logged, never returned."},"node":{"description":"Node."}}}""");
+        string Content(string key) => TokenArmingRules.CallContent("import", new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["key"] = System.Text.Json.JsonSerializer.SerializeToElement(key), ["node"] = System.Text.Json.JsonSerializer.SerializeToElement("pve1")
+        }, schema.RootElement, [1, 2, 3]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Content("clear-text"), Does.Not.Contain("clear-text").And.Contain("pve1"));
+            Assert.That(Content("clear-text"), Is.Not.EqualTo(Content("another")), "another secret, another approval");
+        });
+    }
+
     /// <summary>"shutdown" with forceStop ends in a hard stop: only a stop approval covers it.</summary>
     [Test]
     public void Match_WhenShutdownForcesTheStop_ShouldBeTheStopGesture()
@@ -226,6 +242,28 @@ public sealed class TokenArmingRulesTests
             Assert.That(TokenArmingValidator.Create(new TokenArmingRequestCreate { Gestures = [TokenArmingRules.ToolApply], VmIds = [101], Names = ["onboot", "ha"] }, 15,
                 tool: true), Is.Not.Null, "un seul outil par demande");
         });
+    }
+
+    [Test]
+    public void CoversTool_WhenACommandGrantNamesAContainer_ShouldCoverNeitherTheVmNorAnotherContainer()
+    {
+        string[] command = [TokenArmingRules.Command];
+        Assert.Multiple(() =>
+        {
+            Assert.That(TokenArmingRules.CoversTool(command, [101], ["web01", "nginx"], null, TokenArmingRules.Command, 101, "nginx", null), Is.True);
+            Assert.That(TokenArmingRules.CoversTool(command, [101], ["web01", "nginx"], null, TokenArmingRules.Command, 101, "redis", null), Is.False, "autre conteneur");
+            Assert.That(TokenArmingRules.CoversTool(command, [101], ["web01", "nginx"], null, TokenArmingRules.Command, 101, null, null), Is.False, "la VM elle-même");
+            Assert.That(TokenArmingRules.CoversTool(command, [101], ["web01"], null, TokenArmingRules.Command, 101, "nginx", null), Is.False, "accord sur la VM seule");
+        });
+    }
+
+    // What the person approves must not hide a part of the command: right-to-left mark, zero-width space, carriage return.
+    [Test]
+    public void DescribeContent_WhenTheCommandHoldsInvisibleCharacters_ShouldShowThem()
+    {
+        var text = TokenArmingRules.DescribeContent("Lancer", "echo a\r\nrm\u202E -f\u200B x", full: true);
+
+        Assert.That(text, Does.Contain("echo a\\u{000D} ⏎ rm\\u{202E} -f\\u{200B} x"));
     }
 
     [Test]

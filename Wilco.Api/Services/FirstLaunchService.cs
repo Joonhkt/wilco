@@ -199,6 +199,8 @@ internal sealed class FirstLaunchService(
             if (preset?.Error is { } presetError)
                 throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.FirstLaunch_Preset, presetError));
 
+            // From here on everything is written: a closed window no longer leaves an installation half done (account created, choices lost).
+            ct = CancellationToken.None;
             var now = time.GetUtcNow();
             var account = new UserRow
             {
@@ -386,7 +388,7 @@ internal sealed class FirstLaunchService(
         await audit.LogAsync(new AppUser("premier-lancement", "premier-lancement", [], ip, null), AuditActions.AccessDenied, AuditEntityTypes.Security, DoneMarker,
             new AuditContext
             {
-                EntityName = "premier-lancement",
+                EntityName = "premier-lancement", Success = false,
                 Detail = AuditDetail.Of(nameof(Messages.AuditText_FirstLaunch_CodeWrong), _Failures, FirstLaunchRules.MaxAttempts, ip ?? "?")
             });
         if (_Failures < FirstLaunchRules.MaxAttempts)

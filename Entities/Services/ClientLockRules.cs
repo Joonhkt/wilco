@@ -79,6 +79,10 @@ public static class ClientLockRules
         Fraction = total <= 0 ? null : Math.Clamp((double)done / total, 0, 1), Upid = upid, DatacenterId = datacenterId, User = user
     };
 
+    /// <summary>The lock as shown: seen through a few VMs of the client only, neither who launched it nor its task or the count of the other VMs.</summary>
+    public static ClientLockDto? Shown(ClientLockDto? running, bool partial) =>
+        partial && running is not null ? running with { User = null, RunId = null, Upid = null, Done = null, Total = null } : running;
+
     /// <summary>
     ///     Sequence moving forward: VMs processed and current Proxmox task, progress recomputed (never the one from the launch, stuck at 0%);
     ///     title, start, total, datacenter and author kept.

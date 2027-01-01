@@ -13,6 +13,26 @@ public sealed class ArmingAndErrorExplanationTests
     private static AuditEntryDto Entry(string action, bool success = false) =>
         new() { Action = action, Success = success, EntityType = AuditEntityTypes.VirtualMachine, EntityId = "104", EntityName = "compta2", DatacenterId = "dc", OperationNumber = Number };
 
+    /// <summary>Notes about the identity used, written before the action under its number: the action first, then the note, then the arming.</summary>
+    [TestCase(AuditActions.ProxmoxIdentityShared)]
+    [TestCase(AuditActions.ProxmoxIdentityRefuse)]
+    [TestCase(AuditActions.ApiTokenMandateUse)]
+    public void MainOf_WhenANoteOfTheIdentityComesFirst_ShouldBeTheActionThenTheNoteThenTheArming(string noted)
+    {
+        var (arming, note, action, next) = (Entry(AuditActions.Arm), Entry(noted, true), Entry(AuditActions.Start), Entry(AuditActions.Stop));
+        AuditEntryDto? Main(params AuditEntryDto[] entries) => OperationRetryRules.MainOf(new OperationDto { Number = Number, Entries = entries });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Main(note, action, next), Is.SameAs(action), "the first action, not the next one");
+            Assert.That(Main(arming, note, action), Is.SameAs(action));
+            Assert.That(Main(note), Is.SameAs(note));
+            Assert.That(Main(arming, note), Is.SameAs(note));
+            Assert.That(Main(arming), Is.SameAs(arming));
+            Assert.That(Main(), Is.Null);
+        });
+    }
+
     [Test]
     public void Title_WhenTheDatacenterIsNotArmed_ShouldSayArmingIsAsked()
     {

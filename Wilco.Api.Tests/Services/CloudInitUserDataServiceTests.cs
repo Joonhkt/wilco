@@ -6,6 +6,7 @@ using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
 using Wilco.Api.Controllers;
@@ -33,6 +34,7 @@ public sealed class CloudInitUserDataServiceTests
     private IGuestOperationsService _Guests = null!;
     private FakeShell _Shell = null!;
     private ISettingsService _Settings = null!;
+    private IPbsWriterService _Writers = null!;
     private readonly List<ProxmoxClientFactory> _Factories = [];
 
     [SetUp]
@@ -41,10 +43,12 @@ public sealed class CloudInitUserDataServiceTests
         _Inventory = Substitute.For<IInventoryService>();
         _Guests = Substitute.For<IGuestOperationsService>();
         _Shell = new FakeShell();
+        _Writers = Substitute.For<IPbsWriterService>();
         _Settings = Substitute.For<ISettingsService>();
         _Settings.GetInteger(ModelesSettings.UserDataMaxKb).Returns(16);
-        _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(TestData.Datacenter(),
-            new GuestSummary { DatacenterId = "dc1", DatacenterName = "Paris", VmId = 101, Type = GuestType.Qemu, Name = "web1", Node = "pve1" }));
+        _Settings.GetInteger(HealthSettings.SnapshotReads).Returns(4);
+        _Inventory.FindGuestAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(new GuestContext(TestData.Datacenter(), Vm(101, "web1")));
+        _Inventory.GetGuestsAsync(Arg.Any<DatacenterRecord>(), Arg.Any<CancellationToken>()).Returns([Vm(101, "web1")]);
         _Inventory.GetStoragesAsync(Arg.Any<DatacenterRecord>(), Arg.Any<CancellationToken>()).Returns(
         [
             new StorageSummary { DatacenterId = "dc1", Storage = "local", Node = "pve1", Content = "iso,backup", Active = true },
@@ -60,11 +64,41 @@ public sealed class CloudInitUserDataServiceTests
         _Factories.Clear();
     }
 
-    private CloudInitUserDataService Service(string config = "{}")
+    private static GuestSummary Vm(int vmId, string name) =>
+        new() { DatacenterId = "dc1", DatacenterName = "Paris", VmId = vmId, Type = GuestType.Qemu, Name = name, Node = "pve1" };
+
+    /// <summary>Every VM has this configuration and no snapshot, except the paths of <paramref name="others" /> (after "nodes/pve1/qemu/"; null: refused).</summary>
+    private CloudInitUserDataService Service(string config = "{}", IReadOnlyDictionary<string, string?>? others = null)
     {
         var clients = Substitute.For<IProxmoxClientFactory>();
-        clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader($"{{\"data\":{config}}}"));
-        return new CloudInitUserDataService(_Inventory, clients, _Guests, _Settings, _Shell);
+        clients.CreateReader(Arg.Any<DatacenterRecord>()).Returns(_ => Reader(path =>
+            others is not null && others.TryGetValue(path, out var other) ? other : path.EndsWith("/snapshot", StringComparison.Ordinal) ? "[]" : config));
+        var services = new ServiceCollection().AddSingleton(_Inventory).AddSingleton(clients).AddSingleton(_Guests).AddSingleton(_Settings)
+            .AddSingleton<ICloudInitUserDataShell>(_Shell).AddSingleton(_Writers).BuildServiceProvider();
+        return ActivatorUtilities.CreateInstance<CloudInitUserDataService>(services);
+    }
+
+    /// <summary>
+    ///     The file is named after the number of the VM: on a storage that another datacenter mounts too, it would be that of another VM, which
+    ///     would run it as root. Neither written nor deleted there.
+    /// </summary>
+    [Test]
+    public async Task ApplyAsync_WhenTheSnippetsStorageMayBeSharedWithAnotherDatacenter_ShouldNeitherWriteNorDeleteTheFile()
+    {
+        _Writers.IsFileStorageSharedAsync(Arg.Any<DatacenterRecord>(), "snip", Arg.Any<CancellationToken>()).Returns(true);
+        const string Current = "{\"cicustom\":\"user=snip:snippets/wilco-101-user.yaml\"}";
+
+        var error = (await Assert.ThrowsAsync<ApiException>(() => Service().ApplyAsync("dc1", 101, Request(Content), _User, CancellationToken.None)))!;
+        await Service(Current).ApplyAsync("dc1", 101, Request(""), _User, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error.StatusCode, Is.EqualTo(409));
+            Assert.That(error.Message, Does.Contain("snip"));
+            Assert.That(_Shell.Calls, Is.Empty);
+        });
+        await _Guests.Received(1).ConfigureAsync("dc1", 101, Arg.Is<IReadOnlyDictionary<string, string?>>(v => v["delete"] == "cicustom"),
+            AuditActions.CloudInit, Arg.Any<string>(), _User, Arg.Any<CancellationToken>());
     }
 
     private static CloudInitUpdateRequest Request(string? userData, string? storage = "snip") => new() { User = "debian", UserData = userData, UserDataStorage = storage };
@@ -197,6 +231,40 @@ public sealed class CloudInitUserDataServiceTests
             Is.EqualTo(new[] { (NodeSshCommand.SnippetUser, "cephfs:101"), (NodeSshCommand.SnippetUserRemove, "snip:101") }));
     }
 
+    private const string Cited = "{\"cicustom\":\"user=snip:snippets/wilco-101-user.yaml\"}";
+    private const string OneSnapshot = "[{\"name\":\"before\"},{\"name\":\"current\"}]";
+
+    /// <summary>A clone keeps the "cicustom" of its model, a snapshot that of its day: without the file, neither starts any more.</summary>
+    [TestCase("102/config", Cited, "clone1 (102)", TestName = "ApplyAsync_WhenAnotherVmRefersToTheFile_ShouldKeepItAndSayIt")]
+    [TestCase("102/config?snapshot=before", Cited, "clone1 (102), snapshot before", TestName = "ApplyAsync_WhenASnapshotOfAnotherVmRefersToTheFile_ShouldKeepItAndSayIt")]
+    [TestCase("101/config?snapshot=before", Cited, "web1 (101), snapshot before", TestName = "ApplyAsync_WhenItsOwnSnapshotRefersToTheFile_ShouldKeepItAndSayIt")]
+    [TestCase("102/config", null, "peut-être", TestName = "ApplyAsync_WhenAnotherVmCannotBeRead_ShouldKeepTheFileAndSayIt")]
+    [TestCase("102/config", "{}", null, TestName = "ApplyAsync_WhenNothingElseRefersToTheFile_ShouldRemoveItWithoutAWord")]
+    public async Task ApplyAsync_WhenTheFileIsNoLongerThatOfTheVm(string path, string? answer, string? said)
+    {
+        _Inventory.GetGuestsAsync(Arg.Any<DatacenterRecord>(), Arg.Any<CancellationToken>()).Returns([Vm(101, "web1"), Vm(102, "clone1")]);
+        _Inventory.GetStoragesAsync(Arg.Any<DatacenterRecord>(), Arg.Any<CancellationToken>()).Returns(
+        [
+            new StorageSummary { DatacenterId = "dc1", Storage = "snip", Node = "pve1", Content = "snippets", Active = true },
+            new StorageSummary { DatacenterId = "dc1", Storage = "cephfs", Node = "pve1", Content = "snippets", Active = true, Shared = true }
+        ]);
+        var others = new Dictionary<string, string?>
+        {
+            ["101/snapshot"] = OneSnapshot, ["102/snapshot"] = OneSnapshot, ["102/config"] = "{}", ["101/config?snapshot=before"] = "{}",
+            ["102/config?snapshot=before"] = "{}", [path] = answer
+        };
+
+        var removed = await Service(Cited, others).ApplyAsync("dc1", 101, Request(""), _User, CancellationToken.None);
+        var moved = await Service(Cited, others).ApplyAsync("dc1", 101, Request(Content, "cephfs"), _User, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(removed, said is null ? Is.Null : Does.Contain(said).And.Contain("snip:snippets/wilco-101-user.yaml"));
+            Assert.That(moved, Is.EqualTo(removed));
+            Assert.That(_Shell.Calls.Count(c => c.Command == NodeSshCommand.SnippetUserRemove), Is.EqualTo(said is null ? 2 : 0));
+        });
+    }
+
     [Test]
     public async Task GetAsync_WhenTheWilcoFileIsCited_ShouldGiveItsStorageAndOnlySnippetStorages()
     {
@@ -220,10 +288,10 @@ public sealed class CloudInitUserDataServiceTests
         });
     }
 
-    private ProxmoxClient Reader(string body)
+    private ProxmoxClient Reader(Func<string, string?> answer)
     {
         var handlers = Substitute.For<IProxmoxHttpHandlerFactory>();
-        handlers.Create(Arg.Any<ProxmoxConnection>(), Arg.Any<CertificateCapture?>()).Returns(_ => new FixedHandler(body));
+        handlers.Create(Arg.Any<ProxmoxConnection>(), Arg.Any<CertificateCapture?>()).Returns(_ => new FixedHandler(answer));
         var settings = Substitute.For<ISettingsService>();
         settings.GetInteger(ProxmoxSettings.CallTimeoutSeconds).Returns(20);
         settings.GetInteger(SecuritySettings.ArmingMinutes).Returns(30);
@@ -248,9 +316,15 @@ public sealed class CloudInitUserDataServiceTests
         }
     }
 
-    private sealed class FixedHandler(string body) : HttpMessageHandler
+    private sealed class FixedHandler(Func<string, string?> answer) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8), RequestMessage = request });
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = answer(request.RequestUri!.PathAndQuery.Split("/qemu/")[^1]);
+            return Task.FromResult(new HttpResponseMessage(body is null ? HttpStatusCode.Forbidden : HttpStatusCode.OK)
+            {
+                Content = new StringContent($"{{\"data\":{body ?? "null"}}}", Encoding.UTF8), RequestMessage = request
+            });
+        }
     }
 }

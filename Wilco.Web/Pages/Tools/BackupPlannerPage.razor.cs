@@ -74,6 +74,19 @@ public sealed partial class BackupPlannerPage
         await LoadAsync(false);
     }
 
+    /// <summary>Datacenter changed by the address (link, "Back"): the selection of the other one is forgotten, the calendar built again.</summary>
+    protected override void OnParametersSet()
+    {
+        if (_Plan is null || _BuiltFor == CurrentDc)
+            return;
+        _Selected.Clear();
+        _JobFilter = null;
+        Rebuild();
+    }
+
+    /// <summary>Datacenter of the calendar on screen (null: all).</summary>
+    private string? _BuiltFor;
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_PendingEdit is { } pending && _JobDialog is not null)
@@ -108,7 +121,8 @@ public sealed partial class BackupPlannerPage
 
     private bool CanManageAny => VisibleDatacenters.Any(d => CanManage(d.Id));
 
-    private bool CanColor => _Access.CanOnDatacenter(Capabilities.Datacenters, CurrentDc ?? (_Plan?.Datacenters is [var first, ..] ? first.Id : null));
+    /// <summary>Color of a datacenter: the right is that of the datacenter of the tab, not of the first one.</summary>
+    private bool CanColor(string datacenterId) => _Access.CanOnDatacenter(Capabilities.Datacenters, datacenterId);
 
     private string AuditHref => AppLinks.Audit(CurrentDc, AuditActions.BackupJob);
 
@@ -167,6 +181,7 @@ public sealed partial class BackupPlannerPage
     {
         if (_Plan is null)
             return;
+        _BuiltFor = CurrentDc;
         var jobs = _Plan.Jobs.Where(j => IsAll || j.DatacenterId == CurrentDc).ToList();
         var items = new List<PlanningAgendaItem>();
         _Overlaps = [];

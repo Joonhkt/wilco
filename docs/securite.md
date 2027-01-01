@@ -39,8 +39,8 @@ Déjà armé, la fenêtre dit « armé jusqu'à 15:42 » et l'action part direct
 
 - L'armement dure 30 min d'office et ne vaut que pour vous. La durée se règle dans Paramètres › Sécurité.
 - Un datacenter de **test** est armé d'office.
-- Une clé API/MCP n'arme jamais. Elle n'écrit en production que si une personne accorde sa demande d'armement ([Claude Code](labo-mcp.md#armement)).
-- Une clé d'automatisation peut aussi recevoir un **mandat**, pour agir seule sur un groupe d'objets pendant 30 jours d'office et 90 au plus ([Mon compte](compte.md#mandat)).
+- Une clé API/MCP n'arme jamais. Elle n'écrit en production que si une personne accorde sa demande d'armement, avec sa passkey si la production s'arme ainsi ([Claude Code](labo-mcp.md#armement)).
+- Une clé d'automatisation peut aussi recevoir un **mandat**, pour agir seule sur un groupe d'objets pendant 30 jours d'office et 90 au plus. Il se donne avec un code à 4 chiffres, jamais sur une production armée par passkey, et ne couvre jamais un geste qui ouvre l'accès root ([Mon compte](compte.md#mandat)).
 - Si {app} est indisponible ou compromis, suivez la page [Secours](secours.md).
 
 ## Rôles et fonctions
@@ -83,7 +83,7 @@ Chaque datacenter et chaque PBS est déclaré **Production** ou **Test**. Voici 
 
 - **En production**, vous armez pour vous seul, et c'est tracé. Un redémarrage de l'API reverrouille tout.
 - **Une opération lancée armée** garde l'armement pour ses seules écritures, jusqu'à sa fin et 24 h au plus ([réglage](parametres.md)). La personne qui l'a lancée peut la relancer, réparer le service HA d'une étape ou la reprendre après un redémarrage de l'API sans se réarmer.
-- Une opération arrêtée, finie ou désarmée perd cet armement.
+- Une opération arrêtée, finie ou désarmée perd cet armement. Si vous vous désarmez avant ou après un redémarrage de l'API, sa reprise redemande l'armement.
 - **Sans armement**, trois gestes restent possibles, car ils n'ont pas d'effet sur la VM : la **console**, la **sauvegarde d'une VM** (hors mode stop) et la **sauvegarde d'un nœud** vers le PBS ([sa configuration](datacenters.md#sauvegarde-de-lhote)).
 - Toute autre écriture vers Proxmox est refusée. La protection du datacenter est **relue à chaque écriture**.
 
@@ -107,7 +107,7 @@ Vous confirmez toujours à un seul endroit, et plus l'action est risquée, plus 
 
 ## Console VNC
 
-La console demande la fonction « Console des VM », sans armement, et chaque ouverture est tracée. Votre navigateur ne parle jamais directement à Proxmox.
+La console demande la fonction « Console des VM », sans armement, et chaque ouverture est tracée. Si la production s'arme par passkey, l'ouvrir se signe ([Passkeys](compte.md#passkeys)). Votre navigateur ne parle jamais directement à Proxmox.
 
 - La session est à usage unique, pour vous seul. Elle doit s'ouvrir dans les 60 s et dure 8 h au plus.
 - Vos droits sont revérifiés toutes les 5 min. Si vous les perdez, la console se ferme et dit pourquoi.
@@ -193,10 +193,13 @@ Quand vous ajoutez un datacenter, vous choisissez comment {app} reconnaît le ce
 | CA du cluster (recommandé) | Tout certificat signé par la CA collée : tous les nœuds, certificats renouvelés compris. |
 | Empreinte épinglée | Ce seul certificat. |
 | Vérifier | Un certificat reconnu par le conteneur, au bon nom. |
-| Ne pas vérifier | Tout certificat : lab isolé seulement. |
+
+Un certificat que rien ne reconnaît est refusé. Un datacenter ou un PBS enregistré avec l'ancien mode « Ne pas vérifier » ne répond plus tant que son empreinte n'est pas acceptée : Santé › **Infrastructure** ouvre sa fiche, comparez l'empreinte, puis **Épingler et retester** et enregistrez. Le secret du jeton n'est pas redemandé.
 
 Avec des [URL de secours](premiers-pas.md#url-de-secours), une modification n'est renvoyée ailleurs que si elle n'a pas pu partir.
 
 ## Audit
 
 Le journal garde chaque action, réussie ou non, et chaque refus (*AccessDenied*). L'ID de corrélation relie tout ce qu'une action a déclenché ([Tâches, opérations, audit](taches-audit.md)).
+
+Si le journal ne peut plus s'écrire (base pleine ou en panne), toute action qui modifie est refusée avant de commencer, y compris les commandes vers Proxmox, les consoles et l'affichage d'un secret. Désarmer, révoquer, se connecter et se déconnecter restent possibles.

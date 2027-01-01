@@ -4,3 +4,8 @@
 .dat-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 .dat-link .bi { font-size: 0.75rem; }
 .dat-pill { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--warning-bg); color: var(--warning-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+
+/* Phone: what is folded is read whole, on several lines. */
+@media (max-width: 640px) {
+    .dat-pill { border-radius: var(--radius-6); white-space: normal; }
+}

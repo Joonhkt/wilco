@@ -78,7 +78,7 @@ internal sealed class PbsRestoreTestService(
         if (PbsRestoreRules.GuestTypeOf(request.BackupType) is not { } type)
             throw ApiException.Validation(Messages.Pbs_Validation_BackupType);
         // A backup being written has no size yet (no manifest): never tested.
-        var latest = (await pbs.GetSnapshotsAsync(serverId, store, ns, request.BackupType, request.BackupId, ct)).Where(s => s.Size > 0).MaxBy(s => s.Time)
+        var latest = (await pbs.GetAllSnapshotsAsync(serverId, store, ns, request.BackupType, request.BackupId, ct)).Where(s => s.Size > 0).MaxBy(s => s.Time)
                      ?? throw ApiException.InvalidState(Messages.PbsRestoreTest_NoBackup);
         // Same checks as "Restore" (scope, datacenter that writes to this datastore, backup read again), then creation required.
         var options = await restore.GetOptionsAsync(datacenterId, serverId, store, ns, request.BackupType, request.BackupId, latest.Time, ct);
@@ -89,7 +89,7 @@ internal sealed class PbsRestoreTestService(
         if (options.KeyRefused)
             throw ApiException.InvalidState(Messages.PbsRestore_KeyRefused);
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        await clients.EnsureArmedAsync(datacenter, user, ct);
+        await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.PbsRestoreTest), ct);
         var (node, storage) = PbsRestoreTestRules.Target(options)
                               ?? throw ApiException.InvalidState(F(Messages.PbsRestoreTest_NoTarget, datacenter.Name));
 
@@ -170,15 +170,17 @@ internal sealed class PbsRestoreTestService(
             return null;
         }) { Closing = true, Always = true });
 
+        JobDto? job = null;
         try
         {
-            var job = await jobs.StartAsync(ToolIds.PbsRestoreTest, F(Messages.PbsRestoreTest_Title, source), datacenter, user, steps, 1);
+            job = await jobs.StartAsync(ToolIds.PbsRestoreTest, F(Messages.PbsRestoreTest_Title, source), datacenter, user, steps, 1);
             row.JobId = job.Id;
             await db.SaveChangesAsync(CancellationToken.None);
             return new OperationResult { Job = job, OperationNumber = job.OperationNumber };
         }
-        catch
+        catch when (job is null)
         {
+            // Only when nothing started: the job running writes its result in this row.
             db.PbsRestoreTests.Remove(row);
             await db.SaveChangesAsync(CancellationToken.None);
             throw;
@@ -327,9 +329,9 @@ internal sealed class PbsRestoreTestService(
     /// </summary>
     private async Task<(string Node, string Type, string? Name, bool Running)?> LocateAsync(DatacenterRecord datacenter, int vmId, CancellationToken ct)
     {
-        var resources = await clients.CreateReader(datacenter).GetAsync<JsonElement>("cluster/resources",
+        var resources = await clients.CreateReader(datacenter).GetAsync<List<JsonElement>>("cluster/resources",
             new Dictionary<string, string?> { ["type"] = "vm" }, ct);
-        foreach (var r in resources.EnumerateArray())
+        foreach (var r in resources)
         {
             if (!r.TryGetProperty("vmid", out var id) || !id.TryGetInt32(out var found) || found != vmId)
                 continue;
@@ -371,10 +373,10 @@ internal sealed class PbsRestoreTestService(
     /// <summary>Machines marked "wilco-test-restau-…" of the datacenter that belong to no known test: leftovers of old tests.</summary>
     private async Task<IReadOnlyList<(int VmId, string Name)>> OrphansAsync(DatacenterRecord datacenter, IEnumerable<int> handled, int newVmId, CancellationToken ct)
     {
-        var resources = await clients.CreateReader(datacenter).GetAsync<JsonElement>("cluster/resources",
+        var resources = await clients.CreateReader(datacenter).GetAsync<List<JsonElement>>("cluster/resources",
             new Dictionary<string, string?> { ["type"] = "vm" }, ct);
         var listed = new List<(int, string?)>();
-        foreach (var r in resources.EnumerateArray())
+        foreach (var r in resources)
         {
             if (r.TryGetProperty("vmid", out var id) && id.TryGetInt32(out var vmId))
                 listed.Add((vmId, r.TryGetProperty("name", out var n) ? n.GetString() : null));

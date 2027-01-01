@@ -23,6 +23,9 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
 {
     private const string Name = "Terrakube";
 
+    /// <summary>A state or an output is a file: <c>/tfoutput/</c> answers 406 to any other type.</summary>
+    private const string AnyType = "*/*";
+
     /// <summary>Workspaces read together (one Terrakube server, not a farm).</summary>
     private const int ParallelReads = 4;
 
@@ -100,8 +103,21 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
                 TerrakubeJson.Resource("variable", id, attributes), ct);
         }
 
-        var job = await WriteAsync(integration, HttpMethod.Post, orgPath + "/job", TerrakubeJson.Resource("job", null,
-            new JsonObject { ["templateReference"] = template.Id }, new JsonObject { ["workspace"] = new JsonObject { ["data"] = new JsonObject { ["type"] = "workspace", ["id"] = workspace.Id } } }), ct);
+        TerrakubeItem job;
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            job = await WriteAsync(integration, HttpMethod.Post, orgPath + "/job", TerrakubeJson.Resource("job", null,
+                new JsonObject { ["templateReference"] = template.Id }, new JsonObject { ["workspace"] = new JsonObject { ["data"] = new JsonObject { ["type"] = "workspace", ["id"] = workspace.Id } } }),
+                CancellationToken.None);
+        }
+        catch (ApiException ex) when (ex.AnswerLost)
+        {
+            throw new TerrakubeLaunchUnknownException(ex.Message, ex.TechnicalDetails);
+        }
+
+        if (job.Id.Length == 0)
+            throw new TerrakubeLaunchUnknownException(F(Messages.Error_Connector_InvalidResponse, Name));
         logger.LogInformation("Job Terrakube {Job} lancé sur l'espace {Workspace} (modèle {Template})", job.Id, request.Workspace, request.Template);
         return new TerrakubeRun(org.Id, workspace.Id, job.Id);
     }
@@ -117,7 +133,7 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
         foreach (var step in (await ItemsAsync(integration, jobPath + "/step", ct)).Where(s => s.Output is not null).OrderBy(s => s.Step ?? 0))
         {
             var url = StateUrl(integration, step.Output!) ?? throw ApiException.ConnectorUnavailable(F(Messages.Terrakube_Error_OutputHost, run.JobId));
-            var reply = await GetAsync(integration, url, ct);
+            var reply = await GetAsync(integration, url, AnyType, ct);
             output.Add(reply.Body);
         }
 
@@ -150,8 +166,22 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
         request.Content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/vnd.api+json");
         var reply = await http.SendAsync(ConnectorHttp.TerrakubeClient, Name, integration, request, ct);
         if (!reply.IsSuccess)
-            throw ConnectorHttp.Failure(Name, reply, null, null);
-        var items = string.IsNullOrWhiteSpace(reply.Body) ? [] : ConnectorHttp.Parse(Name, reply, TerrakubeJson.ReadItems);
+        {
+            // Cut by a proxy or failed on the way: the write may have been done.
+            var failure = ConnectorHttp.Failure(Name, reply, null, null);
+            throw (int)reply.Status is 408 or >= 500 ? ApiException.ConnectorUnavailable(failure.Message, failure.TechnicalDetails, answerLost: true) : failure;
+        }
+
+        IReadOnlyList<TerrakubeItem> items;
+        try
+        {
+            items = string.IsNullOrWhiteSpace(reply.Body) ? [] : ConnectorHttp.Parse(Name, reply, TerrakubeJson.ReadItems);
+        }
+        catch (ApiException ex)
+        {
+            throw ApiException.ConnectorUnavailable(ex.Message, ex.TechnicalDetails, answerLost: true);
+        }
+
         return items.Count > 0 ? items[0] : new TerrakubeItem(body["data"]?["id"]?.GetValue<string>() ?? "", null, null, null, null, false);
     }
 
@@ -196,7 +226,7 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
                 return (null, F(Messages.Terrakube_Error_StateHost, label));
             var job = (await ItemsAsync(integration, path + "/job?sort=-id&page[size]=1", ct))
                 .MaxBy(j => long.TryParse(j.Id, out var id) ? id : 0);
-            var reply = await GetAsync(integration, url, ct);
+            var reply = await GetAsync(integration, url, AnyType, ct);
             var state = ConnectorHttp.Parse(Name, reply, body => TerrakubeJson.ReadState(label, body));
             return (state with { At = last.Created, LastRun = TerrakubeJson.RunState(job?.Status) }, null);
         }
@@ -219,16 +249,15 @@ internal sealed class TerrakubeClient(IIntegrationStore store, ConnectorHttp htt
 
     private async Task<IReadOnlyList<TerrakubeItem>> ItemsAsync(IntegrationSettings integration, string path, CancellationToken ct)
     {
-        var reply = await GetAsync(integration, ConnectorHttp.Endpoint(integration, path), ct);
+        var reply = await GetAsync(integration, ConnectorHttp.Endpoint(integration, path), "application/vnd.api+json, application/json", ct);
         return ConnectorHttp.Parse(Name, reply, TerrakubeJson.ReadItems);
     }
 
-    private async Task<ConnectorReply> GetAsync(IntegrationSettings integration, Uri url, CancellationToken ct)
+    private async Task<ConnectorReply> GetAsync(IntegrationSettings integration, Uri url, string accept, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", integration.Secret);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.api+json"));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Accept.ParseAdd(accept);
         var reply = await http.SendAsync(ConnectorHttp.TerrakubeClient, Name, integration, request, ct);
         return reply.IsSuccess ? reply : throw ConnectorHttp.Failure(Name, reply, null, null);
     }

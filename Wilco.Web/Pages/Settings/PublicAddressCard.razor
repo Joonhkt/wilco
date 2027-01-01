@@ -184,7 +184,8 @@ else
         // The API requires being armed on production: the card offers the first production datacenter.
         var all = (await _Api.GetDatacentersAsync()).Data ?? [];
         var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
-        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("adresse de l'application, une fois"));
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("adresse de l'application, une fois"),
+            Passkey: PasskeyPlan.ForAudit(AuditActions.PublicAddressChange));
         StateHasChanged();
         await _Dialog.ShowAsync();
         if (_Card is not null)

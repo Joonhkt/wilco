@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -88,6 +89,56 @@ public sealed class RamReclaimIntegrationTests
         {
             var balloon = (await _Client.GetFromJsonAsync<ApiResponse<GuestBalloonDto>>($"/api/datacenters/{_Datacenter.Id}/guests/{vm.VmId}/balloon", ApiFactory.Json))!.Data!;
             Assert.That(balloon.ActualMb ?? balloon.MemoryMb, Is.EqualTo(balloon.MemoryMb), $"ballon de {vm.Name} rendu");
+        }
+    }
+
+    /// <summary>RAM of the VM lowered since: its balloon is given back all the same, at the RAM it has now.</summary>
+    [Test]
+    public async Task Restore_WhenTheMemoryOfTheVmWasLoweredSince_ShouldGiveBackWhatItHasNow()
+    {
+        var analysis = (await _Client.GetFromJsonAsync<ApiResponse<RamReclaimAnalysisDto>>(Url(), ApiFactory.Json))!.Data!;
+        var vm = analysis.Guests.First(g => g.Skip is null && g.RecoverableBytes > 0);
+        async Task<GuestBalloonDto> BalloonAsync() =>
+            (await _Client.GetFromJsonAsync<ApiResponse<GuestBalloonDto>>($"/api/datacenters/{_Datacenter.Id}/guests/{vm.VmId}/balloon", ApiFactory.Json))!.Data!;
+        var before = await BalloonAsync();
+        using var scope = _Factory.Services.CreateScope();
+
+        await scope.ServiceProvider.GetRequiredService<Wilco.Api.Services.IGuestOperationsService>().RamReclaimBalloonAsync(_Datacenter.Id, vm.VmId,
+            before.MemoryMb + 2048, true, Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+        var after = await BalloonAsync();
+
+        Assert.That(after.ActualMb ?? after.MemoryMb, Is.EqualTo(before.MemoryMb));
+    }
+
+    [Test]
+    public async Task Apply_WhenTheVmIsAlreadyBeingHandled_ShouldRefuseTheSecondRun()
+    {
+        var analysis = (await _Client.GetFromJsonAsync<ApiResponse<RamReclaimAnalysisDto>>(Url(), ApiFactory.Json))!.Data!;
+        var vm = analysis.Guests.Last(g => g.Skip is null && g.RecoverableBytes > 0);
+        using var pve = _Factory.CreateFakePveClient();
+        // The balloon never moves: the first run waits for it for as long as the setting says.
+        var path = $"/qemu/{vm.VmId}/status/current";
+        _Factory.Network.Tamper(path, await pve.GetStringAsync($"api2/json/nodes/{vm.Node}{path}"));
+        try
+        {
+            var request = new RamReclaimRequest { VmIds = [vm.VmId] };
+            var first = await _Client.PostAsJsonAsync(Url("/apply"), request, ApiFactory.Json);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            var second = await _Client.PostAsJsonAsync(Url("/apply"), request, ApiFactory.Json);
+            var refused = await WaitForJobAsync((await second.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!.Data!.Id);
+            var tracked = (await _Client.GetFromJsonAsync<ApiResponse<RamReclaimProgressDto>>(Url($"/runs/{refused.Id}"), ApiFactory.Json))!.Data!;
+            await WaitForJobAsync((await first.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!.Data!.Id);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.Steps.Single().Message, Does.Contain("déjà en cours"));
+                Assert.That(tracked.Guests.Single(), Has.Property(nameof(RamReclaimVmProgressDto.Phase)).EqualTo(RamReclaimPhase.Finished)
+                    .And.Property(nameof(RamReclaimVmProgressDto.Outcome)).EqualTo(RamReclaimOutcome.Failed), "jamais « En attente » pour toujours");
+            });
+        }
+        finally
+        {
+            _Factory.Network.Untamper(path);
         }
     }
 

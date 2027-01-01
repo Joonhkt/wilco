@@ -11,9 +11,11 @@ internal static class ConnexionServiceCollectionExtensions
     {
         public IServiceCollection AddConnexionServices()
         {
-            // OpenID provider and Microsoft Graph: addresses checked again at each connection (never the loopback, except in demo).
-            services.AddHttpClient(OidcClient.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(sp => Integrations.WebhookSender.CreateEndpointHandler(sp.GetRequiredService<EndpointUrlRules>(), true));
+            // OpenID provider and Microsoft Graph: addresses checked again at each connection (never the loopback, except in demo). No redirect
+            // followed: a 307 would send the form again, secret included, to another address; only the public discovery document follows them.
+            foreach (var (name, followRedirects) in new[] { (OidcClient.HttpClientName, false), (OidcClient.DiscoveryClientName, true) })
+                services.AddHttpClient(name)
+                    .ConfigurePrimaryHttpMessageHandler(sp => Integrations.WebhookSender.CreateEndpointHandler(sp.GetRequiredService<EndpointUrlRules>(), followRedirects));
             services.AddSingleton<SignInMethodStore>();
             services.AddSingleton<ISignInMethodStore>(sp => sp.GetRequiredService<SignInMethodStore>());
             services.AddSingleton<ISignInSecrets>(sp => sp.GetRequiredService<SignInMethodStore>());

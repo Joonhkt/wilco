@@ -33,6 +33,6 @@ internal sealed class AppPackagesHealthContribution(IDbContextFactory<WilcoDbCon
         add(new HealthService.AlertId(HealthCheckIds.AppPackageWithdrawn), HealthSeverity.Warning, () => Messages.Sante_Category_Security,
             () => string.Format(CultureInfo.CurrentCulture, Words.Of(withdrawn.Count, Messages.Health_AppPackageWithdrawn_One, Messages.Health_AppPackageWithdrawn_Many),
                 withdrawn.Count), () => Messages.Health_AppPackageWithdrawn_Detail, _Link,
-            () => [.. withdrawn.Select(p => new HealthItemDto { Label = $"{p.Name} {p.Version}", Link = _Link, Note = p.Url })]);
+            () => [.. withdrawn.Select(p => new HealthItemDto { Label = $"{p.Name} {p.Version}", Link = _Link, Note = TextRules.ShownAddress(p.Url) })]);
     }
 }

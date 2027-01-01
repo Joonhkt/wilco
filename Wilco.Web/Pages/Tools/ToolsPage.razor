@@ -43,13 +43,14 @@
             </div>
         </SectionContent>
 
+        <ApiErrorAlert Error="_ScheduleError" OnRetry="LoadScheduleAsync"/>
         @if (_ScheduleMissing)
         {
             <div class="alert alert-warning" role="status"><i class="bi bi-clock-history" aria-hidden="true"></i> @T("Programmation introuvable : déjà lancée ou annulée.")</div>
         }
         @* Maintenance of a node: a wizard (choice, action timeline, VM flow, a single job with subtasks) instead of the VM-by-VM preview. *@
         @MissingRightNote(wizard)
-        @if (!ForeignNode(wizard))
+        @if (!ForeignNode(wizard) && _ScheduleError is null)
         {
             <NodeMaintenanceWizard Datacenters="ToolDatacenters" PartialOnly="_PartialOnly" Datacenter="_Datacenter" Node="@Choice"
                                    Nodes="@(_NodeStatusesDc == Dc ? _NodeStatuses : null)" DatacenterChanged="SelectDatacenter" NodeChanged="SelectChoice"
@@ -593,7 +594,7 @@
                     @if (CanLaunch(tool) || _Access.IsViewingAs)
                     {
                         <button class="btn btn-lg btn-cmd @LaunchButton(tool) ms-auto" @onclick="ApplyAsync"
-                                disabled="@(_Selected.Count == 0 || _Applying || (tool.TargetLabel is not null && string.IsNullOrEmpty(_Target)) || _Access.IsViewingAs)">
+                                disabled="@(_Selected.Count == 0 || _PreviewStale || _Applying || (tool.TargetLabel is not null && string.IsNullOrEmpty(_Target)) || _Access.IsViewingAs)">
                             <i class="bi bi-play-fill" aria-hidden="true"></i> @T("Lancer sur {0}", SelectedText)
                         </button>
                     }

@@ -87,6 +87,7 @@ Cette page raconte une opération du début à la fin. Elle s'ouvre depuis le ba
 ### Interrompre, réessayer, reprendre {#interrompre-reessayer-reprendre}
 
 - **Interrompre** arrête l'opération avant l'étape suivante. Il faut la fonction « Interrompre les tâches et les opérations », ou être la personne qui l'a lancée.
+- Une tâche Proxmox arrêtée avant sa fin met son étape en échec : la suite qui en dépend ne part pas, et un original n'est jamais supprimé.
 - **Réessayer** relance une action d'alimentation en échec sur la même VM : démarrer, arrêter, redémarrer, réinitialiser, suspendre ou reprendre. C'est une nouvelle opération, avec son armement.
 - Le bouton est grisé, avec la raison, si la VM n'existe plus, si son état ne le permet pas, ou si vous n'avez pas « Cycle de vie des VM » sur elle. Éteindre et les actions sur plusieurs VM ne se relancent pas d'ici.
 - **Reprendre** relance une maintenance arrêtée avant la fin, ou finie en « Échecs partiels ». Elle garde son n° et ses sous-tâches abouties, et repart de la première qui ne l'est pas. Votre nom s'ajoute à celui du demandeur.
@@ -180,7 +181,7 @@ Un mur, un profil de pare-feu, une programmation, un thème ou une sonde supprim
 - **Restaurer** remet l'objet tel quel. Si son nom a été repris entre-temps, il revient sous « nom (restauré) », ou `nom-restaure` pour un mur.
 - Une programmation revient **désactivée**, et l'activer la fait tourner avec vos droits. Une sonde revient **en pause**. Les liens d'affichage d'un mur restent révoqués. Un thème ne retrouve pas les comptes qui l'avaient choisi.
 - La restauration est impossible si le datacenter de la programmation ou le client de la sonde n'existe plus, ou si un thème de même identifiant existe déjà.
-- **Effacer** un élément ou **Vider la corbeille** est définitif. Il faut retaper le nom.
+- **Effacer** un élément ou **Vider la corbeille** est définitif. Il faut retaper le nom. Vider n'efface que ce que la liste montrait : un objet supprimé entre-temps reste.
 - Chacun ne voit que ce qu'il a le droit de supprimer : murs et thèmes avec « Paramètres », profils de pare-feu avec « Maintenance des nœuds » partout, programmations avec « Maintenance des nœuds » sur leur datacenter, sondes avec « Intégrations ».
 - L'icône de corbeille en tête des pages concernées ouvre la corbeille filtrée sur leur type.
 

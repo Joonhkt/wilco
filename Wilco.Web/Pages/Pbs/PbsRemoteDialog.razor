@@ -1,5 +1,6 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
+@inject IToastService _Toasts
 
 @*
     "Add a remote" (PBS Jobs tab): a single window. Name, server, user, remote token secret;
@@ -71,6 +72,9 @@
     private string _Fingerprint = "";
     private PbsRemoteFingerprintDto? _Read;
 
+    /// <summary>Changes with each reading, opening and change of server: a fingerprint read for another server is never kept.</summary>
+    private int _Reads;
+
     [Parameter, EditorRequired]
     public DatacenterDto Server { get; set; } = null!;
 
@@ -96,10 +100,15 @@
         _ => T("« Lire » la relève sur le serveur ; vide si son certificat est reconnu.")
     };
 
+    /// <summary>Changes at each opening: the end of a send never closes the window opened since.</summary>
+    private int _Opening;
+
     public async Task ShowAsync()
     {
+        _Opening++;
+        _Reads++;
         _Busy = false;
-        (_Open, _Busy, _Ready, _Error, _Read) = (true, false, false, null, null);
+        (_Open, _Busy, _Reading, _Ready, _Error, _Read) = (true, false, false, false, null, null);
         (_Name, _Host, _Port, _AuthId, _Password, _Fingerprint) = ("", "", 8007, "", "", "");
         StateHasChanged();
         await _Dialog.ShowAsync();
@@ -112,13 +121,18 @@
     {
         if (_Read?.Fingerprint is { } read && string.Equals(_Fingerprint, read, StringComparison.Ordinal))
             _Fingerprint = "";
+        _Reads++;
         _Read = null;
+        _Reading = false;
     }
 
     private async Task ReadFingerprintAsync()
     {
         _Reading = true;
+        var read = ++_Reads;
         var response = await _Api.GetPbsRemoteFingerprintAsync(Server.Id, _Host.Trim(), _Port);
+        if (read != _Reads)
+            return;
         _Reading = false;
         _Read = response.Data;
         _Error = response.Error;
@@ -135,13 +149,25 @@
             return;
         var request = Request;
         _Busy = true;
-        var done = await _Runner.RunInFormAsync(() => _Api.AddPbsRemoteAsync(Server.Id, request), T("Ajouter un remote"), T("Remote {0} ajouté.", request.Name),
-            error => _Error = error);
-        _Busy = false;
-        if (done is null)
-            return;
-        _Password = "";
-        await _Dialog.CloseAsync();
-        await OnDone.InvokeAsync();
+        var (opening, id) = (_Opening, Server.Id);
+        var done = await _Runner.RunInFormAsync(() => _Api.AddPbsRemoteAsync(id, request), T("Ajouter un remote"), T("Remote {0} ajouté.", request.Name),
+            error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, T("Ajouter un remote"));
+            });
+        if (opening == _Opening)
+        {
+            _Busy = false;
+            if (done is null)
+                return;
+            _Password = "";
+            await _Dialog.CloseAsync();
+        }
+
+        if (done is not null)
+            await OnDone.InvokeAsync();
     }
 }

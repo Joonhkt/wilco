@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 @inject AccessState _Access
 
@@ -32,6 +33,9 @@
     private bool _Ready;
     private bool _Busy;
 
+    /// <summary>Changes at each opening: an answer about the group opened before does not land under this one.</summary>
+    private int _Opening;
+
     [Parameter, EditorRequired]
     public string ServerId { get; set; } = "";
 
@@ -45,9 +49,12 @@
     /// <summary>Opens the window for the group, tested by the datacenter that writes to its datastore.</summary>
     public async Task ShowAsync(PbsGroupDto group, PbsWriterDto writer)
     {
+        var opening = ++_Opening;
         _Busy = false;
-        (_Group, _Ready, _Busy, _Error) = (group, false, false, null);
+        (_Group, _Datacenter, _Ready, _Busy, _Error) = (group, null, false, false, null);
         var dc = await _Api.GetDatacenterAsync(writer.DatacenterId);
+        if (opening != _Opening)
+            return;
         _Datacenter = new DatacenterRef(writer.DatacenterId, writer.DatacenterName, dc.Data?.Protection ?? DatacenterProtection.Production);
         StateHasChanged();
         await _Dialog.ShowAsync();
@@ -63,8 +70,21 @@
         if (_Group is not { } group || _Datacenter is not { } dc)
             return;
         _Busy = true;
+        var opening = _Opening;
         var result = await _Runner.RunInFormAsync(() => _Api.TestPbsRestoreAsync(dc.Id, ServerId, Store, group.Namespace,
-            new PbsRestoreTestRequest { BackupType = group.BackupType, BackupId = group.BackupId }), T("Tester la restauration"), error => _Error = error);
+            new PbsRestoreTestRequest { BackupType = group.BackupType, BackupId = group.BackupId }), T("Tester la restauration"), error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, T("Tester la restauration"));
+            });
+        if (opening != _Opening)
+        {
+            if (result is not null)
+                await OnDone.InvokeAsync();
+            return;
+        }
         _Busy = false;
         if (result is null)
             return;

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Entities.Localization;
 using Entities.Models;
@@ -26,6 +28,13 @@ public sealed record PbsStorageTarget(string Storage, string? Server, string? Da
 /// </summary>
 public static partial class BackupJobRules
 {
+    /// <summary>Version of a scheduled backup as read, its next run left out: another one as soon as a setting changes.</summary>
+    public static string Digest(BackupJobDto job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(job with { NextRun = null })))[..16];
+    }
+
     /// <summary>
     ///     Proxmox itself sends a mail after each run (duplicate of the wilco mail): "mailto" filled in and mode "auto"
     ///     (missing) or "legacy-sendmail"; with "notification-system", Proxmox ignores "mailto".
@@ -119,7 +128,7 @@ public static partial class BackupJobRules
         var text = schedule.Trim();
         if (DatedSchedule(text) is { } dated)
             return dated;
-        var match = ScheduleEvent().Match(text switch { "daily" => "00:00", "weekly" => "mon 00:00", _ => text });
+        var match = ScheduleEvent().Match(ProxmoxCalendar.Short(text) switch { "daily" => "00:00", "weekly" => "mon 00:00", var s => s });
         var days = match.Groups["days"].Value;
         if (!match.Success || (days.Length == 0 && !match.Groups["hour"].Success) || (days.Contains("..", StringComparison.Ordinal) && days.Contains(',', StringComparison.Ordinal)))
             return text;

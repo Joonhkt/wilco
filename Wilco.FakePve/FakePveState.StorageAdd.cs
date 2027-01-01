@@ -28,10 +28,21 @@ public sealed partial class FakePveState
     /// <summary>Tests: the next POST /storage creates the storage then answers 504 (lost response, timeout).</summary>
     private bool _LoseNextStorageAddAnswer;
 
-    internal void LoseNextStorageAddAnswer()
+    /// <summary>Tests: the storages cannot be listed any more, nor read.</summary>
+    internal bool StoragesUnreadable { get; set; }
+
+    private bool _ThenUnreadable;
+
+    internal void LoseNextStorageAddAnswer(bool thenUnreadable = false)
     {
         lock (_Lock)
-            _LoseNextStorageAddAnswer = true;
+            (_LoseNextStorageAddAnswer, _ThenUnreadable) = (true, thenUnreadable);
+    }
+
+    internal void EnsureStoragesReadable()
+    {
+        if (StoragesUnreadable)
+            throw new FakePveException(596, "Connection timed out");
     }
 
     internal bool TakeLostStorageAddAnswer()
@@ -40,6 +51,7 @@ public sealed partial class FakePveState
         {
             var lost = _LoseNextStorageAddAnswer;
             _LoseNextStorageAddAnswer = false;
+            StoragesUnreadable |= lost && _ThenUnreadable;
             return lost;
         }
     }
@@ -147,9 +159,13 @@ public sealed partial class FakePveState
                     break;
                 case "rbd":
                     config["pool"] = Need("pool");
+                    if (Optional("monhost") is { } rbdMonitors)
+                        config["monhost"] = rbdMonitors;
                     break;
                 case "cephfs":
                     config["fs-name"] = Need("fs-name");
+                    if (Optional("monhost") is { } fsMonitors)
+                        config["monhost"] = fsMonitors;
                     break;
                 default:
                     throw FakePveException.Param("type", $"value '{type}' does not have a value in the enumeration");
@@ -219,6 +235,9 @@ public sealed partial class FakePveState
                 throw new FakePveException(500, $"command '/usr/bin/smbclient -m smb3 -d 0 -L {server} -N' failed: exit code 1");
             if (password == RejectedPbsPassword)
                 throw new FakePveException(500, "session setup failed: NT_STATUS_LOGON_FAILURE");
+            // An error that quotes the request as it was sent (percent-encoded).
+            if (password?.StartsWith("écho", StringComparison.Ordinal) == true)
+                throw new FakePveException(500, $"proxy error on scan/cifs?password={Uri.EscapeDataString(password)}");
             return [.. _CifsShares
                 .Select(s => new Dictionary<string, object?> { ["share"] = s.Item1, ["description"] = s.Item2 })];
         }

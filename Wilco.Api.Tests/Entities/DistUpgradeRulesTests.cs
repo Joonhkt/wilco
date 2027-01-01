@@ -306,8 +306,12 @@ public sealed class DistUpgradeRulesTests
                 Assert.That(NodeSshRules.Modifies(NodeSshCommand.RepoBack), Is.True);
                 Assert.That(script, Does.Not.Contain("@DIST").And.Not.Contain("@MAJORUNIT@").And.Not.Contain("@REPONAME@"), "gabarits posés");
                 Assert.That(script, Does.Contain("--force-confold"), "fichiers de configuration modifiés gardés");
-                foreach (var part in new[] { NodeSshRules.DistUpgradeProbe, NodeSshRules.DistNodeFunctions, NodeSshRules.DistUpgradeCommands })
-                    Assert.That(part, Does.Not.Contain("rm ").And.Not.Contain("autoremove"), "jamais un dépôt effacé, pas d'autoremove");
+                foreach (var part in new[] { NodeScriptParts.Between("\ndist_files() ", "\n# Tools the script needs"), NodeScriptParts.Between("\n  dist-check) ", "\n  snippet-agent) ") })
+                {
+                    Assert.That(Regex.Matches(part, "\\brm (?<what>.*?\"[^\"]*\")").Select(m => m.Groups["what"].Value).Distinct(),
+                        Is.SubsetOf(new[] { "-f \"${dist_undo:?}\"", "-f \"${1:?}\"", "-f \"${f:?}.part\"" }), "jamais un dépôt effacé : la note du retour et le fichier en cours d'écriture");
+                    Assert.That(part, Does.Not.Contain("autoremove"));
+                }
             });
         }
 

@@ -244,6 +244,9 @@
     private bool _Busy;
     private string? _LoadedKey;
 
+    /// <summary>Datacenter or PBS the rows of <see cref="_List" /> belong to.</summary>
+    private string? _ListOf;
+
     /// <summary>Governor chosen on screen for a node, not applied yet.</summary>
     private readonly Dictionary<string, string> _Pending = new(StringComparer.Ordinal);
 
@@ -282,17 +285,24 @@
     {
         if (Target is not { } target)
         {
-            _List = null;
+            (_List, _ListOf, _Loading) = (null, null, false);
             return;
+        }
+
+        // Another target: the rows of the one before, and their buttons, do not stay under its name.
+        if (_ListOf != target.Id)
+        {
+            (_List, _ListOf) = (null, target.Id);
+            _Pending.Clear();
         }
 
         _Loading = true;
         _Error = null;
         StateHasChanged();
         var response = target.Kind == EndpointKind.Pbs ? await _Api.GetPbsTuningAsync(target.Id) : await _Api.GetNodeTuningAsync(target.Id);
-        _Loading = false;
         if (Target?.Id != target.Id)
             return;
+        _Loading = false;
         _List = response.Data;
         _Error = response.Error;
         _Pending.Clear();
@@ -336,8 +346,8 @@
     private List<NodeTuningDto> Deviating => _List?.Nodes.Where(n => n is { Error: null, GovernorDeviates: true }).ToList() ?? [];
 
     /// <summary>Target of the bottom card; a PBS is itself its only "node": its name is not repeated below.</summary>
-    private static OperationTarget TargetOf(DatacenterDto target, string scope) =>
-        new(new DatacenterRef(target.Id, target.Name, target.Protection), scope == target.Name ? "" : scope, target.Kind);
+    private static OperationTarget TargetOf(DatacenterDto target, string scope, PasskeyPlan plan) =>
+        new(new DatacenterRef(target.Id, target.Name, target.Protection), scope == target.Name ? "" : scope, target.Kind, Passkey: plan);
 
     private async Task ApplyAsync(NodeTuningDto row)
     {
@@ -346,7 +356,7 @@
         var governor = Chosen(row);
         if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU de {0}", row.Label),
                 T("Régler {0} sur « {1} » ({2}), sur tous ses cœurs, et le garder au redémarrage (service systemd posé par le script de maintenance). Ce choix est retenu pour ce nœud : la page Santé attendra ce governor.", row.Label, governor, NodeTuningRules.GovernorHint(governor)),
-                T("Appliquer"), Target: TargetOf(target, row.Label), Icon: CommandIcons.Governor)))
+                T("Appliquer"), Target: TargetOf(target, row.Label, PasskeyPlan.ForNodes(AuditActions.NodeGovernor, [row.Node], target.Kind)), Icon: CommandIcons.Governor)))
             return;
         await RunAsync(async () =>
         {
@@ -357,7 +367,7 @@
                 return;
             }
 
-            Replace(response.Data);
+            Replace(target, response.Data);
             _Toasts.ShowSuccess(T("{0} : governor « {1} », gardé au redémarrage.", row.Label, response.Data.Facts?.Governor ?? governor), T("Profil CPU des hôtes"));
         });
     }
@@ -377,7 +387,8 @@
         if (chosen.Count > 0)
             message += "\n\n" + T("Governor choisi pour ce nœud, gardé tel quel (« revenir à celui des Paramètres » sur sa ligne pour suivre le paramètre) : {0}", ObjectList.Below(chosen.Select(r => r.Label)));
         if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU : {0}", Words.N(rows.Count, T("nœud"), T("nœuds"))), message,
-                T("Appliquer"), Target: TargetOf(target, ObjectList.Lines(rows.Select(r => r.Label))), Icon: CommandIcons.Governor)))
+                T("Appliquer"), Target: TargetOf(target, ObjectList.Lines(rows.Select(r => r.Label)),
+                    PasskeyPlan.ForNodes(AuditActions.NodeGovernor, [.. rows.Select(r => r.Node)], target.Kind)), Icon: CommandIcons.Governor)))
             return;
         await RunAsync(async () =>
         {
@@ -387,7 +398,7 @@
                 var response = await _Api.SetNodeGovernorAsync(target.Id, row.Node, row.WantedGovernor, followDefault: !row.GovernorChosen);
                 if (response is { Success: true, Data: { } data })
                 {
-                    Replace(data);
+                    Replace(target, data);
                     done++;
                 }
                 else
@@ -409,7 +420,7 @@
         var governor = list.DefaultGovernor;
         if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Profil CPU de {0}", row.Label),
                 T("Régler {0} sur « {1} », le governor des Paramètres, et le garder au redémarrage. Le choix propre au nœud est oublié : il suivra de nouveau le paramètre « Optimisations : governor CPU proposé ».", row.Label, governor),
-                T("Revenir au paramètre"), Target: TargetOf(target, row.Label), Icon: CommandIcons.Governor)))
+                T("Revenir au paramètre"), Target: TargetOf(target, row.Label, PasskeyPlan.ForNodes(AuditActions.NodeGovernor, [row.Node], target.Kind)), Icon: CommandIcons.Governor)))
             return;
         await RunAsync(async () =>
         {
@@ -420,8 +431,7 @@
                 return;
             }
 
-            Replace(response.Data);
-            _Pending.Remove(row.Node);
+            Replace(target, response.Data);
             _Toasts.ShowSuccess(T("{0} : governor « {1} », celui des Paramètres.", row.Label, response.Data.Facts?.Governor ?? governor), T("Profil CPU des hôtes"));
         });
     }
@@ -432,7 +442,7 @@
             return;
         if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Bandeau d'abonnement de {0}", row.Label),
                 T("Retirer le bandeau « pas d'abonnement » de l'interface de {0} : proxmoxlib.js est sauvegardé, modifié, puis l'interface du serveur est rechargée (les sessions ouvertes le restent). Il sera retiré de nouveau après chaque mise à jour lancée depuis l'application.", row.Label),
-                T("Retirer le bandeau"), Target: TargetOf(target, row.Label), Icon: CommandIcons.RemoveNag)))
+                T("Retirer le bandeau"), Target: TargetOf(target, row.Label, PasskeyPlan.ForNodes(AuditActions.SubscriptionNag, [row.Node], target.Kind)), Icon: CommandIcons.RemoveNag)))
             return;
         await RunAsync(async () =>
         {
@@ -443,7 +453,7 @@
                 return;
             }
 
-            Replace(response.Data);
+            Replace(target, response.Data);
             _Toasts.ShowSuccess(T("{0} : bandeau retiré (videz le cache du navigateur s'il s'affiche encore).", row.Label), T("Bandeau d'abonnement"));
         });
     }
@@ -454,7 +464,7 @@
             return;
         if (!await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Script de maintenance de {0}", row.Label),
                 T("Remplacer le script de maintenance de {0} (version {1}) par celui de l'application, par la clé SSH : le nouveau script est contrôlé sur le nœud (en-tête, version, syntaxe) avant de remplacer l'ancien.", row.Label, NodeScriptVersion.Text(row.ScriptVersion)),
-                T("Mettre à jour le script"), Target: TargetOf(target, row.Label), Icon: CommandIcons.UpdateScript)))
+                T("Mettre à jour le script"), Target: TargetOf(target, row.Label, PasskeyPlan.ForNodes(AuditActions.NodeSshScript, [row.Node], target.Kind)), Icon: CommandIcons.UpdateScript)))
             return;
         await RunAsync(async () =>
         {
@@ -469,9 +479,10 @@
         });
     }
 
-    private void Replace(NodeTuningDto row)
+    /// <summary>Row returned by an action, put in the list of its own target only (two clusters can have a node of the same name).</summary>
+    private void Replace(DatacenterDto target, NodeTuningDto row)
     {
-        if (_List is null)
+        if (_List is null || _ListOf != target.Id)
             return;
         _List = _List with { Nodes = _List.Nodes.Select(n => n.Node == row.Node ? row : n).ToList() };
         _Pending.Remove(row.Node);

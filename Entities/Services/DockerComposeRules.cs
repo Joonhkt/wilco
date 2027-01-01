@@ -95,6 +95,47 @@ public static partial class DockerComposeRules
             .Select(l => l[..l.IndexOf('=', StringComparison.Ordinal)].Trim())
             .Select(k => k.StartsWith("export ", StringComparison.Ordinal) ? k[7..].Trim() : k).Where(k => k.Length > 0).ToList();
 
+    /// <summary>
+    ///     Hides a .env in the output of Compose, line by line: it quotes the lines that it refuses, and whoever sees the job does not necessarily read
+    ///     the .env. Whole lines, values of at least 4 characters, and the end of a message that quotes a value or a name.
+    /// </summary>
+    public static Func<string, string> EnvMask(string? env)
+    {
+        var lines = Lines(env ?? "").Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal);
+        if (lines.Count == 0)
+            return line => line;
+        var hidden = lines.Concat(lines.Where(l => l.Contains('=', StringComparison.Ordinal)).Select(l => l[(l.IndexOf('=', StringComparison.Ordinal) + 1)..].Trim(' ', '"', '\'')))
+            .Where(t => t.Length >= AppTemplateRules.MinSecretFragment).Distinct(StringComparer.Ordinal).OrderByDescending(t => t.Length).ToList();
+        return line =>
+        {
+            if (lines.Contains(line.Trim()))
+                return AppTemplateRules.Mask;
+            var shown = QuotedEnvRegex().Replace(line, AppTemplateRules.Mask);
+            return hidden.Aggregate(shown, (text, secret) => text.Replace(secret, AppTemplateRules.Mask, StringComparison.Ordinal));
+        };
+    }
+
+    [GeneratedRegex("(?<=unterminated quoted value |in variable name (?:near )?).+$")]
+    private static partial Regex QuotedEnvRegex();
+
+    /// <summary>
+    ///     Line of Compose about a stack already on the host, whose .env is not read for that: the values that Compose quotes are hidden, the reason and
+    ///     the number of the line stay. The name of an unset variable goes too: it may be the end of a password that holds a "$".
+    /// </summary>
+    public static string HideFileText(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        var shown = QuotedEnvRegex().Replace(line, AppTemplateRules.Mask);
+        shown = UnsetVariableRegex().Replace(shown, AppTemplateRules.Mask);
+        return QuotedValueRegex().Replace(shown, AppTemplateRules.Mask);
+    }
+
+    [GeneratedRegex("(?<=\\bThe \\\\?\").+?(?=\\\\?\" variable is not set)")]
+    private static partial Regex UnsetVariableRegex();
+
+    [GeneratedRegex("(?<=(?:invalid interpolation format|invalid template|unmarshal|poorly formatted environment).*?)[\"'`].*$")]
+    private static partial Regex QuotedValueRegex();
+
     private static string[] Lines(string text)
     {
         var unix = (text ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);

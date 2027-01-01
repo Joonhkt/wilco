@@ -104,15 +104,27 @@ public sealed record SdnNodeDto
     /// <summary>Bridges of the node (GET /nodes/{n}/network, type bridge or OVSBridge).</summary>
     public IReadOnlyList<string> Bridges { get; init; } = [];
 
+    /// <summary>Networks the node itself is on (its interfaces with an address): a simple or EVPN zone taking one of them would cut the node off.</summary>
+    public IReadOnlyList<SdnNodeNetwork> Networks { get; init; } = [];
+
     /// <summary>Zones still "pending" (configuration not applied on this node).</summary>
     public IReadOnlyList<string> PendingZones { get; init; } = [];
 
     /// <summary>Zones in error on this node.</summary>
     public IReadOnlyList<string> ErrorZones { get; init; } = [];
 
+    /// <summary>Changes of the node's own network wait to be applied: applying the SDN reloads the network and would apply them too.</summary>
+    public bool NetworkPending { get; init; }
+
+    /// <summary>A network change applied on the node still waits for "Keep" (automatic rollback running).</summary>
+    public bool NetworkGuarded { get; init; }
+
     /// <summary>Node unreadable (bridges or zones): the reason.</summary>
     public string? Error { get; init; }
 }
+
+/// <summary>Interface of a node and its address ("vmbr0", "10.0.0.1/24").</summary>
+public sealed record SdnNodeNetwork(string Iface, string Cidr);
 
 /// <summary>SDN page of a datacenter: zones, VNets, subnets, pending changes, nodes and what prevents applying.</summary>
 public sealed record SdnPageDto
@@ -134,6 +146,10 @@ public sealed record SdnPageDto
     public string? RunningJobId { get; init; }
 
     public string? RunningJobTitle { get; init; }
+
+    /// <summary>"Align names" or maintenance in progress on this datacenter: the SDN is not applied over it.</summary>
+    public string? NetworkJobTitle { get; init; }
+
     public DateTimeOffset CheckedAt { get; init; }
 
     /// <summary>
@@ -190,6 +206,12 @@ public sealed record SdnSubnetRequest
     public bool Snat { get; init; }
     public string? DhcpStart { get; init; }
     public string? DhcpEnd { get; init; }
+}
+
+/// <summary>"Apply" of the SDN: fingerprint of the pending changes shown (<c>SdnRules.PendingFingerprint</c>); null: not compared.</summary>
+public sealed record SdnApplyRequest
+{
+    public string? Shown { get; init; }
 }
 
 /// <summary>Delete an SDN object: its name retyped (checked again by the API).</summary>

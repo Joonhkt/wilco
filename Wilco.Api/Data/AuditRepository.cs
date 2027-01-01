@@ -14,6 +14,20 @@ public interface IAuditRepository
     /// </summary>
     Task<string?> InsertAsync(AuditRecord record, CancellationToken ct);
 
+    /// <summary>Next number of the month for this action, taken before its entry is written; the entry then carries it.</summary>
+    Task<string> ReserveNumberAsync(OperationCode code, int datacenter, DateTimeOffset localNow, CancellationToken ct);
+
+    /// <summary>
+    ///     The database has been replaced: the two chains go on from its last rows, kept in the vault as the known ones (those of the previous database
+    ///     are no longer expected).
+    /// </summary>
+    Task AcceptDatabaseAsync(CancellationToken ct);
+
+    /// <summary>
+    ///     Same write as <see cref="InsertAsync" /> (lock, number, hash, row), then rolled back: nothing stays. Throws if the audit cannot be written.
+    /// </summary>
+    Task ProbeAsync(AuditRecord record, CancellationToken ct);
+
     /// <summary>Numbers of the operations that started these Proxmox tasks (UPID → number), for those that have one.</summary>
     Task<IReadOnlyDictionary<string, string>> FindNumbersByUpidsAsync(IReadOnlyCollection<string> upids, CancellationToken ct);
 
@@ -139,7 +153,7 @@ public sealed record AuditChainVerification(AuditChainReport Entries, AuditChain
 ///     Audit log in PostgreSQL, append-only: each row is chained to the previous one under a transaction lock; the outcome
 ///     of a task is added into its own chained table, joined on reading (view <see cref="WilcoDbContext.AuditLogView" />).
 /// </summary>
-internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts, AuditChainVault vault) : IAuditRepository
+internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts, AuditChainVault vault, ILogger<AuditRepository>? logger = null) : IAuditRepository
 {
     /// <summary>Safeguard: the largest value the Settings page allows for an export (the controller applies the value in use).</summary>
     private static readonly int _MaxPageSize = (int)AuditSettings.ExportMaxEntries.Max!.Value;
@@ -149,13 +163,31 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
     /// <summary>Rows read at a time by the chain verification.</summary>
     private const int ChainBatch = 2000;
 
+    /// <summary>Longest object of an entry: the column is indexed, a very long one (address of a refused call) would be refused by the database.</summary>
+    private const int EntityIdLength = 500;
+
     /// <summary>Recent refusals read to say who and where (summary of the Administration page).</summary>
     private const int SummaryDeniedRows = 200;
 
     /// <summary>Changes read for one displayed change: margin for the identical runs that get merged.</summary>
     private const int ChangeRowsPerShown = 4;
 
-    public async Task<string?> InsertAsync(AuditRecord record, CancellationToken ct)
+    public Task<string?> InsertAsync(AuditRecord record, CancellationToken ct) => AppendAsync(record, true, ct);
+
+    public async Task<string> ReserveNumberAsync(OperationCode code, int datacenter, DateTimeOffset localNow, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await NextNumberAsync(db, code, datacenter, localNow, ct);
+    }
+
+    private static async Task<string> NextNumberAsync(AuditDbContext db, OperationCode code, int datacenter, DateTimeOffset local, CancellationToken ct) =>
+        OperationNumber.Create(code, datacenter, local, await OperationCounterStore.NextAsync(db, OperationNumber.CounterKey(local.Year, local.Month), ct))
+            .ToString();
+
+    public Task ProbeAsync(AuditRecord record, CancellationToken ct) => AppendAsync(record, false, ct);
+
+    /// <summary><paramref name="kept" /> false: everything is rolled back, and the vault (heads, resume request) is left as it is.</summary>
+    private async Task<string?> AppendAsync(AuditRecord record, bool kept, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var number = record.OperationNumber;
@@ -163,11 +195,7 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await LockChainAsync(db, ct);
         if (number is null && record.Code is not null)
-        {
-            var local = record.LocalTime;
-            var sequence = await OperationCounterStore.NextAsync(db, OperationNumber.CounterKey(local.Year, local.Month), ct);
-            number = OperationNumber.Create(record.Code!.Value, record.DatacenterNumber, local, sequence).ToString();
-        }
+            number = await NextNumberAsync(db, record.Code.Value, record.DatacenterNumber, record.LocalTime, ct);
 
         // Texts cleaned BEFORE the hash (U+0000, half surrogate pair): the row is never refused by the database and the chain carries the stored value.
         var row = new AuditEntryRow
@@ -177,7 +205,7 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
             UserEmail = TextRules.Storable(record.UserEmail),
             Action = TextRules.Storable(record.Action),
             EntityType = TextRules.Storable(record.EntityType),
-            EntityId = TextRules.Storable(record.EntityId),
+            EntityId = Cut(TextRules.Storable(record.EntityId)),
             EntityName = TextRules.Storable(record.EntityName),
             DatacenterId = TextRules.Storable(record.DatacenterId),
             DatacenterName = TextRules.Storable(record.DatacenterName),
@@ -192,21 +220,74 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
             OperationNumber = number,
             Origin = TextRules.Storable(record.Origin)
         };
-        var (resumed, marked) = await ResumeAfterUnchainedAsync(db, record, ct);
-        var previous = resumed ?? await db.Database
-            .SqlQuery<byte[]>($"SELECT hash AS \"Value\" FROM audit_log WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1")
-            .FirstOrDefaultAsync(ct) ?? [.. AuditChain.Genesis];
+        var (resumed, marked) = kept ? await ResumeAfterUnchainedAsync(db, record, ct) : (null, false);
+        var previous = resumed ?? await LastHashAsync(db, false, ct) ?? [.. AuditChain.Genesis];
+        if (kept)
+            await NoteMissingEndAsync(db, false, previous, ct);
         row.PreviousHash = previous;
         row.Hash = AuditChain.Link(previous, row.Canonical(), vault.Key);
         db.AuditLog.Add(row);
         await db.SaveChangesAsync(ct);
+        if (!kept)
+        {
+            await transaction.RollbackAsync(ct);
+            return null;
+        }
+
         await transaction.CommitAsync(ct);
         // The resume request only drops once the marker and the row are written: if the row is refused, the transaction is rolled back and the request stays.
-        if (marked)
-            vault.SetResumeRequested(false);
-        // Head of the chain kept outside the database at each append: the verification will have to see this row again.
-        vault.Written(false, row.Id, row.Hash!);
+        KeepInVault(() =>
+        {
+            if (marked)
+                vault.SetResumeRequested(false);
+            // Head of the chain kept outside the database at each append: the verification will have to see this row again.
+            vault.Written(false, row.Id, row.Hash!);
+        });
         return number;
+    }
+
+    /// <summary>A vault that cannot be written is said in the technical log, and never loses the row of the audit nor its number.</summary>
+    private void KeepInVault(Action keep)
+    {
+        try
+        {
+            keep();
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "Coffre impossible à écrire : état de la chaîne d'audit gardé en mémoire seulement");
+        }
+    }
+
+    private static string Cut(string text) => text.Length <= EntityIdLength ? text : text[..TextRules.SafeCut(text, EntityIdLength)] + "…";
+
+    /// <summary>Hash of the last chained row; a damaged one (not a hash) is passed over, the verification reports it.</summary>
+    private static Task<byte[]?> LastHashAsync(AuditDbContext db, bool outcome, CancellationToken ct) => (outcome
+        ? db.Database.SqlQuery<byte[]?>($"SELECT hash AS \"Value\" FROM audit_issues_taches WHERE octet_length(hash) = {AuditChain.HashLength} ORDER BY id DESC LIMIT 1")
+        : db.Database.SqlQuery<byte[]?>($"SELECT hash AS \"Value\" FROM audit_log WHERE octet_length(hash) = {AuditChain.HashLength} ORDER BY id DESC LIMIT 1"))
+        .FirstOrDefaultAsync(ct);
+
+    /// <summary>
+    ///     Under the lock, before a write: the last row known must still be there. Otherwise the end of the log was erased, and the row about to be
+    ///     written would hide it: the missing one is noted in the vault. Usually it is the previous row itself; read again only at the first write.
+    /// </summary>
+    private async Task NoteMissingEndAsync(AuditDbContext db, bool outcome, byte[] previous, CancellationToken ct)
+    {
+        if (vault.LastKnown(outcome) is not { } known || known.AsSpan().SequenceEqual(previous))
+            return;
+        var found = await (outcome
+            ? db.Database.SqlQuery<long>($"SELECT id AS \"Value\" FROM audit_issues_taches WHERE hash = {known} ORDER BY id DESC LIMIT 1")
+            : db.Database.SqlQuery<long>($"SELECT id AS \"Value\" FROM audit_log WHERE hash = {known} ORDER BY id DESC LIMIT 1")).ToListAsync(ct);
+        if (found.Count == 0)
+            KeepInVault(() => vault.NoteMissing(outcome, known));
+    }
+
+    public async Task AcceptDatabaseAsync(CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockChainAsync(db, ct);
+        vault.Rebase(await LastHashAsync(db, false, ct), await LastHashAsync(db, true, ct));
     }
 
     /// <summary>
@@ -223,7 +304,7 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
         var last = await db.AuditLog.AsNoTracking().OrderByDescending(r => r.Id).Select(r => new { r.Id, r.Hash }).FirstOrDefaultAsync(ct);
         var chained = last is null || last.Hash is not null
             ? null
-            : await db.AuditLog.AsNoTracking().Where(r => r.Hash != null).OrderByDescending(r => r.Id)
+            : await db.AuditLog.AsNoTracking().Where(r => r.Hash != null && r.Hash.Length == AuditChain.HashLength).OrderByDescending(r => r.Id)
                 .Select(r => new { r.Id, r.Hash }).FirstOrDefaultAsync(ct);
         if (last is null || chained is null)
         {
@@ -474,16 +555,17 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
         await LockChainAsync(db, ct);
         var row = new AuditTaskOutcomeRow
         {
-            RecordedAt = AuditChain.StoredTime(recordedAt), Upid = upid, Success = success, TaskStatus = taskStatus, DurationMs = durationMs
+            RecordedAt = AuditChain.StoredTime(recordedAt), Upid = TextRules.Storable(upid), Success = success, TaskStatus = TextRules.Storable(taskStatus),
+            DurationMs = durationMs
         };
-        var previous = await db.AuditTaskOutcomes.AsNoTracking().Where(o => o.Hash != null).OrderByDescending(o => o.Id)
-            .Select(o => o.Hash).FirstOrDefaultAsync(ct) ?? [.. AuditChain.Genesis];
+        var previous = await LastHashAsync(db, true, ct) ?? [.. AuditChain.Genesis];
+        await NoteMissingEndAsync(db, true, previous, ct);
         row.PreviousHash = previous;
         row.Hash = AuditChain.Link(previous, row.Canonical(), vault.Key);
         db.AuditTaskOutcomes.Add(row);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        vault.Written(true, row.Id, row.Hash!);
+        KeepInVault(() => vault.Written(true, row.Id, row.Hash!));
     }
 
     public async Task<AuditChainVerification> VerifyChainAsync(IReadOnlyList<byte>? knownEntriesHead, IReadOnlyList<byte>? knownOutcomesHead,
@@ -496,9 +578,16 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
         for (var after = entriesFrom is null ? long.MinValue : entriesFrom.Id - 1;;)
         {
             var from = after;
-            var batch = await db.AuditLog.FromSql($"SELECT * FROM audit_log WHERE id > {from} ORDER BY id LIMIT {ChainBatch}").AsNoTracking().ToListAsync(ct);
-            foreach (var row in batch)
-                entries.Push(new AuditChainLink(row.Id, row.PreviousHash, row.Hash, row.Canonical(), ResumeMark(row), row.Timestamp));
+            var batch = await db.AuditLog.FromSql($"""
+                SELECT * FROM audit_log WHERE id > {from} AND "timestamp" >= '0001-01-01 00:00:00+00' AND "timestamp" < '10000-01-01 00:00:00+00' ORDER BY id LIMIT {ChainBatch}
+                """).AsNoTracking().ToListAsync(ct);
+            var to = batch.Count < ChainBatch ? long.MaxValue : batch[^1].Id;
+            var undated = await db.Database.SqlQuery<string>($"""
+                SELECT id::text || ' ' || coalesce(encode(hash, 'hex'), '-') AS "Value" FROM audit_log
+                WHERE id > {from} AND id <= {to} AND NOT ("timestamp" >= '0001-01-01 00:00:00+00' AND "timestamp" < '10000-01-01 00:00:00+00')
+                """).ToListAsync(ct);
+            foreach (var link in InOrder(batch.Select(row => new AuditChainLink(row.Id, row.PreviousHash, row.Hash, row.Canonical(), ResumeMark(row), row.Timestamp)), undated))
+                entries.Push(link);
             if (batch.Count < ChainBatch)
                 break;
             after = batch[^1].Id;
@@ -508,9 +597,16 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
         for (var after = outcomesFrom is null ? long.MinValue : outcomesFrom.Id - 1;;)
         {
             var from = after;
-            var batch = await db.AuditTaskOutcomes.AsNoTracking().Where(o => o.Id > from).OrderBy(o => o.Id).Take(ChainBatch).ToListAsync(ct);
-            foreach (var row in batch)
-                outcomes.Push(new AuditChainLink(row.Id, row.PreviousHash, row.Hash, row.Canonical(), At: row.RecordedAt));
+            var batch = await db.AuditTaskOutcomes.FromSql($"""
+                SELECT * FROM audit_issues_taches WHERE id > {from} AND recorded_at >= '0001-01-01 00:00:00+00' AND recorded_at < '10000-01-01 00:00:00+00' ORDER BY id LIMIT {ChainBatch}
+                """).AsNoTracking().ToListAsync(ct);
+            var to = batch.Count < ChainBatch ? long.MaxValue : batch[^1].Id;
+            var undated = await db.Database.SqlQuery<string>($"""
+                SELECT id::text || ' ' || coalesce(encode(hash, 'hex'), '-') AS "Value" FROM audit_issues_taches
+                WHERE id > {from} AND id <= {to} AND NOT (recorded_at >= '0001-01-01 00:00:00+00' AND recorded_at < '10000-01-01 00:00:00+00')
+                """).ToListAsync(ct);
+            foreach (var link in InOrder(batch.Select(row => new AuditChainLink(row.Id, row.PreviousHash, row.Hash, row.Canonical(), At: row.RecordedAt)), undated))
+                outcomes.Push(link);
             if (batch.Count < ChainBatch)
                 break;
             after = batch[^1].Id;
@@ -518,6 +614,16 @@ internal sealed class AuditRepository(IDbContextFactory<AuditDbContext> contexts
 
         return new AuditChainVerification(entries.Finish(), outcomes.Finish());
     }
+
+    /// <summary>
+    ///     Rows of a batch, with those whose date no program can read (infinite, beyond the year 9999): never written by wilco, they are a break and not the
+    ///     end of the verification.
+    /// </summary>
+    private static IEnumerable<AuditChainLink> InOrder(IEnumerable<AuditChainLink> rows, List<string> undated) =>
+        undated.Count == 0
+            ? rows
+            : rows.Concat(undated.Select(text => text.Split(' ')).Select(parts => new AuditChainLink(long.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture),
+                null, parts[1] == "-" ? null : Convert.FromHexString(parts[1]), []))).OrderBy(link => link.Id);
 
     private static (long First, long Last)? ResumeMark(AuditEntryRow row) =>
         row.Action == AuditActions.AuditChainResume && row.UserId == Auth.AppUser.System.Id ? AuditChainResumeMark.Parse(row.EntityId) : null;

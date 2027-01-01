@@ -29,6 +29,49 @@ public sealed class ArmingServiceTests
         _Arming = new ArmingService(_Time, _Settings);
     }
 
+    // ------------------------------------------------------------------ Arming of the lab
+
+    [Test]
+    public void ArmLabo_WhenAWriteIsNotAGestureOfTheLab_ShouldNotCoverIt()
+    {
+        var datacenter = TestData.Datacenter();
+        _Arming.ArmLabo("alice", datacenter);
+
+        bool inLabo, inJob;
+        using (_Arming.EnterLabo())
+        {
+            inLabo = _Arming.IsArmed("alice", datacenter);
+            _Arming.HoldForJob("job-labo", "alice", datacenter);
+        }
+
+        using (_Arming.EnterJob("job-labo"))
+            inJob = _Arming.IsArmed("alice", datacenter);
+        var outside = _Arming.IsArmed("alice", datacenter);
+        _Arming.HoldForJob("job-autre", "alice", datacenter);
+        var shown = (Labo: _Arming.LaboStatus("alice", datacenter).IsArmed, Datacenter: _Arming.Status("alice", datacenter).IsArmed);
+        _Arming.Disarm("alice", datacenter);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((inLabo, inJob), Is.EqualTo((true, true)), "geste du labo, et l'opération qu'il lance");
+            Assert.That(outside, Is.False, "autre VM du même datacenter");
+            Assert.That(_Arming.JobArmedUntil("job-autre", "alice", datacenter), Is.Null);
+            Assert.That(shown, Is.EqualTo((true, false)));
+            Assert.That(_Arming.LaboStatus("alice", datacenter).IsArmed, Is.False, "désarmé partout");
+        });
+    }
+
+    [Test]
+    public void LaboStatus_WhenTheWholeDatacenterIsArmed_ShouldBeArmedToo()
+    {
+        var datacenter = TestData.Datacenter();
+        _Arming.Arm("alice", datacenter);
+        Assert.That(_Arming.LaboStatus("alice", datacenter).IsArmed, Is.True);
+        _Arming.ArmLabo("bob", datacenter);
+        _Arming.Forget(datacenter.Id);
+        Assert.That(_Arming.LaboStatus("bob", datacenter).IsArmed, Is.False);
+    }
+
     // ------------------------------------------------------------------ Arming of a job
 
     [Test]

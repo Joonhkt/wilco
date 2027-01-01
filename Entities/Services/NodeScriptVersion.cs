@@ -3,8 +3,8 @@ using System.Globalization;
 namespace Entities.Services;
 
 /// <summary>
-///     Version of a node's maintenance script: the script number follows that of the wilco version.
-///     The script carries the wilco version (Directory.Build.props); an old script, an integer. Both are compared through an integer
+///     Version of a node's maintenance script: its own number, which rises only when the script changes and does not follow wilco's.
+///     The script carries this version; an old script, that of wilco or an integer. They are compared through an integer
 ///     rank (database column, "&gt;= …Since" comparisons unchanged): an old integer keeps its value (1 to 999,999), a wilco version
 ///     is worth <see cref="AppBase" /> or more, so every old integer is older than any wilco version.
 ///     Rank of a version "a.b.c.d": AppBase + a × 10^8 + b × 10^6 + c × 10^4 + d (a ≤ 9, b and c ≤ 99, d ≤ 8,999); a prerelease
@@ -27,7 +27,7 @@ public static class NodeScriptVersion
     public const int Garbage = 2;
 
     /// <summary>
-    ///     Rank of a script that carries the application version but not its content (different fingerprint, or command of this version
+    ///     Rank of a script that carries the embedded version but not its content (different fingerprint, or command of this version
     ///     refused): placed among the old integers, it can update itself with the key and the readings of this version wait for its
     ///     update.
     /// </summary>
@@ -40,11 +40,11 @@ public static class NodeScriptVersion
     /// <summary>Rank of the wilco version "a.b.c.d" (bounds not checked: code constants only).</summary>
     public static int Of(int major, int minor, int build, int revision = 0) => AppBase + major * Major + minor * Minor + build * Build + revision;
 
-    /// <summary>Embedded wilco version (that of this assembly, Directory.Build.props), as text.</summary>
-    public static string AppText { get; } = BuildVersion.Of(typeof(NodeScriptVersion).Assembly);
+    /// <summary>Version of the embedded script, as text: first word of <c>Scripts/node_script.txt</c> (then the script's fingerprint).</summary>
+    public static string ScriptText { get; } = Delivered().Split(' ')[0];
 
-    /// <summary>Rank of the embedded wilco version (<see cref="AppBase" /> if unreadable, never an old integer).</summary>
-    public static int App { get; } = Parse(AppText) is { } rank and >= AppBase ? rank : AppBase;
+    /// <summary>Rank of the embedded script version (<see cref="AppBase" /> if unreadable, never an old integer).</summary>
+    public static int Script { get; } = Parse(ScriptText) is { } rank and >= AppBase ? rank : AppBase;
 
     /// <summary>
     ///     Rank of a version read (script response, "version=" line): null if nothing was read; an old integer (1 to
@@ -84,7 +84,7 @@ public static class NodeScriptVersion
         if (rank is not { } value)
             return "?";
         if (value == Stale)
-            return string.Format(CultureInfo.CurrentCulture, Resources.Messages.NodeScript_StaleText, AppText);
+            return string.Format(CultureInfo.CurrentCulture, Resources.Messages.NodeScript_StaleText, ScriptText);
         if (value < AppBase)
             return value.ToString(CultureInfo.InvariantCulture);
         var offset = value - AppBase;
@@ -106,6 +106,14 @@ public static class NodeScriptVersion
     /// <summary>Release candidate prerelease ("rc", "rc.2"): sorted after the betas.</summary>
     private static bool IsCandidate(string suffix) =>
         suffix.Equals(Candidate, StringComparison.OrdinalIgnoreCase) || suffix.StartsWith(Candidate + ".", StringComparison.OrdinalIgnoreCase);
+
+    private static string Delivered()
+    {
+        using var stream = typeof(NodeScriptVersion).Assembly.GetManifestResourceStream("Entities.Services.Scripts.node_script.txt")
+            ?? throw new InvalidOperationException("Ressource node_script.txt introuvable.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd().Trim();
+    }
 
     private static bool IsNumber(string part) => part.Length is > 0 and <= 4 && part.All(char.IsAsciiDigit);
 }

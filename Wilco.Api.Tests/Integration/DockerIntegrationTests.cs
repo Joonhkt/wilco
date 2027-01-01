@@ -3,15 +3,19 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Text;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Auth;
 using Wilco.Demo;
 
 namespace Wilco.Api.Tests.Integration;
@@ -47,13 +51,13 @@ public sealed class DockerIntegrationTests
     public async Task OneTimeTearDown() => await _Hosts.DisposeAsync();
 
     private async Task StartAsync(string roles = "DevOps", IReadOnlyDictionary<string, string>? settings = null, IComposeNetwork? composeNetwork = null,
-        Func<IDockerShell, IDockerShell>? dockerShell = null)
+        Func<IDockerShell, IDockerShell>? dockerShell = null, string? ownContainer = null)
     {
         var all = settings is null ? _Simulated : new Dictionary<string, string>(_Simulated.Concat(settings));
         // Played network or Docker shell specific to the test: separate factory (initialization properties); otherwise the class's shared host.
         _Own = composeNetwork is null && dockerShell is null
             ? null
-            : new ApiFactory(roles, all) { ComposeNetwork = composeNetwork, DockerShell = dockerShell };
+            : new ApiFactory(roles, all) { ComposeNetwork = composeNetwork, DockerShell = dockerShell, OwnContainer = ownContainer };
         _Factory = _Own ?? await _Hosts.GetAsync(roles, all);
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
@@ -211,6 +215,100 @@ public sealed class DockerIntegrationTests
             Assert.That(result.TimedOut, Is.True);
             Assert.That(result.Output, Does.Contain("sortie partielle"));
         });
+    }
+
+    [Test]
+    public async Task Test_WhenTheHostAnswersAVeryLongError_ShouldKeepItsBeginning()
+    {
+        await StartAsync(dockerShell: inner => new TalkativeFailure(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        TalkativeFailure.On = true;
+        try
+        {
+            var host = await _Factory.Services.GetRequiredService<IDockerService>().TestHostAsync(dc.Id, vm.VmId, AppUser.System, CancellationToken.None);
+
+            Assert.That(host.Error, Has.Length.InRange(500, 1000));
+        }
+        finally
+        {
+            TalkativeFailure.On = false;
+        }
+    }
+
+    /// <summary>Whoever sees the job does not necessarily read the .env: Compose quotes its lines when it refuses it.</summary>
+    [Test]
+    public async Task CreateStack_WhenComposeQuotesTheEnvFile_ShouldKeepItsValuesOutOfTheJob()
+    {
+        await StartAsync(dockerShell: inner => new QuotingCompose(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+
+        var job = await DataAsync<JobDto>(await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/stacks",
+            new NewStackRequest { Name = "secrete", Compose = "services: {}\n", Env = "TAG=1\nDB_PASSWORD=\"CANARI-42\n-----BEGIN KEY-----\n" }, ApiFactory.Json));
+        var done = await WaitJobAsync(job.Id);
+        var output = await (await _Client.GetAsync($"/api/jobs/{job.Id}/steps/0/output")).Content.ReadAsStringAsync();
+        var detail = await (await _Client.GetAsync($"/api/jobs/{job.Id}")).Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.EqualTo(JobState.Error));
+            Assert.That(output, Does.Contain("unterminated quoted value"), "la raison reste lisible");
+            Assert.That(output + detail, Does.Not.Contain("CANARI").And.Not.Contain("BEGIN KEY"));
+        });
+    }
+
+    /// <summary>Same for a stack already on the host, whose .env is not read for an action.</summary>
+    [Test]
+    public async Task Action_WhenComposeQuotesTheEnvFile_ShouldKeepItsValuesOutOfTheJob()
+    {
+        await StartAsync(dockerShell: inner => new QuotingCompose(inner, DockerVerb.Action));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+
+        var job = await PostJobAsync(dc.Id, vm.VmId, "power", DockerTargetKind.Stack, "web", DockerAction.Restart);
+        await WaitJobAsync(job.Id);
+        var output = await (await _Client.GetAsync($"/api/jobs/{job.Id}/steps/0/output")).Content.ReadAsStringAsync();
+
+        Assert.That(output, Does.Contain("unterminated quoted value").And.Not.Contain("CANARI"));
+    }
+
+    /// <summary>Compose that refuses the .env of a stack (new by default) by quoting it.</summary>
+    private sealed class QuotingCompose(IDockerShell inner, DockerVerb verb = DockerVerb.CreateStack) : IDockerShell
+    {
+        public async Task<DockerShellResult> ExecuteAsync(DockerShellTarget target, DockerCommand command, string? input,
+            Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+        {
+            if (command.Verb != verb)
+                return await inner.ExecuteAsync(target, command, input, onLines, ct);
+            await onLines(["failed to read /opt/stacks/secrete/.env: line 2: unterminated quoted value \"CANARI-42", "-----BEGIN KEY-----"]);
+            return new DockerShellResult(4, target.ExpectedHostKey ?? "");
+        }
+
+        public Task<IDockerTerminal> OpenTerminalAsync(DockerShellTarget target, DockerCommand command, int columns, int rows, CancellationToken ct) =>
+            inner.OpenTerminalAsync(target, command, columns, rows, ct);
+    }
+
+    /// <summary>Host whose commands fail with thousands of characters.</summary>
+    private sealed class TalkativeFailure(IDockerShell inner) : IDockerShell
+    {
+        public static bool On { get; set; }
+
+        public async Task<DockerShellResult> ExecuteAsync(DockerShellTarget target, DockerCommand command, string? input,
+            Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+        {
+            if (!On)
+                return await inner.ExecuteAsync(target, command, input, onLines, ct);
+            var real = await inner.ExecuteAsync(target, command, input, _ => Task.CompletedTask, ct);
+            await onLines([new string('x', 5000)]);
+            return real with { ExitCode = 1 };
+        }
+
+        public Task<IDockerTerminal> OpenTerminalAsync(DockerShellTarget target, DockerCommand command, int columns, int rows, CancellationToken ct) =>
+            inner.OpenTerminalAsync(target, command, columns, rows, ct);
     }
 
     /// <summary>Exec in a container whose remote timeout stops the command a little after its maximum duration: code 124 and the output produced.</summary>
@@ -415,11 +513,64 @@ public sealed class DockerIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(done.Title, Does.StartWith("Forcer l'arrêt 3 conteneurs · "));
-            Assert.That(done.State, Is.EqualTo(JobState.Ok));
+            Assert.That(done.State, Is.EqualTo(JobState.Ok), StepMessages(done));
             Assert.That(read.Containers.Where(c => names.Contains(c.Name)).Select(c => c.State), Has.All.EqualTo("exited"));
             Assert.That(audit.Items.Count(e => e.Success && e.Details!.Contains("docker kill", StringComparison.Ordinal)), Is.EqualTo(3), "une entrée par conteneur");
             Assert.That(removeWithoutCount.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "supprimer plusieurs : leur nombre recopié");
             Assert.That(single.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "plusieurs conteneurs : route des actions groupées (limite bulk)");
+        });
+    }
+
+    /// <summary>The request that started the job ends while the second step reads who asked: read as a job without a request, the command goes on.</summary>
+    [Test]
+    public async Task BulkAction_WhenItsRequestEndsDuringAStep_ShouldStopEveryContainer()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        var names = new[] { "web-nginx-1", "web-whoami-1", "outils-adminer-1" };
+        var request = new DefaultHttpContext();
+        request.Items[WilcoClaimsTransformation.AccessItem] = new EffectiveAccessDto
+        {
+            PrincipalId = "alice", Grants = [new AccessGrant(Capabilities.Infrastructure, ScopeType.All, null, null)]
+        };
+        request.User = new ReadPrincipal(() =>
+        {
+            // The first container is stopped and read again: the second step begins.
+            if (shell!.Verbs.SkipWhile(v => v != DockerVerb.Action).Count() == 2)
+                request.Uninitialize();
+        });
+        _Factory.Services.GetRequiredService<IHttpContextAccessor>().HttpContext = request;
+
+        var job = await _Factory.Services.GetRequiredService<IDockerService>().RunAsync(dc.Id, vm.VmId,
+            new DockerActionRequest { Kind = DockerTargetKind.Container, Name = names[0], Names = names, Action = DockerAction.Kill }, true, true,
+            new AppUser("alice", "alice@example.com", [UserRoles.DevOps], null, null), CancellationToken.None);
+        var done = await WaitJobAsync(job.Id);
+
+        Assert.That(done.State, Is.EqualTo(JobState.Ok), StepMessages(done));
+    }
+
+    /// <summary>The host cannot be read again after the command: what is done is done, the action did not fail.</summary>
+    [Test]
+    public async Task Action_WhenTheReadingAfterItFails_ShouldSucceed()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        shell!.Answers = verb => verb == DockerVerb.Read && shell.Verbs.Contains(DockerVerb.Action) ? throw new InvalidOperationException("lecture coupée") : null;
+
+        var job = await PostJobAsync(dc.Id, vm.VmId, "power", DockerTargetKind.Container, "web-nginx-1", DockerAction.Kill);
+        var done = await WaitJobAsync(job.Id);
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.DockerAction}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.EqualTo(JobState.Ok), StepMessages(done));
+            Assert.That(audit.Items.Single().Success, Is.True);
         });
     }
 
@@ -484,6 +635,38 @@ public sealed class DockerIntegrationTests
             }));
             Assert.That(read.Containers.Single(c => c.Name == "web-nginx-1").Ports.Select(p => (p.HostPort, p.ContainerPort)), Is.EqualTo(new[] { ((int?)8080, 80) }));
             Assert.That(read.Containers.Single(c => c.Name == "portainer-agent").Stack, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task RemoveStack_WhenTheConfirmedDeletionNoLongerMatches_ShouldRefuseAndKeepEverything()
+    {
+        await StartAsync();
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        var url = $"{Host(dc.Id, vm.VmId)}/change";
+        Task<HttpResponseMessage> RemoveAsync(string stack, bool? withFolder) =>
+            _Client.PostAsJsonAsync(url, new { Kind = DockerTargetKind.Stack, Name = stack, Action = DockerAction.Remove, Confirm = stack, WithFolder = withFolder });
+
+        // "sauvegarde" has no container, "web" is running.
+        var unsaid = await RemoveAsync("sauvegarde", null);
+        var containersOnly = await RemoveAsync("sauvegarde", false);
+        var wholeFolder = await RemoveAsync("web", true);
+        var read = await GetAsync<DockerHostReadDto>($"{Host(dc.Id, vm.VmId)}/read");
+        var confirmed = await RemoveAsync("sauvegarde", true);
+        var job = await WaitJobAsync((await DataAsync<JobDto>(confirmed)).Id);
+        var after = await GetAsync<DockerHostReadDto>($"{Host(dc.Id, vm.VmId)}/read");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unsaid.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "sans précision : jamais le dossier");
+            Assert.That(containersOnly.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "seuls les conteneurs étaient confirmés");
+            Assert.That(wholeFolder.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "la pile a de nouveau des conteneurs");
+            Assert.That(read.Stacks.Select(s => s.Name), Is.SupersetOf(new[] { "sauvegarde", "web" }));
+            Assert.That(read.Stacks.Single(s => s.Name == "web").State, Is.EqualTo(DockerStackState.Running));
+            Assert.That(job.State, Is.EqualTo(JobState.Ok));
+            Assert.That(after.Stacks.Select(s => s.Name), Has.No.Member("sauvegarde"));
         });
     }
 
@@ -846,6 +1029,82 @@ public sealed class DockerIntegrationTests
             Assert.That(armed.State, Is.Not.EqualTo(JobState.Error));
         });
         Assert.That((await WaitJobAsync(armed.Id)).State, Is.EqualTo(JobState.Ok));
+    }
+
+    /// <summary>The start of the job was armed, that does not arm its steps: disarmed after the first, the second changes nothing on the host.</summary>
+    [Test]
+    public async Task Actions_WhenProductionIsDisarmedDuringTheJob_ShouldNotDoTheStepsThatRemain()
+    {
+        AfterFirstAction? shell = null;
+        await StartAsync(dockerShell: inner => shell = new AfterFirstAction(inner));
+        var dc = await ReadDatacenterAsync(DatacenterProtection.Production);
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        await _Client.ArmAsync(dc.Id);
+        shell!.Then = async () => (await _Client.DeleteAsync(ArmingHttp.DatacenterArming(dc.Id))).EnsureSuccessStatusCode();
+        string[] names = ["web-nginx-1", "web-whoami-1"];
+
+        var started = await DataAsync<JobDto>(await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/bulk-power",
+            new DockerActionRequest { Kind = DockerTargetKind.Container, Name = names[0], Names = names, Action = DockerAction.Restart }));
+        var job = await WaitJobAsync(started.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.Steps.Select(s => s.State), Is.EqualTo(new[] { JobState.Ok, JobState.Error }), string.Join(" | ", job.Steps.Select(s => s.Message)));
+            Assert.That(shell.Actions, Is.EqualTo(1), "nothing sent to the host for the second");
+        });
+    }
+
+    /// <summary>Counts the actions sent to the host, and does something once the first is over.</summary>
+    private sealed class AfterFirstAction(IDockerShell inner) : IDockerShell
+    {
+        public Func<Task> Then { get; set; } = () => Task.CompletedTask;
+
+        public int Actions { get; private set; }
+
+        public async Task<DockerShellResult> ExecuteAsync(DockerShellTarget target, DockerCommand command, string? input,
+            Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+        {
+            var result = await inner.ExecuteAsync(target, command, input, onLines, ct);
+            if (command.Verb == DockerVerb.Action && ++Actions == 1)
+                await Then();
+            return result;
+        }
+
+        public Task<IDockerTerminal> OpenTerminalAsync(DockerShellTarget target, DockerCommand command, int columns, int rows, CancellationToken ct) =>
+            inner.OpenTerminalAsync(target, command, columns, rows, ct);
+    }
+
+    /// <summary>Terminal of a container in production: armed like any other write, before the host is even called; the logs stay free.</summary>
+    [Test]
+    public async Task Terminal_WhenProductionIsNotArmed_ShouldBeRefusedBeforeCallingTheHost()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync(DatacenterProtection.Production);
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        var request = new DockerSessionRequest { Kind = DockerTargetKind.Container, Name = "web-nginx-1" };
+        var calls = shell!.Scripts.Count;
+
+        var refused = await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/terminal", request);
+        var command = await Assert.ThrowsAsync<Wilco.Api.Exceptions.ApiException>(() => _Factory.Services.GetRequiredService<IDockerService>()
+            .ExecAsync(dc.Id, vm.VmId, "web-nginx-1", "id", AppUser.System, CancellationToken.None));
+        var callsAfter = shell.Scripts.Count;
+        var logs = await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/logs", request);
+        await _Client.ArmAsync(dc.Id);
+        var armed = await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/terminal", request);
+        var audit = await GetAsync<AuditPage>($"/api/audit?datacenterId={dc.Id}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+            Assert.That(command!.Code, Is.EqualTo(ApiErrorCodes.DatacenterLocked), "commande d'un conteneur (MCP)");
+            Assert.That(callsAfter, Is.EqualTo(calls), "refusé avant toute connexion au serveur");
+            Assert.That(logs.StatusCode, Is.EqualTo(HttpStatusCode.OK), "journaux sans armement");
+            Assert.That(armed.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(audit.Items.Count(e => e.Action == AuditActions.DockerTerminal && !e.Success), Is.EqualTo(2), "refus audités");
+        });
     }
 
     [Test]
@@ -1247,6 +1506,272 @@ public sealed class DockerIntegrationTests
         });
     }
 
+    /// <summary>Containers of wilco: told by the title of their image, and the stack of the core with it (its database has no title).</summary>
+    [Test]
+    public async Task TerminalAndCommand_WhenTheContainerIsOneOfWilco_ShouldBeRefused()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner)
+        {
+            Rewrite = line => line.Contains("\"web-nginx-1\"", StringComparison.Ordinal) ? line.Replace("com.docker.compose.oneoff=False", "org.opencontainers.image.title=wilco API", StringComparison.Ordinal)
+                : line.Contains("\"portainer-agent\"", StringComparison.Ordinal) ? line.Replace("\"Labels\":\"\"", "\"Labels\":\"org.opencontainers.image.title=wilco connector\"", StringComparison.Ordinal)
+                : line.Contains("\"outils-adminer-1\"", StringComparison.Ordinal) ? line.Replace("com.docker.compose.oneoff=False", "org.opencontainers.image.title=wilcox", StringComparison.Ordinal)
+                : line
+        });
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        async Task<(HttpStatusCode Terminal, string? Command)> TryAsync(string container)
+        {
+            var terminal = await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/terminal", new DockerSessionRequest { Name = container });
+            try
+            {
+                await _Factory.Services.GetRequiredService<IDockerService>().ExecAsync(dc.Id, vm.VmId, container, "id", AppUser.System, CancellationToken.None);
+                return (terminal.StatusCode, null);
+            }
+            catch (Wilco.Api.Exceptions.ApiException ex)
+            {
+                return (terminal.StatusCode, ex.Message);
+            }
+        }
+
+        var (core, database, connector, other) = (await TryAsync("web-nginx-1"), await TryAsync("web-whoami-1"), await TryAsync("portainer-agent"), await TryAsync("outils-adminer-1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(new[] { core.Terminal, database.Terminal, connector.Terminal }, Is.All.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(new[] { core.Command, database.Command, connector.Command }, Is.All.Contains("docker exec"), "refus, avec le chemin sur le serveur");
+            Assert.That(other, Is.EqualTo((HttpStatusCode.OK, (string?)null)), "un autre conteneur reste ouvert");
+            Assert.That(shell!.Scripts.Where(s => s.StartsWith("docker exec", StringComparison.Ordinal)), Has.One.Contains("outils-adminer-1").And.One.Items);
+        });
+    }
+
+    /// <summary>Nothing would be left to start wilco again: its container and all its stack are only restarted from here.</summary>
+    [Test]
+    public async Task RunAsync_WhenTheTargetIsTheStackOfThisWilco_ShouldOnlyRestartIt()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(ownContainer: new string('a', 64), dockerShell: inner => shell = new ScriptedShell(inner)
+        {
+            Rewrite = line => line.Contains("\"Names\":\"web-nginx-1\"", StringComparison.Ordinal)
+                ? System.Text.RegularExpressions.Regex.Replace(line, "\"ID\":\"[^\"]+\"", $"\"ID\":\"{new string('a', 12)}\"") : line
+        });
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        var docker = _Factory.Services.GetRequiredService<IDockerService>();
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<Wilco.Api.Data.WilcoDbContext>>().CreateDbContextAsync())
+        {
+            db.DockerPreviousImages.Add(new Wilco.Api.Data.DockerPreviousImageRow { DatacenterId = dc.Id, VmId = vm.VmId, Stack = "web", Service = "nginx", ImageId = "sha256:" + new string('b', 64) });
+            await db.SaveChangesAsync();
+        }
+
+        async Task<string> TryAsync(Func<Task<JobDto>> run)
+        {
+            try
+            {
+                return (await WaitJobAsync((await run()).Id)).State.ToString();
+            }
+            catch (Wilco.Api.Exceptions.ApiException ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        Task<string> ActAsync(DockerTargetKind kind, DockerAction action, params string[] names) => TryAsync(() => docker.RunAsync(dc.Id, vm.VmId,
+            new DockerActionRequest { Kind = kind, Name = names[0], Names = names, Action = action, Confirm = names[0] }, DockerRules.IsPower(action), names.Length > 1, AppUser.System, CancellationToken.None));
+
+        var refused = new List<string>();
+        foreach (var action in new[] { DockerAction.Stop, DockerAction.Kill, DockerAction.Remove, DockerAction.Update })
+        {
+            refused.Add(await ActAsync(DockerTargetKind.Container, action, "web-nginx-1"));
+            refused.Add(await ActAsync(DockerTargetKind.Container, action, "web-whoami-1"));
+            refused.Add(await ActAsync(DockerTargetKind.Stack, action, "web"));
+        }
+
+        refused.Add(await ActAsync(DockerTargetKind.Stack, DockerAction.Start, "web"));
+        refused.Add(await ActAsync(DockerTargetKind.Container, DockerAction.Stop, "outils-adminer-1", "web-nginx-1"));
+        refused.Add(await TryAsync(() => docker.ApplyAsync(dc.Id, vm.VmId, "web", new DockerStackFilesRequest { Compose = "services: {}\n" }, AppUser.System, CancellationToken.None)));
+        refused.Add(await TryAsync(() => docker.RevertAsync(dc.Id, vm.VmId, "web", AppUser.System, CancellationToken.None)));
+        var changed = shell!.Verbs.Any(v => v is DockerVerb.Action or DockerVerb.SaveFiles);
+        var restarted = await ActAsync(DockerTargetKind.Stack, DockerAction.Restart, "web");
+        var other = await ActAsync(DockerTargetKind.Container, DockerAction.Stop, "outils-adminer-1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused, Is.All.EqualTo(Messages.Docker_OwnStack));
+            Assert.That(changed, Is.False, "rien n'est lancé, le compose n'est pas enregistré");
+            Assert.That((restarted, other), Is.EqualTo((nameof(JobState.Ok), nameof(JobState.Ok))), "redémarrage par Docker, autres conteneurs");
+        });
+    }
+
+    /// <summary>Docker is outside the Proxmox API: the core asks for the signature of the action itself, and a refusal does not use up another one.</summary>
+    [Test]
+    public async Task Action_WhenAnotherActionIsSigned_ShouldBeRefusedAndLeaveThatSignature()
+    {
+        await StartAsync();
+        var dc = await ReadDatacenterAsync(DatacenterProtection.Production);
+        var elsewhere = await ApiFactory.CreateDatacenterAsync(_Client);
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            async Task<string> ActAsync(string signedOn, PasskeyPlan plan, string acts)
+            {
+                await _Client.DeleteAsync($"/api/datacenters/{dc.Id}/arming");
+                await ProductionPasskeyTestSetup.SignAsync(_Client, signedOn, plan);
+                var codes = new List<int>();
+                foreach (var act in acts.Split(' '))
+                    codes.Add((int)(act switch
+                    {
+                        "terminal" => await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/terminal", new DockerSessionRequest { Kind = DockerTargetKind.Container, Name = "web-nginx-1" }),
+                        "files" => await _Client.PutAsJsonAsync($"{Host(dc.Id, vm.VmId)}/stacks/web/files", new DockerStackFilesRequest { Compose = "services: {}\n" }),
+                        "clean" => await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/clean", new { }),
+                        "create" => await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/stacks", new NewStackRequest { Name = "sondes", Compose = "services: {}\n" }, ApiFactory.Json),
+                        _ => await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/power",
+                            new DockerActionRequest { Kind = DockerTargetKind.Container, Name = "web-nginx-1", Action = DockerAction.Restart })
+                    }).StatusCode);
+                return string.Join(' ', codes);
+            }
+
+            var pool = PasskeyPlan.ForAudit(AuditActions.CephPool);
+            var terminal = PasskeyPlan.ForAudit(AuditActions.DockerTerminal);
+            var seen = new[]
+            {
+                await ActAsync(dc.Id, pool, "terminal files restart clean create"),
+                await ActAsync(dc.Id, terminal, "restart files terminal terminal"),
+                await ActAsync(dc.Id, PasskeyPlan.ForTool(ToolIds.Docker), "terminal restart terminal"),
+                await ActAsync(dc.Id, terminal with { Targets = [PasskeyPlan.GuestTarget(GuestType.Qemu, vm.VmId + 1)] }, "terminal"),
+                await ActAsync(elsewhere.Id, terminal, "terminal"),
+                await ActAsync(dc.Id, PasskeyPlan.ForTool(ToolIds.ComposeApply), "files"),
+                await ActAsync(dc.Id, PasskeyPlan.ForTool(ToolIds.DockerClean), "clean"),
+                await ActAsync(dc.Id, PasskeyPlan.ForTool(ToolIds.NewStack), "create")
+            };
+
+            Assert.That(seen, Is.EqualTo(new[] { "403 403 403 403 403", "403 403 200 403", "403 200 403", "403", "403", "200", "200", "200" }));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
+    }
+
+    /// <summary>Played host whose answers a test changes: lines of docker ps, answer of a verb, link cut on a script.</summary>
+    private sealed class ScriptedShell(IDockerShell inner) : IDockerShell
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _Scripts = new();
+
+        public IReadOnlyList<string> Scripts => [.. _Scripts];
+        public System.Collections.Concurrent.ConcurrentQueue<DockerVerb> Verbs { get; } = new();
+        public Func<string, string> Rewrite { get; init; } = line => line;
+        public Func<DockerVerb, (int Exit, string Line)?> Answers { get; set; } = _ => null;
+        public Func<string, bool> IsCut { get; set; } = _ => false;
+
+        public async Task<DockerShellResult> ExecuteAsync(DockerShellTarget target, DockerCommand command, string? input,
+            Func<IReadOnlyList<string>, Task> onLines, CancellationToken ct)
+        {
+            _Scripts.Enqueue(command.Script);
+            Verbs.Enqueue(command.Verb);
+            if (IsCut(command.Script))
+                throw new Wilco.Connecteur.Ssh.NodeShellUnreachableException("Connection timed out");
+            if (Answers(command.Verb) is not var (exit, line))
+                return await inner.ExecuteAsync(target, command, input, lines => onLines([.. lines.Select(Rewrite)]), ct);
+            await onLines([line]);
+            return new DockerShellResult(exit, target.ExpectedHostKey ?? "");
+        }
+
+        public Task<IDockerTerminal> OpenTerminalAsync(DockerShellTarget target, DockerCommand command, int columns, int rows, CancellationToken ct)
+        {
+            _Scripts.Enqueue(command.Script);
+            return inner.OpenTerminalAsync(target, command, columns, rows, ct);
+        }
+    }
+
+    /// <summary>The end of docker exec does not end its shell: a second command does, and waits for the host when the link is cut.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Terminal_WhenThePageCloses_ShouldEndItsShellInTheContainer(bool isCut)
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        shell!.IsCut = script => isCut && script.Contains("kill -HUP", StringComparison.Ordinal);
+
+        var terminal = await DataAsync<DockerSessionDto>(await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/terminal", new DockerSessionRequest { Name = "web-nginx-1" }));
+        using (var socket = await ConnectWebSocketAsync(terminal.SessionId))
+        {
+            await ReceiveAsync(socket, text => text.Contains("/ # ", StringComparison.Ordinal));
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        }
+
+        List<string> Ends() => [.. shell.Scripts.Where(s => s.StartsWith("docker exec 'web-nginx-1'", StringComparison.Ordinal))];
+        Assert.That(() => Ends(), Has.Count.EqualTo(1).After(10_000, 50));
+        var mark = System.Text.RegularExpressions.Regex.Match(shell.Scripts.First(s => s.StartsWith("exec docker exec -it", StringComparison.Ordinal)), "WILCO_TERMINAL=([0-9a-f]{32}) ").Groups[1].Value;
+        Assert.That(Ends()[0], Does.EndWith(" sh " + mark).And.Contain("kill -HUP"));
+        if (!isCut)
+            return;
+        // The next good answer of the host ends it, once.
+        await Task.Delay(500);
+        shell.IsCut = _ => false;
+        for (var i = 0; i < 2; i++)
+            await _Factory.Services.GetRequiredService<IDockerService>().ReadAsync(dc.Id, vm.VmId, true, CancellationToken.None);
+        Assert.That(() => Ends(), Has.Count.EqualTo(2).After(10_000, 50));
+        await Task.Delay(500);
+        Assert.That(Ends(), Has.Count.EqualTo(2));
+    }
+
+    [Test]
+    public async Task CreateStack_WhenTheAccountCannotWriteInTheStacksFolder_ShouldNameTheFolderAndTheAccount()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        shell!.Answers = verb => verb == DockerVerb.CreateStack ? (69, "") : null;
+
+        var job = await DataAsync<JobDto>(await _Client.PostAsJsonAsync($"{Host(dc.Id, vm.VmId)}/stacks", new NewStackRequest { Name = "neuve", Compose = "services: {}\n" }, ApiFactory.Json));
+        var done = await WaitJobAsync(job.Id);
+
+        Assert.That(done.Steps[0].Message, Does.Contain("wilco").And.Contain("/opt/stacks").And.Contain("Connecter"));
+    }
+
+    [TestCase("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")]
+    [TestCase("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running")]
+    public async Task ReadAndTest_WhenDockerIsStopped_ShouldSayIt(string answer)
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        shell!.Answers = verb => verb is DockerVerb.Read or DockerVerb.Check ? (verb == DockerVerb.Read ? 3 : 1, answer) : null;
+
+        var read = await _Factory.Services.GetRequiredService<IDockerService>().ReadAsync(dc.Id, vm.VmId, true, CancellationToken.None);
+        var tested = await _Factory.Services.GetRequiredService<IDockerService>().TestHostAsync(dc.Id, vm.VmId, null, CancellationToken.None);
+
+        Assert.That(new[] { read.Error, tested.Error }, Is.All.StartWith("Docker est arrêté sur "));
+    }
+
+    [Test]
+    public async Task SaveFiles_WhenTheOwnerOfTheFileCannotBeKept_ShouldSayThatNothingIsWritten()
+    {
+        ScriptedShell? shell = null;
+        await StartAsync(dockerShell: inner => shell = new ScriptedShell(inner));
+        var dc = await ReadDatacenterAsync();
+        var vm = await WebVmAsync();
+        await ConnectAsync(dc.Id, vm);
+        shell!.Answers = verb => verb == DockerVerb.SaveFiles ? (64, "") : null;
+
+        var saved = await _Client.PutAsJsonAsync($"{Host(dc.Id, vm.VmId)}/stacks/web/files", new DockerStackFilesRequest { Compose = "services: {}\n" });
+        var body = await saved.Content.ReadFromJsonAsync<ApiResponse<DockerStackFilesDto>>(ApiFactory.Json);
+
+        Assert.That(body!.Error?.Message, Does.Contain("rien n'est écrit").And.Contain("wilco"));
+    }
+
     private async Task<JobDto> PostJobAsync(string dcId, int vmId, string route, DockerTargetKind kind, string name, DockerAction action, string? confirm = null) =>
         await DataAsync<JobDto>(await _Client.PostAsJsonAsync($"{Host(dcId, vmId)}/{route}",
             new DockerActionRequest { Kind = kind, Name = name, Action = action, Confirm = confirm }));
@@ -1272,6 +1797,9 @@ public sealed class DockerIntegrationTests
     }
 
     private Task<JobDto> WaitJobAsync(string id) => _Client.WaitJobAsync(id, 30);
+
+    /// <summary>What each step said, shown when a job does not end as expected.</summary>
+    private static string StepMessages(JobDto job) => string.Join(" ; ", job.Steps.Select(s => $"{s.State} {s.Message}"));
 
     private async Task<T> GetAsync<T>(string url) => await DataAsync<T>(await _Client.GetAsync(url));
 

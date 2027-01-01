@@ -50,6 +50,13 @@ internal sealed class PrometheusHistory(IPrometheusClient prometheus, ISettingsS
             var queries = PrometheusRules.Queries(id, filter, window.Step, node);
             var tasks = queries.ToDictionary(q => q.Key, q => prometheus.QueryRangeAsync(q.Value, window, ct));
             await Task.WhenAll(tasks.Values);
+            // Two servers behind the same filter (two datacenters, same VM number): which one is ours cannot be told.
+            if (tasks.Values.Any(t => t.Result.Count > 1))
+            {
+                logger.LogWarning("Prometheus : plusieurs séries pour {Id}, le filtre d'étiquettes ne sépare pas les datacenters ; historique de Proxmox", id);
+                return null;
+            }
+
             PromSeries? One(string name) => tasks.TryGetValue(name, out var task) && task.Result.Count > 0 ? task.Result[0] : null;
             return new PromMeasures(One("cpu"), One("memUsed"), One("memTotal"), One("netIn"), One("netOut"), One("diskRead"), One("diskWrite"), One("rootUsed"),
                 One("rootTotal"));

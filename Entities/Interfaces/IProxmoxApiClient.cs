@@ -15,6 +15,7 @@ public partial interface IProxmoxApiClient
     Task<ApiResponse<DatacenterDto>> CreateDatacenterAsync(DatacenterUpsertRequest request, CancellationToken ct = default);
     Task<ApiResponse<DatacenterDto>> UpdateDatacenterAsync(string id, DatacenterUpsertRequest request, CancellationToken ct = default);
     Task<ApiResponse<bool>> DeleteDatacenterAsync(string id, CancellationToken ct = default);
+    Task<ApiResponse<DatacenterDto>> AllowAutomaticTasksAsync(EndpointKind kind, string id, CancellationToken ct = default);
     Task<ApiResponse<ConnectionTestResult>> TestConnectionAsync(ConnectionTestRequest request, CancellationToken ct = default);
 
     /// <summary>"wilco creates the token" in the "New datacenter" wizard.</summary>
@@ -138,7 +139,7 @@ public partial interface IProxmoxApiClient
     Task<ApiResponse<OperationResult>> RollbackSnapshotAsync(string datacenterId, int vmId, string snapshot, SnapshotRollbackRequest request,
         CancellationToken ct = default);
 
-    Task<ApiResponse<OperationResult>> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot, string confirmName,
+    Task<ApiResponse<OperationResult>> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot, string confirmName, DateTimeOffset? created,
         CancellationToken ct = default);
 
     Task<ApiResponse<GuestBackupsDto>> GetBackupsAsync(string datacenterId, int vmId, CancellationToken ct = default);
@@ -173,8 +174,8 @@ public partial interface IProxmoxApiClient
 
     Task<ApiResponse<OperationResult>> UpdateNetworkAsync(string datacenterId, int vmId, string key, UpdateNetworkRequest request, CancellationToken ct = default);
 
-    /// <summary>Remove a network card.</summary>
-    Task<ApiResponse<OperationResult>> RemoveNetworkAsync(string datacenterId, int vmId, string key, CancellationToken ct = default);
+    /// <summary>Remove a network card; <paramref name="mac" />: that of the card shown, refused if another one took the key.</summary>
+    Task<ApiResponse<OperationResult>> RemoveNetworkAsync(string datacenterId, int vmId, string key, string? mac, CancellationToken ct = default);
 
     /// <summary>Options of a container: swap, DNS, domain, IPv6, features, console.</summary>
     Task<ApiResponse<OperationResult>> UpdateContainerOptionsAsync(string datacenterId, int vmId, UpdateContainerOptionsRequest request, CancellationToken ct = default);

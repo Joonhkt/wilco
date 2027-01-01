@@ -1,0 +1,20 @@
+@inject AccessState _Access
+
+@* Among the fields of a server that a key opens: whether it works, and another one. *@
+@if (Place is { IsThere: false, Offer.Served.HasKey: true })
+{
+    <div class="full-width">
+        <span class="form-label">@T("Clé SSH")</span>
+        <div class="place-row">
+            <PlaceNote IsGood="@(Place.Trouble is null)" Text="@(Place.Trouble ?? T("La clé marche."))"/>
+            <PlaceCheckAgain Place="Place" CssClass="btn-secondary"/>
+            <button type="button" class="btn btn-secondary" disabled="@(Place.IsBusy || _Access.IsViewingAs)" @onclick="Place.NewKeyAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Nouvelle clé")</button>
+        </div>
+    </div>
+}
+<ApiErrorAlert Error="Place.Error"/>
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceSession Place { get; set; } = null!;
+}

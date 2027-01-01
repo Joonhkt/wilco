@@ -13,7 +13,7 @@ public sealed class ScreenWiringMarkupTests
     {
         Assert.Multiple(() =>
         {
-            Assert.That(Web("Datacenters/StorageAddDialog.razor"), Does.Contain("StorageAddRules.Validate(Request, ExistingIds,"));
+            Assert.That(Web("Datacenters/StorageAddDialog.razor"), Does.Contain("StorageAddRules.Validate(Request, TakenIds,"));
             Assert.That(Web("Datacenters/DatacenterStoragesTab.razor"), Does.Contain("ExistingIds=\"@([.. Rows.Select(r => r.Storage)])\""));
         });
     }

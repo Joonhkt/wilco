@@ -28,6 +28,9 @@ internal sealed record PinnedSshOptions
 
     /// <summary>Cancellation requested: the original error propagates as is, without being translated into "unreachable".</summary>
     public bool KeepErrorWhenCancelled { get; init; }
+
+    /// <summary>No retained key: receives the one seen before the login, false refuses it; null: accepted.</summary>
+    public Func<string, bool>? FirstKey { get; init; }
 }
 
 /// <summary>
@@ -45,10 +48,14 @@ internal static class PinnedSsh
         if (options.KeepAlive is { } keepAlive)
             client.KeepAliveInterval = keepAlive;
         var seen = "";
+        var refusedFirst = false;
         client.HostKeyReceived += (_, e) =>
         {
             seen = HostKeyRules.Fingerprint(e.FingerPrintSHA256);
             e.CanTrust = HostKeyRules.Accepts(expectedHostKey, seen);
+            // Asked again at each key exchange of the connection: the same key stays accepted.
+            if (expectedHostKey is null && options.FirstKey is { } firstKey)
+                e.CanTrust = !(refusedFirst = !firstKey(seen));
         };
 
         try
@@ -57,7 +64,7 @@ internal static class PinnedSsh
             {
                 await client.ConnectAsync(ct);
             }
-            catch (SshConnectionException) when (HostKeyRules.Refused(expectedHostKey, seen))
+            catch (SshConnectionException) when (refusedFirst || HostKeyRules.Refused(expectedHostKey, seen))
             {
                 throw new NodeShellHostKeyException(seen);
             }

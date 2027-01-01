@@ -78,7 +78,7 @@ public sealed class GuestCommandTests
             null,
             ("NodeScript_WhenAProcessIsLeftInTheBackground_ShouldNeverWaitOnAPipe", () => { NodeScript_WhenAProcessIsLeftInTheBackground_ShouldNeverWaitOnAPipe(); return Task.CompletedTask; }),
             ("Controller_WhenRead_ShouldBeAdminOnlyStrictAndInItsOwnDomain", () => { Controller_WhenRead_ShouldBeAdminOnlyStrictAndInItsOwnDomain(); return Task.CompletedTask; }),
-            ("NodeScript_WhenBuilt_ShouldPassTheDecodedCommandAsOneArgument", () => { NodeScript_WhenBuilt_ShouldPassTheDecodedCommandAsOneArgument(); return Task.CompletedTask; }),
+            ("NodeScript_WhenBuilt_ShouldPassTheDecodedCommandOnTheStandardInput", () => { NodeScript_WhenBuilt_ShouldPassTheDecodedCommandOnTheStandardInput(); return Task.CompletedTask; }),
             ("""Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64 ("echo \"a\"; rm -rf / $(id) `whoami` 'x' && y || z")""", () => { Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64("echo \"a\"; rm -rf / $(id) `whoami` 'x' && y || z"); return Task.CompletedTask; }),
             ("""Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64 ("ls\nreboot\r\nid")""", () => { Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64("ls\nreboot\r\nid"); return Task.CompletedTask; }),
             ("""Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64 ("a b  c | tee /tmp/x > /dev/null & : ${IFS} *")""", () => { Argument_WhenCommandHasShellCharacters_ShouldCarryThemOnlyInBase64("a b  c | tee /tmp/x > /dev/null & : ${IFS} *"); return Task.CompletedTask; }),
@@ -119,10 +119,10 @@ public sealed class GuestCommandTests
             var body = script[start..script.IndexOf(";;\n", script.IndexOf("rm -f \"$gr_out\" ;;", start, StringComparison.Ordinal), StringComparison.Ordinal)];
             Assert.Multiple(() =>
             {
-                Assert.That(body, Does.Contain("timeout -k 5 \"$gr_t\" pct exec \"$gr_vm\" -- /bin/sh -c \"$gr_cmd\" </dev/null >\"$gr_out\" 2>&1"));
+                Assert.That(body, Does.Contain("guest_keep $((gr_max + 1)) drop \"$gr_out\" env LC_ALL=C timeout -k 5 \"$gr_t\" pct exec \"$gr_vm\" -- /bin/sh -c \"$gr_sh\""));
                 Assert.That(body, Does.Contain("trap 'rm -f \"$gr_out\"' EXIT"));
                 Assert.That(body, Does.Contain("head -c \"$gr_max\" \"$gr_out\""));
-                Assert.That(body, Does.Not.Contain("| head").And.Not.Contain("| {"), "aucun tube après la commande");
+                Assert.That(body, Does.Not.Contain("| head"), "aucun tube après la commande");
                 Assert.That(GuestCommandRules.SecondsOf("guest-run ct201:60:4096:YQ=="), Is.EqualTo(60));
             });
         }
@@ -140,15 +140,15 @@ public sealed class GuestCommandTests
                 Assert.That(ArmingExemptions.Match(NodeSshCommand.GuestRun), Is.Null, "jamais dispensée d'armement");
             });
 
-        void NodeScript_WhenBuilt_ShouldPassTheDecodedCommandAsOneArgument()
+        void NodeScript_WhenBuilt_ShouldPassTheDecodedCommandOnTheStandardInput()
         {
             var script = NodeSshRules.NodeScript();
             Assert.Multiple(() =>
             {
                 Assert.That(script, Does.Contain("guest-run)"));
-                Assert.That(script, Does.Contain("pct exec \"$gr_vm\" -- /bin/sh -c \"$gr_cmd\""));
-                Assert.That(script, Does.Contain("qm guest exec \"$gr_vm\" --timeout \"$gr_t\" -- /bin/sh -c \"$gr_cmd\""));
-                Assert.That(script, Does.Not.Contain("eval \"$gr_cmd\"").And.Not.Contain("sh -c $gr_cmd"));
+                Assert.That(script, Does.Contain("printf '%s' \"$gr_cmd\" | guest_keep $((gr_max + 1)) drop \"$gr_out\" env LC_ALL=C timeout -k 5 \"$gr_t\" pct exec \"$gr_vm\" -- /bin/sh -c \"$gr_sh\""));
+                Assert.That(script, Does.Contain("qm guest exec \"$gr_vm\" --pass-stdin 1 --timeout \"$gr_t\" -- /bin/sh -c \"$gr_sh\""));
+                Assert.That(script, Does.Not.Contain("eval \"$gr_cmd\"").And.Not.Contain("sh -c $gr_cmd").And.Not.Contain("sh -c \"$gr_cmd\""));
                 Assert.That(NodeSshRules.MinVersion(NodeSshCommand.GuestRun), Is.EqualTo(39));
             });
         }

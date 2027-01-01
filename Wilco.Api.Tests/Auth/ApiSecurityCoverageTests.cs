@@ -20,6 +20,7 @@ using ModelContextProtocol.Server;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Mcp;
+using Wilco.Api.Mcp.Tools;
 
 namespace Wilco.Api.Tests.Auth;
 
@@ -114,11 +115,11 @@ public sealed partial class ApiSecurityCoverageTests
     public void TechnicalWebRole_ShouldOnlyOpenTheLocalPasswordCheck()
     {
         // The interface's role has neither rights nor scope (WilcoClaimsTransformation leaves it as is): it must only open the
-        // check of a local password and the trace of each local sign-in, then sign-in through an OpenID provider or through
+        // check of a local password, the trace of each local sign-in and the date of a sign-out (it only closes sessions), then sign-in through an OpenID provider or through
         // the directory: sign-in page buttons, start and return of a provider, directory password;
         // finally first launch: whether the database is empty, values suggested first, log code, "Finish", then the state of the
         // HTTPS certificate the interface serves (health endpoint); and the two relayed calls of a connector's "enroler"
-        // command, judged on the single-use enrollment token then the pickup ticket.
+        // command, judged on the single-use enrollment token then the pickup ticket; the same two of a module.
         var opened = Actions()
             .Where(a => Gates(a.Controller, a.Action).Any(g => (g.Roles ?? "").Split(',').Contains(UserRoles.WilcoWeb)))
             .Select(Name)
@@ -126,11 +127,29 @@ public sealed partial class ApiSecurityCoverageTests
 
         Assert.That(opened, Is.EquivalentTo(new[]
         {
-            "LocalAuthController.VerifyAsync", "LocalAuthController.RecordAsync", "SsoController.OptionsAsync", "SsoController.StartAsync",
+            "LocalAuthController.VerifyAsync", "LocalAuthController.RecordAsync", "LocalAuthController.SignOutAsync", "SsoController.OptionsAsync", "SsoController.StartAsync",
             "SsoController.CompleteAsync", "SsoController.DirectoryLoginAsync", "FirstLaunchController.GetAsync",
             "FirstLaunchController.DefaultsAsync", "FirstLaunchController.VerifyAsync", "FirstLaunchController.TestSignInAsync", "FirstLaunchController.CompleteAsync",
             "WebCertificateController.PutAsync", "WebCertificateController.DeleteAsync", "WebConfigurationController.Get", "EnrolementController.Submit", "EnrolementController.Collect",
+            "ModuleEnrolmentController.SubmitAsync", "ModuleEnrolmentController.CollectAsync",
             "WallDisplayController.GetAsync"
+        }));
+    }
+
+    [Test]
+    public void ActionsAllowedWithoutAudit_ShouldOnlyDisarmRevokeOrSignInAndOut()
+    {
+        // While the audit cannot be written, every other write is refused (AuditWritableFilter): nothing is added here without a decision.
+        var allowed = Actions().Where(a => a.Action.GetCustomAttribute<AllowedWithoutAuditAttribute>() is not null).Select(Name).ToList();
+
+        Assert.That(allowed, Is.EquivalentTo(new[]
+        {
+            "DatacentersController.DisarmAsync", "PbsController.DisarmAsync", "ClientsController.DisarmAsync", "LaboController.DisarmAsync",
+            "ApiTokensController.RevokeAsync", "ApiTokensAdminController.RevokeAsync", "ApiTokenMandatesController.WithdrawAsync",
+            "PrometheusCollectController.DeleteAsync", "PasskeysController.RemoveAsync", "PasskeysController.RemoveForAsync",
+            "WallsController.RevokeLinkAsync", "RightsController.RevokeAsync", "ViewAsController.StopAsync",
+            "LocalAuthController.SignOutAsync", "LocalAuthController.VerifyAsync", "LocalAuthController.RecordAsync",
+            "SsoController.StartAsync", "SsoController.CompleteAsync", "SsoController.DirectoryLoginAsync"
         }));
     }
 
@@ -426,37 +445,69 @@ public sealed partial class ApiSecurityCoverageTests
     }
     // ------------------------------------------------------------------ Base of the MCP tools
 
-    /// <summary>Controllers that only write in wilco (no call to Proxmox): their write tools have no arming to request.</summary>
-    private static readonly HashSet<string> _McpWilcoOnlyControllers = new(StringComparer.Ordinal)
-    {
-        "SondesController",
-        // Reverse proxies declared in Integrations and web links: nothing to Proxmox, no on-screen arming.
-        "ReverseProxyConfigController", "WebLinksController",
-        // Capacity plan, log alerts and report email: database only, no on-screen arming.
-        "LoadCapacityPlanController", "LogAlertsController", "ReportMailController",
-        // Notification rules and muting, recycle bin, webhooks and my SSH keys: database only, no on-screen arming.
-        "NotificationRulesController", "NotificationSilenceController", "TrashController", "WebhooksController", "MySshKeysController",
-        // Access to firewalls and UniFi controllers of the Network report: in the database, read-only towards them, no on-screen arming.
-        "NetworkAccessController",
-        // Appliances, tunnels and VLAN names of the Network report: database only, no on-screen arming.
-        "NetworkController",
-        // Team SSH keys (Settings): database only, no on-screen arming.
-        "CloudInitKeysController",
-        // AI key, configuration export and check, Grafana, integrations, Loki, settings, Prometheus collection:
-        // to the database, the vault or those services only, nothing to Proxmox, no on-screen arming.
-        "AiKeyController", "ConfigurationTransferController", "GrafanaController", "IntegrationsController", "LokiController", "PilotageSettingsController",
-        "SettingsController", "PrometheusCollectController",
-        // Operations catalog (template read from Semaphore) and registry partners: database only, no on-screen arming.
-        "ClientsCatalogController", "PartnersController",
-        // Application packages (Settings › Clients): archive downloaded by Semaphore and checksum in the database, nothing to Proxmox.
-        "AppPackagesController",
-    };
-
     /// <summary>
-    ///     Lab controllers: the lab service itself refuses an unarmed production datacenter (lab profiles do not have
-    ///     general arming, and arming by token is closed), with no arming in the tool, as on screen.
+    ///     Write tools that act without anyone's approval, by controller: they only write in wilco, its vault or a declared service. Listed one
+    ///     by one: a new tool, even on one of these controllers, is armed or added here on purpose.
     /// </summary>
-    private static readonly HashSet<string> _McpLaboControllers = new(StringComparer.Ordinal) { "LaboController", "LaboAdminController", "LaboExtensionRequestsController" };
+    private static readonly Dictionary<string, string[]> _McpWilcoOnlyTools = new(StringComparer.Ordinal)
+    {
+        ["SondesController"] = ["create_probe", "update_probe", "delete_probe", "set_probe_paused", "set_probe_vm_paused", "set_probe_alerts", "write_probe_config", "migrate_probe"],
+        // Reverse proxies declared in Integrations and web links: nothing to Proxmox.
+        ["ReverseProxyConfigController"] = ["add_reverse_proxy_config", "update_reverse_proxy_config", "delete_reverse_proxy_config", "read_reverse_proxy"],
+        ["WebLinksController"] = ["generate_web_link"],
+        // Capacity plan, log alerts and report email: database only.
+        ["LoadCapacityPlanController"] =
+        [
+            "save_load_capacity_plan_target", "remove_load_capacity_plan_target", "save_load_capacity_plan_reference", "remove_load_capacity_plan_reference"
+        ],
+        ["LogAlertsController"] = ["preview_log_alert", "create_log_alert", "update_log_alert", "delete_log_alert"],
+        ["ReportMailController"] = ["save_report_mail", "preview_report_mail", "values_report_mail", "test_report_mail"],
+        // Notification rules, end of a mute (muting itself is armed), recycle bin, webhooks: database only.
+        ["NotificationRulesController"] = ["save_notification_rule"],
+        ["NotificationSilenceController"] = ["clear_notification_silence"],
+        ["TrashController"] = ["restore_trash", "erase_trash", "empty_trash"],
+        ["WebhooksController"] = ["add_webhook", "update_webhook", "delete_webhook", "test_webhook_new", "test_webhook"],
+        // Access to firewalls and UniFi controllers of the Network report: in the database, read-only towards them.
+        ["NetworkAccessController"] =
+        [
+            "add_network_access_firewall", "update_network_access_firewall", "delete_network_access_firewall", "read_network_access_firewall",
+            "add_network_access_unifi", "update_network_access_unifi", "delete_network_access_unifi", "read_network_access_unifi"
+        ],
+        // Appliances, tunnels and VLAN names of the Network report: database only.
+        ["NetworkController"] =
+        [
+            "add_network_device", "update_network_device", "delete_network_device", "add_network_tunnel", "update_network_tunnel", "delete_network_tunnel",
+            "save_network_vlan"
+        ],
+        // AI key, configuration export and check, Grafana, integrations, Loki, settings, Prometheus collection:
+        // to the database, the vault or those services only, nothing to Proxmox.
+        ["AiKeyController"] = ["set_ai_key", "delete_ai_key"],
+        ["ConfigurationTransferController"] = ["export_configuration_transfer", "verify_configuration_transfer", "load_configuration_transfer_demo"],
+        ["GrafanaController"] = ["set_grafana_token", "push_grafana"],
+        ["IntegrationsController"] = ["save_integration", "test_integration"],
+        ["LokiController"] = ["set_loki_secret"],
+        ["PilotageSettingsController"] = ["set_pilotage_setting", "reset_pilotage_setting"],
+        ["SettingsController"] = ["set_setting", "reset_setting"],
+        ["PrometheusCollectController"] = ["delete_prometheus_collect"],
+        // Operations catalog (template read from Semaphore) and registry partners: database only.
+        ["ClientsCatalogController"] = ["create_client_catalog", "import_client_catalog", "update_client_catalog"],
+        ["PartnersController"] = ["create_partner", "update_partner", "attach_partner", "detach_partner", "delete_partner", "set_partner_servers"],
+        // Application packages (Settings › Clients): archive downloaded by Semaphore and checksum in the database, nothing to Proxmox.
+        ["AppPackagesController"] = ["add_app_package", "verify_app_package"],
+        // Lab: the lab service itself refuses an unarmed production datacenter (lab profiles do not have general arming, and arming by
+        // token is closed), with no arming in the tool, as on screen.
+        ["LaboController"] =
+        [
+            "reset_lab", "promote_lab", "create_lab_snapshot", "restore_lab_snapshot", "delete_lab_snapshot", "request_lab_extension", "skip_lab_shutdown",
+            "set_lab_options", "set_lab_note"
+        ],
+        ["LaboAdminController"] =
+        [
+            "save_lab_admin_settings", "add_lab_admin_template_access", "remove_lab_admin_template_access", "remove_lab_admin_template", "create_lab_admin_model",
+            "update_lab_admin_model", "delete_lab_admin_model", "save_lab_admin_quotas"
+        ],
+        ["LaboExtensionRequestsController"] = ["grant_lab_extension", "refuse_lab_extension"],
+    };
 
     /// <summary>Write tools of a controller that talks to Proxmox, without arming, with their reason.</summary>
     private static readonly Dictionary<string, string> _McpUnarmedWrites = new(StringComparer.Ordinal)
@@ -470,7 +521,6 @@ public sealed partial class ApiSecurityCoverageTests
         ["keep_relocation"] = "date du rappel de l'originale gardée seulement, rien vers Proxmox, sans armement à l'écran",
         // Database only, or refused over MCP.
         ["save_pbs_mute_card"] = "carte de gestion du PBS déclarée en base et au coffre, rien vers le PBS",
-        ["cancel_job"] = "job de l'application interrompu : plus aucune étape lancée, rien vers Proxmox ; sans armement à l'écran",
         ["ignore_health"] = "décision de la Santé en base, rien vers Proxmox",
         ["reactivate_health"] = "fin d'une décision de la Santé en base, rien vers Proxmox",
         ["ignore_report_pra_risk"] = "risque connu du PRA en base, rien vers Proxmox",
@@ -484,27 +534,22 @@ public sealed partial class ApiSecurityCoverageTests
         ["cifs_storage_shares"] = "partages d'un serveur SMB lus depuis un nœud (client en lecture) : rien n'est changé, POST pour le mot de passe",
         ["add_storage_with_key"] = "refusé par MCP après les contrôles : la clé générée par Proxmox ne se montre qu'une fois et ne passe jamais par un agent"
 ,
-        // PBS server declared, removed or tested in wilco only; purge preview computed, nothing written.
+        // PBS server declared or tested in wilco only; purge preview computed, nothing written.
         ["create_pbs"] = "serveur PBS enregistré dans wilco après une lecture de test, rien n'est écrit sur le PBS ; sans armement à l'écran",
-        ["delete_pbs"] = "serveur PBS retiré de wilco, rien n'est effacé sur le PBS ; sans armement à l'écran",
         ["test_pbs"] = "connexion lue (version, datastores), rien n'est écrit",
         ["preview_pbs_prune_job"] = "aperçu d'un job de purge calculé, rien n'est écrit sur le PBS",
         // A created profile is only written to the database (no. 71, datacenter 0); it goes to Proxmox when applied, armed.
         ["create_firewall_profile"] = "profil enregistré en base seulement, rien vers Proxmox avant son application",
         // The bulk CPU preview only computes; apply_cpu_bulk itself is armed.
         ["preview_cpu_bulk"] = "aperçu calculé du CPU en masse, rien n'est changé ; sans armement à l'écran",
-        // Deleting, pausing or resuming a schedule happens in the database, with no on-screen arming (checked again at the set time).
-        ["delete_planner"] = "programmation supprimée en base, rien vers Proxmox, sans armement à l'écran",
+        // Pausing a schedule happens in the database, with no on-screen arming: nothing runs any more.
         ["pause_planner"] = "programmation mise en pause en base, rien vers Proxmox, sans armement à l'écran",
-        ["resume_planner"] = "programmation reprise en base ; l'armement est revérifié à l'heure dite, comme à l'écran",
         // Database only, or reading of the management card; the service does not require arming.
         ["dismiss_maintenance_return"] = "retour des VM évacuées ignoré en base, rien vers Proxmox, sans armement dans le service",
-        ["cancel_maintenance_schedule"] = "programmation annulée en base, rien vers Proxmox ; droits revérifiés par le service",
         ["save_node_hardware_card"] = "carte de gestion enregistrée en base et au coffre, rien vers l'hôte ni Proxmox",
         ["test_node_hardware_card"] = "carte de gestion lue sans rien enregistrer ni changer",
         // The maintenance SSH key and its fingerprints live in wilco; the test runs "check" (read-only).
         ["create_node_ssh_key"] = "clé créée dans wilco (la privée n'en sort jamais), rien vers un nœud ; sans armement à l'écran",
-        ["delete_node_ssh_key"] = "clé et empreintes retirées de wilco, rien vers un nœud ; sans armement à l'écran",
         ["forget_node_ssh_host"] = "empreinte retenue oubliée dans wilco, rien vers le nœud ; sans armement à l'écran",
         ["test_node_ssh"] = "commande « check » du script, lecture seule (empreinte retenue la première fois) ; sans armement à l'écran",
         // Key and connection of a Docker host, compose read at an address: no on-screen arming (the service does not arm).
@@ -512,17 +557,14 @@ public sealed partial class ApiSecurityCoverageTests
         ["save_docker_host"] = "connexion enregistrée en base après un essai en lecture (docker version), sans armement à l'écran",
         ["try_docker_host"] = "essai en lecture (docker version, piles, empreinte), rien n'est gardé",
         ["test_docker_host"] = "essai en lecture de la connexion enregistrée, empreinte retenue la première fois",
-        ["forget_docker_host"] = "connexion oubliée en base, rien ne change sur la VM ; nom recopié",
         ["compose_docker_host_url"] = "compose.yaml lu à une adresse http(s), rien n'est écrit",
-        // Datacenter declared, colored, removed or tested in wilco only; token rights read; address tested.
+        // Datacenter declared, colored or tested in wilco only; token rights read; address tested.
         ["create_datacenter"] = "datacenter enregistré dans wilco après une lecture de test, rien n'est écrit dans Proxmox ; sans armement à l'écran",
-        ["delete_datacenter"] = "datacenter retiré de wilco, rien n'est changé dans Proxmox ; sans armement à l'écran, nom recopié",
         ["set_datacenter_color"] = "couleur en base, rien vers Proxmox",
         ["test_datacenter"] = "connexion lue (version, nœuds), rien n'est écrit",
         ["start_datacenter_token_rights"] = "droits du jeton lus (lecteur du datacenter), rien n'est écrit",
         ["test_public_address"] = "adresse appelée depuis le serveur, rien n'est changé",
         // Registry and deployment wizard in the database and in Semaphore; the service does not require arming (neither does the screen).
-        ["deploy_client_deploy"] = "environnement Semaphore, fiche inactive et tâche du déploiement ; rien vers Proxmox par wilco, sans armement dans le service",
         ["abandon_client_deploy"] = "environnement Semaphore et fiche retirés ; pool déjà dans Proxmox : refusé ; sans armement dans le service",
         ["import_client_registry"] = "fiches créées en base depuis les pools lus, rien n'est écrit dans Proxmox",
         ["import_client_registry_semaphore"] = "fiches créées en base depuis les environnements Semaphore lus",
@@ -574,48 +616,70 @@ public sealed partial class ApiSecurityCoverageTests
     }
 
     [Test]
-    public void EveryWritingMcpTool_OnAProxmoxController_ShouldRunArmed()
+    public void EveryWritingMcpTool_ShouldRunArmedOrBeListed()
     {
-        // A tool that writes through a controller facing Proxmox goes through gate.RunArmedAsync (arming link in production), itself
-        // or via a method that calls it; otherwise it is noted with its reason.
+        // A tool that writes goes through gate.RunArmedAsync (arming link in production), itself or via a method that calls it; otherwise
+        // it is listed: acting without anyone's approval is a choice, never an oversight. A call is that of the class itself, of one it inherits or
+        // of the shared steps: several classes have a "RunAsync" or a "WriteAsync", only some of which ask for the approval.
         var files = Directory.GetFiles(Path.Combine(RepositoryRoot(), "Wilco.Api", "Mcp"), "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText).ToList();
         var bodies = files.SelectMany(MethodBodies).ToList();
-        var armed = new HashSet<string>(StringComparer.Ordinal);
-        while (bodies.Where(b => !armed.Contains(b.Name) && (b.Body.Contains("RunArmedAsync(", StringComparison.Ordinal)
-                                                             || armed.Any(h => b.Body.Contains(h + "(", StringComparison.Ordinal))))
-               .Select(b => b.Name).ToList() is { Count: > 0 } more)
+        var parents = typeof(InfraMcpGate).Assembly.GetTypes().Where(t => t.IsClass).GroupBy(t => t.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().BaseType?.Name, StringComparer.Ordinal);
+        var armed = new HashSet<(string Class, string Name)>();
+        while (bodies.Where(b => !armed.Contains((b.Class, b.Name)) && (b.Body.Contains("RunArmedAsync(", StringComparison.Ordinal) || armed.Any(h => Calls(b.Class, b.Body, h))))
+               .Select(b => (b.Class, b.Name)).ToList() is { Count: > 0 } more)
             armed.UnionWith(more);
 
         var writes = InfraTools().Where(t => !t.Info.ReadOnly).Select(t => (Name: t.Info.Name!, t.Tool, Mirror: t.Tool.GetCustomAttribute<McpMirrorAttribute>()!)).ToList();
         var unarmed = writes
-            .Where(t => !_McpWilcoOnlyControllers.Contains(t.Mirror.Controller.Name) && !_McpLaboControllers.Contains(t.Mirror.Controller.Name)
-                        && !_McpUnarmedWrites.ContainsKey(t.Name))
-            .Where(t => !armed.Contains(t.Tool.Name))
-            .Select(t => $"{t.Name} ({t.Mirror.Controller.Name})").ToList();
+            .Where(t => !armed.Contains((t.Tool.DeclaringType!.Name, t.Tool.Name)))
+            .Select(t => (t.Name, Controller: t.Mirror.Controller.Name)).ToList();
+        var listed = _McpWilcoOnlyTools.SelectMany(c => c.Value.Select(name => (Name: name, Controller: c.Key))).ToList();
 
         Assert.Multiple(() =>
         {
-            Assert.That(armed, Does.Contain("StartGuestAsync").And.Contain("CreateVmAsync"), "lecture des sources");
-            Assert.That(unarmed, Is.Empty, "outil d'écriture sans RunArmedAsync : l'armer, ou le noter avec sa raison");
-            Assert.That(_McpUnarmedWrites.Keys.Except(writes.Select(w => w.Name)), Is.Empty, "ligne devenue inutile");
+            Assert.That(armed.Select(a => a.Name), Does.Contain("StartGuestAsync").And.Contain("CreateVmAsync"), "lecture des sources");
+            Assert.That(unarmed.Except(listed).Where(t => !_McpUnarmedWrites.ContainsKey(t.Name)), Is.Empty,
+                "outil d'écriture sans RunArmedAsync : l'armer, ou le noter avec sa raison");
+            Assert.That(listed.Except(unarmed).Select(t => t.Name).Concat(_McpUnarmedWrites.Keys.Except(unarmed.Select(t => t.Name))), Is.Empty,
+                "ligne devenue inutile, ou outil armé depuis");
         });
+
+        bool Calls(string caller, string body, (string Class, string Name) helper)
+        {
+            if (!body.Contains(helper.Name + "(", StringComparison.Ordinal))
+                return false;
+            var own = helper.Class == nameof(SensitiveMcpSteps);
+            for (var type = caller; type is not null && !own; type = parents.GetValueOrDefault(type))
+                own = type == helper.Class;
+            return (own && Regex.IsMatch(body, $@"(?<![\w.]){helper.Name}\(", RegexOptions.None, TimeSpan.FromSeconds(1)))
+                   || body.Contains($"{helper.Class}.{helper.Name}(", StringComparison.Ordinal);
+        }
     }
 
-    /// <summary>Methods of a source file: name and body (from the declaration to the next member).</summary>
-    private static IEnumerable<(string Name, string Body)> MethodBodies(string source)
+    /// <summary>
+    ///     Methods of a source file: class, name and body (from the declaration to the next member), without the calls on a Docker host that name no
+    ///     action to approve.
+    /// </summary>
+    private static IEnumerable<(string Class, string Name, string Body)> MethodBodies(string source)
     {
+        source = source.Replace("OnHostAsync(datacenter, vmId, null,", "", StringComparison.Ordinal);
+        var classes = ClassStart().Matches(source);
         var starts = MethodStart().Matches(source);
         for (var i = 0; i < starts.Count; i++)
         {
             var from = starts[i].Index + starts[i].Length;
             var rest = source[from..];
             var end = NextMember().Match(rest);
-            yield return (starts[i].Groups[1].Value, end.Success ? rest[..end.Index] : rest);
+            yield return (classes.LastOrDefault(c => c.Index < starts[i].Index)?.Groups[1].Value ?? "", starts[i].Groups[1].Value, end.Success ? rest[..end.Index] : rest);
         }
     }
 
     [GeneratedRegex(@"^    (?:public|private|internal|protected)[^\n=]*?\b(\w+)(?:<[^>\n]*>)?\(", RegexOptions.Multiline)]
     private static partial Regex MethodStart();
+
+    [GeneratedRegex(@"^(?:\w+ )*class (\w+)", RegexOptions.Multiline)]
+    private static partial Regex ClassStart();
 
     [Test]
     public void ToolsList_WhenEveryToolIsVisible_ShouldStayUnderTheBudget()

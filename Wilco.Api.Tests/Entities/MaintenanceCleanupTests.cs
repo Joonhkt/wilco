@@ -164,4 +164,46 @@ public sealed class MaintenanceCleanupTests
         Label = label, State = resolution is null ? state : JobState.Ok,
         Manual = new JobManualActionDto { Instruction = label, Command = command, Resolution = resolution }
     };
+
+
+    [TestCase(JobState.Error, true)]
+    [TestCase(JobState.Ok, false)]
+    public void Pending_WhenBackupsWerePaused_ShouldAskToTurnThemBackOnUnlessResumed(JobState resumed, bool left)
+    {
+        var paused = Step(Messages.Maintenance_Step_BackupsPause, JobState.Ok, string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Maintenance_BackupsPaused, "nuit"));
+
+        Assert.That(MaintenanceCleanup.Pending(Job(JobState.Error, paused, Step(Messages.Maintenance_Step_BackupsResume, resumed, null))).Select(l => l.Instruction),
+            Is.EqualTo(left ? new[] { Messages.Maintenance_Cleanup_Backups } : []));
+    }
+
+    [Test]
+    public void LeftNoout_WhenTheClusterWasStoppedOnItsSecondServer_ShouldReadTheLastStep()
+    {
+        JobStepDto At(int index, string label, string message) => Step(label, JobState.Ok, message) with { Index = index };
+        JobStepDto[] steps =
+        [
+            At(1, Messages.Maintenance_Step_NooutSet, Messages.Maintenance_NooutSet), At(5, Messages.Maintenance_Step_NooutUnset, Messages.Maintenance_NooutUnset),
+            At(9, Messages.Maintenance_Step_NooutSet, Messages.Maintenance_NooutSet)
+        ];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(MaintenanceCleanup.LeftNoout(Job(JobState.Cancelled, steps)), Is.True, "posé à nouveau pour le second serveur");
+            Assert.That(MaintenanceCleanup.LeftNoout(Job(JobState.Ok, steps[..2])), Is.False);
+        });
+    }
+
+    [Test]
+    public void Covers_WhenTheMaintenanceIsOfTheClusterOrOfTheNode_ShouldBeTrueOnlyThen()
+    {
+        var job = Job(JobState.Ok);
+        Assert.Multiple(() =>
+        {
+            Assert.That(MaintenanceCleanup.Covers(job with { Origin = MaintenancePlanner.WizardPath("dc", MaintenancePlanner.ClusterChoice, MaintenancePlanner.PresetReboot) }, "pve1"), Is.True);
+            Assert.That(MaintenanceCleanup.Covers(job with { Origin = AppLinks.Datacenter(job.DatacenterId) }, "pve1"), Is.True, "lancée depuis la page du datacenter");
+            Assert.That(MaintenanceCleanup.Covers(job with { Origin = MaintenancePlanner.WizardPath("dc", "pve1") }, "pve1"), Is.True);
+            Assert.That(MaintenanceCleanup.Covers(job with { Origin = MaintenancePlanner.WizardPath("dc", "pve2") }, "pve1"), Is.False);
+            Assert.That(MaintenanceCleanup.Covers(job with { Origin = null }, "pve1"), Is.False);
+        });
+    }
 }

@@ -262,8 +262,8 @@ A pool holds VM disks or objects, a CephFS holds files. This section goes from c
 - **Edit the pool** (pencil) changes the copies, the minimum to write, the target ratio, the autoscaler and the rule. The name does not change. The window warns you if the copies go down and says how much data moves.
 - The minimum to write cannot be raised to the number of copies from 2 copies up: the slightest failure would freeze writes.
 - A new rule is refused while Ceph is not healthy, if it is not of the pool's type or if it cannot place every copy.
-- **Destroy** (bin) asks for the name. It is refused for an internal pool, a pool of a CephFS, a pool that holds VM disks and a CephFS still declared as a storage.
-- For an empty pool, you can **Also remove the related storage**. Proxmox requires destruction to be allowed: {app} allows it through the SSH key for the time of the action.
+- **Destroy** (bin) asks for the name. It is refused for an internal pool, a pool of a CephFS, a pool that holds VM disks and a CephFS still declared as a storage. It is also refused if another datacenter uses it, or if its storages cannot be read.
+- For an empty pool, you can **Also remove the related storage**. Proxmox requires destruction to be allowed: {app} allows it through the SSH key for the time of the action. If a restart cuts the action, [Health](sante.md) says that destruction is still allowed and offers **Forbid again**.
 
 ## CRUSH rules {#regles-crush}
 
@@ -462,7 +462,16 @@ Look up here the code shown when you hover over an alert. Each message is explai
 
 ### POOL_NO_REDUNDANCY
 
-**A pool has a single copy.** Set it to 3 with **Edit the pool**, or `ceph osd pool set <pool> size 3`.
+**A pool has a single copy.** **Go to 3 copies**, in [Health](sante.md), does it in the safe order: 3 copies with a minimum of 1, wait for the copies, then a minimum of 2. By hand:
+
+```sh
+ceph osd pool set <pool> size 3
+ceph osd pool set <pool> min_size 1
+# once Ceph is back to HEALTH_OK
+ceph osd pool set <pool> min_size 2
+```
+
+A minimum of 2 set too early blocks the VMs of the pool until the copy ends. {app} refuses without 3 nodes with an OSD in service, or without enough room.
 
 ## Required rights {#droits}
 

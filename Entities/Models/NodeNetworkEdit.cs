@@ -39,6 +39,18 @@ public sealed record NodeNetworkStateDto
 
     /// <summary>Why "Apply" is refused straight away (maintenance key missing, script too old), otherwise null.</summary>
     public string? ApplyBlocked { get; init; }
+
+    /// <summary>Why "Apply" is refused as long as HA would restart nodes if the change cut this one off; read only when changes are pending.</summary>
+    public string? HaBlocked { get; init; }
+
+    /// <summary><see cref="HaBlocked" /> ends once the HA resources have left the node: its maintenance is proposed.</summary>
+    public bool EvacuateFirst { get; init; }
+}
+
+/// <summary>"Apply" of a node's network: pending changes shown (<see cref="NodeNetworkStateDto.Changes" />), refused if they changed since; null: nothing shown.</summary>
+public sealed record NodeNetworkApplyShownRequest
+{
+    public string? Shown { get; init; }
 }
 
 /// <summary>Automatic rollback in progress: applied at <see cref="AppliedAt" />, the old configuration comes back by itself at <see cref="RevertAt" />.</summary>

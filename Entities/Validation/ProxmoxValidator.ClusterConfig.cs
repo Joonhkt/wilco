@@ -32,7 +32,7 @@ public static partial class ProxmoxValidator
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 128)
             return Messages.Validation_Schedule;
-        var text = value.Trim().ToLowerInvariant();
+        var text = ProxmoxCalendar.Short(value);
         if (_CalendarWords.Contains(text, StringComparer.Ordinal))
             return null;
         var tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);

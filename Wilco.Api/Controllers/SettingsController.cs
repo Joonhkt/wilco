@@ -19,7 +19,7 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.ManageSettings)]
 [Function(Capabilities.SettingsManage)]
-public sealed class SettingsController(ISettingsService settings, ICurrentUserAccessor users) : ControllerBase
+public sealed class SettingsController(ISettingsService settings, ICurrentUserAccessor users, IPasskeyService passkeys) : ControllerBase
 {
     /// <summary>All the settings, with their value in use and where it comes from.</summary>
     /// <response code="200">Settings.</response>
@@ -30,12 +30,34 @@ public sealed class SettingsController(ISettingsService settings, ICurrentUserAc
     /// <summary>Saves the value of a setting (validated: type, bounds, choices).</summary>
     /// <response code="200">Setting saved.</response>
     /// <response code="400">Invalid value.</response>
+    /// <response code="403">Production arming by passkey switched off without the signature of an administrator passkey.</response>
     /// <response code="404">Unknown setting.</response>
     [HttpPut("{key}")]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<SettingDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<SettingDto>>> SetAsync(string key, [FromBody] SettingUpdateRequest request, CancellationToken ct) =>
-        Ok(ApiResponse<SettingDto>.Ok(await settings.SetAsync(SettingsConcurrency.Checked(settings, Generic(key), request), request.Value, users.Current, ct)));
+        Ok(ApiResponse<SettingDto>.Ok(await settings.SetAsync(SettingsConcurrency.Checked(settings, Generic(key), request), request.Value, users.Current, ct,
+            request.Signature)));
+
+    /// <summary>
+    ///     Challenge to switch off "Production arming by passkey": an administrator passkey of the caller signs this gesture, once; the answer
+    ///     goes in the <c>signature</c> of the save.
+    /// </summary>
+    /// <response code="200">Challenge, valid two minutes.</response>
+    /// <response code="403">No active administrator passkey for this person.</response>
+    [NotByToken]
+    [HttpPost("production-passkey/challenge")]
+    [EnableRateLimiting("strict")]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto>>> ProductionPasskeyOffChallengeAsync(CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyChallengeDto>.Ok(await passkeys.SwitchOffChallengeAsync(users.Current, ct)));
+
+    /// <summary>What "Production arming by passkey" would change for the schedules already approved: how many go on, which ones have to be signed.</summary>
+    /// <response code="200">Number and names.</response>
+    [HttpGet("production-passkey/schedules")]
+    [ProducesResponseType(typeof(ApiResponse<PasskeySchedulesDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeySchedulesDto>>> ProductionPasskeySchedulesAsync([FromServices] ISchedulePasskeys schedules, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeySchedulesDto>.Ok(await schedules.PreviewAsync(ct)));
 
     /// <summary>Goes back to the value of the server configuration, or to the default.</summary>
     /// <response code="200">Setting reset.</response>

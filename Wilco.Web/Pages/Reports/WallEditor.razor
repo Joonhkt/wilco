@@ -120,7 +120,7 @@ else if (_Wall is not null)
         @Gallery()
     }
 
-    <section class="wc-stage @(Dragging ? "wc-dragging" : "")" aria-label="@T("Page {0} du mur", _EditPage + 1)" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+    <section class="wc-stage @(Dragging ? "wc-dragging" : "")" aria-label="@T("Page {0} du mur", _EditPage + 1)" data-drag-items>
         <WallBoard Wall="Draft" Preview="true" Bare="true" FixedPage="_EditPage" Frame="@(f => ModFrame(f))" ColumnEnd="@(slot => ColumnEnd(slot))"/>
         @if (_Blocks.Count == 0)
         {
@@ -681,7 +681,7 @@ else if (_Wall is not null)
     private RenderFragment Gallery() => __builder =>
     {
         var found = Found.ToList();
-        <section class="wc-gallery" aria-label="@T("Ajouter un bloc")" data-own-enter @onkeydown="OnGalleryKey" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+        <section class="wc-gallery" aria-label="@T("Ajouter un bloc")" data-own-enter @onkeydown="OnGalleryKey" data-drag-items>
             <label class="wc-search">
                 <i class="bi bi-search" aria-hidden="true"></i>
                 <input type="search" class="form-control form-control-sm" placeholder="@T("Chercher un bloc : CPU, sauvegarde, Ceph")" aria-label="@T("Chercher un bloc")" value="@_Query"

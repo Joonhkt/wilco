@@ -22,7 +22,8 @@ namespace Wilco.Api.Mcp.Tools;
 ///     datastores (garbage collection, verification, prune, groups, backups, namespaces, creation), jobs, remotes and sync between two PBS.
 ///     Each tool takes over the checks of its PbsController action (<see cref="McpMirrorAttribute" />: roles, function on the server or
 ///     the datastore, key limit, rate limit, refusals audited), then the arming of the PBS as on screen (test or armed PBS: acts; production:
-///     the request link, object named), and calls the same service. Adding, removing or testing a server only writes in wilco (no arming).
+///     the request link, object named), and calls the same service. Adding or testing a server only writes in wilco (no arming); removing a
+///     production one or changing its connection asks a person first.
 /// </summary>
 [McpServerToolType]
 [Authorize(Roles = UserRoles.ReadInventory)]
@@ -32,6 +33,7 @@ internal sealed partial class SPbsMcpTools(
     IPbsServerService servers,
     IPbsService pbs,
     IPbsHostService host,
+    IPbsScope reach,
     ILogger<SPbsMcpTools> logger)
 {
     private const string PbsHelp = "PBS server id or name (see list_pbs).";
@@ -73,7 +75,7 @@ internal sealed partial class SPbsMcpTools(
         });
 
     [McpServerTool(Name = "update_pbs", Title = "Edit a PBS server", Destructive = false, Idempotent = true, OpenWorld = true)]
-    [Description("Edit a PBS server (omitted values are kept; a changed connection is tested first). Taking a production PBS out of production needs arming." +
+    [Description("Edit a PBS server (omitted values are kept; a changed connection is tested first). Out of production, or a new connection of a production one, needs arming." +
                  Arming)]
     [McpMirror(typeof(PbsController), nameof(PbsController.UpdateAsync))]
     public Task<string> UpdatePbsAsync([Description(PbsHelp)] [Required] [MaxLength(64)] string id,
@@ -103,15 +105,18 @@ internal sealed partial class SPbsMcpTools(
                 return InfraMcpRules.Done(F(Messages.Mcp_SPbs_Server, saved.Name), InfraMcpRules.DatacenterSheet(saved));
             }
 
-            // Like the screen: only "take out of production" requires arming the server; any other change is saved.
-            return current.Protection == DatacenterProtection.Production && request.Protection != DatacenterProtection.Production
-                ? await gate.RunArmedAsync([Gesture(server, TokenArmingRules.PbsEdit, server.Name)], () => RefusedAsAuditedAsync(Save), ct)
-                : await RefusedAsAuditedAsync(Save);
+            // A production taken out of production or whose connection changes: a person agrees first; any other change is saved.
+            List<McpGesture> gestures = [];
+            if (current.Protection == DatacenterProtection.Production && request.Protection != DatacenterProtection.Production)
+                gestures.Add(Gesture(server, TokenArmingRules.PbsEdit, server.Name));
+            if (InfraMcpRules.ConnectionChange(current, request) is { } change)
+                gestures.Add(Gesture(server, TokenArmingRules.PbsConnection, change));
+            return await gate.RunArmedAsync(gestures, () => RefusedAsAuditedAsync(Save), ct);
         });
 
     [McpServerTool(Name = "delete_pbs", Title = "Remove a PBS server", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Remove a PBS server from the app (nothing is deleted on the PBS); refused while a datacenter storage uses it. " +
-                 "Ask the user to type the PBS name and pass it as confirmName.")]
+                 "Ask the user to type the PBS name and pass it as confirmName." + Arming)]
     [McpMirror(typeof(PbsController), nameof(PbsController.DeleteAsync))]
     public Task<string> DeletePbsAsync([Description(PbsHelp)] [Required] [MaxLength(64)] string id,
         [Description("The PBS name, " + Typed)] [Required] [MaxLength(64)] string confirmName, CancellationToken ct = default) =>
@@ -119,12 +124,11 @@ internal sealed partial class SPbsMcpTools(
         {
             var server = await ServerAsync(id, null, ct);
             Confirm(confirmName, server.Name);
-            await RefusedAsAuditedAsync(async () =>
+            return await ArmedAsync(server, TokenArmingRules.PbsDelete, server.Name, async () =>
             {
                 await servers.DeleteAsync(server.Id, gate.User, ct);
-                return true;
-            });
-            return F(Messages.Mcp_SPbs_Deleted, server.Name);
+                return F(Messages.Mcp_SPbs_Deleted, server.Name);
+            }, ct);
         });
 
     [McpServerTool(Name = "test_pbs", Title = "Test a PBS connection", Destructive = false, Idempotent = true, OpenWorld = true)]
@@ -219,14 +223,14 @@ internal sealed partial class SPbsMcpTools(
         });
 
     [McpServerTool(Name = "run_pbs_groups", Title = "Act on PBS backup groups", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Delete, verify, prune, protect, unprotect or give back to their owner backup groups of a datastore (vm/100): a job. Delete: the group " +
-                 "or the group count typed as confirmName." + Arming)]
+    [Description("Delete, verify, prune, protect, unprotect or change the owner of backup groups (vm/100): a job. Delete: a first call says how " +
+                 "to write them in the second one, with confirmName." + Arming)]
     [McpMirror(typeof(PbsController), nameof(PbsController.RunGroupsAsync))]
     public Task<string> RunPbsGroupsAsync([Description(PbsHelp)] [Required] [MaxLength(64)] string id,
         [Description(StoreHelp)] [Required] [MaxLength(64)] string store,
         [Description("What to do.")] [Required] [AllowedValues(nameof(PbsGroupAction.Delete), nameof(PbsGroupAction.Verify), nameof(PbsGroupAction.ChangeOwner),
             nameof(PbsGroupAction.Protect), nameof(PbsGroupAction.Unprotect), nameof(PbsGroupAction.Prune))] string action,
-        [Description("Groups: type/id, e.g. vm/100.")] [Required] [MaxLength(100)] string[] groups,
+        [Description("Groups: type/id, e.g. vm/100. Delete: as the first call wrote them, e.g. vm/100@12@1793700000.")] [Required] [MaxLength(100)] string[] groups,
         [Description(NsHelp)] [MaxLength(128)] string? ns = null,
         [Description("Delete only: the group, or the number of groups, " + Typed)] [MaxLength(64)] string? confirmName = null,
         CancellationToken ct = default) =>
@@ -235,6 +239,15 @@ internal sealed partial class SPbsMcpTools(
             var server = await ServerAsync(id, store, ct);
             var refs = InfraMcpRules.PbsGroups(groups, ns ?? "") ?? throw new McpException(F(Messages.Mcp_SPbs_BadGroup, string.Join(' ', groups)));
             var kind = Enum.Parse<PbsGroupAction>(action);
+            // Like a prune: what the person saw is what goes.
+            if (kind == PbsGroupAction.Delete && refs.Any(r => r.SeenCount is null))
+            {
+                var content = await pbs.GetContentAsync(server.Id, store.Trim(), true, ct);
+                var held = (await reach.ReachAsync(Capabilities.PbsOperate, ct)).Groups(server.Id, store.Trim(), content.Groups);
+                var (ask, missing) = InfraMcpRules.PbsGroupsAsk(refs, held);
+                return missing is null ? ask : throw new McpException(F(Messages.Pbs_Delete_NotFound, missing, store.Trim()));
+            }
+
             var what = F(Messages.Mcp_SPbs_Groups, store.Trim(), string.Join(' ', refs.Select(r => $"{r.BackupType}/{r.BackupId}")));
             return await ArmedAsync(server, InfraMcpRules.PbsGroupGesture(kind), $"{store.Trim()} {InfraMcpRules.PbsGroupNames(refs)}", async () =>
                 InfraMcpRules.Job(what, await pbs.RunGroupsAsync(server.Id, store.Trim(),

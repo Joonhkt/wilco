@@ -33,6 +33,11 @@ public static class ProxmoxSettings
         "Temps laissé au bouton Tester d'un datacenter ou d'un PBS.",
         SettingType.Integer, "15", Min: 2, Max: 120, Unit: "s", Order: 20);
 
+    public static readonly SettingDefinition OtherWilcoHours = new(
+        "proxmox.ajout.autre-wilco", SettingGroups.Proxmox, "Ajout d'un Proxmox : autre {app} actif",
+        "Un autre {app} y a agi depuis moins de temps : l'ajout demande une confirmation. Au-delà, un avertissement.",
+        SettingType.Integer, "24", Min: 1, Max: 720, Unit: "h", Order: 25);
+
     public static readonly SettingDefinition ConnectTimeoutSeconds = new(
         "proxmox.connexion.delai", SettingGroups.Proxmox, "Délai d'ouverture d'une connexion",
         "Temps laissé à un nœud pour accepter une connexion.",

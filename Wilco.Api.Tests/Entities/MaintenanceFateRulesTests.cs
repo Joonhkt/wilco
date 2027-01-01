@@ -76,14 +76,13 @@ public sealed class MaintenanceFateRulesTests
         {
             Assert.Multiple(() =>
             {
-                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Asked, false), Is.True);
-                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Blocks, false), Is.True);
-                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Blocks, true), Is.False, "« Laisser » choisi : plus rien à décider");
-                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.ShutDown, false), Is.False, "le choix global répond");
-                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Retried, false), Is.False);
+                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Asked), Is.True);
+                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Blocks), Is.True);
+                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.ShutDown), Is.False, "le choix global répond");
+                Assert.That(MaintenanceFateRules.Pending(MaintenanceBlockerOutcome.Retried), Is.False);
                 // "Evacuate", a VM that will stay by default: the card stays open, "Test, then launch" does not wait for it.
-                Assert.That(MaintenanceFateRules.Unanswered(MaintenanceBlockerOutcome.StaysPartial, false), Is.True);
-                Assert.That(MaintenanceFateRules.Unanswered(MaintenanceBlockerOutcome.StaysRunning, false), Is.False, "« Laisser » choisi");
+                Assert.That(MaintenanceFateRules.Unanswered(MaintenanceBlockerOutcome.StaysPartial), Is.True);
+                Assert.That(MaintenanceFateRules.Unanswered(MaintenanceBlockerOutcome.StaysRunning), Is.False, "« Laisser » choisi");
             });
         }
 

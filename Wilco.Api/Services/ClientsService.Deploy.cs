@@ -21,6 +21,9 @@ namespace Wilco.Api.Services;
 /// </summary>
 internal sealed partial class ClientsService
 {
+    /// <summary>Numbers (VLAN, VMID) computed then taken by one deployment at a time.</summary>
+    private static readonly SemaphoreSlim _Deploying = new(1, 1);
+
     public async Task<ClientDeploySetupDto> GetDeploySetupAsync(EffectiveAccessDto access, CancellationToken ct) =>
         (await ReadDeploySetupAsync(access, ct)).Dto;
 
@@ -39,7 +42,6 @@ internal sealed partial class ClientsService
         request = Normalize(request);
         if (ClientOperationValidator.Deploy(request, ClientOperationRules.Asked(setup.Operation.Parameters)) is { } error)
             throw ApiException.Validation(error);
-        var plan = await PlanAsync(setup, request, ct);
         var operation = setup.Operation;
         var datacenter = setup.Datacenter;
 
@@ -52,43 +54,12 @@ internal sealed partial class ClientsService
             return refusal;
         }
 
-        if (plan.Collisions.Count > 0)
-        {
-            throw await RefuseAsync(ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_Collisions,
-                string.Join(" ", plan.Collisions.Select(c => c.Message)))));
-        }
-
-        if (ClientOperationRules.RequiresRetype(operation.Confirmation) && !ConfirmNameRules.Matches(request.ConfirmCode, request.Code))
-            throw await RefuseAsync(ApiException.ConfirmationRequired(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_Retype, request.Code)));
-
-        // 1. Client's Semaphore environment (its variables: code, pool, VLAN, VM…), without secrets.
-        SemaphoreEnvironmentDto environment;
-        try
-        {
-            environment = await semaphore.CreateEnvironmentAsync(setup.Project, request.Code, JsonNode.Parse(plan.VariablesJson)!.ToJsonString(), ct);
-        }
-        catch (ApiException ex)
-        {
-            throw await RefuseAsync(ex);
-        }
-
-        // 2. Registry record, inactive until the deployment has succeeded.
-        ClientDto client;
-        try
-        {
-            var version = ClientOperationRules.Value(request.Values, settings.GetText(ClientChecksSettings.VersionVariable));
-            client = await registry.CreateDeployingAsync(new ClientUpsertRequest
-            {
-                Code = request.Code, Name = request.Name, DatacenterId = datacenter.Id, Pool = plan.Pool, SemaphoreProjectId = setup.Project,
-                SemaphoreEnvironmentId = environment.Id, AppVersion = version.Length > 0 && ClientValidator.Version(version) is null ? version : null,
-                Active = false
-            }, user, ct);
-        }
-        catch (ApiException ex)
-        {
-            throw await RefuseAsync(new ApiException(ex.Code, string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_EnvironmentLeft, ex.Message,
-                environment.Name, environment.Id), ex.StatusCode));
-        }
+        arming.RequireForKey(user, datacenter);
+        // Code reserved until the task is recorded: neither another deployment nor an action of its new record in between.
+        using var reservation = sequences.TryReserve(request.Code)
+                                ?? throw await RefuseAsync(ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientLock_Error_Busy, request.Name,
+                                    Messages.ClientLock_Launching)));
+        var (plan, environment, client) = await PrepareDeployAsync(setup, request, user, RefuseAsync, ct);
 
         // 3. Deployment task, with the client's environment and the parameters entered.
         var values = ClientOperationRules.Display(operation.Parameters, request.Values);
@@ -106,14 +77,77 @@ internal sealed partial class ClientsService
         }
 
         var run = await RecordRunAsync(client, datacenter, ClientRunKind.Deploy, operation, task, environment.Id, user, values, null, CancellationToken.None);
-        await RememberNumberAsync(run, await audit.LogAsync(user, AuditActions.ClientDeploy, AuditEntityTypes.Client, client.Code, new AuditContext
-        {
-            EntityName = client.Name, Datacenter = datacenter,
-            Detail = AuditDetail.Of(nameof(Messages.ClientDeploy_Audit_Launched), environment.Name, environment.Id, plan.Pool,
-                         ObjectList.Block(plan.Vms.Select(v => $"{v.Name} ({v.VmId})")), plan.Vlan?.ToString(CultureInfo.InvariantCulture) ?? "-", task.Id)
-                     + (values.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + ClientOperationRules.DisplayLine(values))
-        }));
+        await TraceLaunchAsync(user, AuditActions.ClientDeploy, client, datacenter, operation.TemplateName, task, run,
+            AuditDetail.Of(nameof(Messages.ClientDeploy_Audit_Launched), environment.Name, environment.Id, plan.Pool,
+                ObjectList.Block(plan.Vms.Select(v => $"{v.Name} ({v.VmId})")), plan.Vlan?.ToString(CultureInfo.InvariantCulture) ?? "-", task.Id)
+            + (values.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + ClientOperationRules.DisplayLine(values)));
         return new ClientDeployResultDto { Client = client, Run = run.ToDto(canStop: true) };
+    }
+
+    /// <summary>
+    ///     Plan computed again and confirmed, then the two things that take its numbers: the client's Semaphore environment and its inactive record.
+    ///     One deployment at a time: two launches of the same second would otherwise compute the same VLAN and VMIDs.
+    /// </summary>
+    private async Task<(ClientDeployPlanDto Plan, SemaphoreEnvironmentDto Environment, ClientDto Client)> PrepareDeployAsync(DeploySetup setup,
+        ClientDeployRequest request, AppUser user, Func<ApiException, Task<ApiException>> refuseAsync, CancellationToken ct)
+    {
+        var operation = setup.Operation;
+        var datacenter = setup.Datacenter;
+        await _Deploying.WaitAsync(ct);
+        try
+        {
+            var plan = await PlanAsync(setup, request, ct);
+            if (plan.Collisions.Count > 0)
+            {
+                throw await refuseAsync(ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_Collisions,
+                    string.Join(" ", plan.Collisions.Select(c => c.Message)))));
+            }
+
+            // Numbers taken in the meantime by another deployment: the person confirms what is going to be created, not what was shown.
+            if (request.ShownPlan is { } shown && shown != plan.VariablesJson)
+            {
+                throw await refuseAsync(ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_PlanChanged, plan.Pool,
+                    plan.Vlan?.ToString(CultureInfo.InvariantCulture) ?? "—", ObjectList.Block(plan.Vms.Select(v => $"{v.Name} ({v.VmId})")))));
+            }
+
+            if (ClientOperationRules.RequiresRetype(operation.Confirmation) && !ConfirmNameRules.Matches(request.ConfirmCode, request.Code))
+                throw await refuseAsync(ApiException.ConfirmationRequired(string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_Retype, request.Code)));
+
+            // 1. Client's Semaphore environment (its variables: code, pool, VLAN, VM…), without secrets.
+            SemaphoreEnvironmentDto environment;
+            try
+            {
+                environment = await semaphore.CreateEnvironmentAsync(setup.Project, request.Code, JsonNode.Parse(plan.VariablesJson)!.ToJsonString(), ct);
+            }
+            catch (ApiException ex)
+            {
+                throw await refuseAsync(ex);
+            }
+
+            // 2. Registry record, inactive until the deployment has succeeded.
+            ClientDto client;
+            try
+            {
+                var version = ClientOperationRules.Value(request.Values, settings.GetText(ClientChecksSettings.VersionVariable));
+                client = await registry.CreateDeployingAsync(new ClientUpsertRequest
+                {
+                    Code = request.Code, Name = request.Name, DatacenterId = datacenter.Id, Pool = plan.Pool, SemaphoreProjectId = setup.Project,
+                    SemaphoreEnvironmentId = environment.Id, AppVersion = version.Length > 0 && ClientValidator.Version(version) is null ? version : null,
+                    Active = false
+                }, user, ct);
+            }
+            catch (ApiException ex)
+            {
+                throw await refuseAsync(new ApiException(ex.Code, string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_EnvironmentLeft, ex.Message,
+                    environment.Name, environment.Id), ex.StatusCode));
+            }
+
+            return (plan, environment, client);
+        }
+        finally
+        {
+            _Deploying.Release();
+        }
     }
 
     /// <summary>Undoes a deployment whose task could not be launched: record removed, Semaphore environment deleted (otherwise reported).</summary>
@@ -173,6 +207,13 @@ internal sealed partial class ClientsService
         if (await semaphore.GetDefaultProjectIdAsync(ct) is not { } project)
             return (dto with { Error = Messages.Clients_Semaphore_NoProject }, null);
 
+        // Nothing of the rules for whoever deploys nowhere: not even read.
+        var setting = settings.GetText(ClientsSettings.Datacenters);
+        var candidates = (await datacenters.GetAllAsync(ct)).Where(d => ClientRules.IsClientDatacenter(setting, d.Name)).ToList();
+        var everywhere = AccessRules.Allows(access.Grants, Capabilities.ClientsDeploy, ScopeType.All, null);
+        if (!everywhere && !candidates.Any(d => MayDeploy(access, d)))
+            return (dto with { Error = Messages.ClientDeploy_Error_DeniedThere, Denied = true }, null);
+
         IReadOnlyList<SemaphoreEnvironmentDto> environments;
         try
         {
@@ -185,6 +226,14 @@ internal sealed partial class ClientsService
 
         var rulesEnvironment = environments.FirstOrDefault(e => string.Equals(e.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
         var (rules, problems) = rulesEnvironment is null ? (null, []) : ClientDeployPlanner.Parse(rulesEnvironment.ExtraVarsJson);
+        // Datacenter: that of the rules, if it carries clients; without rules, the only client datacenter. The rules (names, numbers, networks) are
+        // only given to whoever deploys there.
+        var datacenter = rules?.Datacenter is { } wanted
+            ? candidates.FirstOrDefault(d => string.Equals(d.Name, wanted, StringComparison.OrdinalIgnoreCase))
+            : candidates.Count == 1 ? candidates[0] : null;
+        if (!everywhere && rulesEnvironment is not null && (datacenter is null || !MayDeploy(access, datacenter)))
+            return (dto with { Error = Messages.ClientDeploy_Error_DeniedThere, Denied = true }, null);
+
         string? pretty = null;
         try
         {
@@ -204,12 +253,6 @@ internal sealed partial class ClientsService
         if (operation.ProjectId != project)
             return (dto with { Error = string.Format(CultureInfo.CurrentCulture, Messages.ClientOps_Error_OtherProject, operation.ProjectId, project) }, null);
 
-        // Datacenter: that of the rules, if it carries clients; without rules, the only client datacenter.
-        var setting = settings.GetText(ClientsSettings.Datacenters);
-        var candidates = (await datacenters.GetAllAsync(ct)).Where(d => ClientRules.IsClientDatacenter(setting, d.Name)).ToList();
-        var datacenter = rules?.Datacenter is { } wanted
-            ? candidates.FirstOrDefault(d => string.Equals(d.Name, wanted, StringComparison.OrdinalIgnoreCase))
-            : candidates.Count == 1 ? candidates[0] : null;
         if (datacenter is null)
         {
             return (dto with
@@ -219,12 +262,13 @@ internal sealed partial class ClientsService
         }
 
         dto = dto with { Datacenter = datacenter.ToRef() };
-        if (!AccessRules.Allows(access.Grants, Capabilities.ClientsDeploy, ScopeType.Datacenter, datacenter.Id, datacenter.Id))
-            return (dto with { Error = string.Format(CultureInfo.CurrentCulture, Messages.ClientDeploy_Error_Denied, datacenter.Name), Denied = true }, null);
         // Failed deployments of this datacenter: the wizard offers to resume them (their code is not free).
         dto = dto with { FailedDeploys = await FailedDeploysAsync(datacenter, ct) };
         return rules is null ? (dto, null) : (dto, new DeploySetup(dto, rules, operation, datacenter, project));
     }
+
+    private static bool MayDeploy(EffectiveAccessDto access, DatacenterRecord datacenter) =>
+        AccessRules.Allows(access.Grants, Capabilities.ClientsDeploy, ScopeType.Datacenter, datacenter.Id, datacenter.Id);
 
     private sealed record DeploySetup(ClientDeploySetupDto Dto, ClientDeployRules Rules, ClientOperationDto Operation, DatacenterRecord Datacenter, int Project);
 }

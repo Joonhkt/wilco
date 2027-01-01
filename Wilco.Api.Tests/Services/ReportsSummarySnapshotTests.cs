@@ -17,6 +17,25 @@ namespace Wilco.Api.Tests.Services;
 [TestFixture]
 public sealed class ReportsSummarySnapshotTests
 {
+    /// <summary>The numbers of the tile are those of whole servers: nothing of a server whose person only has a datastore, or nothing at all.</summary>
+    [TestCase(ScopeType.PbsServer, "p1", 1)]
+    [TestCase(ScopeType.PbsServer, "p2", 0)]
+    [TestCase(ScopeType.Datastore, "p1/nas", 0)]
+    public async Task GetSummaryAsync_WhenTheCallerOnlySeesAPartOfPbs_ShouldCountItsServersOnly(ScopeType type, string id, int expected)
+    {
+        var (service, pbs) = Create(true, Task.FromException<PbsUpdatesDto>(new InvalidOperationException("injoignable")),
+            reach: PbsReach.Of([new AccessGrant(Capabilities.Pbs, type, id, null)], Capabilities.Pbs, []));
+
+        ReportsSummaryDto? summary = null;
+        for (var i = 0; i < 15 && summary?.Updates?.Unread is not > 0; i++)
+        {
+            await Task.Delay(20);
+            summary = await service.GetSummaryAsync(CancellationToken.None);
+        }
+
+        Assert.That((summary?.Updates?.Unread ?? 0, pbs.ReceivedCalls().Count()), Is.EqualTo((expected, expected)));
+    }
+
     [Test]
     public void AllRules()
     {
@@ -84,8 +103,10 @@ public sealed class ReportsSummarySnapshotTests
         Assert.That((summary.Updates?.Unread ?? 0, pbs.ReceivedCalls().Count()), Is.EqualTo((0, 0)));
     }
 
-    private static (ReportsService Service, IPbsService Pbs) Create(bool pbsRight, Task<PbsUpdatesDto> read, ILogger<ReportsService>? logger = null)
+    private static (ReportsService Service, IPbsService Pbs) Create(bool pbsRight, Task<PbsUpdatesDto> read, ILogger<ReportsService>? logger = null, PbsReach? reach = null)
     {
+        var scope = Substitute.For<IPbsScope>();
+        scope.ReachAsync(Capabilities.Pbs, Arg.Any<CancellationToken>()).Returns(reach ?? PbsReach.Everything);
         var datacenters = Substitute.For<IDatacenterRepository>();
         datacenters.GetAllAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<DatacenterRecord>>([]));
         var servers = Substitute.For<IPbsServerRepository>();
@@ -102,7 +123,7 @@ public sealed class ReportsSummarySnapshotTests
         var settings = Substitute.For<ISettingsService>();
         settings.GetInteger(Arg.Any<SettingDefinition>()).Returns(10);
         settings.GetText(Arg.Any<SettingDefinition>()).Returns("");
-        var service = new ReportsService(datacenters, Substitute.For<IToolsService>(), servers, pbs, Substitute.For<IInventoryService>(), Substitute.For<ICephService>(),
+        var service = new ReportsService(datacenters, Substitute.For<IToolsService>(), servers, pbs, scope, Substitute.For<IInventoryService>(), Substitute.For<ICephService>(),
             network, access, Substitute.For<IJobRunner>(), settings, decisions, TimeProvider.System, logger ?? NullLogger<ReportsService>.Instance);
         return (service, pbs);
     }

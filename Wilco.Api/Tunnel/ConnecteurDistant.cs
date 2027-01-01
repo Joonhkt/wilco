@@ -20,10 +20,16 @@ namespace Wilco.Api.Tunnel;
 public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<ConnecteurDistant> logger, RegistreConnecteurs? registre = null)
     : IConnecteurZone
 {
+    /// <summary>
+    ///     An unknown outcome is asked again at each connection for this long: the longest order (upload of a file), then the 15 min the connector keeps an
+    ///     outcome. Later, nobody has the answer.
+    /// </summary>
+    internal static readonly TimeSpan GardeInconnus = TimeSpan.FromSeconds(ConnecteurLocal.DelaiEnvoiMaxSecondes) + TimeSpan.FromMinutes(15);
+
     private readonly Lock _Verrou = new();
     private readonly OrdresEnVol _EnVol = new(temps);
     private readonly ConcurrentDictionary<string, Attente> _Attentes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _Inconnus = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _Inconnus = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _Revoquees = new(StringComparer.Ordinal);
     private Func<IReadOnlyList<PorteeRevoquee>, EnveloppeSignee>? _SignerRevocation;
     private LienTrames? _Lien;
@@ -204,9 +210,11 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
     /// <summary>
     ///     Serves the tunnel opened by this connector until it closes (one session at a time: a new one replaces the old one). At the start,
     ///     asks again for the outcome of the cut orders; at the end, in-flight orders become unknown outcome.
+    ///     <paramref name="admis" />: is the certificate of this session still admitted? Asked once the link is in place, where <see cref="FermerAsync" /> sees
+    ///     it: a connector removed since its admission is never served.
     /// </summary>
     public async Task ServirAsync(LienTrames lien, Bonjour bonjour, CancellationToken ct, Func<string, string?>? renouveler = null,
-        Func<IReadOnlyList<EnveloppeSignee>>? annonces = null)
+        Func<IReadOnlyList<EnveloppeSignee>>? annonces = null, Func<bool>? admis = null)
     {
         LienTrames? ancien;
         var canaux = new MultiplexeurFlux(lien.EnvoyerAsync);
@@ -218,7 +226,7 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
             // orders, no order can overtake them (the connector processes them in frame order).
             foreach (var annonce in envoyees)
                 await lien.EnvoyerAsync(new Trame(Trame.CanalOrdres, TypeTrame.AnnonceCle, SerialisationContrat.Ecrire(annonce)), ct);
-            await EnvoyerRevocationsAsync(lien, ct, relire: true);
+            await EnvoyerRevocationsAsync(lien, ct, relire: bonjour.Approbation == Approbations.Coeur || registre?.RevocationsActives?.Invoke() != false);
         }
         catch (Exception ex) when (ex is WebSocketException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
         {
@@ -236,8 +244,17 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
             DernierContact = ConnecteDepuis = temps.GetUtcNow();
         }
 
+        var sorti = admis?.Invoke() == false;
+        if (sorti)
+            Couper(lien);
         if (ancien is not null)
             await ancien.FermerAsync(WebSocketCloseStatus.PolicyViolation, "Remplacé par une nouvelle connexion", ct);
+        if (sorti)
+        {
+            logger.LogWarning("Tunnel du connecteur {Connecteur} refermé : sorti pendant l'ouverture", Id);
+            await lien.FermerAsync(WebSocketCloseStatus.PolicyViolation, "Connecteur sorti", ct);
+            return;
+        }
 
         try
         {
@@ -249,6 +266,8 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
             if (Volatile.Read(ref _VersionRevocations) != versionRevocations)
                 await EnvoyerRevocationsAsync(lien, ct);
 
+            foreach (var ancienne in _Inconnus.Where(i => temps.GetUtcNow() - i.Value > GardeInconnus).Select(i => i.Key).ToList())
+                _Inconnus.TryRemove(ancienne, out _);
             foreach (var inconnu in _Inconnus.Keys)
                 await lien.EnvoyerAsync(new Trame(Trame.CanalOrdres, TypeTrame.DemandeIssue, Encoding.UTF8.GetBytes(inconnu)), ct);
 
@@ -362,7 +381,7 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
     private async Task EnvoyerRevocationsAsync(LienTrames lien, CancellationToken ct, bool relire = false)
     {
         // Tunnel opening: those kept in the database read again; unreadable database, the tunnel closes (no order goes through without them).
-        if (relire && registre?.Revocations is { } magasin && registre.RevocationsActives?.Invoke() != false)
+        if (relire && registre?.Revocations is { } magasin)
         {
             try
             {
@@ -443,7 +462,7 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
         }
         catch (TimeoutException)
         {
-            _Inconnus.TryAdd(numero, 0);
+            _Inconnus.TryAdd(numero, temps.GetUtcNow());
             return Erreur(numero, CodesTunnel.Delai);
         }
         finally
@@ -498,7 +517,7 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
         {
             // No more tunnel: every in-flight order becomes unknown outcome (asked again on return, never replayed).
             foreach (var numero in _EnVol.Couper())
-                _Inconnus.TryAdd(numero, 0);
+                _Inconnus.TryAdd(numero, temps.GetUtcNow());
             foreach (var (numero, attente) in _Attentes)
                 attente.Tache.TrySetResult(Erreur(numero, CodesTunnel.IssueInconnue));
             return;
@@ -516,7 +535,7 @@ public sealed class ConnecteurDistant(string id, TimeProvider temps, ILogger<Con
                 continue;
             }
 
-            _Inconnus.TryAdd(numero, 0);
+            _Inconnus.TryAdd(numero, temps.GetUtcNow());
             _ = RedemanderAsync(nouveau, numero);
         }
     }

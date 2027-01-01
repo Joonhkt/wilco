@@ -47,6 +47,45 @@ public sealed class NodeRemovalRulesTests
     private static IReadOnlyList<NodeRemovalStepKind> Kinds(NodeRemovalFacts facts) => NodeRemovalRules.Steps(facts).Select(s => s.Kind).ToList();
 
     [Test]
+    public void Targets_WhenTheNodeIsOnline_ShouldNameEverythingTheJobChanges()
+    {
+        var facts = Online() with
+        {
+            Guests = [.. Online().Guests, new NodeRemovalGuest { VmId = 201, Type = GuestType.Lxc, Target = "pve1", HaManaged = true }],
+            Ha = [new NodeRemovalHaEntry("prod", false, "pve1:1,pve3:2"), new NodeRemovalHaEntry("alone", false, "pve3"), new NodeRemovalHaEntry("near", true, "pve3,pve1")],
+            HaResources = [new NodeRemovalHaResource("vm:101", "prod"), new NodeRemovalHaResource("vm:150", "alone"), new NodeRemovalHaResource("vm:151", "prod")],
+            Storages = [new NodeRemovalStorage("fast", "pve3"), new NodeRemovalStorage("other", "pve1")],
+            Replications = [new NodeRemovalReplication("150-0", "pve1", "pve3"), new NodeRemovalReplication("101-0", "pve3", "pve1")]
+        };
+
+        Assert.That(NodeRemovalRules.Plan(facts).Targets, Is.EqualTo(new[]
+        {
+            "nodes/pve3", "qemu/101", "qemu/102", "lxc/201", "resources/vm:101", "resources/ct:201", "resources/vm:150", "groups/prod", "groups/alone", "rules/near", "osd/4",
+            "osd/5", "storage/fast", "replication/150-0"
+        }));
+    }
+
+    [Test]
+    public void Targets_WhenTheNodeIsDead_ShouldNameTheHaResourceOfALostVmOnly()
+    {
+        var facts = Dead() with { Ha = [], HaResources = [new NodeRemovalHaResource("vm:102", null), new NodeRemovalHaResource("vm:111", null)] };
+
+        Assert.That(NodeRemovalRules.Targets(facts), Is.EqualTo(new[] { "nodes/pve3", "qemu/102", "qemu/111", "resources/vm:111" }));
+    }
+
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    public void Refusals_WhenMoreObjectsThanAPasskeyCanName_ShouldAskToMoveVmsFirst(bool passkey, bool refused)
+    {
+        var facts = Online() with
+        {
+            Passkey = passkey, Guests = [.. Enumerable.Range(100, PasskeyPlan.MaxTargets).Select(id => new NodeRemovalGuest { VmId = id, Target = "pve1" })]
+        };
+
+        Assert.That(NodeRemovalRules.Refusals(facts), refused ? Has.One.Contains(" 100 ") : Is.Empty);
+    }
+
+    [Test]
     public void AllRules()
     {
         Scenarios.Run(
@@ -68,6 +107,7 @@ public sealed class NodeRemovalRulesTests
             ("Refusals_WhenTheQuorumWouldBeLost_ShouldRefuse", Refusals_WhenTheQuorumWouldBeLost_ShouldRefuse),
             ("ReplicationsToDrop_ShouldTakeThoseToTheNodeAndForADeadNodeThoseFromIt", ReplicationsToDrop_ShouldTakeThoseToTheNodeAndForADeadNodeThoseFromIt),
             ("Refusals_WhenOnlyOneNodeIsLeftOrTheClusterHasNoQuorum_ShouldRefuse", Refusals_WhenOnlyOneNodeIsLeftOrTheClusterHasNoQuorum_ShouldRefuse),
+            ("QuorumRefusal_WhenTheStopAloneWouldLoseTheQuorum_ShouldRefuseAnOnlineNodeOnly", QuorumRefusal_WhenTheStopAloneWouldLoseTheQuorum_ShouldRefuseAnOnlineNodeOnly),
             ("Refusals_WhenAConnectedQDeviceKeepsTheVote_ShouldAllowTheRemoval", Refusals_WhenAConnectedQDeviceKeepsTheVote_ShouldAllowTheRemoval),
             ("ConfigStep_ShouldListWhatIsCleaned", ConfigStep_ShouldListWhatIsCleaned),
             ("Steps_WhenAVmHasNowhereToGo_ShouldWarnOnTheMoveStep", Steps_WhenAVmHasNowhereToGo_ShouldWarnOnTheMoveStep),
@@ -354,6 +394,21 @@ public sealed class NodeRemovalRulesTests
             });
         }
 
+        void QuorumRefusal_WhenTheStopAloneWouldLoseTheQuorum_ShouldRefuseAnOnlineNodeOnly()
+        {
+            var four = Online() with { ClusterNodes = 4, OnlineOthers = 2 };
+            var heavy = Online() with { Votes = new NodeRemovalVotes(2, 2, 2) };
+            Assert.Multiple(() =>
+            {
+                Assert.That(NodeRemovalRules.QuorumRefusal(Online()), Is.Null);
+                Assert.That(NodeRemovalRules.QuorumRefusal(Online() with { ClusterNodes = 2, OnlineOthers = 1 }), Does.Contain("pvecm expected 1"), "1 vote of 2");
+                Assert.That(NodeRemovalRules.QuorumRefusal(four), Does.StartWith("Arrêter pve3"), "one already off: 2 votes of 4");
+                Assert.That(NodeRemovalRules.QuorumRefusal(heavy), Does.StartWith("Arrêter pve3"), "2 votes of 4");
+                Assert.That(NodeRemovalRules.QuorumRefusal(four with { Online = false }), Is.Null, "already off");
+                Assert.That(NodeRemovalRules.QuorumRefusal(Online() with { Quorate = null }), Is.Not.Null, "unreadable");
+            });
+        }
+
         void Refusals_WhenAConnectedQDeviceKeepsTheVote_ShouldAllowTheRemoval()
         {
             var facts = Online() with { ClusterNodes = 2, OnlineOthers = 1, QDevice = QDeviceState.Connected };
@@ -432,11 +487,11 @@ public sealed class NodeRemovalRulesTests
     [Test]
     public void Lost_WhenTheLocalDiskHasAReplicaOnAnOnlineNode_ShouldBeFalse()
     {
-        var replicated = new NodeRemovalGuest { VmId = 150, Name = "erp", Type = GuestType.Qemu, LocalStorages = ["local-zfs"], ReplicaNodes = ["pve2"] };
+        var replicated = new NodeRemovalGuest { VmId = 150, Name = "erp", Type = GuestType.Qemu, LocalStorages = ["local-zfs"], Copies = [new MoveReason(MoveCodes.CopyDoubtful, true, new Dictionary<string, string>())] };
         Assert.Multiple(() =>
         {
             Assert.That(replicated.Lost, Is.False);
-            Assert.That((replicated with { ReplicaNodes = [] }).Lost, Is.True);
+            Assert.That((replicated with { Copies = [] }).Lost, Is.True);
         });
     }
 }

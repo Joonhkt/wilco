@@ -1,0 +1,238 @@
+@inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
+
+@*
+    Yes to a module: the code to compare when it is not linked yet, what it may do, the places that it says are for tests. Without a datacenter,
+    nothing can be armed: the code is typed by hand. Otherwise the link and the whole choice want the arming of the production, or one signature where a
+    passkey arms it. What is shown changes: the code is compared or typed again, the choice starts again from what the API proposes.
+*@
+@if (Module.Picked is null)
+{
+    <div class="mdl-outside" role="note">
+        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+        <div>
+            <strong>@T("Pas fait par {app}")</strong>
+            <span>@T("Auteur annoncé : {0}. Il verra les secrets que vous lui donnerez.", Module.Maker is { Length: > 0 } maker ? maker : T("aucun"))</span>
+        </div>
+    </div>
+}
+
+@if (Module is { State: ModuleState.AwaitsLink, Invitation.Code: { } code })
+{
+    <section class="card mb-3">
+        <div class="section-header">
+            <h2><i class="bi bi-upc-scan" aria-hidden="true"></i> @(Module.Server is { Length: > 0 } server ? T("Le même code sur {0} ?", server) : T("Le même code sur le serveur du module ?"))</h2>
+        </div>
+        <p class="mdl-code" aria-label="@T("Code de liaison : {0}", code)">@foreach (var part in code.Split('-')) { <span aria-hidden="true">@part</span> }</p>
+        <div class="mdl-buttons">
+            <button type="button" class="btn @(_SameCode ? "btn-primary" : "btn-secondary")" aria-pressed="@(_SameCode ? "true" : "false")" @onclick="() => _SameCode = !_SameCode"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("C'est le même")</button>
+            <button type="button" class="btn btn-outline-danger" disabled="@_Busy" @onclick="RejectAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Différent")</button>
+        </div>
+    </section>
+}
+
+@if (ModuleRules.IsCodeTyped(Module))
+{
+    <section class="card mb-3">
+        <div class="section-header">
+            <h2><i class="bi bi-upc-scan" aria-hidden="true"></i> <label for="mdl-typed">@(Module.Server is { Length: > 0 } where ? T("Quel code montre-t-il sur {0} ?", where) : T("Quel code montre-t-il sur son serveur ?"))</label></h2>
+        </div>
+        <input id="mdl-typed" class="form-control mdl-typed" @bind="_Typed" @bind:event="oninput" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false"/>
+        <div class="mdl-buttons">
+            <button type="button" class="btn btn-outline-danger" disabled="@_Busy" @onclick="RejectAsync"><i class="bi bi-x-lg" aria-hidden="true"></i> @T("Annuler la liaison")</button>
+        </div>
+    </section>
+}
+
+<section class="card mb-3">
+    <div class="section-header">
+        <h2><i class="bi bi-list-check" aria-hidden="true"></i> @(Module.Picked is null ? T("Ce que le module dit savoir faire") : T("Ce que le module sait faire"))</h2>
+    </div>
+    @if (_Choices.Count == 0)
+    {
+        <p class="mdl-hint">@T("Le module n'annonce aucune fonction.")</p>
+    }
+    @foreach (var kind in ModuleRules.Kinds)
+    {
+        var choices = _Choices.Where(c => c.Function.Kind == kind.Kind).ToList();
+        if (choices.Count == 0)
+            continue;
+        <fieldset class="mdl-kind @(kind.Kind == ModuleKind.Danger ? "mdl-kind-danger" : "")">
+            <legend><i class="bi @kind.Icon" aria-hidden="true"></i><span>@kind.Label<small>@kind.Note</small></span></legend>
+            <div>
+                @foreach (var choice in choices)
+                {
+                    <div class="mdl-function" @key="choice">
+                        <label>
+                            <input type="checkbox" class="form-check-input" @bind="choice.Ticked"/>
+                            <span>@choice.Function.Name
+                                @if (Note(choice.Function) is { } note)
+                                {
+                                    <small>@note</small>
+                                }
+                            </span>
+                        </label>
+                        @if (kind.Kind != ModuleKind.Danger)
+                        {
+                            <SingleSelect TValue="ModuleKind" CssClass="mdl-kind-select" Options="ModuleRules.KindsFrom(kind.Kind)" @bind-Value="choice.Kind"
+                                          Icon="@ModuleRules.Kinds[(int)choice.Kind].Icon" AriaLabel="@T("Nature de {0}", choice.Function.Name)"/>
+                        }
+                    </div>
+                }
+            </div>
+        </fieldset>
+    }
+</section>
+
+@if (Module.Places.Any(p => p.DeclaredTest))
+{
+    <section class="card mb-3">
+        <div class="section-header">
+            <h2><i class="bi bi-eyedropper" aria-hidden="true"></i> @T("Pour les tests")</h2>
+        </div>
+        <p class="mdl-hint">@T("Cochés, ils se modifient sans armement. Sinon, ils sont protégés comme une production.")</p>
+        @foreach (var place in Module.Places.Where(p => p.DeclaredTest))
+        {
+            <div class="mdl-function" @key="place.Id">
+                <label>
+                    <input type="checkbox" class="form-check-input" checked="@_Tests.Contains(place.Id)" @onchange="e => Tick(place.Id, e.Value is true)"/>
+                    <span>@place.Label</span>
+                </label>
+            </div>
+        }
+    </section>
+}
+
+<ModuleArming @ref="_Arming" Scope="@T("Accepter {0}", Module.Name)" OnChanged="StateHasChanged"/>
+@if (_Error is { } error)
+{
+    <div role="alert"><ApiErrorAlert Error="error" OnRetry="ReloadAsync" RetryLabel="@T("Relire le module")"/></div>
+}
+<ModuleFoot Why="@(Blocked ?? T("{0} sur {1}", Words.N(Ticked, T("fonction"), T("fonctions")), _Choices.Count))">
+    <Start>@Start</Start>
+    <ChildContent>
+        <button type="button" class="btn btn-primary" disabled="@(_Busy || Blocked is not null)" @onclick="AcceptAsync">
+            @if (_Busy)
+            {
+                <LoadingSpinner Inline="true"/>
+            }
+            else
+            {
+                <i class="bi bi-check-lg" aria-hidden="true"></i>
+            }
+            @T("Accepter")
+        </button>
+    </ChildContent>
+</ModuleFoot>
+
+@code {
+    private IReadOnlyList<ModuleChoice> _Choices = [];
+    private readonly HashSet<string> _Tests = new(StringComparer.Ordinal);
+    private string? _Shown;
+    private bool _SameCode;
+    private string _Typed = "";
+
+    private ModuleArming? _Arming;
+    private bool _Busy;
+    private ErrorDetail? _Error;
+
+    [Parameter, EditorRequired]
+    public ModuleDto Module { get; set; } = new();
+
+    /// <summary>Places that the administrator typed as test a moment ago: ticked at first.</summary>
+    [Parameter]
+    public IReadOnlyCollection<string> TypedTests { get; set; } = [];
+
+    /// <summary>The module, under its new identifier when it was just linked.</summary>
+    [Parameter]
+    public EventCallback<ModuleDto> OnAccepted { get; set; }
+
+    /// <summary>The code is not the same: the link is cancelled.</summary>
+    [Parameter]
+    public EventCallback OnRejected { get; set; }
+
+    /// <summary>The module read again.</summary>
+    [Parameter]
+    public EventCallback<ModuleDto> OnReloaded { get; set; }
+
+    /// <summary>Buttons on the left of the foot.</summary>
+    [Parameter]
+    public RenderFragment? Start { get; set; }
+
+    private int Ticked => _Choices.Count(c => c.Ticked);
+
+    private string? Blocked => ModuleRules.IsCodeTyped(Module) ? string.IsNullOrWhiteSpace(_Typed) ? T("Tapez d'abord le code") : null
+        : Module.State == ModuleState.AwaitsLink && !_SameCode ? T("Comparez d'abord le code")
+        : _Arming is { IsMissing: true } ? T("Armez d'abord la production")
+        : null;
+
+    protected override void OnParametersSet()
+    {
+        var shown = ModuleRules.Shown(Module);
+        if (shown == _Shown)
+            return;
+        (_Shown, _SameCode, _Typed) = (shown, false, "");
+        _Choices = [.. Module.Functions.Select(f => new ModuleChoice(f))];
+        _Tests.Clear();
+        _Tests.UnionWith(ModuleRules.TestPlaces(Module));
+        _Tests.UnionWith(TypedTests);
+    }
+
+    private static string? Note(ModuleFunctionDto function)
+    {
+        List<string> notes = [];
+        if (function.Root)
+            notes.Add(T("ouvre root : armement en production, passkey partout si le module l'exige"));
+        if (function.Standing == ModuleStanding.Changed)
+            notes.Add(T("a changé depuis votre accord"));
+        if (function.Standing == ModuleStanding.Refused)
+            notes.Add(T("déjà refusée"));
+        return notes.Count == 0 ? null : string.Join(" · ", notes);
+    }
+
+    private void Tick(string place, bool ticked)
+    {
+        if (ticked)
+            _Tests.Add(place);
+        else
+            _Tests.Remove(place);
+    }
+
+    private async Task AcceptAsync()
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Error) = (true, null);
+        var choices = _Choices;
+        var request = ModuleRules.Acceptance(Module, choices, _Tests, _Typed);
+        var answer = await _Arming!.SendAsync(() => _Api.AcceptModuleAsync(Module.Id, request));
+        // Not kept as refused: they are shown as new, blocked either way.
+        if (answer?.Data is { } linked && ModuleRules.LeftOut(choices, linked) is { } left && (await _Api.RefuseModuleFunctionsAsync(linked.Id, left)).Data is { } told)
+            answer = ApiResponse<ModuleDto>.Ok(told);
+        (_Busy, _Error) = (false, answer?.Error);
+        if (answer?.Data is { } accepted)
+            await OnAccepted.InvokeAsync(accepted);
+    }
+
+    /// <summary>Another code: whoever called is not this module. Its token no longer serves.</summary>
+    private async Task RejectAsync()
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Error) = (true, null);
+        var answer = await _Api.RemoveModuleAsync(Module.Id, deleteSchedules: false);
+        (_Busy, _Error) = (false, answer.Error);
+        if (!answer.Success)
+            return;
+        _Toasts.ShowWarning(T("Liaison annulée : ce n'était pas le même module."));
+        await OnRejected.InvokeAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        var answer = await _Api.GetLinkedModuleAsync(Module.Id);
+        _Error = answer.Error;
+        if (answer.Data is { } fresh)
+            await OnReloaded.InvokeAsync(fresh);
+    }
+}

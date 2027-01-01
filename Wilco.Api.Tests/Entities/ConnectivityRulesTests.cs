@@ -419,6 +419,7 @@ public sealed class ConnectivityRulesTests
     private static readonly (ConnectivityIssueKind kind, string glyph)[] IssueGlyph_WhenAProblem_ShouldGiveTheGlyphOfItsCauseCases =
     [
         (ConnectivityIssueKind.Unreachable, "bi-x-lg"),
+        (ConnectivityIssueKind.ModuleUnreachable, "bi-x-lg"),
         (ConnectivityIssueKind.FailedOnce, "bi-x-lg"),
         (ConnectivityIssueKind.TokenRefused, "bi-key-fill"),
         (ConnectivityIssueKind.CertificateRefused, "bi-shield-fill-x"),

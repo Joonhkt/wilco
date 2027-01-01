@@ -193,13 +193,16 @@
     /// <summary>"Resume": a window (target and arming of the datacenter), then the page created; nothing is deployed or written to Proxmox.</summary>
     private async Task TakeOverAsync(DetectedClientDto client)
     {
+        if (_Busy)
+            return;
         var cc = client.Cc.ToString("00", System.Globalization.CultureInfo.InvariantCulture);
         _Busy = true;
         var created = await _Runner.RunClientAsync(
             new ConfirmDialogRequest(T("Reprendre {0}", client.Name),
                 T("Sa fiche est créée au registre avec ce que Proxmox montre (code {0}, pool {1}). Rien n'est déployé, rien n'est écrit dans Proxmox ni dans Terrakube.",
                     client.SuggestedCode ?? "", client.Pool ?? ""),
-                T("Reprendre@@client"), Target: new OperationTarget(client.Datacenter, T("n° {0} · {1}", cc, client.Name)), Icon: "bi-box-arrow-in-down"),
+                T("Reprendre@@client"), Target: new OperationTarget(client.Datacenter, T("n° {0} · {1}", cc, client.Name),
+                    Passkey: PasskeyPlan.ForAudit(AuditActions.ClientTakeOver)), Icon: "bi-box-arrow-in-down"),
             () => _Api.TakeOverDetectedClientAsync(new ClientTakeOverRequest { DatacenterId = client.Datacenter.Id, Cc = client.Cc }),
             T("Reprise {0}", DisplayFormat.Of(client.Name)), T("Fiche {0} créée.", DisplayFormat.Of(client.Name)));
         _Busy = false;

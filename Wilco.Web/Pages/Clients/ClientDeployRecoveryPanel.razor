@@ -127,7 +127,11 @@ else
 
     private async Task LoadAsync()
     {
-        var response = await _Api.GetClientDeployRecoveryAsync(Code);
+        var code = Code;
+        var response = await _Api.GetClientDeployRecoveryAsync(code);
+        // Another client displayed during the reading: the deployment of the old one is not shown under the new one.
+        if (code != Code)
+            return;
         _Error = response.Error;
         _Recovery = response.Data ?? (_Error is null ? _Recovery : null);
         // Parameters of the previous attempt, pre-filled (a secret, never kept, has to be typed again).
@@ -139,7 +143,7 @@ else
     /// <summary>Relaunch: same rules as the API (which revalidates), then the confirmation of the deployment operation (code typed again depending on its level).</summary>
     private async Task RetryAsync()
     {
-        if (_Recovery is not { Operation: { } operation } recovery || _Access.IsViewingAs)
+        if (_Busy || _Recovery is not { Operation: { } operation } recovery || _Access.IsViewingAs)
             return;
         _FormError = ClientOperationValidator.Values(operation.Parameters, _Values);
         if (_FormError is not null)
@@ -156,7 +160,7 @@ else
                 + " " + T("La fiche devient active si la tâche réussit."),
             T("Relancer"), Danger: true, HeavyTargetName: retype ? client.Code : null,
             Target: new OperationTarget(recovery.Datacenter, $"{client.Name} ({client.Code})", Client: client.Code,
-                ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation)),
+                ArmingRequired: ClientOperationRules.RequiresArming(operation.Confirmation), Passkey: PasskeyPlan.ForAudit(AuditActions.ClientDeployRetry)),
             Icon: CommandIcons.Relaunch);
         _Busy = true;
         var result = await _Runner.RunClientAsync(confirm, () => _Api.RetryClientDeployAsync(client.Code, new ClientDeployRetryRequest
@@ -167,14 +171,15 @@ else
         if (result is null)
             return;
         await LoadAsync();
-        _Run = result.Run.Id;
+        if (Code == client.Code)
+            _Run = result.Run.Id;
         await OnChanged.InvokeAsync();
     }
 
     /// <summary>Abandon: code to type again; the wizard's Semaphore environment is deleted, the page removed (the audit keeps the trace).</summary>
     private async Task AbandonAsync()
     {
-        if (_Recovery is not { } recovery || _Access.IsViewingAs)
+        if (_Busy || _Recovery is not { } recovery || _Access.IsViewingAs)
             return;
         var client = recovery.Client;
         var confirm = new ConfirmDialogRequest(T("Abandonner le déploiement {0}", DisplayFormat.Of(client.Name)),

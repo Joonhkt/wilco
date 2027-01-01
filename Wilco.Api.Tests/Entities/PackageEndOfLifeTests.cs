@@ -66,8 +66,8 @@ public sealed class PackageEndOfLifeTests
 
                                 """;
             const string suites = " bullseye-backports bullseye-security ";
-            var once = RunAwk(NodeSshRules.PackagesArchiveAwk, suites, ("sources.list", list.Replace("\r\n", "\n", StringComparison.Ordinal)));
-            var twice = RunAwk(NodeSshRules.PackagesArchiveAwk, suites, ("sources.list", once!));
+            var once = RunAwk(NodeScriptParts.ArchiveAwk, suites, ("sources.list", list.Replace("\r\n", "\n", StringComparison.Ordinal)));
+            var twice = RunAwk(NodeScriptParts.ArchiveAwk, suites, ("sources.list", once!));
             Assert.Multiple(() =>
             {
                 Assert.That(once!.Split('\n'), Is.EqualTo(new[]
@@ -121,7 +121,7 @@ public sealed class PackageEndOfLifeTests
                 Assert.That(NodeSshRules.ScriptVersion, Is.GreaterThanOrEqualTo(45));
                 Assert.That(NodeSshRules.MinVersion(NodeSshCommand.PkgUpdate), Is.GreaterThanOrEqualTo(NodeSshRules.PackagesArchiveSince));
                 Assert.That(NodeSshRules.NodeScript(), Does.Contain("apt_archive"));
-                Assert.That(NodeSshRules.PackagesProbe, Does.Not.Contain("--fix-missing").And.Not.Contain("dist-upgrade").And.Not.Contain("rm -f \"$f"), "ni mélange de versions, ni montée de Debian, ni suppression de dépôt");
+                Assert.That(NodeScriptParts.Packages, Does.Not.Contain("--fix-missing").And.Not.Contain("dist-upgrade").And.Not.Contain("rm -f \"$f"), "ni mélange de versions, ni montée de Debian, ni suppression de dépôt");
             });
         }
 
@@ -150,14 +150,14 @@ public sealed class PackageEndOfLifeTests
         {
             const string sources = "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bullseye-backports\nComponents: main\n\n"
                                    + "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bullseye bullseye-backports\nComponents: main\n";
-            var once = RunAwk(NodeSshRules.PackagesArchiveAwk, " bullseye-backports ", ("debian.sources", sources));
+            var once = RunAwk(NodeScriptParts.ArchiveAwk, " bullseye-backports ", ("debian.sources", sources));
             Assert.That(once, Is.EqualTo("Types: deb\nURIs: http://archive.debian.org/debian\nCheck-Valid-Until: no\nSuites: bullseye-backports\nComponents: main\n\n"
                                          + "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bullseye bullseye-backports\nComponents: main\n"));
         }
 
         void EolAwk_WhenRunOnBothRealOutputs_ShouldListOnlyOfficialDebianSuites()
         {
-            var found = RunAwk(NodeSshRules.PackagesEolAwk, null, ("log", string.Join('\n', [.. _Backports, .. _SecurityPool]) + "\n"));
+            var found = RunAwk(NodeScriptParts.EolAwk, null, ("log", string.Join('\n', [.. _Backports, .. _SecurityPool]) + "\n"));
             Assert.That(found?.Split('\n', StringSplitOptions.RemoveEmptyEntries).Distinct().Order(StringComparer.Ordinal),
                 Is.EqualTo(new[] { "bullseye-backports", "bullseye-security" }));
         }
@@ -181,7 +181,7 @@ public sealed class PackageEndOfLifeTests
             File.WriteAllText(path, file.Content);
             var script = Path.Combine(dir.FullName, "run.sh");
             File.WriteAllText(script, (suites is null ? "" : $"{variable}=\"{suites}\"\n")
-                                      + $"awk {(suites is null ? "" : $"-v {variable}=\"${variable}\" ")}\"{NodeSshRules.ShDoubleQuoted(program)}\" \"$1\"\n");
+                                      + $"awk {(suites is null ? "" : $"-v {variable}=\"${variable}\" ")}\"{program}\" \"$1\"\n");
             using var sh = Process.Start(new ProcessStartInfo("/bin/sh", [script, path]) { RedirectStandardOutput = true, RedirectStandardError = true })!;
             var output = sh.StandardOutput.ReadToEnd();
             var error = sh.StandardError.ReadToEnd();

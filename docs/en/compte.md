@@ -59,7 +59,7 @@ This section describes each block of the page: what it sets and what it changes 
 - The header shows your name, your username and the type of account: local, Entra ID, server configuration or Dev mode.
 - **My permissions** lists your roles, then one tile per function with its scope. For an additional right, ask an administrator: it applies without signing in again ([Permissions](droits.md)).
 - With a local account, you can change your **display name**. Only an administrator can change the username.
-- The **email address** of a local account must be verified. **Send a code** sends you a code that is valid for 15 minutes and 5 tries. Until the address is verified, a banner reminds you without blocking anything.
+- The **email address** of a local account must be verified. **Send a code** sends you a code that is valid for 15 minutes and 5 tries. Until the address is verified, a banner reminds you without blocking anything. When it changes, the previous address receives an email.
 
 ### Appearance and preferences {#preferences}
 
@@ -100,14 +100,14 @@ A key is used to call the API or to connect an assistant such as Claude Code ([{
 ### Managing your keys {#gerer-ses-cles}
 
 - The list shows when each key was created and last used, when it expires, and its calls in the last 24 hours.
-- **Permissions** changes the rights of a key, **Renew** gives it a new secret and **Revoke** cuts it off. After a renewal, the old secret is refused at once.
+- **Permissions** changes the rights of a key, **Renew** gives it a new secret and **Revoke** cuts it off. After a renewal, the old secret is refused at once. An operation started by a **revoked** key stops at its next write, but puts back what it had changed (`noout`, HA maintenance). A renewed or expired key lets the operation already started finish.
 
 ### Writing in production {#armement-d-une-cle}
 
 - A key cannot arm a datacenter: it requests arming, and a person allows or refuses it.
 - Only people whose arming covers every VM concerned can see the request. Without an answer within 10 minutes, it lapses.
 - The approval covers that key and those actions only, for 15 minutes by default.
-- In Teams, the card has **Allow** and **Refuse**. The button opens the request page, where one click confirms: your phone must be able to reach it.
+- In Teams, the card has **Allow** and **Refuse**. The button opens the request page, where you confirm, with your passkey if production arming by passkey is on: your phone must be able to reach it.
 - Through the MCP server, the tool makes the request itself and returns the link to click ([Arming](labo-mcp.md#armement)). Through the API, use `POST /api/datacenters/{id}/arming-requests`, then read the answer with `GET …/arming-requests/{no.}`.
 
 ## Calling the API with a key {#appeler-l-api}
@@ -115,7 +115,7 @@ A key is used to call the API or to connect an assistant such as Claude Code ([{
 This section is for anyone writing a script: where the key is accepted from, what it cannot open, and an example call.
 
 - **Allowed addresses** limits the key to IP addresses or networks (`10.0.0.0/8, 192.168.1.20`). Leave it empty to accept the key from anywhere.
-- A key never opens a console, a Docker terminal or a node shell.
+- A key never opens a console, a Docker terminal or a node shell. It changes neither your account, your email address, your password nor your notification destinations.
 - The API only trusts the `X-Forwarded-For` header when it comes from the interface, on the internal network of the stack. If you publish the API, put only the address of the interface in “Trusted proxies of the API” (`securite.proxys-de-confiance`, restart required).
 
 ```sh
@@ -129,11 +129,13 @@ curl -s http://<serveur>:5078/api/me/tokens -H "Authorization: Bearer $WILCO_TOK
 A mandate lets a key act **on its own** in production, without asking for approval again. This section shows how to give one, what limits it and what ends it.
 
 1. Click **Give a mandate**, then choose the **actions**, the **object group** and the **duration** (30 days by default).
-2. Check the summary, then type the **4-digit code** you received by email and in your bell.
+2. Check the summary, then type the **4-digit code** you received by email and in your bell. It covers that exact mandate, once.
 
+- Actions that open root access (command, script, Docker files, application, cloud-init, password, restored file) are never part of a mandate, even an old one: a person approves them each time.
+- A production armed by [passkey](#passkeys) accepts no mandate, and one already given arms nothing there.
 - A mandate never goes beyond the rights of the key, nor beyond yours. A key cannot give itself a mandate.
 - It ends if the key is revoked, renewed or narrowed, if you lose one of the rights involved, or if the group disappears. The reason is shown in red.
-- **Withdraw** ends it at once, without a code. A reminder arrives 3 days before the end, and **Renew** opens the window again, already filled in.
+- **Withdraw** ends it at once, without a code, and cuts the action or the job that this mandate had already opened. A reminder arrives 3 days before the end, and **Renew** opens the window again, already filled in.
 - If your arming does not cover the group, someone whose arming does can give the mandate from the page of the arming request.
 - Every use is logged. **Latest uses** lists them, with a link to the audit log.
 
@@ -170,11 +172,15 @@ A passphrase works well, for example `Blue horizon 2026 !`. After 5 wrong tries 
 A passkey (Touch ID, Windows Hello, security key) replaces the 4-digit code to arm a production, if the **Production arming by passkey** setting is on. Test and lab do not change. This section explains what you sign and how to manage your passkeys.
 
 - **What you sign**: the datacenter, the allowed actions, their number and the duration (30 minutes). Nothing else is allowed. A critical action, such as deleting a VM, is signed separately and works only once.
-- **When you act**: the window says what will be signed. **Sign with my passkey** arms, then the action button acts.
-- **Console in production**: if the option is on, one passkey a day opens the consoles.
+- **When you act**: the window says what will be signed. **Sign with my passkey** arms, then the action button acts. One signature covers 100 objects at most.
+- **Consoles and files in production**: opening the screen or the terminal of a VM, or downloading the files of a backup, is signed too. The signature counts for that VM or those files, for 60 minutes ([adjustable](parametres.md)), and arms nothing. **Consoles and files in production: passkey** turns it off.
 - **API/MCP key that writes**: sign its scope when you create it, once per production. Deleting a VM or removing a node is never part of it.
+- **Request of an API/MCP key**: in production, **Allow** is also signed with your passkey. The signature counts for that request only.
 - **New passkey**: it waits for an administrator to countersign it with their own. The very first administrator passkey works straight away.
-- **Removing a passkey**: click the bin. The last active passkey cannot be removed.
+- **Taking a datacenter or a PBS out of production**: with arming by passkey, saving its form is signed for this change only. Another signature is not enough, and an API key or a configuration import cannot do it.
+- **Turning off arming by passkey**: an administrator signs with their passkey, for that one time. With no active administrator passkey, add one here first. An API key or a configuration import cannot turn it off.
+- **Lost passkey**: add another one, which an administrator countersigns. If no administrator passkey can be used any more, or if {app} moves to another address, rename `passkeys.json` in the data folder of the server (`/app/data`): the next administrator passkey works straight away, and everyone adds theirs again.
+- **Removing a passkey**: click the bin. The last active passkey cannot be removed. While arming by passkey is on, removing the one of another administrator (through the API) is signed with yours.
 - **Address**: a passkey is bound to the HTTPS address of {app}. An IP address does not work.
 
 In the demo, the passkey is simulated.

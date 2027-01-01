@@ -646,7 +646,7 @@
 <NewStackDialog @ref="_NewStack" Datacenter="NewStackDatacenter" ReadOf="ReadOf" OnCreated="() => LoadAsync(true)"/>
 <DockerConnectDialog @ref="_Connect" PublicKey="@(_Overview?.PublicKey ?? "")" OnSaved="_ => LoadAsync(true)"/>
 <DockerConsoleWindow @ref="_Console"/>
-<DockerCopyDialog @ref="_Copy" Hosts="@(_Overview?.Hosts ?? [])" Datacenters="TabRefs" ReadOf="ReadOf" CanConfigureOn="CanConfigureOn" OnCopied="OnStarted"/>
+<DockerCopyDialog @ref="_Copy" Hosts="@(_Overview?.Hosts ?? [])" Datacenters="TabRefs" ReadOf="ReadOf" CanCommandOn="CanCommandOn" OnCopied="OnStarted"/>
 
 @code {
     private RenderFragment CandidateList(IReadOnlyList<DockerCandidateDto> candidates) => __builder =>

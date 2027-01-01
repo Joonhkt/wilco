@@ -21,7 +21,7 @@ public sealed class KeyPerimeterScreenMarkupTests
             Assert.That(mine, Does.Contain("<ApiTokenPerimeterPicker Choices=\"_List.Groups\" @bind-OnlyHere=\"_OnlyHere\""), "création");
             Assert.That(mine, Does.Contain("<ApiTokenPerimeterPicker Choices=\"_List.Groups\" @bind-OnlyHere=\"_EditOnlyHere\""), "modification");
             Assert.That(admin, Does.Contain("<ApiTokenPerimeterPicker Choices=\"item.Groups\""));
-            Assert.That(admin, Does.Contain("WholeAllowed=\"@(token.PerimeterGroups.Count == 0)\""), "un administrateur n'élargit pas une clé resserrée");
+            Assert.That(admin, Does.Contain("WholeAllowed=\"@(!ApiTokenPerimeterRules.IsNarrowed(token))\""), "un administrateur n'élargit pas une clé resserrée");
         });
     }
 

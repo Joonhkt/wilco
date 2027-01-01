@@ -267,7 +267,11 @@ internal sealed class SMasseMcpTools(
             return await MassAsync(batch, what, items, [], previewId, null, restartNow, null, gestures, async () =>
                 InfraMcpRules.MassResult(what, await guests.BulkReduceMemoryAsync(new BulkMemoryRequest
                 {
-                    Items = [.. kept.Select(k => new GuestMemoryTarget { DatacenterId = batch.Dc.Id, VmId = k.VmId, MemoryMb = k.MemoryMb })], RestartNow = restartNow
+                    Items = [.. kept.Select(k => new GuestMemoryTarget
+                    {
+                        DatacenterId = batch.Dc.Id, VmId = k.VmId, Name = batch.Guests.First(g => g.Guest.VmId == k.VmId).Guest.Name, MemoryMb = k.MemoryMb
+                    })],
+                    RestartNow = restartNow
                 }, gate.User, ct), InfraMcpRules.DefaultLimit), ct);
         });
 

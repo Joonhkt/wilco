@@ -60,6 +60,9 @@ internal sealed partial class JobRunner
         /// <summary>Observation of the pending manual actions that can be observed, by step number (re-read on "Done").</summary>
         public ConcurrentDictionary<int, Func<CancellationToken, Task<bool>>> ManualDetect { get; } = new();
 
+        /// <summary>Reason to refuse "Done" for now (<see cref="JobManualAction.NotYet" />), by step number.</summary>
+        public ConcurrentDictionary<int, Func<string?>> ManualNotYet { get; } = new();
+
         /// <summary>Choices reserved to a set of roles (<see cref="JobManualAction.ChoiceRoles" />), re-checked for the person answering.</summary>
         public ConcurrentDictionary<int, IReadOnlyDictionary<string, string>> ManualRoles { get; } = new();
 

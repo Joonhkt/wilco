@@ -20,6 +20,12 @@ public sealed class IpmiCertificateTests
     private static readonly AppUser Operator = new("u2", "op@x", [UserRoles.IT], null, null);
     private static readonly DatacenterRecord Dc = new() { Id = "dc1", Name = "Paris", ApiUrl = "https://pve:8006", TokenId = "t@pve!x", TokenSecret = "s" };
 
+    [TestCase("ipmi-certificate", AuditActions.NodeIpmiCertificate)]
+    [TestCase("host-repo-none", AuditActions.NodeSetup)]
+    public void SignatureOf_WhenAFixIsConfirmed_ShouldSignItsAction(string check, string action) =>
+        Assert.That(HealthFixSignature.Of(new HealthFixDto { Check = check, Cause = "", Gesture = "" }, null).Gestures,
+            Does.Contain(PasskeyPlan.ForAudit(action).Gestures[0]));
+
     [Test]
     public void Fingerprint_WhenHashed_ShouldBeSha256InColonSeparatedUppercaseHex()
     {
@@ -72,7 +78,7 @@ public sealed class IpmiCertificateTests
         datacenters.GetAsync("dc1", Arg.Any<CancellationToken>()).Returns(Dc);
         var store = new FakeIpmiCertificates();
         var clients = Substitute.For<IProxmoxClientFactory>();
-        clients.EnsureArmedAsync(Dc, Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(_ => { store.Calls.Add("arm"); return Task.CompletedTask; });
+        clients.EnsureArmedAsync(Dc, Arg.Any<AppUser>(), Arg.Any<OperationCode?>(), Arg.Any<CancellationToken>()).Returns(_ => { store.Calls.Add("arm"); return Task.CompletedTask; });
         return (new IpmiCertificateAcceptFix(datacenters, clients, store), store, clients);
     }
 
@@ -152,7 +158,7 @@ public sealed class IpmiCertificateTests
     public void ApplyAsync_WhenArmingRefused_ShouldNotAccept()
     {
         var (fix, store, clients) = Fix();
-        clients.EnsureArmedAsync(Dc, Admin, Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException("not armed")));
+        clients.EnsureArmedAsync(Dc, Admin, Arg.Any<OperationCode?>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException("not armed")));
 
         Assert.That(() => fix.ApplyAsync(Context(Admin), CancellationToken.None), Throws.InstanceOf<InvalidOperationException>());
         Assert.That(store.Calls, Has.None.StartsWith("accept"));

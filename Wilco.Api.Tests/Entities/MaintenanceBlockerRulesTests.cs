@@ -25,7 +25,7 @@ public class MaintenanceBlockerRulesTests
             Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.LocalDevice, true),
                 Is.EqualTo(new[] { MaintenanceStuckRules.Shutdown, MaintenanceStuckRules.Ignore }), "nœud qui reste allumé : un seul « Laisser », rien ne bloque");
             Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.LocalDevice, true, nodeGoesDown: true),
-                Is.EqualTo(new[] { MaintenanceStuckRules.Shutdown, MaintenanceBlockerRules.Block }));
+                Is.EqualTo(new[] { MaintenanceStuckRules.Shutdown }));
         }),
         ("CD local : retirer le CD proposé en premier ; choisi, la raison suivante", () =>
         {
@@ -53,17 +53,15 @@ public class MaintenanceBlockerRulesTests
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { StayChosen = true }, true), Is.EqualTo(MaintenanceBlockerOutcome.StaysRunning));
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { EjectCd = true }, false), Is.EqualTo(MaintenanceBlockerOutcome.EjectThenMigrate));
         }),
-        ("tentée sans choix : « tentée », jamais « bloque », et pas de choix « bloque » qui ne bloquerait rien", () =>
+        ("tentée sans choix : « tentée », jamais « bloque »", () =>
         {
             var guest = new MaintenanceGuestDto { VmId = 101, Status = "running", Blocker = MaintenanceBlocker.NoRoom, ForceTarget = "pve-demo2", Tried = true };
             Assert.That(MaintenanceBlockerRules.Outcome(guest, false), Is.EqualTo(MaintenanceBlockerOutcome.Tried));
             Assert.That(MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerOutcome.Tried), Is.Not.EqualTo(MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerOutcome.Blocks)));
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { StayChosen = true }, false), Is.EqualTo(MaintenanceBlockerOutcome.StaysRunning));
             Assert.That(MaintenanceBlockerRules.Outcome(guest, true), Is.EqualTo(MaintenanceBlockerOutcome.ShutDown));
-            Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.NoRoom, true, tried: true), Does.Not.Contain(MaintenanceBlockerRules.Block));
-            Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.NoRoom, true, tried: false, nodeGoesDown: true), Does.Contain(MaintenanceBlockerRules.Block));
         }),
-        ("cycle complet (PO : « Proposer le choix ») : une question, déplacer, éteindre ou bloquer, jamais « laisser allumée »", () =>
+        ("cycle complet (PO : « Proposer le choix ») : une question, déplacer ou éteindre, jamais « laisser »", () =>
         {
             Assert.That(MaintenanceStuckRules.Asked(true, true, MaintenanceBlocker.NoRoom, "pve-demo2"), Is.True, "nœud qui redémarre : la question");
             Assert.That(MaintenanceStuckRules.Asked(false, true, MaintenanceBlocker.NoRoom, "pve-demo2"), Is.False, "nœud allumé : tentée");
@@ -72,30 +70,28 @@ public class MaintenanceBlockerRulesTests
             var guest = new MaintenanceGuestDto { VmId = 101, Status = "running", Blocker = MaintenanceBlocker.NoRoom, ForceTarget = "pve-demo2", ChoiceAsked = true };
             Assert.That(MaintenanceBlockerRules.Outcome(guest, false), Is.EqualTo(MaintenanceBlockerOutcome.Asked), "rien de choisi : la question, pas « bloque »");
             Assert.That(MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerOutcome.Asked), Does.EndWith("?"));
-            Assert.That(MaintenanceBlockerRules.Outcome(guest, false, blockChosen: true), Is.EqualTo(MaintenanceBlockerOutcome.Blocks), "« bloque » choisi");
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { MoveAnyway = true }, false), Is.EqualTo(MaintenanceBlockerOutcome.MovedAnyway));
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { ShutdownChosen = true }, false), Is.EqualTo(MaintenanceBlockerOutcome.ShutDown));
             Assert.That(MaintenanceBlockerRules.Outcome(guest, true), Is.EqualTo(MaintenanceBlockerOutcome.ShutDown), "« éteindre toutes »");
-            Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.NoRoom, true, asked: true, nodeGoesDown: true),
-                Is.EqualTo(new[] { MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown, MaintenanceBlockerRules.Block }));
+            Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.NoRoom, true, nodeGoesDown: true),
+                Is.EqualTo(new[] { MaintenanceStuckRules.Move, MaintenanceStuckRules.Shutdown }));
         }),
-        ("Choices_WhenTheNodeGoesDownAndTheVmHasNoHost_ShouldOfferOnlyOneWayToLeaveIt", () =>
+        ("Choices_WhenTheNodeGoesDownAndTheVmHasNoHost_ShouldNotOfferToLeaveIt", () =>
         {
-            // PO (full cycle, VM without a host): "Leave it on" and "Leave: blocks" offered together.
             Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.Placement, false, nodeGoesDown: true),
-                Is.EqualTo(new[] { MaintenanceStuckRules.Shutdown, MaintenanceBlockerRules.Block }));
+                Is.EqualTo(new[] { MaintenanceStuckRules.Shutdown }));
             Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.LocalCd, false, nodeGoesDown: true), Does.Not.Contain(MaintenanceStuckRules.Ignore));
             Assert.That(MaintenanceBlockerRules.Choices(MaintenanceBlocker.Placement, false), Does.Contain(MaintenanceStuckRules.Ignore), "nœud qui reste allumé");
         }),
         ("Outcome_WhenTheNodeStaysUpAndNothingIsChosen_ShouldSayItStaysNotThatItBlocks", () =>
         {
             // "Evacuate" on pve-demo1, VM without any host: "Blocks the maintenance" and "the maintenance will not
-            // start" while "Run" is enabled and the test passes; two "Leave" buttons.
+            // start" while "Run" is enabled and the test passes.
             var guest = new MaintenanceGuestDto { VmId = 141051, Status = "running", Blocker = MaintenanceBlocker.NoRoom };
             var outcome = MaintenanceBlockerRules.Outcome(guest, false, nodeGoesDown: false);
             Assert.That(outcome, Is.EqualTo(MaintenanceBlockerOutcome.StaysPartial));
             Assert.That(MaintenanceBlockerRules.OutcomeText(outcome), Is.Not.EqualTo(MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerOutcome.Blocks)));
-            Assert.That(MaintenanceFateRules.Pending(outcome, blockChosen: false), Is.False, "« Tester puis lancer » suit « Lancer » : rien n'attend");
+            Assert.That(MaintenanceFateRules.Pending(outcome), Is.False, "« Tester puis lancer » suit « Lancer » : rien n'attend");
             Assert.That(MaintenanceBlockerRules.Outcome(guest, false), Is.EqualTo(MaintenanceBlockerOutcome.Blocks), "nœud qui descend : elle bloque");
             Assert.That(MaintenanceBlockerRules.Outcome(guest with { StayChosen = true }, false, nodeGoesDown: false), Is.EqualTo(MaintenanceBlockerOutcome.StaysRunning));
             foreach (var blocker in new[] { MaintenanceBlocker.NoRoom, MaintenanceBlocker.Placement, MaintenanceBlocker.LocalDevice, MaintenanceBlocker.LocalCd, MaintenanceBlocker.Locked })
@@ -103,20 +99,21 @@ public class MaintenanceBlockerRulesTests
                 foreach (var goesDown in new[] { false, true })
                 {
                     var choices = MaintenanceBlockerRules.Choices(blocker, hasForceTarget: false, nodeGoesDown: goesDown);
-                    Assert.That(choices.Count(c => c is MaintenanceStuckRules.Ignore or MaintenanceBlockerRules.Block), Is.EqualTo(1), $"un seul « Laisser » ({blocker}, descend : {goesDown})");
-                    Assert.That(choices.Contains(MaintenanceBlockerRules.Block), Is.EqualTo(goesDown), "« bloque » seulement quand le nœud descend");
+                    Assert.That(choices.Contains(MaintenanceStuckRules.Ignore), Is.EqualTo(!goesDown), $"« Laisser » seulement sur un nœud qui reste allumé ({blocker})");
                 }
             }
         }),
-        ("choix appliqué : un seul à la fois, « bloque » les retire tous", () =>
+        ("choix appliqué : un seul à la fois", () =>
         {
-            List<int> eject = [], move = [101], shutdown = [], stay = [];
-            MaintenanceBlockerRules.Apply(MaintenanceBlockerRules.Eject, 101, eject, move, shutdown, stay);
+            List<int> eject = [], move = [101], shutdown = [], stay = [], snapshots = [];
+            MaintenanceBlockerRules.Apply(MaintenanceBlockerRules.Eject, 101, eject, move, shutdown, stay, snapshots);
             Assert.That((eject, move), Is.EqualTo((new List<int> { 101 }, new List<int>())));
-            MaintenanceBlockerRules.Apply(MaintenanceStuckRules.Shutdown, 101, eject, move, shutdown, stay);
+            MaintenanceBlockerRules.Apply(MaintenanceStuckRules.Shutdown, 101, eject, move, shutdown, stay, snapshots);
             Assert.That((eject.Count, shutdown.Count), Is.EqualTo((0, 1)));
-            MaintenanceBlockerRules.Apply(MaintenanceBlockerRules.Block, 101, eject, move, shutdown, stay);
-            Assert.That(eject.Count + move.Count + shutdown.Count + stay.Count, Is.Zero);
+            MaintenanceBlockerRules.Apply(MaintenanceBlockerRules.DeleteSnapshots, 101, eject, move, shutdown, stay, snapshots);
+            Assert.That((shutdown.Count, snapshots), Is.EqualTo((0, new List<int> { 101 })), "ses snapshots supprimés : elle part, plus éteinte");
+            MaintenanceBlockerRules.Apply(MaintenanceStuckRules.Shutdown, 101, eject, move, shutdown, stay, snapshots);
+            Assert.That((shutdown.Count, snapshots.Count), Is.EqualTo((1, 0)), "éteinte : ses snapshots sont gardés");
         }),
         ("durée des disques locaux au débit réglé, au moins 1 min", () =>
         {

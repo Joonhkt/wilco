@@ -85,7 +85,7 @@ Une alerte surveille un motif dans les journaux des nœuds, et vous prévient qu
 **Loki** est une base de journaux qui garde l'historique. S'il est réglé, les journaux des nœuds y sont lus au lieu de passer par l'API Proxmox. Sans Loki, ou s'il ne répond pas, ils sont lus à la source, comme le sont toujours les VM et les conteneurs.
 
 - **Le réglage** se fait dans les [Paramètres](parametres.md) « Loki » : adresse, locataire, authentification, étiquette du nœud et délai. Le mot de passe ou le jeton va au coffre et n'est jamais affiché. **Tester la connexion** vérifie le tout.
-- **Loki reçoit** le syslog des nœuds par **rsyslog**, relayé par **Alloy** (ou promtail). L'étiquette `host` doit être le nom court du nœud dans Proxmox.
+- **Loki reçoit** le syslog des nœuds par **rsyslog**, relayé par **Alloy** (ou promtail). L'étiquette `host` doit être le nom court du nœud dans Proxmox. Si deux datacenters ont un nœud du même nom, Loki ne les distingue pas : ces nœuds sont lus à la source.
 - **Les filtres** de la page partent à Loki en requête LogQL, puis la page filtre encore le résultat.
 
 ### Exemple de configuration {#exemple-loki}

@@ -1,6 +1,10 @@
 # Client portal: wilco-portail image, app user (non root), read-only file system (compose),
 # only /data (SQLite) writable. No dependency on the core: only Wilco.Contrats is copied.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+
+LABEL org.opencontainers.image.title="wilco portal" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
+
 WORKDIR /app
 EXPOSE 7424 8443
 RUN mkdir -p /data && chown app:app /data

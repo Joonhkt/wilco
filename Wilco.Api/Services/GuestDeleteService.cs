@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Collections.Concurrent;
+using System.Globalization;
 using Entities.Constants;
 using Entities.Localization;
 using Entities.Models;
@@ -9,6 +10,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
+using Wilco.Connecteur.Zone.Passkeys;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -43,8 +45,55 @@ internal sealed class GuestDeleteService(
     IAccessContext access,
     ISettingsService settings,
     BackupListCache backupLists,
+    IPbsWriterService writers,
+    IRelocationStore relocations,
+    Wilco.Api.LinkedModules.PbsModules modules,
+    IGuestStopStore stops,
+    ILogger<GuestDeleteService> logger,
     TimeProvider time) : IGuestDeleteService
 {
+    /// <summary>
+    ///     Move to another datacenter in progress for one of these VMs (original or copy); null: none. Stopped on an error and waiting for an answer,
+    ///     it lets go of what it left on arrival: deleting that is what lets it be resumed.
+    /// </summary>
+    private async Task<RelocationRow?> MovingAsync(string datacenterId, IReadOnlyCollection<int> vmIds, CancellationToken ct)
+    {
+        foreach (var row in await relocations.UnfinishedAsync(datacenterId, vmIds, ct))
+        {
+            if (row.JobId is not { } id || jobs.Get(id) is not { IsFinished: false } job)
+                continue;
+            var left = job.IsWaiting && row.State == RelocationState.Failed && row.ReminderAt is null && row.DestinationId == datacenterId && vmIds.Contains(row.ArrivalVmId);
+            if (!left || !await NeverRanAsync(row, ct))
+                return row;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     What a move left on arrival is stopped, or waits for the rest of its data: read in Proxmox now. One that runs may be the right VM, with the
+    ///     latest data (Proxmox can end a move whose follow-up was lost); unreadable: the same.
+    /// </summary>
+    private async Task<bool> NeverRanAsync(RelocationRow row, CancellationToken ct)
+    {
+        try
+        {
+            var copy = await inventory.FindFreshGuestAsync(row.DestinationId, row.ArrivalVmId, ct);
+            var status = await clients.CreateReader(copy.Datacenter).GetAsync<PveGuestStatus>($"{copy.Path}/status/current", ct: ct);
+            return status.Status == GuestStatuses.Stopped || status.QmpStatus == GuestStatuses.InMigrate;
+        }
+        catch (ApiException ex)
+        {
+            return ex.Code == ApiErrorCodes.NotFound;
+        }
+    }
+
+    /// <summary>Why the original of a move that did not end stays: its copy is unfinished, or the arrival does not say; null: nothing keeps it.</summary>
+    private async Task<string?> CutCopyRefusalAsync(string datacenterId, int vmId, string name, CancellationToken ct) =>
+        await guests.CutCopyAsync(datacenterId, vmId, ct) is { } copy
+            ? F(copy.Silent ? Messages.GuestDelete_CopyUnread : Messages.GuestDelete_HalfCopy, name, copy.DestinationName)
+            : null;
+
     public async Task<GuestDeletePlanDto> PlanAsync(IReadOnlyList<GuestTarget> targets, CancellationToken ct)
     {
         var checkedTargets = guests.CheckBulkTargets(targets);
@@ -75,29 +124,32 @@ internal sealed class GuestDeleteService(
             var readable = backups.Groups.Where(g => g is { Exists: true, ServerId: not null, Error: null }).ToList();
             var groups = readable.Where(g => g.Deletable.Count > 0).ToList();
             warnings.AddRange(readable.Where(g => g.EarlierCount > 0).Select(g => F(Words.Of(g.EarlierCount, Messages.GuestDelete_EarlierBackups_One, Messages.GuestDelete_EarlierBackups), g.Group, g.ServerName ?? g.ServerId, g.EarlierCount)));
-            warnings.AddRange(readable.Where(g => g.Collisions.Count > 0).Select(g => F(Messages.GuestDelete_MixedBackups, g.Group, g.ServerName ?? g.ServerId)));
-            warnings.AddRange(readable.Where(g => g is { CreationUnknown: true, Count: > 0, Collisions.Count: 0 })
+            warnings.AddRange(readable.Where(g => g.Collisions.Count > 0 || g.SharedWith.Count > 0).Select(g => F(Messages.GuestDelete_MixedBackups, g.Group, g.ServerName ?? g.ServerId)));
+            warnings.AddRange(readable.Where(g => g is { CreationUnknown: true, Count: > 0, Collisions.Count: 0, SharedWith.Count: 0 })
                 .Select(g => F(Messages.GuestDelete_UnknownBackups, g.Group, g.ServerName ?? g.ServerId, g.Count)));
-            var files = await FileBackupsAsync(datacenterId, guest.VmId, warnings, ct);
+            var files = await FileBackupsAsync(datacenterId, guest.VmId, guest.Name, warnings, ct);
             var (pveConfig, marked) = await configTask;
             // No stable marker (neither MAC, nor uuid, nor creation): the window says so, the step only starts shortly after the confirmation.
             if (!marked)
                 warnings.Add(F(Messages.GuestDelete_NoStableMarker, guest.Name, settings.GetInteger(OperationsSettings.IdentityNoMarkerSeconds)));
-            var (running, paused) = await liveTask;
+            var (running, paused, halfCopy) = await liveTask;
+            var moving = await MovingAsync(datacenterId, [guest.VmId], ct);
+            var cutCopy = moving is null ? await CutCopyRefusalAsync(datacenterId, guest.VmId, guest.Name, ct) : null;
             items.Add(new GuestDeleteItemDto
             {
                 DatacenterId = datacenterId, VmId = guest.VmId, Name = guest.Name, Type = guest.Type, Template = guest.IsTemplate,
                 // Paused (Proxmox lists it as "paused"): it is still running, Proxmox would refuse to delete it; stopped first as if running.
                 Running = running,
                 Paused = paused,
+                HalfCopy = halfCopy,
                 Refusal = GuestLockRules.IsBusyLock(guest.Lock) ? F(Messages.GuestDelete_Busy, guest.Name, guest.Lock)
-                    : pveConfig.Protected ? F(Messages.Error_Guest_Protected, guest.Name)
-                    : null,
+                    : moving is not null ? F(Messages.Relocation_Error_AlreadyMoving, guest.Name, moving.DestinationName)
+                    : cutCopy ?? (pveConfig.Protected ? F(Messages.Error_Guest_Protected, guest.Name) : null),
                 Backups =
                 [
                     .. groups.Select(g => new GuestDeleteGroupDto
                     {
-                        ServerId = g.ServerId!, ServerName = g.ServerName ?? g.ServerId!,
+                        ServerId = g.ServerId!, ServerName = g.ServerName ?? g.ServerId!, Storage = g.Storage,
                         ServerProtection = protections.GetValueOrDefault(g.ServerId!, DatacenterProtection.Production), Datastore = g.Datastore, Namespace = g.Namespace, Group = g.Group,
                         Count = g.Deletable.Count, LastBackup = g.Deletable.Max(), Snapshots = g.Deletable
                     })
@@ -109,13 +161,20 @@ internal sealed class GuestDeleteService(
             });
         }
 
+        // Each backup deleted on a PBS armed by passkey takes one execution of its signature, which carries a limited number of them.
+        if (settings.GetBoolean(ZoneSettings.ProductionPasskey)
+            && items.SelectMany(i => i.Backups).Where(b => b.ServerProtection != DatacenterProtection.Test).GroupBy(b => b.ServerId)
+                .FirstOrDefault(s => s.Sum(b => b.Count) > PorteePasskey.NombreLimite) is { } server
+            && items[^1] is { BackupsProblem: null } last)
+            items[^1] = last with { BackupsProblem = F(Messages.GuestDelete_TooManyPbsBackups, server.Sum(b => b.Count), server.First().ServerName, PorteePasskey.NombreLimite) };
+
         return new GuestDeletePlanDto { Guests = items, Warnings = [.. warnings.Distinct(StringComparer.Ordinal)] };
     }
 
     /// <summary>Proxmox configuration: protection ("protection: 1", Proxmox would refuse the deletion) and old volumes (unusedN) destroyed
     /// with the VM.</summary>
     /// <summary>Running or paused, re-read from Proxmox (the window and the deletion decide on the real state, not on the cached inventory).</summary>
-    private async Task<(bool Running, bool Paused)> ReadLiveAsync(GuestContext context, CancellationToken ct)
+    private async Task<(bool Running, bool Paused, bool HalfCopy)> ReadLiveAsync(GuestContext context, CancellationToken ct)
     {
         PveGuestStatus? status = null;
         try
@@ -127,7 +186,8 @@ internal sealed class GuestDeleteService(
             // Unreadable status: the state from the inventory.
         }
 
-        return GuestDeleteRules.LiveState(status?.Status, status?.QmpStatus, context.Guest.Status);
+        var (running, paused) = GuestDeleteRules.LiveState(status?.Status, status?.QmpStatus, context.Guest.Status);
+        return (running, paused, running && status?.QmpStatus == GuestStatuses.InMigrate);
     }
 
     /// <summary>Configuration read in Proxmox and presence of a stable identity marker (GuestIdentityRules.HasStableMarker).</summary>
@@ -166,6 +226,18 @@ internal sealed class GuestDeleteService(
         // is deleted, neither the VM nor its backups); the steps only delete those of the re-read plan, all seen.
         if (request.Backups && GuestDeleteRules.UnseenBackups(request.SeenBackups, plan.Guests).Count > 0)
             throw await RefuseAsync(ApiException.ConfirmationRequired(Messages.GuestDelete_BackupsChanged));
+        // Its backups go after the VM: refused now, not once it is gone, where each change of their PBS is signed.
+        foreach (var server in request.Backups ? plan.Guests.SelectMany(g => g.Backups).Select(b => b.ServerId).Distinct(StringComparer.Ordinal).ToList() : [])
+        {
+            try
+            {
+                await modules.EnsureNotSignedAsync(user, server, ct);
+            }
+            catch (ApiException ex)
+            {
+                throw await RefuseAsync(ex);
+            }
+        }
 
         // VMs confirmed: re-read in Proxmox at launch (name, creation) and compared with the VMs shown; each destructive step (stop,
         // deletion, retry included) rechecks them just before its action (number taken over by another VM: nothing is done).
@@ -180,8 +252,78 @@ internal sealed class GuestDeleteService(
             confirmed[g.VmId] = identity;
         }
 
-        async Task<bool> StillOursAsync(GuestDeleteItemDto g, CancellationToken token) =>
-            await guests.EnsureSameGuestAsync(confirmed.GetValueOrDefault(g.VmId), token) == GuestIdentityMatch.Same;
+        // VMs to which this job sent a stop: the time it took does not count, and a refusal says that the VM is off.
+        var stopped = new ConcurrentDictionary<int, bool>();
+
+        // Reason of a refusal; once a stop was sent, the status read again says whether the VM is off (a stop that failed leaves it running).
+        async Task<string> KeptAsync(GuestDeleteItemDto g, string reason, CancellationToken token) => stopped.ContainsKey(g.VmId)
+            ? await guests.GetKeptAfterStopAsync(g.DatacenterId, g.VmId, g.Name, reason, token) ?? reason
+            : reason;
+
+        async Task<bool> StillOursAsync(GuestDeleteItemDto g, CancellationToken token)
+        {
+            var off = stopped.ContainsKey(g.VmId);
+            if (await MoveRefusalAsync(g, token) is { } refusal)
+                throw await RefuseAsync(ApiException.InvalidState(await KeptAsync(g, refusal, token)));
+            try
+            {
+                return await guests.EnsureSameGuestAsync(confirmed.GetValueOrDefault(g.VmId), token, off) == GuestIdentityMatch.Same;
+            }
+            catch (GuestIdentityUnprovenException ex) when (off)
+            {
+                throw ApiException.InvalidState(await KeptAsync(g, ex.Message, token));
+            }
+            // Another machine has the number: nothing recalls the VM that was off.
+            catch (GuestReplacedException)
+            {
+                await ForgetStopAsync(g);
+                throw;
+            }
+        }
+
+        // Noted before the stop, like a restore: cut before the deletion, wilco still knows that this VM is off because of it.
+        async Task<string?> StopNotedAsync(GuestDeleteItemDto g, string name, JobStepContext step, CancellationToken token)
+        {
+            if (!await StillOursAsync(g, token))
+                return null;
+            await stops.AddAsync(new GuestStopRecord(g.DatacenterId, g.VmId, g.Name, g.Node, step.JobId, time.GetUtcNow()), token);
+            try
+            {
+                return await StopAsync(g, request.ForceStop || g.HalfCopy, user, step, name, () => stopped[g.VmId] = true, token);
+            }
+            // The stop may have worked and only its check failed: its status, read again, says it.
+            catch (ApiException ex) when (stopped.ContainsKey(g.VmId))
+            {
+                throw ApiException.InvalidState(await KeptAsync(g, ex.Message, token));
+            }
+        }
+
+        async Task<string?> MoveRefusalAsync(GuestDeleteItemDto g, CancellationToken token) =>
+            await MovingAsync(g.DatacenterId, [g.VmId], token) is { } moving
+                ? F(Messages.Relocation_Error_AlreadyMoving, g.Name, moving.DestinationName)
+                : await CutCopyRefusalAsync(g.DatacenterId, g.VmId, g.Name, token);
+
+        async Task<string?> DestroyAsync(GuestDeleteItemDto g, CancellationToken token)
+        {
+            if (await StillOursAsync(g, token))
+            {
+                try
+                {
+                    return (await guests.DestroyAsync(g.DatacenterId, g.VmId, user, token, again => MoveRefusalAsync(g, again))).Upid;
+                }
+                // Refused once wilco had stopped it (an unknown outcome is not a refusal): if it stays off, it is said.
+                catch (ApiException ex) when (stopped.ContainsKey(g.VmId) && ex is not UnknownOutcomeException)
+                {
+                    throw ApiException.InvalidState(await KeptAsync(g, ex.Message, token));
+                }
+            }
+
+            // Gone without having been destroyed here (moved to another cluster, for instance): its backups are perhaps all that is left of it.
+            if (request.Backups && g.Backups.Count + g.FileBackups.Count > 0 && confirmed.GetValueOrDefault(g.VmId) is { } identity
+                && !await guests.GetDestroyedAsync(identity, token))
+                throw await RefuseAsync(ApiException.InvalidState(F(Messages.GuestDelete_GoneElsewhere, g.Name)));
+            return null;
+        }
 
         var title = plan.Guests.Count == 1 ? F(Messages.GuestDelete_Title, plan.Guests[0].Name) : F(Messages.GuestDelete_TitleMany, plan.Guests.Count);
         // One subtask per VM: the VM first (the rest of the subtask stops if it fails), then its PBS backups.
@@ -191,13 +333,14 @@ internal sealed class GuestDeleteService(
             // Running: shut down first ("Stop then delete"), forced stop if the OS does not respond; the deletion only starts once stopped.
             if (g.Running)
                 steps.Add(new JobStep(F(request.ForceStop ? Messages.GuestDelete_Step_ForceStop : Messages.GuestDelete_Step_Stop, g.Name),
-                    async (step, token) => await StillOursAsync(g, token) ? await StopAsync(g, request.ForceStop, user, step.JobId, title, token) : null)
+                    (step, token) => StopNotedAsync(g, title, step, token))
                 {
                     Guard = true
                 });
-            steps.Add(new JobStep(F(Messages.GuestDelete_Step_Vm, g.Name, g.VmId), async token => await StillOursAsync(g, token) ? (await guests.DestroyAsync(g.DatacenterId, g.VmId, user, token)).Upid : null)
+            steps.Add(new JobStep(F(Messages.GuestDelete_Step_Vm, g.Name, g.VmId), token => DestroyAsync(g, token), _ => ForgetStopAsync(g))
             {
-                Guard = true
+                Guard = true,
+                Explain = async (message, token) => stopped.ContainsKey(g.VmId) ? await guests.GetKeptAfterStopAsync(g.DatacenterId, g.VmId, g.Name, message, token) : null
             });
             if (request.Backups)
             {
@@ -208,6 +351,9 @@ internal sealed class GuestDeleteService(
                     F(Messages.GuestDelete_Step_Backups, b.Group, b.ServerName, b.Namespace.Length > 0 ? $"{b.Datastore}/{b.Namespace}" : b.Datastore),
                     async token =>
                     {
+                        // Read again just before the write: a datacenter may have started to write there since the plan.
+                        if ((await writers.GetWritersAsync(true, token)).PbsSharing(g.DatacenterId, b.Storage) is not { Alone: true })
+                            throw ApiException.InvalidState(F(Words.Of(b.Snapshots.Count, Messages.GuestDelete_SharedFileBackups_One, Messages.GuestDelete_SharedFileBackups_Many), b.Storage, b.Snapshots.Count));
                         await pbs.DeleteSnapshotsAsync(b.ServerId, b.Datastore, b.Namespace, b.Group.Split('/')[0], b.Group.Split('/')[1], b.Snapshots, user, token);
                         return null;
                     })));
@@ -219,16 +365,32 @@ internal sealed class GuestDeleteService(
         return await jobs.StartPhasesAsync(ToolIds.GuestDelete, title, datacenter, user, phases, $"/inventory?dc={Uri.EscapeDataString(datacenter.Id)}");
     }
 
+    /// <summary>VM deleted, or its number taken: the note of its stop goes away; a database error does not undo what is done.</summary>
+    private async Task ForgetStopAsync(GuestDeleteItemDto g)
+    {
+        try
+        {
+            await stops.CloseAsync(g.DatacenterId, g.VmId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "VM {VmId} arrêtée pour sa suppression : note non effacée", g.VmId);
+        }
+    }
+
     /// <summary>
     ///     Stop before deletion: clean shutdown (Settings delay), then forced stop if it fails or is refused (paused VM), the VM
     ///     seen stopped each time (HA); refused if it is still running. Already stopped in the meantime: nothing to do (the stop is refused in that
-    ///     state, the deletion follows).
+    ///     state, the deletion follows). <paramref name="sent" />: called once a stop is sent, or perhaps sent.
     /// </summary>
-    private async Task<string?> StopAsync(GuestDeleteItemDto g, bool forceNow, AppUser user, string jobId, string title, CancellationToken ct)
+    private async Task<string?> StopAsync(GuestDeleteItemDto g, bool forceNow, AppUser user, JobStepContext step, string title, Action sent, CancellationToken ct)
     {
+        var jobId = step.JobId;
         // "Force stop right away": no clean shutdown, the stop is sent at once (order of the stops: GuestDeleteRules.StopAttempts).
-        if (GuestDeleteRules.StopAttempts(forceNow)[0] == PowerAction.Shutdown && await ShutdownAsync(g, user, jobId, title, ct))
+        if (GuestDeleteRules.StopAttempts(forceNow)[0] == PowerAction.Shutdown && await ShutdownAsync(g, user, jobId, title, sent, ct))
             return null;
+        if (!forceNow)
+            await step.ReportAsync(F(Messages.GuestDelete_Forced, g.Name));
 
         // Forced stop retried ("got timeout" lock, VM still seen running): each attempt re-read, each task attached to the job.
         var maxAttempts = GuestDeleteRules.ForcedStopAttempts(settings.GetInteger(OperationsSettings.DeleteStopAttempts));
@@ -240,6 +402,18 @@ internal sealed class GuestDeleteService(
             try
             {
                 stop = await guests.PowerAsync(g.DatacenterId, g.VmId, PowerAction.Stop, user, ct);
+                sent();
+            }
+            catch (UnknownOutcomeException ex)
+            {
+                // Answer lost: perhaps stopped, perhaps not. Only the state of the VM says it.
+                sent();
+                if (await WaitStoppedAsync(g, ct))
+                    return null;
+                reason = ex.Message;
+                if (GuestDeleteRules.NextStop(attempt, maxAttempts, false) == StopDecision.Retry)
+                    continue;
+                throw ApiException.InvalidState(GuestDeleteRules.StopFailedMessage(g.Name, reason));
             }
             catch (ApiException ex) when (ex.Code == ApiErrorCodes.InvalidState)
             {
@@ -279,7 +453,7 @@ internal sealed class GuestDeleteService(
     }
 
     /// <summary>Clean shutdown of the VM, seen stopped; false: refused in this state (paused), failed or too long, the forced stop follows.</summary>
-    private async Task<bool> ShutdownAsync(GuestDeleteItemDto g, AppUser user, string jobId, string title, CancellationToken ct)
+    private async Task<bool> ShutdownAsync(GuestDeleteItemDto g, AppUser user, string jobId, string title, Action sent, CancellationToken ct)
     {
         // "Deletion: wait for the clean shutdown" (30 s by default): beyond it, the stop is forced (it interrupts the ongoing clean shutdown).
         using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -287,11 +461,25 @@ internal sealed class GuestDeleteService(
         try
         {
             var shutdown = await guests.PowerAsync(g.DatacenterId, g.VmId, PowerAction.Shutdown, user, ct);
+            sent();
             // Tasks attached to the job: one row, one toast (that of the job); a failed clean shutdown does not count as a failure there.
             if (shutdown.Upid is { } attached)
                 await tracker.AttachJobAsync(attached, jobId, title);
-            return (shutdown.Upid is not { } upid || (await tracker.WaitAsync(upid, patience.Token)).State is TaskState.Ok or TaskState.Warning)
+            return (shutdown.Upid is not { } upid || TaskExitRules.ShutdownMayFollow(await tracker.WaitAsync(upid, patience.Token)))
                    && await WaitStoppedAsync(g, patience.Token);
+        }
+        catch (UnknownOutcomeException)
+        {
+            // Answer lost: the clean shutdown may be under way, it keeps its whole delay before the stop is forced.
+            sent();
+            try
+            {
+                return await WaitStoppedAsync(g, patience.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return false;
+            }
         }
         catch (ApiException ex) when (ex.Code == ApiErrorCodes.InvalidState)
         {
@@ -326,16 +514,30 @@ internal sealed class GuestDeleteService(
     /// <summary>
     ///     vzdump backups of the VM outside PBS (file storage) deleted with it: those proven to be its own only
     ///     (<see cref="GuestCreationRules.DeletableFiles" />, creation date from the log and the tasks like the tab and the PBS)
-    ///     ; those of a previous VM with the same number or of unknown origin stay, told in the warnings. Unreadable: none.
+    ///     ; those of a previous VM with the same number, of unknown origin or on an unreadable storage stay, told in the warnings.
     /// </summary>
-    private async Task<IReadOnlyList<BackupDto>> FileBackupsAsync(string datacenterId, int vmId, List<string> warnings, CancellationToken ct)
+    private async Task<IReadOnlyList<BackupDto>> FileBackupsAsync(string datacenterId, int vmId, string name, List<string> warnings, CancellationToken ct)
     {
         try
         {
             backupLists.Invalidate(datacenterId);
             var listing = await guests.GetBackupsAsync(datacenterId, vmId, ct);
             var files = listing.Storages.Where(s => s.Type != "pbs").Select(s => s.Storage).ToHashSet(StringComparer.Ordinal);
+            // What an unreadable storage holds is not known: it is named, the PBS ones are read on the PBS itself.
+            var pbsStorages = listing.Storages.Where(s => s.Type == "pbs").Select(s => s.Storage).ToHashSet(StringComparer.Ordinal);
+            if (listing.UnreadableStorages.Where(s => !pbsStorages.Contains(s)).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } unread)
+                warnings.Add(F(Messages.GuestDelete_FileBackupsUnread, name, ObjectList.Block(unread)));
             var margin = TimeSpan.FromSeconds(settings.GetInteger(PbsSettings.EarlierGuestMarginSeconds));
+            // Storage that another datacenter also writes to, or may write to: the backups of its VM with the same number are there too, all stay.
+            var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
+            foreach (var storage in listing.Backups.Where(b => files.Contains(b.Storage)).GroupBy(b => b.Storage, StringComparer.Ordinal).ToList())
+            {
+                if ((await writers.BackupStorageSharingAsync(datacenter, storage.Key, ct)).Alone)
+                    continue;
+                files.Remove(storage.Key);
+                warnings.Add(F(Words.Of(storage.Count(), Messages.GuestDelete_SharedFileBackups_One, Messages.GuestDelete_SharedFileBackups_Many), storage.Key, storage.Count()));
+            }
+
             var deletable = GuestCreationRules.DeletableFiles(listing.Backups, files, listing.GuestCreated, margin, vmId);
             foreach (var storage in listing.Backups.Where(b => files.Contains(b.Storage)).GroupBy(b => b.Storage, StringComparer.Ordinal))
             {
@@ -349,8 +551,9 @@ internal sealed class GuestDeleteService(
 
             return deletable;
         }
-        catch (ApiException)
+        catch (ApiException ex)
         {
+            warnings.Add(F(Messages.GuestDelete_FileBackupsUnreadAll, name, ex.Message));
             return [];
         }
     }
@@ -362,8 +565,13 @@ internal sealed class GuestDeleteService(
         var context = new AuditContext { EntityName = g.Name, Datacenter = datacenter, Detail = backup.VolId };
         try
         {
+            // Read again just before the write: a datacenter may have started to write there, or stopped answering, since the plan.
+            if (!(await writers.BackupStorageSharingAsync(datacenter, backup.Storage, ct)).Alone)
+                throw ApiException.InvalidState(F(Messages.GuestDelete_SharedFileBackups_One, backup.Storage, 1));
+            // Once sent, to the end even if the step is cut: a deletion always leaves its audit line.
+            ct.ThrowIfCancellationRequested();
             var upid = await clients.CreateWriter(datacenter, user)
-                .DeleteAsync($"nodes/{Uri.EscapeDataString(g.Node)}/storage/{Uri.EscapeDataString(backup.Storage)}/content/{Uri.EscapeDataString(backup.VolId)}", ct: ct);
+                .DeleteAsync($"nodes/{Uri.EscapeDataString(g.Node)}/storage/{Uri.EscapeDataString(backup.Storage)}/content/{Uri.EscapeDataString(backup.VolId)}", ct: CancellationToken.None);
             await audit.LogAsync(user, AuditActions.BackupDelete, entityType, g.VmId.ToString(CultureInfo.InvariantCulture), context with { Upid = upid });
             if (upid is null || !upid.StartsWith("UPID:", StringComparison.Ordinal))
                 return null;

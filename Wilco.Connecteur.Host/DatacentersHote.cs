@@ -63,6 +63,7 @@ internal static partial class DatacentersHote
     public static JsonObject Ajouter(JsonObject racine, Ajout ajout, string fichierSecret, string? fichierAc = null)
     {
         var (copie, liste) = Liste(racine);
+        var ancienne = liste.FirstOrDefault(d => d?[nameof(DatacenterHote.Id)]?.GetValue<string>() == ajout.Id) as JsonObject;
         Retirer(liste, ajout.Id);
         var entree = new JsonObject
         {
@@ -75,6 +76,10 @@ internal static partial class DatacentersHote
             entree[nameof(DatacenterHote.Empreinte)] = empreinte;
         if (fichierAc is not null)
             entree[nameof(DatacenterHote.FichierAc)] = fichierAc;
+        // What the command does not ask for, written by hand in the file: kept, not erased.
+        foreach (var champ in (string[])[nameof(DatacenterHote.Noeuds), nameof(DatacenterHote.FichierCleSsh), nameof(DatacenterHote.Nature), nameof(DatacenterHote.PoolsClients)])
+            if (ancienne?.FirstOrDefault(c => c.Key.Equals(champ, StringComparison.OrdinalIgnoreCase)).Value is { } valeur)
+                entree[champ] = valeur.DeepClone();
         liste.Add(entree);
         return copie;
     }

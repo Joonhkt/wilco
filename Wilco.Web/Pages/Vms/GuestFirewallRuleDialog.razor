@@ -59,6 +59,9 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private string? _Invalid;
     private FirewallRuleDto? _Editing;
     private string? _Digest;
@@ -104,6 +107,7 @@
     /// <summary>Opens the window empty (added at the top) or prefilled with <paramref name="rule" /> (edit; <paramref name="digest" />: version read).</summary>
     public async Task ShowAsync(FirewallRuleDto? rule = null, string? digest = null)
     {
+        _Openings.Next();
         _ActionError = null;
         _Busy = false;
         (_Editing, _Digest, _Invalid, _Busy) = (rule, digest, null, false);
@@ -140,16 +144,18 @@
         if (_Invalid is not null)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = editing is null
             ? await _Runner.RunInFormAsync(() => _Api.AddGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, request), T("Règle de pare-feu — {0}", Guest.Summary.Name),
-                onError: error => _ActionError = error)
+                onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError)
             : await _Runner.RunInFormAsync(() => _Api.UpdateGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, editing.Pos, request),
-                T("Règle {0} modifiée — {1}", editing.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = error);
-        _Busy = false;
+                T("Règle {0} modifiée — {1}", editing.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnAdded.InvokeAsync();
     }

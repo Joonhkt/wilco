@@ -67,7 +67,7 @@ public static partial class TaskProgressParser
     {
         ArgumentNullException.ThrowIfNull(log);
         // Finished with warnings (Warning): it went to the end, so does the bar (otherwise it disappears instead of going to 100 %).
-        return log.State is TaskState.Running or TaskState.Ok or TaskState.Warning
+        return log.State == TaskState.Running || TaskExitRules.Succeeded(log.State, log.ExitStatus)
             ? Parse(log.Lines, taskElapsed, log.State != TaskState.Running, plannedDiskBytes)
             : null;
     }
@@ -100,6 +100,8 @@ public static partial class TaskProgressParser
         // Stages before the copy (0 to 5 %): "starting migration of VM" 1 %, "start remote tunnel" 3 %, "starting online/live migration" 5 %.
         var preCopy = 0.0;
         var preCopyOnly = false;
+        // Ceph disks copied by "rbd export | rbd import": images finished, share of the current one.
+        var (imagesDone, imageShare) = (0, 0.0);
         var migrating = plannedDiskBytes is { Count: > 0 };
         var plannedTotal = plannedDiskBytes?.Sum() ?? 0;
         // "found local disk 'local-lvm:vm-100-disk-0' (attached)": Proxmox announces all the disks to copy before starting.
@@ -176,6 +178,16 @@ public static partial class TaskProgressParser
                 // Never backwards: modified pages sent again can lower the copied amount.
                 memoryFraction = Math.Max(memoryFraction ?? 0, fraction.Value);
             }
+            else if (ImageRegex().Match(line) is { Success: true } image)
+            {
+                // Images copied one after the other: a clear drop starts the next one (export and import lines come mixed, a few points apart).
+                var copiedShare = Percent(image.Groups["pct"].Value);
+                if (copiedShare < imageShare - 0.5)
+                    imagesDone++;
+                imageShare = copiedShare;
+                disksFraction = Math.Max(disksFraction ?? 0, (imagesDone + copiedShare) / Math.Max(announced.Count, imagesDone + 1));
+                (fraction, lineElapsed, rate, left, phase) = (disksFraction, null, null, null, TaskProgressPhase.Disks);
+            }
             else if (Progress(line) is { } progress)
                 (fraction, lineElapsed, rate, left, phase) = (progress.Fraction, progress.Elapsed, null, null, TaskProgressPhase.None);
         }
@@ -208,7 +220,7 @@ public static partial class TaskProgressParser
 
     /// <summary>
     ///     Log line readable as is: timestamp, "INFO:" and spaces removed, cut at 60 characters; null if it is empty or if
-    ///     it is a technical Proxmox line ("conntrack state migration not supported or disabled, active", migration settings): it does not
+    ///     it is a technical Proxmox line (a command "# /usr/bin/ssh …", the "no content" of an empty log, "conntrack state migration not supported or disabled, active", migration settings): it does not
     ///     help to follow the copy, the previous useful line stays displayed.
     /// </summary>
     public static string? UsefulLine(string line)
@@ -216,13 +228,13 @@ public static partial class TaskProgressParser
         var text = LeadingStampRegex().Replace(line, "").Trim();
         if (text.StartsWith("INFO:", StringComparison.Ordinal))
             text = text[5..].Trim();
-        if (text.Length == 0 || _TechnicalLines.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase)))
+        if (text.Length == 0 || text[0] == '#' || text.Equals("no content", StringComparison.OrdinalIgnoreCase) || _TechnicalLines.Any(t => text.Contains(t, StringComparison.OrdinalIgnoreCase)))
             return null;
         return text.Length <= LastLineLength ? text : text[..LastLineLength].TrimEnd();
     }
 
     /// <summary>Fragments of the Proxmox technical lines that are not shown in the progress.</summary>
-    private static readonly string[] _TechnicalLines = ["conntrack state migration", "set migration_caps", "migration xbzrle", "migration downtime limit"];
+    private static readonly string[] _TechnicalLines = ["conntrack state migration", "set migration_caps", "migration xbzrle", "migration downtime limit", " records in", " records out", "porting image: "];
 
     /// <summary>ZFS size "2.10G", "512K", "1234" (bytes) in bytes; null if unreadable.</summary>
     private static double? ZfsSize(string text)
@@ -339,6 +351,9 @@ public static partial class TaskProgressParser
 
     [GeneratedRegex(@"^progress (?<pct>\d{1,3})%(?: \(read .*?, duration (?<sec>\d+) sec\))?")]
     private static partial Regex RestoreRegex();
+
+    [GeneratedRegex(@"\b(?:Ex|Im)porting image: (?<pct>\d{1,3})% complete")]
+    private static partial Regex ImageRegex();
 
     [GeneratedRegex(@"migration active, transferred (?<done>[0-9.]+ ?[KMGTP]?i?B) of (?<total>[0-9.]+ ?[KMGTP]?i?B) VM-state(?:, (?<rate>[0-9.]+ ?[KMGTP]?i?B)/s)?")]
     private static partial Regex MigrationRegex();

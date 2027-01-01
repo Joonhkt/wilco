@@ -186,6 +186,18 @@ public static partial class ReportMailRender
             : "";
 
     /// <summary>
+    ///     HTML of the mail shown in a page of wilco: ring images as data rather than attachments, logo asked to the site that is open and not
+    ///     to the public address (another site for the browser when wilco is opened by an internal address).
+    /// </summary>
+    public static string ForBrowser(ReportMail mail, string? baseUrl)
+    {
+        ArgumentNullException.ThrowIfNull(mail);
+        var html = mail.Images.Aggregate(mail.Html, (current, image) =>
+            current.Replace($"cid:{image.Id}\"", $"data:image/png;base64,{Convert.ToBase64String(image.Png)}\"", StringComparison.Ordinal));
+        return string.IsNullOrWhiteSpace(baseUrl) ? html : html.Replace($"src=\"{E(baseUrl.TrimEnd('/'))}/", "src=\"/", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     ///     The mail: subject, HTML and plain text, ring images. <paramref name="baseUrl" />: public address of wilco (null: no
     ///     link); <paramref name="previous" />: figures of the previous report (keyword → value) for "What changed".
     /// </summary>

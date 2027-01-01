@@ -62,13 +62,12 @@ internal sealed class PublicAddressService(
     {
         if (PublicAddressRules.Error(url) is { } error)
             throw ApiException.Validation(error);
-        // Typed address: a name resolving to the loopback, a link-local address or the metadata is refused before any connection, with a single
-        // message whatever the state of the port.
-        if (PublicAddressRules.Normalize(url) is { } typed)
-            await urls.EnsureUrlsAllowedAsync([typed], ct);
+        // Address typed or saved: a name resolving to the loopback, a link-local address or the metadata is refused before any connection, with a
+        // single message whatever the state of the port.
         var target = PublicAddressRules.Normalize(url) ?? address.Url;
         if (target is null)
             throw ApiException.Validation(Messages.Error_PublicAddress_Absolute);
+        await urls.EnsureUrlsAllowedAsync([target], ct);
 
         var nonce = Issue();
         // Transport of the connectors (named client, set timeout, never a redirect); certificate: ConnectorHttp.CreatePinnedHandler.

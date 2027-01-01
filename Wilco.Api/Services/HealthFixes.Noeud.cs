@@ -7,6 +7,7 @@ using Entities.Services;
 using Entities.Settings;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 
 namespace Wilco.Api.Services;
@@ -38,6 +39,10 @@ public sealed class NodeOfflineFix(INodeHardwareService hardware, IInventoryServ
             return (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_PowerOn_NoCard, node)), false);
         if (!dto.Read)
             return (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_PowerOn_Unread, node, dto.Error)), false);
+        // Off for its maintenance: somebody may be working in it, only the person who put it there turns it back on.
+        if (dto.Maintenance is { } maintenance)
+            return (new HealthFixDiagnosis(cause, Blocker: string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Quorum_NoCard, node,
+                string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_Quorum_InMaintenance, maintenance))), false);
         if (dto.CanPowerOn)
             return (new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_PowerOn_Cause, node), Messages.Sante_Fix_PowerOn_Gesture, "bi-power", node,
                 Shown: PowerOn), false);
@@ -417,7 +422,7 @@ internal sealed class SystemDiskCleanFix(IInventoryService inventory, NodeSshSer
 /// </summary>
 internal sealed class EntryPointFix(IDatacenterRepository datacenters, IPbsServerRepository pbsServers, IProxmoxClientFactory clients, IInventoryService inventory,
     ISettingsService settings, IAuditService audit, TimeProvider time, IHealthService? health = null, INodeHardwareService? hardware = null,
-    INodeReachability? reach = null) : IHealthFix
+    INodeReachability? reach = null, ModulePlaces? places = null) : IHealthFix
 {
     /// <summary>Right to modify a datacenter: the connection URLs only change with it.</summary>
     public HealthFixRight Right { get; } = new(UserRoles.ManageDatacenters, Capabilities.Datacenters);
@@ -436,6 +441,9 @@ internal sealed class EntryPointFix(IDatacenterRepository datacenters, IPbsServe
         var datacenter = await datacenters.GetAsync(context.TargetId, ct) ?? await pbsServers.GetAsync(context.TargetId, ct);
         if (datacenter is null)
             return (null, Messages.Sante_Fix_Entry_Gone, null);
+        // Its module would go on with the old address, and says nothing of the other ones: refused before asking which ones answer.
+        if (datacenter.Kind == EndpointKind.Pbs && places is not null && await places.IsGivenAsync(ModuleServers.Pbs, datacenter.Id, ct))
+            return (null, Messages.Sante_Fix_Entry_ByModule, datacenter);
         var probes = await clients.CreateReader(datacenter).ProbeEntryPointsAsync(TimeSpan.FromSeconds(settings.GetInteger(HealthSettings.EntryPointProbeSeconds)), ct);
         if (context.Check == HealthCheckIds.DatacenterUnreachable && datacenter.Kind != EndpointKind.Pbs && probes.All(p => p.Error is not null)
             && hardware is not null && reach is not null)
@@ -518,6 +526,9 @@ internal sealed class EntryPointFix(IDatacenterRepository datacenters, IPbsServe
     /// <summary>Duration of the pause of a fallback URL, in hours (setting).</summary>
     private int PauseHours => (int)settings.GetInteger(HealthSettings.EntryPointPauseHours);
 
+    /// <summary>Address to pause or address that takes over, as the dialog shows it and sends it back.</summary>
+    private static string AddressShown(Plan plan) => plan.PauseUrl is { } url ? $"pause:{url}" : $"switch:{plan.Api}";
+
     /// <summary>Nodes to power on, as the dialog shows them and sends them back.</summary>
     private static string PowerOnShown(Plan plan) => string.Join(',', plan.PowerOn ?? []);
 
@@ -529,7 +540,8 @@ internal sealed class EntryPointFix(IDatacenterRepository datacenters, IPbsServe
             ? new HealthFixDiagnosis(HealthFixService.CauseOf(context.Finding), Blocker: blocker)
             : plan.PowerOn is not null
                 ? new HealthFixDiagnosis(plan.Cause, plan.Gesture, "bi-power", ObjectList.Lines(plan.PowerOn), Shown: PowerOnShown(plan))
-                : new HealthFixDiagnosis(plan.Cause, plan.Gesture, plan.PauseUrl is null ? "bi-link-45deg" : "bi-pause-circle", plan.Datacenter.Name);
+                : new HealthFixDiagnosis(plan.Cause, plan.Gesture, plan.PauseUrl is null ? "bi-link-45deg" : "bi-pause-circle", plan.Datacenter.Name,
+                    Shown: AddressShown(plan));
     }
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
@@ -548,6 +560,7 @@ internal sealed class EntryPointFix(IDatacenterRepository datacenters, IPbsServe
             return new OperationResult();
         }
 
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(plan.Cause, Shown: AddressShown(plan)));
         if (plan.PauseUrl is not null)
         {
             // Pause: the URL stays in the list, nothing is written on the datacenter; the "Ignore" decision (audit, reason "planned") carries the deadline.
@@ -573,9 +586,13 @@ internal static class HealthFixShown
 {
     public static string Migration(int vmId, string node) => $"{vmId.ToString(CultureInfo.InvariantCulture)}>{node}";
 
+    /// <summary>Numbers of the VMs targeted, in the order of the list shown.</summary>
+    public static string Guests(IEnumerable<int> vmIds) => string.Join(',', vmIds.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+
+    /// <summary>The plan read again just before the action must be the one shown (409 otherwise); done on its own, nothing was shown to anyone.</summary>
     public static void Ensure(HealthFixContext context, HealthFixDiagnosis diagnosis)
     {
-        if (!string.Equals(context.Shown, diagnosis.Shown, StringComparison.Ordinal))
+        if (!context.Auto && !string.Equals(context.Shown, diagnosis.Shown, StringComparison.Ordinal))
             throw ApiException.Conflict(Messages.Sante_Fix_Changed);
     }
 

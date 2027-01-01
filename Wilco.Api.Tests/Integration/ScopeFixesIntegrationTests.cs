@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -38,7 +39,8 @@ public sealed class ScopeFixesIntegrationTests
         {
             ["Authentication:Mode"] = "Local",
             ["Authentication:LocalSigningKey"] = Convert.ToBase64String(_Key),
-            ["Authentication:ReservedLogins"] = "admin"
+            ["Authentication:ReservedLogins"] = "admin",
+            ["Wilco:ModulesOpen"] = "true"
         });
         await _Factory.InitializeFakePveAsync(o => o with { Seed = FakePveState.MetzSeed });
         _Admin = Client("local:admin", "admin", [UserRoles.DevOps]);
@@ -79,6 +81,45 @@ public sealed class ScopeFixesIntegrationTests
             Assert.That(hidden.Tasks.Any(t => t.Upid.StartsWith(global::Entities.Services.GuestLifeStoryRules.WilcoOnlyPrefix, StringComparison.Ordinal)), Is.False,
                 "sans droit de lire le journal : rien de lui");
         });
+    }
+
+    // One route for every kind: the right to link a module, and that of the form of this very server.
+    [Test]
+    public async Task PlaceLink_WhenTheRightIsThatOfAnotherServer_ShouldBeRefused()
+    {
+        var configurer = await PersonAsync("link-docker", (ScopeType.Datacenter, _A, [Capabilities.Infrastructure, Capabilities.VmConfig]), (ScopeType.Datacenter, _B, [Capabilities.Infrastructure]),
+            (ScopeType.All, null, [Capabilities.SettingsManage]));
+        var servers = await PersonAsync("link-pbs", (ScopeType.All, null, [Capabilities.Datacenters, Capabilities.SettingsManage]));
+        var integrations = await PersonAsync("link-proxy", (ScopeType.All, null, [Capabilities.IntegrationsManage, Capabilities.SettingsManage]));
+        var settings = await PersonAsync("link-settings", (ScopeType.All, null, [Capabilities.SettingsManage]));
+        var forms = await PersonAsync("link-forms", (ScopeType.All, null, [Capabilities.VmConfig, Capabilities.Datacenters, Capabilities.IntegrationsManage]));
+        var (hostA, hostB) = ($"{_A.Id}/{VmId}", $"{_B.Id}/{VmId}");
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await PassingAsync(configurer), Is.EqualTo(new[] { "docker " + hostA }));
+            Assert.That(await PassingAsync(servers), Is.EqualTo(new[] { "pbs nowhere", "other nowhere" }));
+            Assert.That(await PassingAsync(integrations), Is.EqualTo(new[] { "haproxy nowhere", "traefik nowhere" }));
+            Assert.That(await PassingAsync(settings), Is.Empty);
+            Assert.That(await PassingAsync(forms), Is.Empty);
+            Assert.That((await PassingAsync(_Admin)).Count, Is.EqualTo(6));
+        });
+
+        async Task<List<string>> PassingAsync(HttpClient person)
+        {
+            var passing = new List<string>();
+            foreach (var (kind, record) in new[] { ("docker", hostA), ("docker", hostB), ("pbs", "nowhere"), ("haproxy", "nowhere"), ("traefik", "nowhere"), ("other", "nowhere") })
+            {
+                using var answer = await person.PostAsJsonAsync("/api/modules/places/link", new ModulePlaceLinkRequest { Kind = kind, Record = record, Place = "none" }, ApiFactory.Json);
+                Assert.That(answer.IsSuccessStatusCode, Is.False);
+                // Of a datacenter that this person does not see, nothing is said.
+                var said = (await answer.Content.ReadFromJsonAsync<ApiResponse<ModulePlaceLinkedDto>>(ApiFactory.Json))!.Error!.Message;
+                if (answer.StatusCode != HttpStatusCode.Forbidden && said != string.Format(CultureInfo.InvariantCulture, Messages.Error_Datacenter_NotFound, record.Split('/')[0]))
+                    passing.Add($"{kind} {record}");
+            }
+
+            return passing;
+        }
     }
 
     private static Task<T> GetAsync<T>(HttpClient client, string url) => client.GetDataAsync<T>(url);

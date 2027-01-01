@@ -78,6 +78,31 @@ public sealed partial class DeploiementDurciTests
         });
     }
 
+    /// <summary>Every container that keeps running: its log is bounded (a chatty one filled the disk of the host); the database too has a memory limit.</summary>
+    [Test]
+    public void Services_WhenTheyKeepRunning_ShouldRotateTheirLogsAndPostgresShouldHaveAMemoryLimit()
+    {
+        var durables = _Services.Children.Keys.Select(k => k.ToString()).Where(s => Valeur(s, "restart") == "unless-stopped").ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(durables, Is.SupersetOf(new[] { "postgres", "api", "web", "portail", "connecteur" }));
+            foreach (var service in durables)
+            {
+                var journal = Service(service).Children.TryGetValue(new YamlScalarNode("logging"), out var noeud) ? noeud as YamlMappingNode : null;
+                Assert.That(journal, Is.Not.Null, service + " : journal sans limite");
+                if (journal is null)
+                    continue;
+                var options = (YamlMappingNode)journal["options"];
+                Assert.That(journal["driver"].ToString(), Is.EqualTo("json-file"), service);
+                Assert.That(options["max-size"].ToString(), Is.EqualTo("${WILCO_JOURNAUX_TAILLE:-10m}"), service);
+                Assert.That(options["max-file"].ToString(), Is.EqualTo("${WILCO_JOURNAUX_FICHIERS:-5}"), service);
+            }
+
+            Assert.That(Valeur("postgres", "mem_limit"), Is.EqualTo("${WILCO_POSTGRES_MEMOIRE:-1g}"));
+        });
+    }
+
     [Test]
     public void Services_WhenReadOnly_ShouldMountEveryFolderTheirImageGivesToApp()
     {

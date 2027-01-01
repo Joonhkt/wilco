@@ -28,18 +28,18 @@ internal interface IIdentityDepartures
 /// "removed".</summary>
 internal sealed record ProvisionedAccount(string UserId, string? Owner, string? Group, long TokenExpire, string State);
 
-/// <summary>Result of a provisioning pass.</summary>
+/// <summary>Result of a provisioning pass. <paramref name="Blocked" /> not empty: only departures and withdrawals ran (<paramref name="Ran" />
+/// false, no account listed).</summary>
 internal sealed record ProvisioningReport(
     int Created, int Deleted, int Updated, int Failed, int Refused, int Skipped, IReadOnlyList<ProxmoxGroupIssue> Blocked, bool Ran,
     IReadOnlyList<ProvisionedAccount>? Accounts = null)
 {
-    public static ProvisioningReport Blocking(IReadOnlyList<ProxmoxGroupIssue> issues) => new(0, 0, 0, 0, 0, 0, issues, false);
     public bool Changed => Created + Deleted + Updated > 0;
 }
 
 /// <summary>
 ///     Provisioning of the Proxmox identities of a datacenter: reads the accounts and groups, checks the groups
-///     (a problem blocks everything), computes the plan (<see cref="ProxmoxIdentityRules.Plan" />) and runs it. The token secrets
+///     (a problem blocks whatever gives a right, never a departure or a withdrawal), computes the plan (<see cref="ProxmoxIdentityRules.Plan" />) and runs it. The token secrets
 ///     go to the vault, never elsewhere; every action, successful or not, is audited. A failing step does not stop the other people.
 /// </summary>
 internal sealed class ProxmoxIdentityProvisioner(ICoffreSecrets coffre, IIdentityAudit audit, TimeProvider time, ILogger logger, IIdentityDepartures? departures = null)
@@ -58,8 +58,7 @@ internal sealed class ProxmoxIdentityProvisioner(ICoffreSecrets coffre, IIdentit
         {
             foreach (var issue in issues)
                 await RecordAsync(datacenterId, ProxmoxIdentityActionKind.Refuse, issue.Group, null, null, false, $"{issue.Kind} : {issue.Detail}", ct);
-            logger.LogWarning("Identités Proxmox {Datacenter} : {Count} problème(s) dans les groupes wilco-*, provisionnement bloqué", datacenterId, issues.Count);
-            return ProvisioningReport.Blocking(issues);
+            logger.LogWarning("Identités Proxmox {Datacenter} : {Count} problème(s) dans les groupes wilco-*, seuls les départs et les retraits passent", datacenterId, issues.Count);
         }
 
         var actualUsers = await access.ListUsersAsync(ct);
@@ -71,6 +70,14 @@ internal sealed class ProxmoxIdentityProvisioner(ICoffreSecrets coffre, IIdentit
             logger.LogWarning("Identités Proxmox {Datacenter} : rôle(s) {Roles} absent(s) du cluster, ACL des portées fines non posées (préparation à rejouer)",
                 datacenterId, string.Join(", ", missing));
         AdopterFins(datacenterId, actualUsers, plan);
+        // People whose new user waits: they keep the link to the one they have.
+        var waiting = new HashSet<string>(StringComparer.Ordinal);
+        if (issues.Count > 0)
+        {
+            waiting.UnionWith(plan.Where(a => a.Kind == ProxmoxIdentityActionKind.CreateUser).Select(a => a.Comment!));
+            plan = ProxmoxIdentityRules.Withdrawals(plan, actualUsers);
+        }
+
         // Owner of each Proxmox user (comment = original identifier): read, then created during this pass.
         var owners = actualUsers.Where(u => u.Comment is not null).ToDictionary(u => u.UserId, u => u.Comment!, StringComparer.Ordinal);
         var known = groups.Select(g => g.Name).ToHashSet(StringComparer.Ordinal);
@@ -131,8 +138,10 @@ internal sealed class ProxmoxIdentityProvisioner(ICoffreSecrets coffre, IIdentit
             }
         }
 
-        Link(datacenterId, wishes, owners);
-        return new ProvisioningReport(created, deleted, updated, failed, refused, skipped, [], true, BuildAccounts(actualUsers, plan, done));
+        Link(datacenterId, [.. wishes.Where(w => !waiting.Contains(w.ExternalId))], owners);
+        return issues.Count > 0
+            ? new ProvisioningReport(created, deleted, updated, failed, refused, skipped, issues, false)
+            : new ProvisioningReport(created, deleted, updated, failed, refused, skipped, [], true, BuildAccounts(actualUsers, plan, done));
     }
 
     /// <summary>

@@ -113,7 +113,7 @@ public static class JetonEcriture
             return Zone.PortailZone.EstPortail(emetteur)
                 ? (new ChoixJeton(SourceJeton.Refus, ProxmoxIdentityRules.ClientUserId(emetteur.Client), null), null)
                 : (new ChoixJeton(SourceJeton.Datacenter, null, null), null);
-        var actif = coffre.Lire(CleSecret.DuProvisionnement(datacenter)) is { Length: > 0 };
+        var actif = AdressesJetons.IdentitesActives(coffre, datacenter);
         var choix = Choisir(actif, emetteur, principal => coffre.Lire(CleSecret.DuLien(datacenter, principal)),
             (user, token) => coffre.Lire(CleSecret.DeLaPersonne(datacenter, user, token)) is { Length: > 0 });
         return (choix, choix.TokenId is null ? null : coffre.Lire(CleSecret.DeLaPersonne(datacenter, choix.UserId!, choix.TokenName!)));

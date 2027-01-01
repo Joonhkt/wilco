@@ -75,8 +75,17 @@ public static class AccessInputsResolution
         return (inputs.RolesWith(person.Roles, person.Blocked), person.Grants);
     }
 
-    /// <summary>Rights recomputed as on the request: never more than the key of the call, if it came from a key.</summary>
-    public static async Task<Entities.Models.EffectiveAccessDto> ResolveAsync(this Services.IAccessResolver resolver, AccessInputs inputs, CancellationToken ct)
+    /// <summary>
+    ///     Rights recomputed as on the request: never more than the key of the call, if it came from a key; none if the source of the person was cut
+    ///     or no longer has them (same question as the request asks).
+    /// </summary>
+    public static async Task<Entities.Models.EffectiveAccessDto> ResolveAsync(this Services.IAccessResolver resolver, AccessInputs inputs, CancellationToken ct) =>
+        await resolver.GoneAsync(inputs.PrincipalId, ct)
+            ? new Entities.Models.EffectiveAccessDto { PrincipalId = inputs.PrincipalId, DisplayName = inputs.DisplayName, Active = false }
+            : await resolver.ResolvePresentAsync(inputs, ct);
+
+    /// <summary>Same, for a person whose presence at their source has just been checked (request).</summary>
+    internal static async Task<Entities.Models.EffectiveAccessDto> ResolvePresentAsync(this Services.IAccessResolver resolver, AccessInputs inputs, CancellationToken ct)
     {
         var access = await resolver.ResolveAsync(inputs.PrincipalId, inputs.DisplayName, inputs.TokenRoles, inputs.Groups, ct);
         return inputs.Key is null ? access : await resolver.ForKeyAsync(access, inputs.Key, ct);

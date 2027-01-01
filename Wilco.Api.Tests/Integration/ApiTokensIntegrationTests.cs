@@ -124,6 +124,91 @@ public sealed class ApiTokensIntegrationTests
         });
     }
 
+    /// <summary>Revocation committed while the renewal is running (row held by the revoking transaction): no new key comes out of it.</summary>
+    [Test]
+    public async Task Renew_WhenTheTokenIsRevokedMeanwhile_ShouldGiveNoNewToken()
+    {
+        var old = await CreateAsync("renewed-revoked");
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        await using var revocation = await db.Database.BeginTransactionAsync();
+        await db.ApiTokens.Where(t => t.Id == old.Info.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+
+        var renewal = _Client.PostAsJsonAsync($"/api/me/tokens/{old.Info.Id}/renew", new { });
+        await WaitForABlockedWriteAsync(renewal);
+        await revocation.CommitAsync();
+        var response = await renewal;
+        var active = await db.ApiTokens.AsNoTracking().CountAsync(t => t.Name == "renewed-revoked" && t.RevokedAt == null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(active, Is.Zero, "no valid key left");
+        });
+    }
+
+    /// <summary>Renewal committed while the key is being revoked: the caller learns that this key no longer exists, never "revoked" while the new one lives.</summary>
+    [Test]
+    public async Task Revoke_WhenTheTokenIsRenewedMeanwhile_ShouldSayNotFound()
+    {
+        var old = await CreateAsync("revoked-renewed");
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        await using var renewal = await db.Database.BeginTransactionAsync();
+        await db.ApiTokens.Where(t => t.Id == old.Info.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+
+        var revocation = _Client.DeleteAsync($"/api/me/tokens/{old.Info.Id}");
+        await WaitForABlockedWriteAsync(revocation);
+        await renewal.CommitAsync();
+
+        Assert.That((await revocation).StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    /// <summary>Renewal committed while everything is being revoked (password changed): the key it created is revoked too.</summary>
+    [Test]
+    public async Task RevokeAll_WhenATokenIsRenewedMeanwhile_ShouldRevokeTheNewTokenToo()
+    {
+        const string owner = "user:renewed-all";
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        var old = Row(owner, "old");
+        db.ApiTokens.Add(old);
+        await db.SaveChangesAsync();
+        await using var renewal = await db.Database.BeginTransactionAsync();
+        await db.ApiTokens.Where(t => t.Id == old.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, DateTimeOffset.UtcNow));
+        db.ApiTokens.Add(Row(owner, "new"));
+        await db.SaveChangesAsync();
+
+        var revocation = _Factory.Services.GetRequiredService<IApiTokenService>().RevokeAllAsync(owner, AppUser.System, CancellationToken.None);
+        await WaitForABlockedWriteAsync(revocation);
+        await renewal.CommitAsync();
+        await revocation;
+
+        Assert.That(await db.ApiTokens.AsNoTracking().CountAsync(t => t.OwnerId == owner && t.RevokedAt == null), Is.Zero);
+    }
+
+    private static ApiTokenRow Row(string owner, string name)
+    {
+        var token = global::Entities.Services.ApiTokenRules.Generate();
+        return new ApiTokenRow
+        {
+            OwnerId = owner, OwnerLogin = owner, Name = name, Hash = global::Entities.Services.ApiTokenRules.Hash(token), Hint = global::Entities.Services.ApiTokenRules.Hint(token),
+            CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(30)
+        };
+    }
+
+    /// <summary>Waits until the running call is blocked on the row held by the test (at most 20 s), or has already answered.</summary>
+    private async Task WaitForABlockedWriteAsync(Task running)
+    {
+        await using var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync();
+        for (var i = 0; i < 200 && !running.IsCompleted; i++)
+        {
+            if (await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()")
+                    .SingleAsync() > 0)
+                return;
+            await Task.Delay(100);
+        }
+
+        Assert.That(running.IsCompleted, Is.True, "the call never reached the held row");
+    }
+
     [Test]
     public async Task Call_WhenOwnerHasOnlyTheLabo_ShouldKeepItsRights()
     {

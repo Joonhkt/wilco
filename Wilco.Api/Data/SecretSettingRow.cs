@@ -44,12 +44,12 @@ internal sealed class SecretSettingRow(
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await db.AppSettings.FirstOrDefaultAsync(s => s.Key == rowKey, ct);
-        var value = secrets.Ranger(column, rowKey, secret);
+        var value = secrets.Colonne(secret);
         if (row is null)
             db.AppSettings.Add(new SettingRow { Key = rowKey, Value = value, UpdatedAt = time.GetUtcNow(), UpdatedBy = user.Email });
         else
             (row.Value, row.UpdatedAt, row.UpdatedBy) = (value, time.GetUtcNow(), user.Email);
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(() => secrets.Ecrire(column, rowKey, secret), ct);
     }
 
     public async Task DeleteAsync(CancellationToken ct)

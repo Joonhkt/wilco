@@ -677,10 +677,11 @@
 
     private async Task ImportAsync()
     {
-        if (_Preview is null || _Chosen.Count == 0)
+        if (_Importing || _Preview is null || _Chosen.Count == 0)
             return;
         var source = _FromSemaphore ? "Semaphore" : T("les pools de {0}", _Preview.Datacenter?.Name);
-        if (!await _Dialogs.ConfirmAsync(T("Importer les clients"), T("Créer {0} du registre depuis {1} ?", Words.N(_Chosen.Count, T("fiche"), T("fiches")), source), T("Importer")))
+        if (!await _Dialogs.ConfirmAsync(T("Importer les clients"), T("Créer {0} du registre depuis {1} ?", Words.N(_Chosen.Count, T("fiche"), T("fiches")), source), T("Importer"))
+            || _Importing)
             return;
         _Importing = true;
         var response = _FromSemaphore

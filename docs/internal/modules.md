@@ -4,6 +4,9 @@ Guide for an AI or a developer: add a module and plug it into the screens. **Not
 `docs/README.md`, never served by the Help page, excluded from publishing (`Wilco.Web.csproj`). Also read `CLAUDE.md` (code rules,
 architecture) and `docs/developpement.md` (architecture rules, menus, documentation).
 
+**Two kinds of modules.** This guide is about the modules compiled in the application. The page **Administration › Modules**
+(`Wilco.Web/Pages/Modules`), closed in this version, is about the others: containers near a product, linked by a token and a passkey.
+
 ## What a module is today
 
 A module = **one declaration** + its services + its screens: the module files and its help pages, **no file from here to touch**.
@@ -22,7 +25,7 @@ A module = **one declaration** + its services + its screens: the module files an
   fill several slots.
 - API calls from the interface: `GetModuleAsync<T>("/route")` and `PostModuleAsync<T>("/route", body)` of `IProxmoxApiClient`
   (route under `/api`, never an absolute address, `//` or `..`): **no method to add** to the client.
-- **No “Modules” page**: a module is always compiled and registered; it is “switched off” by a setting of the catalogue
+- **No page to switch it on**: a module is always compiled and registered; it is “switched off” by a setting of the catalogue
   (empty address = off, or a `….actif` boolean, false by default).
 - A module that talks to an external service: named HTTP client in `Register` (`AddHttpClient(name, …)`, `OutboundHttp.Bound`,
   `AllowAutoRedirect = false`, `RemoveAllLoggers()`), timeout read from Settings, secret in the vault (model: `GrafanaTokenStore`).
@@ -82,6 +85,7 @@ A module = **one declaration** + its services + its screens: the module files an
 | `ApiTokenScopesTests` | catalogue function without a domain; controller without a domain | `ApiControllers` of the new controller (its function follows) |
 | `AdministrationPagesRepositoryTests` | `[Authorize(Roles = …)]` expected, or a set different from the menu's | Same constant in the page and in `ModulePage.Roles` (`UserRoles.<X>` or `<Name>ModuleDeclaration.<X>`) |
 | `ButtonIconsTests` | button without a small icon before its text | `<i class="bi bi-…" aria-hidden="true"></i>` before the text |
+| `NoOtherSiteTests` | script or handler written in a page, file asked to another site | Script in `wwwroot/js`, attribute heard by `page-actions.js`, file served by wilco |
 | `LanguagesTests` | label without English; `<file>.json : <text>` translated twice | `Ui/en/*.json`; remove the text already translated elsewhere |
 | `HealthSolutionRulesTests` | `<id>`: an explanation | `ModuleHealthCheck.Explanation` (120 characters at most) |
 | `BreadcrumbRepositoryTests`, `HelpRoutesTests` | segment without a label, route without help | `ModulePage` (`Label`, `Help`) |

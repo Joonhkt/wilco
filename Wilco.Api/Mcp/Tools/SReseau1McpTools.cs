@@ -274,7 +274,8 @@ internal sealed class SReseau1McpTools(
     [McpMirror(typeof(NodeNetworkEditController), nameof(NodeNetworkEditController.CancelAsync))]
     public Task<string> CancelNodeNetworkAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Node)] [Required] [MaxLength(64)] string node, CancellationToken ct = default) =>
-        NodeStepAsync(nameof(CancelNodeNetworkAsync), datacenter, node, TokenArmingRules.NodeNetCancel, nodes.CancelAsync, ct);
+        NodeStepAsync(nameof(CancelNodeNetworkAsync), datacenter, node, TokenArmingRules.NodeNetCancel,
+            (id, host, user, token) => nodes.CancelAsync(id, host, user, token), ct);
 
     [McpServerTool(Name = "apply_node_network", Title = "Apply the node network", Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Apply the pending network of a node with automatic rollback (timer set first); then keep_node_network or " +
@@ -282,7 +283,8 @@ internal sealed class SReseau1McpTools(
     [McpMirror(typeof(NodeNetworkEditController), nameof(NodeNetworkEditController.ApplyAsync))]
     public Task<string> ApplyNodeNetworkAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Node)] [Required] [MaxLength(64)] string node, CancellationToken ct = default) =>
-        NodeStepAsync(nameof(ApplyNodeNetworkAsync), datacenter, node, TokenArmingRules.NodeNetApply, nodes.ApplyAsync, ct, memberRefusal: true);
+        NodeStepAsync(nameof(ApplyNodeNetworkAsync), datacenter, node, TokenArmingRules.NodeNetApply,
+            (dc, host, user, token) => nodes.ApplyAsync(dc, host, user, token), ct, memberRefusal: true);
 
     [McpServerTool(Name = "keep_node_network", Title = "Keep the applied node network", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Keep the network just applied to a node (stops its rollback timer); refused if the application no longer reaches the node." + Arming)]

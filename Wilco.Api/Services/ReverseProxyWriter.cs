@@ -15,7 +15,17 @@ internal sealed record ReverseProxyWritePlan(ReverseProxyKind Kind, string Site,
 internal sealed record ReverseProxyRouterState(bool Found, string? Error);
 
 /// <summary>Outcome of a write: applied, or undone (reason), or failed to undo (the proxy still has to be checked).</summary>
-internal sealed record ReverseProxyWriteOutcome(bool Applied, bool RolledBack, bool RollbackFailed, string? Reason);
+internal sealed record ReverseProxyWriteOutcome(bool Applied, bool RolledBack, bool RollbackFailed, string? Reason)
+{
+    public static ReverseProxyWriteOutcome Done { get; } = new(true, false, false, null);
+
+    public static ReverseProxyWriteOutcome PutBack(string? reason) => new(false, true, false, reason);
+
+    public static ReverseProxyWriteOutcome ToCheck(string? reason) => new(false, false, true, reason);
+
+    /// <summary>Of several files, after a failure: nothing was written there.</summary>
+    public static ReverseProxyWriteOutcome NotDone(string reason) => new(false, false, false, reason);
+}
 
 /// <summary>The proxy answered a catalogue command with an error.</summary>
 internal sealed class ReverseProxyCommandException(ReverseProxyVerb verb, string message) : Exception(message)
@@ -35,6 +45,9 @@ internal sealed class ReverseProxyCommandException(ReverseProxyVerb verb, string
 /// </remarks>
 internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyShellTarget target, TimeSpan timeout, string? tag, bool haproxy = false)
 {
+    /// <summary>What the HAProxy script may last beyond a read: "haproxy -c", the reload and its proof, then the same for the old file.</summary>
+    private static readonly TimeSpan _ReloadTime = TimeSpan.FromSeconds(90);
+
     private readonly List<ReverseProxyCommand> _Sent = [];
 
     /// <summary>Commands sent, in order (tests).</summary>
@@ -53,8 +66,27 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
     }
 
     /// <summary>
-    ///     Traefik: writes the site's file (temporary then renamed) or removes it, then awaits its router (<paramref name="router" />,
-    ///     every second up to <paramref name="wait" />); router in error or absent: the old file is put back (or the new one removed).
+    ///     HAProxy: its root script is that of this version (otherwise the message says to run "Connect" again) and, before a write
+    ///     (<paramref name="running" />), HAProxy runs: stopped, no reload can prove the new file.
+    /// </summary>
+    public async Task HaproxyReadyAsync(bool running, CancellationToken ct)
+    {
+        var run = await RunAsync(ReverseProxyEditRules.HaproxyStatus(target.User, Tag()), ct);
+        if (run.Exit != 0 && (running || run.Exit != ReverseProxyEditRules.StoppedExit))
+            throw Failed(ReverseProxyVerb.Read, run);
+    }
+
+    /// <summary>Is the key of the account limited to the orders of wilco (<see cref="ReverseProxyEditRules.KeyProbe" />)?</summary>
+    public async Task<bool> IsKeyLimitedAsync(bool write, CancellationToken ct)
+    {
+        var run = await RunAsync(ReverseProxyEditRules.KeyProbe, ct);
+        return ReverseProxyEditRules.IsKeyLimited(write, run.Exit, run.Output);
+    }
+
+    /// <summary>
+    ///     Traefik: writes the site's file (temporary then renamed) or removes it, then awaits its router, or its end (<paramref name="router" />,
+    ///     every second up to <paramref name="wait" />); router in error, absent, or still served after a removal: the old file is put back (or
+    ///     the new one removed).
     ///     <paramref name="ct" /> only stops what comes before: once the file is touched, the wait and the rollback go to completion (page closed
     ///     or request cut: otherwise the file stayed without check), bounded by the timeout of each command and <paramref name="wait" />.
     /// </summary>
@@ -67,17 +99,51 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
         var started = CancellationToken.None;
         if (plan.After is null)
         {
-            await MustAsync(ReverseProxyEditRules.TraefikRemove(target.User, Tag(), plan.Site), started);
-            return new ReverseProxyWriteOutcome(true, false, false, null);
+            try
+            {
+                await MustAsync(ReverseProxyEditRules.TraefikRemove(target.User, Tag(), plan.Site), started);
+            }
+            catch (Wilco.Connecteur.Ssh.NodeShellUnreachableException ex)
+            {
+                // Answer lost: file gone all the same, still there, or unreadable (to be checked by hand).
+                if (await FileAsync(plan, started) is not { } read)
+                    return new ReverseProxyWriteOutcome(false, false, true, FirstLines(ex.Message));
+                if (read.Content is not null)
+                    throw;
+            }
+        }
+        else
+        {
+            try
+            {
+                await PutAsync(directory, plan, plan.After, started);
+            }
+            catch (Wilco.Connecteur.Ssh.NodeShellUnreachableException ex)
+            {
+                // Answer lost: the root script may have put the new file in place, never leave it there without a check.
+                if (await FileAsync(plan, started) is { } read && read.Content == plan.Before)
+                    throw;
+                return await PutBackAsync(directory, plan, FirstLines(ex.Message), started);
+            }
         }
 
-        await PutAsync(directory, plan, plan.After, started);
         var deadline = time.GetUtcNow() + wait;
         string reason;
         while (true)
         {
-            var state = await router(started);
-            if (state is { Found: true, Error: null })
+            ReverseProxyRouterState state;
+            try
+            {
+                state = await router(started);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Router that cannot be judged (answer that is not JSON…): counted as refused, the file never stays in place unchecked.
+                reason = FirstLines(ex.Message);
+                break;
+            }
+
+            if (state.Error is null && state.Found == plan.After is not null)
                 return new ReverseProxyWriteOutcome(true, false, false, null);
             if (state.Error is { } error)
             {
@@ -94,6 +160,27 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
             await Task.Delay(TimeSpan.FromSeconds(1), time, started);
         }
 
+        return await PutBackAsync(directory, plan, reason, started);
+    }
+
+    /// <summary>File read again after a write without an answer (null content: absent); null: unreadable.</summary>
+    private async Task<SiteFile?> FileAsync(ReverseProxyWritePlan plan, CancellationToken ct)
+    {
+        try
+        {
+            return new SiteFile(await ReadAsync(plan.File, ct));
+        }
+        catch (Exception ex) when (IsShellFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    private sealed record SiteFile(string? Content);
+
+    /// <summary>Old file of the site put back (or the new one removed): undone, or to be checked by hand if the proxy does not answer any more.</summary>
+    private async Task<ReverseProxyWriteOutcome> PutBackAsync(string directory, ReverseProxyWritePlan plan, string reason, CancellationToken started)
+    {
         try
         {
             if (plan.Before is null)
@@ -113,7 +200,7 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
     /// <summary>
     ///     HAProxy: a single command, the instance's root script (<see cref="ReverseProxyEditRules.HaproxyPut" />): new version
     ///     written alongside (owner and permissions of haproxy.cfg kept), "haproxy -c" on it (refused: removed, nothing is reloaded), old one
-    ///     kept as .wilco-prev, new one in place, reload; reload refused: the old one is put back and reloaded. Like Traefik,
+    ///     kept as .wilco-prev, new one in place, reload; not loaded by HAProxy: the old one is put back and reloaded. Like Traefik,
     ///     <paramref name="ct" /> only stops what comes before. SSH cut during the command: the proxy has to be checked.
     /// </summary>
     public async Task<ReverseProxyWriteOutcome> HaproxyAsync(ReverseProxyWritePlan plan, CancellationToken ct)
@@ -122,7 +209,7 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
         var after = plan.After ?? throw new ArgumentException("Contenu manquant", nameof(plan));
         // Same filter as the root script, before any sending: wilco only adds or removes the lines of its sites.
         if (ReverseProxyEditRules.HaproxyForeignLine(plan.Before, after) is { } foreign)
-            return new ReverseProxyWriteOutcome(false, true, false, $"{Messages.ProxyAgent_LineRefused} : {foreign.Trim()}");
+            return new ReverseProxyWriteOutcome(false, true, false, $"{Messages.ProxyAgent_LineRefused} : {ReverseProxyEditRules.MaskSecrets(foreign.Trim())}");
         ct.ThrowIfCancellationRequested();
         ReverseProxyRun run;
         try
@@ -130,7 +217,7 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
             // Fingerprint of the file read checked again by the script under the lock (another instance wrote in the meantime: refused, nothing written);
             // waiting for the lock within the command timeout (otherwise wilco cuts and the script would still write afterwards).
             run = await RunAsync(ReverseProxyEditRules.HaproxyPut(target.User, Tag(), after, plan.Before, ReverseProxyEditRules.HaproxyLockWait(timeout)),
-                CancellationToken.None);
+                CancellationToken.None, timeout + _ReloadTime);
         }
         catch (Wilco.Connecteur.Ssh.NodeShellUnreachableException ex)
         {
@@ -138,12 +225,18 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
         }
 
         var reason = FirstLines(run.Error + run.Output);
+        // Not loaded: the alert of HAProxy only (the output still holds the "valid" of "haproxy -c").
+        var notLoaded = string.Join(" : ", new[] { Messages.ProxyAgent_NotLoaded, FirstLines(run.Error) }.Where(t => t.Length > 0));
         return run.Exit switch
         {
             0 => new ReverseProxyWriteOutcome(true, false, false, null),
-            ReverseProxyEditRules.CheckExit or ReverseProxyEditRules.RestoredExit or ReverseProxyEditRules.ForeignLineExit
+            ReverseProxyEditRules.RestoredExit => new ReverseProxyWriteOutcome(false, true, false, notLoaded),
+            ReverseProxyEditRules.RestoreFailedExit => new ReverseProxyWriteOutcome(false, false, true, notLoaded),
+            ReverseProxyEditRules.LockedExit => new ReverseProxyWriteOutcome(false, true, false, Messages.ProxyAgent_Locked),
+            ReverseProxyEditRules.CheckExit or ReverseProxyEditRules.ForeignLineExit
                 or ReverseProxyEditRules.ChangedExit or ReverseProxyAgentRules.TooLargeExit => new ReverseProxyWriteOutcome(false, true, false, reason),
-            ReverseProxyEditRules.RestoreFailedExit => new ReverseProxyWriteOutcome(false, false, true, reason),
+            // Script killed midway (no exit code, or a signal): nobody knows which file is in place.
+            < 0 or >= 128 => new ReverseProxyWriteOutcome(false, false, true, reason.Length > 0 ? reason : $"code {run.Exit}"),
             _ => throw Failed(ReverseProxyVerb.Write, run)
         };
     }
@@ -168,15 +261,20 @@ internal sealed class ReverseProxyWriter(IReverseProxyShell shell, ReverseProxyS
             throw Failed(command.Verb, run);
     }
 
-    private async Task<ReverseProxyRun> RunAsync(ReverseProxyCommand command, CancellationToken ct)
+    private async Task<ReverseProxyRun> RunAsync(ReverseProxyCommand command, CancellationToken ct, TimeSpan? longer = null)
     {
         _Sent.Add(command);
-        var run = await shell.RunAsync(target, command, timeout, ct);
+        var run = await shell.RunAsync(target, command, longer ?? timeout, ct);
         HostKey = run.HostKey;
         return run;
     }
 
-    private static ReverseProxyCommandException Failed(ReverseProxyVerb verb, ReverseProxyRun run) => new(verb, FirstLines(run.Error + run.Output));
+    private static ReverseProxyCommandException Failed(ReverseProxyVerb verb, ReverseProxyRun run) => new(verb, run.Exit switch
+    {
+        ReverseProxyEditRules.UnknownOrderExit or ReverseProxyEditRules.GateExit => Messages.ProxyAgent_OldScript,
+        ReverseProxyEditRules.StoppedExit => Messages.ProxyAgent_HaproxyStopped,
+        _ => FirstLines(run.Error + run.Output)
+    });
 
     private static void Guard(bool writable)
     {

@@ -7,12 +7,13 @@
 @inject IProxmoxApiClient _Api
 @inject IToastService _Toasts
 @inject AccessState _Access
+@inject IJSRuntime _Js
 
 @*
     Arming request of an API/MCP key: opened by the "See the request" link of the
     notification. Who (key and person), which datacenter, what it wants to do, for how long, from which IP, deadline;
     "Refuse" and "Allow N min", as long as it is pending, for whoever can decide it: their arming covers every VM of the
-    request (the whole datacenter for an action without a VM). For the others, the API says it is not found (an operator of
+    request (the whole datacenter for an action without a VM). On a production armed by passkey, "Allow" asks for it. For the others, the API says it is not found (an operator of
     another pool neither sees nor refuses it). Reread every 30 s (deadline).
 *@
 <PageTitle>@T("Demande d'armement - {app}")</PageTitle>
@@ -73,7 +74,7 @@ else
                 <button class="btn btn-primary" disabled="@_Busy" @onclick="() => DecideAsync(true)"><i class="bi bi-check2-circle" aria-hidden="true"></i> @T("Autoriser {0} min", request.Minutes)</button>
                 @if (request.CanGiveMandate)
                 {
-                    @* Mandate: whoever can decide the request gives the key a mandate, filled with this action; code by mail and bell. *@
+                    @* Mandate: whoever can decide the request gives the key a mandate, filled with this action, signed with their passkey. *@
                     <button class="btn btn-outline-secondary" disabled="@_Busy" @onclick="() => OpenMandateAsync(request)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Donner un mandat")</button>
                 }
             </div>
@@ -162,7 +163,11 @@ else
     private async Task OpenMandateAsync(TokenArmingRequestDto request)
     {
         _DecisionError = null;
+        var key = (Target.Id, Id);
         var options = await _Api.GetRequestMandateOptionsAsync(request.DatacenterId, request.Id);
+        // Another request opened during the reading: its window is not filled with this one's actions.
+        if (key != (Target.Id, Id))
+            return;
         if (options.Data is null || _Mandate is null)
         {
             _DecisionError = options.Error?.Message;
@@ -200,7 +205,21 @@ else
             TokenArmingTarget.Client => request.TargetId ?? "",
             _ => request.DatacenterId
         };
-        var response = await _Api.DecideTargetArmingRequestAsync(request.TargetKind, target, request.Id, grant, Chosen == grant ? Link : null);
+        var link = Chosen == grant ? Link : null;
+        var response = await _Api.DecideTargetArmingRequestAsync(request.TargetKind, target, request.Id, grant, link);
+        // Armed by passkey: nothing is granted yet, the passkey of the person signs this request.
+        if (response.Data?.Challenge is { } challenge)
+        {
+            var (signature, unsigned) = await PasskeyBrowser.SignAsync(_Js, challenge);
+            if (signature is null)
+            {
+                (_Busy, _DecisionError) = (false, unsigned?.Message);
+                return;
+            }
+
+            response = await _Api.DecideTargetArmingRequestAsync(request.TargetKind, target, request.Id, true, link, signature);
+        }
+
         _Busy = false;
         if (response.Data is { } decided)
         {

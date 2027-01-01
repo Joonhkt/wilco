@@ -207,8 +207,8 @@ internal sealed class ReportHistoryService(
             await db.VulnerabilityFindings.Where(f => chunk.Contains(f.Id)).ExecuteUpdateAsync(s => s.SetProperty(f => f.FixedAt, at), ct);
         db.VulnerabilityFindings.AddRange(diff.New.Select(f => new VulnerabilityFindingRow
         {
-            DatacenterId = f.DatacenterId, VmId = f.VmId, GuestName = TextRules.CutOrNull(f.GuestName, 200)!, VulnerabilityId = TextRules.CutOrNull(f.VulnerabilityId, 128)!, Cve = TextRules.CutOrNull(f.Cve, 64),
-            Package = TextRules.CutOrNull(f.Package, 200)!, Version = TextRules.CutOrNull(f.Version, 200)!, Severity = (int)f.Severity, Score = f.Score, FirstSeen = at, LastSeen = at
+            DatacenterId = f.DatacenterId, VmId = f.VmId, GuestName = TextRules.CutOrNull(f.GuestName, 200)!, VulnerabilityId = f.VulnerabilityId, Cve = TextRules.CutOrNull(f.Cve, 64),
+            Package = f.Package, Version = TextRules.CutOrNull(f.Version, 200)!, Severity = (int)f.Severity, Score = f.Score, FirstSeen = at, LastSeen = at
         }));
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

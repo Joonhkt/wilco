@@ -15,7 +15,25 @@ namespace Wilco.Api.Services;
 /// <summary>Steps of the job of a ready-to-use template: each one an action, through the arming veto, audited, "Retry" resumes at it.</summary>
 internal sealed partial class ReadyTemplateService
 {
-    private JobStep Step(ReadyStepKind kind, Target target, ReadyTemplateRequest request, AppUser user)
+    /// <summary>Machine the job works on: confirmed at launch (the VM itself) or at the first step that follows its creation (copy, new VM).</summary>
+    private sealed class Machine
+    {
+        public GuestIdentity? Identity { get; set; }
+    }
+
+    // Steps that name no machine yet (image, ISOs, creation), or that only touch a file.
+    private static bool ActsOnMachine(ReadyStepKind kind) => kind is not (ReadyStepKind.Reuse or ReadyStepKind.Download or ReadyStepKind.Create or ReadyStepKind.Clone
+        or ReadyStepKind.Virtio or ReadyStepKind.Answer or ReadyStepKind.CreateWindows or ReadyStepKind.AnswerCleanup);
+
+    /// <summary>Right before an action: still the machine of the job under this number (another one: refused; gone: not found).</summary>
+    private async Task EnsureMachineAsync(Machine machine, DatacenterRecord dc, int vmId, CancellationToken ct)
+    {
+        machine.Identity ??= await guests.CaptureIdentityAsync(dc.Id, vmId, ct);
+        if (await guests.EnsureSameGuestAsync(machine.Identity, ct) == GuestIdentityMatch.Gone)
+            throw ApiException.NotFound(F(Messages.Error_Guest_NotFound, vmId, dc.Name));
+    }
+
+    private JobStep Step(ReadyStepKind kind, Target target, ReadyTemplateRequest request, AppUser user, Machine machine)
     {
         var label = target.Review.Steps[target.Plan.ToList().IndexOf(kind)].Label;
         var dc = target.Datacenter;
@@ -40,16 +58,18 @@ internal sealed partial class ReadyTemplateService
             ReadyStepKind.User => new JobStep(label, async token => (await guests.ConfigureAsync(dc.Id, vmId, UserValues(target.Review.User, request.SshKey),
                 AuditActions.CloudInit, $"ciuser={target.Review.User}" + (string.IsNullOrWhiteSpace(request.SshKey) ? "" : ", sshkeys : 1 clé"), user, token)).Upid),
             ReadyStepKind.Snippet => new JobStep(label, (context, token) => SnippetAsync(dc, request.Node, vmId, user, context, token)),
-            ReadyStepKind.Clean => new JobStep(label, (context, token) => CleanAsync(dc, vmId, name, user, context, token)),
+            ReadyStepKind.Clean => new JobStep(label, (context, token) => CleanAsync(target, vmId, name, user, context, token)),
             ReadyStepKind.Stop or ReadyStepKind.Start => new JobStep(label, async token =>
                 (await guests.PowerAsync(dc.Id, vmId, kind == ReadyStepKind.Stop ? PowerAction.Shutdown : PowerAction.Start, user, token)).Upid),
             ReadyStepKind.Manual => JobStep.ManualAction(label,
                 new JobManualAction(F(Messages.Ready_Manual_Cloudbase, name), settings.GetText(ModelesSettings.CloudbaseUrl), CanSkip: false)
                 {
+                    // Another machine under the number is never "the VM, now stopped".
                     Detect = async token => !(await guests.LiveStateAsync(dc.Id, vmId, token)).Running
+                                            && await guests.EnsureSameGuestAsync(machine.Identity, token) == GuestIdentityMatch.Same
                 }),
             ReadyStepKind.Virtio => new JobStep(label, token => WriteAsync(dc, user, AuditActions.IsoUpload, target.Drivers!.FileName,
-                $"{target.Drivers.Url} → {target.Drivers.Storage} ({request.Node})", label,
+                $"{IsoRules.ForAudit(target.Drivers.Url)} → {target.Drivers.Storage} ({request.Node})", label,
                 writer => writer.PostAsync($"nodes/{Uri.EscapeDataString(request.Node)}/storage/{Uri.EscapeDataString(target.Drivers.Storage)}/download-url",
                     [new("content", "iso"), new("filename", target.Drivers.FileName), new("url", target.Drivers.Url)], token))) { Guard = true },
             ReadyStepKind.Answer => new JobStep(label, token => AnswerAsync(target, request, user, label, token)) { Guard = true },
@@ -70,6 +90,16 @@ internal sealed partial class ReadyTemplateService
             ReadyStepKind.Convert => new JobStep(label, async token => (await guests.ConvertToTemplateAsync(dc.Id, vmId, user, token)).Upid) { Guard = true },
             _ => new JobStep(label, token => TagAsync(target, request, user, token))
         };
+        var (run, execute) = (step.Run, step.Execute);
+        if (ActsOnMachine(kind))
+            step = step with
+            {
+                Run = async (context, token) =>
+                {
+                    await EnsureMachineAsync(machine, dc, vmId, token);
+                    return run is null ? await execute(token) : await run(context, token);
+                }
+            };
         return step with { Guard = true };
     }
 
@@ -134,7 +164,7 @@ internal sealed partial class ReadyTemplateService
         var disk = GuestConfigParser.Parse(GuestType.Qemu, raw).Disks.FirstOrDefault(d => d is { IsCdrom: false, IsCloudInit: false, IsEfiOrTpm: false, IsUnused: false });
         if (disk?.SizeBytes is not { } size || ReadyTemplateRules.GrowGb(size, (int)settings.GetInteger(ModelesSettings.ReadyLinuxDiskGb)) is not { } add)
             return;
-        await guests.UpdateConfigAsync(dc.Id, vmId, new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = disk.Key, AddGb = add }] }, user, ct);
+        await guests.UpdateConfigAsync(dc.Id, vmId, new GuestConfigUpdateRequest { DiskResizes = [new DiskResize { Disk = disk.Key, AddGb = add, FromBytes = size }] }, user, ct);
     }
 
     // Default account and, on Linux, the chosen public key (never a private key: the line is read back as a public key).
@@ -161,8 +191,9 @@ internal sealed partial class ReadyTemplateService
     }
 
     // Cleanup by the agent: the VM (or the copy, network unplugged) started if needed, the agent awaited, then the cleanup command.
-    private async Task<string?> CleanAsync(DatacenterRecord dc, int vmId, string name, AppUser user, JobStepContext context, CancellationToken ct)
+    private async Task<string?> CleanAsync(Target target, int vmId, string name, AppUser user, JobStepContext context, CancellationToken ct)
     {
+        var dc = target.Datacenter;
         if (!(await guests.LiveStateAsync(dc.Id, vmId, ct)).Running)
             await guests.PowerAsync(dc.Id, vmId, PowerAction.Start, user, ct);
         var wait = TimeSpan.FromSeconds(settings.GetInteger(ModelesSettings.ReadyAgentWaitSeconds));
@@ -176,11 +207,26 @@ internal sealed partial class ReadyTemplateService
             await Task.Delay(_Poll, time, ct);
         }
 
-        var result = await commands.RunAsync(dc.Id, vmId, new GuestCommandRequest { Command = ReadyTemplateRules.CleanCommand }, user, ct);
+        GuestCommandResultDto result;
+        try
+        {
+            result = await commands.RunAsync(dc.Id, vmId, new GuestCommandRequest { Command = ReadyTemplateRules.CleanCommand }, user, ct);
+        }
+        catch (ApiException ex) when (ex.Code is ApiErrorCodes.DatacenterLocked or ApiErrorCodes.InvalidState)
+        {
+            throw Failed(ex.Message);
+        }
+
         await context.AppendOutputAsync(result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         if (ReadyTemplateRules.CleanRefusal(result.TimedOut ? null : result.ExitCode, result.Output, name) is { } refusal)
-            throw ApiException.InvalidState(refusal);
+            throw Failed(refusal);
         return null;
+
+        // Under a passkey, the signature let this command through and no other.
+        ApiException Failed(string reason) => ApiException.InvalidState(
+            target.Source is { } source && dc.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey)
+                ? ReadyTemplateRules.CleanedOnce(reason, vmId, name, source.Guest.VmId)
+                : reason);
     }
 
     // Answer ISO (autounattend.xml, wilco-setup.ps1) written in memory and sent to the ISO storage: the password is neither kept nor logged.
@@ -321,11 +367,22 @@ internal sealed partial class ReadyTemplateService
         var path = $"nodes/{Uri.EscapeDataString(node)}/qemu/{vmId.ToString(CultureInfo.InvariantCulture)}/sendkey";
         var context = new AuditContext { EntityName = name, Datacenter = dc };
         var entity = vmId.ToString(CultureInfo.InvariantCulture);
+        var pressed = 0;
+        Task SentAsync(int sent) => audit.LogAsync(user, AuditActions.Console, AuditEntityTypes.VirtualMachine, entity,
+            context with { Detail = $"sendkey ret ×{sent}/{times.Count} (démarrage sur le CD Windows 11)", Duration = stopwatch.Elapsed });
         try
         {
-            var sent = await SendBootKeysAsync(times, time, token => writer.PutAsync(path, [new("key", "ret")], token), logger, ct);
-            await audit.LogAsync(user, AuditActions.Console, AuditEntityTypes.VirtualMachine, entity,
-                context with { Detail = $"sendkey ret ×{sent}/{times.Count} (démarrage sur le CD Windows 11)", Duration = stopwatch.Elapsed });
+            await SentAsync(await SendBootKeysAsync(times, time, async token =>
+            {
+                await writer.PutAsync(path, [new("key", "ret")], token);
+                pressed++;
+            }, logger, ct));
+        }
+        catch (OperationCanceledException) when (pressed > 0)
+        {
+            // Stopped in the middle: the keys already sent are audited too.
+            await SentAsync(pressed);
+            throw;
         }
         catch (ApiException ex)
         {
@@ -393,7 +450,8 @@ internal sealed partial class ReadyTemplateService
     private async Task<string?> DeleteAnswerAsync(Target target, string node, AppUser user, string label, JobStepContext context, CancellationToken ct)
     {
         var volume = $"{target.IsoStorage}:iso/{AnswerFile(target.Review.VmId)}";
-        if (!(await ContentAsync(target.Datacenter, node, target.IsoStorage!, "iso", ct)).Contains(volume, StringComparer.Ordinal))
+        // Unreadable storage: the step fails. "Gone" would leave the Administrator password there without a word.
+        if (!(await ReadContentAsync(target.Datacenter, node, target.IsoStorage!, "iso", ct)).Contains(volume, StringComparer.Ordinal))
         {
             await context.ReportAsync(Messages.Ready_Detail_AnswerGone);
             return null;
@@ -411,7 +469,7 @@ internal sealed partial class ReadyTemplateService
     {
         var maxAge = TimeSpan.FromMinutes(settings.GetInteger(ModelesSettings.ReadyWindowsMinutes) + 60);
         var purged = 0;
-        foreach (var dc in await datacenters.GetAllAsync(ct))
+        foreach (var dc in await datacenters.GetAutomaticAsync(ct))
         {
             IReadOnlyList<StorageSummary> storages;
             try
@@ -441,8 +499,14 @@ internal sealed partial class ReadyTemplateService
                 foreach (var volume in ReadyTemplateRules.StaleAnswerIsos(content.Select(c => (c.VolId, c.CTime)), time.GetUtcNow(), maxAge))
                 {
                     var key = $"{dc.Id}|{volume}";
+                    // Refused for lack of arming: tried again (and audited) only once the datacenter is armed.
                     if (_PurgeRefused.ContainsKey(key))
-                        continue;
+                    {
+                        if (!await IsArmedAsync(dc, ct))
+                            continue;
+                        _PurgeRefused.TryRemove(key, out _);
+                    }
+
                     try
                     {
                         await DeleteIsoAsync(dc, storage.Node, volume, AppUser.System, Messages.Ready_Step_Purge, ct);
@@ -463,6 +527,19 @@ internal sealed partial class ReadyTemplateService
         }
 
         return purged;
+    }
+
+    private async Task<bool> IsArmedAsync(DatacenterRecord dc, CancellationToken ct)
+    {
+        try
+        {
+            await clients.EnsureArmedAsync(dc, AppUser.System, OperationCodes.ForTool(ToolIds.ReadyTemplate), ct);
+            return true;
+        }
+        catch (ApiException)
+        {
+            return false;
+        }
     }
 
     // pret-a-l-emploi tag, mark in the description, network cards plugged back.

@@ -5,7 +5,7 @@
 @inject PublicSettingsState _Settings
 
 @* Export the configuration: checked parts or full database (encrypted, arming), secrets excluded or encrypted, then the ready file. *@
-<DetailDialog @ref="_Dialog" Title="@(_Done is null ? T("Exporter la configuration") : T("Export terminé"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")">
+<DetailDialog @ref="_Dialog" Title="@(_Done is null ? T("Exporter la configuration") : T("Export terminé"))" CssClass="op-detail-dialog cfg-dialog" CloseLabel="@T("Fermer")" OnClose="ForgetSecrets">
     <ChildContent>
         @if (_Done is { } done)
         {
@@ -139,6 +139,16 @@
         StateHasChanged();
     }
 
+    /// <summary>Changes at each opening and closing: a file ready after the window was closed is not kept.</summary>
+    private int _Opening;
+
+    /// <summary>Window closed: neither the password nor the file (it may hold secrets) stays in the page.</summary>
+    private void ForgetSecrets()
+    {
+        _Opening++;
+        (_Password, _Confirm, _Done, _Busy) = ("", "", null, false);
+    }
+
     private int Count(string key) => _Summary?.Parts.FirstOrDefault(p => p.Key == key)?.Count ?? 0;
 
     // The database contains the secrets: encrypted with the export password, always.
@@ -163,11 +173,22 @@
             return;
 
         (_Busy, _Error) = (true, null);
+        var opening = _Opening;
         var response = await _Api.ExportConfigurationAsync(new ConfigurationExportRequest
         {
             Parts = [.. ConfigurationParts.All.Where(_Parts.Contains)], Secrets = _Secrets, Password = _Secrets == ConfigurationSecrets.Encrypted ? _Password : null,
             Database = _Database
         });
+        if (opening != _Opening)
+        {
+            // Closed meanwhile: the file asked for is still downloaded, a failure is said by a toast.
+            if (response.Data is { } late)
+                await _Js.InvokeVoidAsync("downloadFileFromBytes", late.FileName, "application/zip", late.ContentBase64);
+            else
+                _Toasts.ShowError(response.Error, T("Export impossible."));
+            return;
+        }
+
         _Busy = false;
         if (!response.Success || response.Data is null)
         {

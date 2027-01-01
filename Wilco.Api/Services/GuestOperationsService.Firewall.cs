@@ -110,7 +110,11 @@ internal sealed partial class GuestOperationsService
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         var description = string.Format(CultureInfo.CurrentCulture, enabled ? Messages.GuestFirewall_Enabled : Messages.GuestFirewall_Disabled, context.Guest.Name);
         return await ExecuteAsync(context, user, AuditActions.Firewall, description, enabled ? "pare-feu de la VM activé" : "pare-feu de la VM désactivé",
-            client => client.PutAsync($"{context.Path}/firewall/options", [new("enable", enabled ? "1" : "0")], ct), ct: ct);
+            async client =>
+            {
+                await KeepOwnVmOpenAsync(context, state => state with { Enabled = enabled }, ct);
+                return await client.PutAsync($"{context.Path}/firewall/options", [new("enable", enabled ? "1" : "0")], ct);
+            }, ct: ct);
     }
 
     /// <summary>
@@ -128,12 +132,16 @@ internal sealed partial class GuestOperationsService
         var details = $"options du pare-feu : {(request.Enabled ? "activé" : "désactivé")}, entrée {request.PolicyIn}, sortie {request.PolicyOut}, "
                       + $"MAC {(request.MacFilter ? "oui" : "non")}, IP {(request.IpFilter ? "oui" : "non")}, journal {request.LogLevelIn}/{request.LogLevelOut}";
         return await FirewallChangeAsync(context, user, description, details,
-            client => client.PutAsync($"{context.Path}/firewall/options",
-            [
-                new("enable", request.Enabled ? "1" : "0"), new("policy_in", request.PolicyIn), new("policy_out", request.PolicyOut),
-                new("macfilter", request.MacFilter ? "1" : "0"), new("ipfilter", request.IpFilter ? "1" : "0"), new("log_level_in", request.LogLevelIn),
-                new("log_level_out", request.LogLevelOut)
-            ], ct), ct);
+            async client =>
+            {
+                await KeepOwnVmOpenAsync(context, state => state with { Enabled = request.Enabled, PolicyIn = request.PolicyIn }, ct);
+                return await client.PutAsync($"{context.Path}/firewall/options",
+                [
+                    new("enable", request.Enabled ? "1" : "0"), new("policy_in", request.PolicyIn), new("policy_out", request.PolicyOut),
+                    new("macfilter", request.MacFilter ? "1" : "0"), new("ipfilter", request.IpFilter ? "1" : "0"), new("log_level_in", request.LogLevelIn),
+                    new("log_level_out", request.LogLevelOut)
+                ], ct);
+            }, ct);
     }
 
     public async Task<IReadOnlyList<FirewallLogLineDto>> GetFirewallLogAsync(string datacenterId, int vmId, CancellationToken ct)
@@ -151,7 +159,11 @@ internal sealed partial class GuestOperationsService
         var rule = ClusterFirewallRules.ToRule(request, 0);
         var description = string.Format(CultureInfo.CurrentCulture, Messages.GuestFirewall_RuleAdded, context.Guest.Name);
         return await ExecuteAsync(context, user, AuditActions.Firewall, description, $"règle ajoutée en tête : {ClusterFirewallRules.Describe(rule)}",
-            client => client.PostAsync($"{context.Path}/firewall/rules", ClusterFirewallRules.Form(request, null), ct), ct: ct);
+            async client =>
+            {
+                await KeepOwnVmOpenAsync(context, state => state with { Rules = ClusterFirewallRules.Added(state.Rules, rule) }, ct);
+                return await client.PostAsync($"{context.Path}/firewall/rules", ClusterFirewallRules.Form(request, null), ct);
+            }, ct: ct);
     }
 
     /// <summary>
@@ -168,7 +180,11 @@ internal sealed partial class GuestOperationsService
         var rule = ClusterFirewallRules.ToRule(request, pos) with { Sport = current.Sport };
         var description = string.Format(CultureInfo.CurrentCulture, Messages.GuestFirewall_RuleUpdated, pos + 1, context.Guest.Name);
         return await FirewallChangeAsync(context, user, description, $"règle {pos + 1} modifiée : {ClusterFirewallRules.DescribeChange(current, rule)}",
-            client => client.PutAsync($"{context.Path}/firewall/rules/{Pos(pos)}", [.. ClusterFirewallRules.Form(request, current), .. Digest(digest)], ct), ct);
+            async client =>
+            {
+                await KeepOwnVmOpenAsync(context, state => state with { Rules = ClusterFirewallRules.Replaced(state.Rules, pos, rule) }, ct);
+                return await client.PutAsync($"{context.Path}/firewall/rules/{Pos(pos)}", [.. ClusterFirewallRules.Form(request, current), .. Digest(digest)], ct);
+            }, ct);
     }
 
     /// <summary>Deletes the rule at this position (one window: the rule, the target, the arming); the others keep their order.</summary>
@@ -178,17 +194,26 @@ internal sealed partial class GuestOperationsService
         var (current, read) = await RuleAtAsync(context, pos, digest, ct);
         var description = string.Format(CultureInfo.CurrentCulture, Messages.GuestFirewall_RuleDeleted, pos + 1, context.Guest.Name);
         return await FirewallChangeAsync(context, user, description, $"règle {pos + 1} supprimée : {ClusterFirewallRules.Describe(current)}",
-            client => client.DeleteAsync($"{context.Path}/firewall/rules/{Pos(pos)}", Digest(read).ToDictionary(), ct), ct);
+            async client =>
+            {
+                await KeepOwnVmOpenAsync(context, state => state with { Rules = ClusterFirewallRules.Removed(state.Rules, pos) }, ct);
+                return await client.DeleteAsync($"{context.Path}/firewall/rules/{Pos(pos)}", Digest(read).ToDictionary(), ct);
+            }, ct);
     }
 
-    /// <summary>Rule re-read at its position and firewall version; refused if the version read by the window is no longer the right one.</summary>
+    /// <summary>Refuses a change after which nobody could open the application any more, on the VM that carries it (<see cref="OwnVmFirewall" />).</summary>
+    private Task KeepOwnVmOpenAsync(GuestContext context, Func<FirewallState, FirewallState> change, CancellationToken ct) =>
+        services.GetService<OwnVmFirewall>()?.CheckGuestAsync(context, change, ct) ?? Task.CompletedTask;
+
+    /// <summary>Rule re-read at its position and firewall version; refused if the version read by the window is missing or no longer the right one.</summary>
     private async Task<(FirewallRuleDto Rule, string? Digest)> RuleAtAsync(GuestContext context, int pos, string? expected, CancellationToken ct)
     {
+        var known = ClusterFirewallService.ReadVersion(expected);
         var reader = clients.CreateReader(context.Datacenter);
         var optionsTask = reader.GetAsync<JsonElement>($"{context.Path}/firewall/options", ct: ct);
         var rulesJson = await reader.GetAsync<JsonElement>($"{context.Path}/firewall/rules", ct: ct);
         var digest = ClusterFirewallParsers.Digest(rulesJson, await optionsTask);
-        if (!string.IsNullOrEmpty(expected) && !string.Equals(expected, digest, StringComparison.Ordinal))
+        if (!string.Equals(known, digest, StringComparison.Ordinal))
             throw ApiException.Conflict(Messages.Firewall_Changed);
         var rules = ClusterFirewallParsers.Rules(rulesJson);
         var rule = rules.FirstOrDefault(r => r.Pos == pos) ?? throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Firewall_RuleUnknown, pos));

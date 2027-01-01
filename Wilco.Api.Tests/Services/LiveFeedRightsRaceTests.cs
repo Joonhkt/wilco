@@ -105,6 +105,54 @@ public sealed class LiveFeedRightsRaceTests
         });
     }
 
+    [Test]
+    public async Task RevalidateAsync_WhenTheRightsOfOneConnectionCannotBeRead_ShouldStillJudgeTheOthersAndDropItsTargets()
+    {
+        var resolver = Substitute.For<IAccessResolver>();
+        resolver.ResolveAsync(default!, default!, default!, default!, default).ReturnsForAnyArgs(new EffectiveAccessDto { PrincipalId = "u" });
+        resolver.ResolveAsync("broken", Arg.Any<string>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns<EffectiveAccessDto>(_ => throw new InvalidOperationException("database down"));
+        using var feed = Feed(resolver);
+        var target = new LiveTarget { Kind = LiveTargetKind.Datacenter, DatacenterId = "dc" };
+        foreach (var person in new[] { "broken", "u" })
+        {
+            feed.Connect(person, new LiveViewer(null, true, new AccessInputs(person, person, [], [])));
+            await feed.SubscribeAsync(person, [target], CancellationToken.None);
+        }
+
+        await feed.RevalidateAsync();
+        var left = (feed.TargetsOf("broken").Count, feed.TargetsOf("u").Count);
+        feed.Forget("broken");
+        feed.Forget("u");
+
+        Assert.That(left, Is.EqualTo((0, 0)), "neither keeps what its old rights opened");
+    }
+
+    [Test]
+    public async Task SubscribeAsync_WhenAPageAsksWithoutEndOrForAnUnreadableNode_ShouldRefuse()
+    {
+        using var feed = Feed(Substitute.For<IAccessResolver>());
+        feed.Connect("c1", new LiveViewer(null, true, null));
+        var many = await feed.SubscribeAsync("c1", [.. Enumerable.Range(0, 1500).Select(i => new LiveTarget { Kind = LiveTargetKind.Node, DatacenterId = "dc", Node = $"n{i}" })],
+            CancellationToken.None);
+        var odd = await feed.SubscribeAsync("c1", [new LiveTarget { Kind = LiveTargetKind.Node, DatacenterId = "dc", Node = "n1/../x" }], CancellationToken.None);
+        var followed = feed.TargetsOf("c1").Count;
+        feed.Forget("c1");
+
+        Assert.That((many.Accepted.Count, many.Refused.Count, odd.Accepted.Count, followed), Is.EqualTo((1000, 500, 0, 1000)));
+    }
+
+    private static LiveFeed Feed(IAccessResolver resolver)
+    {
+        var services = Substitute.For<IServiceProvider>();
+        services.GetService(typeof(IAccessResolver)).Returns(resolver);
+        var inventory = Substitute.For<IInventoryService>();
+        inventory.GetDatacenterAsync("dc", Arg.Any<CancellationToken>())
+            .Returns(new DatacenterRecord { Id = "dc", Name = "DC", ApiUrl = "https://pve:8006", TokenId = "t@pve!x", TokenSecret = "s" });
+        return new LiveFeed(Substitute.For<IHubContext<ProxmoxHub, IProxmoxHubClient>>(), inventory, Substitute.For<IProxmoxClientFactory>(),
+            Substitute.For<ISettingsService>(), services, new NoStorage(), TimeProvider.System, NullLogger<LiveFeed>.Instance);
+    }
+
     private sealed class NoStorage : IStorageIoReader
     {
         public Task<StorageIoReading?> ReadAsync(DatacenterRecord datacenter, string node, int seconds, CancellationToken ct) => Task.FromResult<StorageIoReading?>(null);

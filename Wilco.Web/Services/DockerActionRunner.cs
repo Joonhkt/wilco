@@ -26,7 +26,11 @@ internal sealed class DockerActionRunner(GuestActionRunner runner, IProxmoxApiCl
                 Icon: DockerRules.ActionIcon(action), Tone: ActionTones.Of(action)),
             // Delete: what the person typed (the API compares it with the name), never the expected name copied by default.
             () => api.RunDockerActionAsync(host.DatacenterId, host.VmId,
-                new DockerActionRequest { Kind = kind, Name = name, Action = action, Confirm = remove ? dialogs.Typed : null }),
+                new DockerActionRequest
+                {
+                    Kind = kind, Name = name, Action = action, Confirm = remove ? dialogs.Typed : null,
+                    WithFolder = remove && kind == DockerTargetKind.Stack ? emptyStack : null
+                }),
             $"{label} {name}");
     }
 

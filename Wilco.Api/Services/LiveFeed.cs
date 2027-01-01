@@ -3,6 +3,7 @@ using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
+using Entities.Validation;
 using Microsoft.AspNetCore.SignalR;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
@@ -62,6 +63,9 @@ internal sealed class LiveFeed(
     /// <summary>Step of a node's history in Proxmox (rrddata "hour"): its network is not re-read more often.</summary>
     private static readonly TimeSpan _NodeRrdStep = TimeSpan.FromSeconds(60);
 
+    /// <summary>Targets followed by one connection: far above what a page shows, so that a reader cannot make them grow without end.</summary>
+    internal const int MaxTargets = 1000;
+
     private readonly Lock _Lock = new();
     private readonly Dictionary<string, Connection> _Connections = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Loop> _Loops = new(StringComparer.Ordinal);
@@ -94,7 +98,7 @@ internal sealed class LiveFeed(
             var accepted = new List<LiveTarget>();
             var refused = new List<LiveTarget>();
             foreach (var target in targets.Distinct())
-                (await AllowsAsync(viewer.Scope, target, ct) ? accepted : refused).Add(target);
+                (accepted.Count < MaxTargets && await AllowsAsync(viewer.Scope, target, ct) ? accepted : refused).Add(target);
 
             List<LiveTarget> all;
             lock (_Lock)
@@ -104,8 +108,15 @@ internal sealed class LiveFeed(
                     return new LiveSubscribeResult { Refused = targets };
                 if (!ReferenceEquals(connection.Viewer, viewer))
                     continue;
-                foreach (var target in accepted)
+                foreach (var target in accepted.ToList())
                 {
+                    if (connection.Targets.Count >= MaxTargets && !connection.Targets.Contains(target))
+                    {
+                        accepted.Remove(target);
+                        refused.Add(target);
+                        continue;
+                    }
+
                     connection.Targets.Add(target);
                     if (!_Loops.TryGetValue(target.DatacenterId, out var loop))
                         Start(target.DatacenterId);
@@ -169,47 +180,56 @@ internal sealed class LiveFeed(
             tracked = [.. _Connections.Where(c => c.Value.Viewer.Inputs is not null).Select(c => (c.Key, c.Value))];
         if (tracked.Count == 0)
             return;
-        try
-        {
-            // Resolved here: the rights computation notifies real time when they change (circular dependency otherwise).
-            var resolver = services.GetRequiredService<IAccessResolver>();
-            foreach (var (id, connection) in tracked)
+        // Resolved here: the rights computation notifies real time when they change (circular dependency otherwise).
+        var resolver = services.GetRequiredService<IAccessResolver>();
+        foreach (var (id, connection) in tracked)
+            try
             {
-                var inputs = connection.Viewer.Inputs!;
-                var access = await resolver.ResolveAsync(inputs, CancellationToken.None);
-                var viewer = connection.Viewer with { Access = access };
-                var seen = new HashSet<LiveTarget>();
-                var lost = new List<LiveTarget>();
-                while (true)
+                await RevalidateAsync(resolver, id, connection);
+            }
+            catch (Exception ex)
+            {
+                // Rights unknown: this connection keeps nothing it followed with the previous ones; the others are still judged.
+                lock (_Lock)
                 {
-                    // The new rights are only set once ALL the current targets have been re-checked with them: a target subscribed
-                    // during the check (checked with the previous rights) is re-checked in the next round, never forgotten.
-                    List<LiveTarget> pending;
-                    lock (_Lock)
-                    {
-                        if (!_Connections.ContainsKey(id))
-                            break;
-                        pending = [.. connection.Targets.Where(t => !seen.Contains(t))];
-                        if (pending.Count == 0)
-                        {
-                            connection.Viewer = viewer;
-                            connection.Targets.ExceptWith(lost);
-                            break;
-                        }
-                    }
+                    connection.Viewer = connection.Viewer with { Access = null, Everything = false };
+                    connection.Targets.Clear();
+                }
 
-                    foreach (var target in pending)
-                    {
-                        seen.Add(target);
-                        if (!await AllowsAsync(viewer.Scope, target, CancellationToken.None))
-                            lost.Add(target);
-                    }
+                logger.LogWarning(ex, "Abonnements au direct d'une connexion retirés : droits non relus après un changement");
+            }
+    }
+
+    private async Task RevalidateAsync(IAccessResolver resolver, string id, Connection connection)
+    {
+        var access = await resolver.ResolveAsync(connection.Viewer.Inputs!, CancellationToken.None);
+        var viewer = connection.Viewer with { Access = access };
+        var seen = new HashSet<LiveTarget>();
+        var lost = new List<LiveTarget>();
+        while (true)
+        {
+            // The new rights are only set once ALL the current targets have been re-checked with them: a target subscribed
+            // during the check (checked with the previous rights) is re-checked in the next round, never forgotten.
+            List<LiveTarget> pending;
+            lock (_Lock)
+            {
+                if (!_Connections.ContainsKey(id))
+                    return;
+                pending = [.. connection.Targets.Where(t => !seen.Contains(t))];
+                if (pending.Count == 0)
+                {
+                    connection.Viewer = viewer;
+                    connection.Targets.ExceptWith(lost);
+                    return;
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Abonnements au direct non revérifiés après un changement de droits");
+
+            foreach (var target in pending)
+            {
+                seen.Add(target);
+                if (!await AllowsAsync(viewer.Scope, target, CancellationToken.None))
+                    lost.Add(target);
+            }
         }
     }
 
@@ -245,7 +265,7 @@ internal sealed class LiveFeed(
                 case LiveTargetKind.Datacenter:
                     return scope.CoversDatacenter(target.DatacenterId) && await inventory.GetDatacenterAsync(target.DatacenterId, ct) is not null;
                 case LiveTargetKind.Node:
-                    return target.Node is { Length: > 0 and <= 64 } && scope.CoversDatacenter(target.DatacenterId)
+                    return ProxmoxValidator.NodeName(target.Node) is null && scope.CoversDatacenter(target.DatacenterId)
                                                                     && await inventory.GetDatacenterAsync(target.DatacenterId, ct) is not null;
                 case LiveTargetKind.Guest:
                     if (target.VmId is not { } vmId || !scope.TouchesDatacenter(target.DatacenterId))

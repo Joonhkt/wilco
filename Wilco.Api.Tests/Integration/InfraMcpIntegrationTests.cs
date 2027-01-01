@@ -38,6 +38,7 @@ public sealed partial class InfraMcpIntegrationTests
         // 136 tests (no free VM left two thirds into the class); 16 more (no. 1000 and up, 3 stopped), taken after the initial ones.
         await _Factory.InitializeFakePveAsync(o => o with { ExtraVms = 16 });
         _Client = _Factory.CreateClient();
+        await ArmingApproval.AddPasskeyAsync(_Factory);
         _Test = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
         _Production = await ApiFactory.CreateDatacenterAsync(_Client);
         var response = await _Client.PostAsJsonAsync("/api/me/tokens", new ApiTokenCreateRequest { Name = "claude-infra", Scope = global::Entities.Services.ApiTokenScopes.WriteAll });
@@ -169,7 +170,7 @@ public sealed partial class InfraMcpIntegrationTests
             Assert.That(Text(invalid), Does.Not.Contain("An error occurred").And.Contain("vmId"));
             Assert.That(Text(notFound), Does.Not.Contain("An error occurred").And.Contain("999999"), "erreur d'un outil : son message seul");
             Assert.That(bySlug, Does.Contain($"{vm.Name} ({vm.VmId})"), "nom d'adresse du datacenter accepté");
-            Assert.That(mcp.ServerInfo.Version, Is.EqualTo(global::Entities.Services.BuildVersion.Of(typeof(Program).Assembly)), "version du build");
+            Assert.That(mcp.ServerInfo?.Version, Is.EqualTo(global::Entities.Services.BuildVersion.Of(typeof(Program).Assembly)), "version du build");
         });
     }
 
@@ -613,7 +614,9 @@ public sealed partial class InfraMcpIntegrationTests
     /// </summary>
     private async Task<GuestSummary> TakeAsync(string status)
     {
-        var vm = (await GuestsAsync(status)).FirstOrDefault(g => !_Used.Contains(g.VmId));
+        // The one with a graphics card of its node cannot move: not taken.
+        var vm = (await GuestsAsync(status)).FirstOrDefault(g => !_Used.Contains(g.VmId)
+            && !_Factory.FakePveState.Guest(g.Node, g.Type == GuestType.Lxc ? "lxc" : "qemu", g.VmId).Config.ContainsKey("hostpci0"));
         if (vm is null)
         {
             var created = _Factory.FakePveState.AddVmForTest(status);
@@ -633,9 +636,16 @@ public sealed partial class InfraMcpIntegrationTests
 
     private async Task DecideAsync(string datacenterId, long id)
     {
-        var response = await _Client.PostAsync($"/api/datacenters/{datacenterId}/arming-requests/{id}/grant", null);
-        var body = await response.Content.ReadFromJsonAsync<ApiResponse<TokenArmingRequestDto>>(ApiFactory.Json);
-        Assert.That(body!.Success, Is.True, body.Error?.Message);
+        var granted = await ArmingApproval.GrantAsync(_Client, $"/api/datacenters/{datacenterId}/arming-requests/{id}/grant");
+        Assert.That(granted.State, Is.EqualTo(TokenArmingState.Granted));
+    }
+
+    /// <summary>Tool that asks for an approval on the production: asked, allowed by the person, then called again.</summary>
+    private async Task<string> AgreedAsync(McpClient mcp, string tool, Dictionary<string, object?> arguments)
+    {
+        Assert.That(await TextAsync(mcp, tool, arguments), Does.StartWith("Rien n'est fait"));
+        await DecideAsync(_Production.Id, (await PendingAsync(_Production.Id)).Id);
+        return await TextAsync(mcp, tool, arguments);
     }
 
     private async Task<List<AuditEntryRow>> AuditAsync()

@@ -163,7 +163,8 @@ internal sealed partial class GuestOperationsService
             throw await RefusedAsync(context, user, AuditActions.VmCreate, ApiException.InvalidState(NodeKvmRules.TargetRefusal(node, maintenance)));
         }
 
-        var details = $"nœud={node}; " + string.Join("; ", values.Where(kv => kv.Key is not ("vmid" or "name")).Select(kv => $"{kv.Key}={kv.Value}"));
+        // Password and keys of the cloud-init account never logged.
+        var details = $"nœud={node}; " + string.Join("; ", values.Where(kv => kv.Key is not ("vmid" or "name" or "cipassword" or "sshkeys")).Select(kv => $"{kv.Key}={kv.Value}"));
         var created = await ExecuteAsync(context, user, AuditActions.VmCreate, $"Créer {name}", details,
             client => client.PostAsync($"nodes/{Uri.EscapeDataString(node)}/qemu", values, ct), ct: ct);
         // Creation accepted: the number was free, what was kept of it belongs to a deleted VM.
@@ -281,10 +282,17 @@ internal sealed partial class GuestOperationsService
             }
 
             steps.AddRange(extras?.Before ?? []);
-            steps.Add(new JobStep(title, async token => (await Restore(token)).Upid)
+            // Task of the last attempt: null as long as Proxmox accepted none, the machine under the number is then another one.
+            string? restoring = null;
+            steps.Add(new JobStep(title, async token =>
+            {
+                restoring = null;
+                return restoring = (await Restore(token)).Upid;
+            })
             {
                 Guard = true,
-                Explain = extras is { CleanHalf: true } ? (message, token) => CleanHalfRestoredAsync(datacenter, node, type, vmId, user, message, token) : null
+                Explain = extras is { CleanHalf: true }
+                    ? (message, token) => CleanHalfRestoredAsync(datacenter, node, type, vmId, restoring, user, message, token) : null
             });
             steps.AddRange(extras?.After ?? []);
             var job = await jobs.StartAsync(ToolIds.GuestRestore, title, datacenter, user, steps, 1, origin: AppLinks.Guest(datacenter.Id, vmId));
@@ -302,7 +310,7 @@ internal sealed partial class GuestOperationsService
         }
     }
 
-    public async Task<OperationResult> DestroyAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct)
+    public async Task<OperationResult> DestroyAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct, Func<CancellationToken, Task<string?>>? refusal = null)
     {
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         // Disks of the configuration destroyed (purge); no search for "unreferenced" disks: it lists each enabled
@@ -310,7 +318,9 @@ internal sealed partial class GuestOperationsService
         // Pool kept in the log: the page of the deleted VM finds again the client page that carried it.
         var pool = string.IsNullOrEmpty(context.Guest.Pool) ? "" : $"; pool={context.Guest.Pool}";
         var result = await ExecuteAsync(context, user, AuditActions.Destroy, $"Supprimer {context.Guest.Name}", $"{context.DisplayName}; disques purgés{pool}",
-            client => client.DeleteAsync(context.Path, new Dictionary<string, string?> { ["purge"] = "1", ["destroy-unreferenced-disks"] = "0" }, ct), ct: ct);
+            async client => refusal is not null && await refusal(ct) is { } reason
+                ? throw ApiException.InvalidState(reason)
+                : await client.DeleteAsync(context.Path, new Dictionary<string, string?> { ["purge"] = "1", ["destroy-unreferenced-disks"] = "0" }, ct), ct: ct);
         // VM evacuated then deleted: no more return expected for this number (Proxmox gives it again to the next VM).
         if (evacuations is not null)
             await evacuations.ForgetAsync(datacenterId, vmId, ct);
@@ -319,6 +329,9 @@ internal sealed partial class GuestOperationsService
             _ = RefreshNetworkWhenDoneAsync(context.Datacenter, upid);
         return result;
     }
+
+    public async Task<string?> GetKeptAfterStopAsync(string datacenterId, int vmId, string name, string? reason, CancellationToken ct) =>
+        SaidIfOff(await StatusNowAsync(datacenterId, vmId, ct), Messages.GuestDelete_StoppedKept, name, reason);
 
     /// <summary>Restore started without a job (its turn had come): if its task fails, the half-done machine is cleaned up.</summary>
     private async Task CleanHalfWhenFailedAsync(DatacenterRecord datacenter, string node, GuestType type, int vmId, string upid, AppUser user)
@@ -329,10 +342,18 @@ internal sealed partial class GuestOperationsService
             var task = await tracker.WaitAsync(upid, limit.Token);
             if (task.State is TaskState.Ok or TaskState.Warning)
                 return;
-            if (await CleanHalfRestoredAsync(datacenter, node, type, vmId, user, task.ExitStatus, limit.Token) is { } outcome)
+            if (await CleanHalfRestoredAsync(datacenter, node, type, vmId, upid, user, task.ExitStatus, limit.Token) is { } outcome)
             {
                 // Told on the operation (log, My tasks, banner): deleted, or to be deleted in Proxmox (arming expired…).
-                await audit.CompleteTaskAsync(upid, task.State, outcome);
+                try
+                {
+                    await audit.CompleteTaskAsync(upid, task.State, outcome);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Nettoyage de {VmId} sur {Datacenter} non écrit à l'audit", vmId, datacenter.Name);
+                }
+
                 await notifier.TaskUpdatedAsync(task with { ExitStatus = outcome });
                 logger.LogWarning("Restauration vers {VmId} sur {Datacenter} en échec : {Outcome}", vmId, datacenter.Name, outcome);
             }
@@ -346,10 +367,11 @@ internal sealed partial class GuestOperationsService
     /// <summary>
     ///     After the failure of a restore to a number free at launch: the machine that carries this number and stays locked "create"
     ///     (Proxmox "state is NOT cleaned up") is its own; lock removed through the SSH key, then deleted with its disks (veto,
-    ///     audited). Returns the task message completed with what was done, or null if there was nothing to clean up.
+    ///     audited). Its own is proven by the tasks of the number (<see cref="PbsRestoreRules.IsOwnRestore" />), then its identity is checked again
+    ///     right before each of the two writes. Returns the task message completed with what was done, or null if there was nothing to clean up.
     /// </summary>
-    private async Task<string?> CleanHalfRestoredAsync(DatacenterRecord datacenter, string node, GuestType type, int vmId, AppUser user, string? message,
-        CancellationToken ct)
+    private async Task<string?> CleanHalfRestoredAsync(DatacenterRecord datacenter, string node, GuestType type, int vmId, string? restoreUpid, AppUser user,
+        string? message, CancellationToken ct)
     {
         string? configLock;
         try
@@ -372,8 +394,30 @@ internal sealed partial class GuestOperationsService
         string outcome;
         try
         {
+            // Lock gone since: the restore thought lost has ended, its machine is whole and stays.
+            if (await GetLockAsync(datacenter.Id, vmId, ct) is null)
+                return null;
+            // Identity taken before the proof: whatever takes the number afterwards differs from it.
+            inventory.Invalidate(datacenter.Id);
+            var identity = await CaptureIdentityAsync(datacenter.Id, vmId, ct);
+            var own = PbsRestoreRules.IsOwnRestore(restoreUpid, (await ClusterTasksAsync(datacenter, vmId, ct))?.Select(t => (t.Type, t.Id, t.Upid)), vmId);
+            if (own == false)
+            {
+                logger.LogWarning("VM {VmId} de {Datacenter} : numéro repris par une autre machine, rien n'est nettoyé", vmId, datacenter.Name);
+                return null;
+            }
+
+            if (own is null)
+                return Completed(string.Format(CultureInfo.CurrentCulture, Messages.PbsRestore_HalfVmKept, vmId));
+            if (await EnsureSameGuestAsync(identity, ct) == GuestIdentityMatch.Gone)
+                return null;
+            // The passkey signed the restore, the deletion would be refused: the machine keeps its lock, its protection and the proof that it is half made.
+            if (datacenter.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey))
+                return Completed(string.Format(CultureInfo.CurrentCulture, Messages.PbsRestore_HalfVmLocked, vmId, type == GuestType.Lxc ? "pct" : "qm"));
             await services.GetRequiredService<IGuestLockWaiter>().UnlockAsync(datacenter.Id, vmId, user, ct);
             inventory.Invalidate(datacenter.Id);
+            if (await EnsureSameGuestAsync(identity, ct) == GuestIdentityMatch.Gone)
+                return null;
             var destroyed = await DestroyAsync(datacenter.Id, vmId, user, ct);
             if (destroyed.Upid is { } upid && (await tracker.WaitAsync(upid, ct)) is { State: not (TaskState.Ok or TaskState.Warning) } failed)
                 throw ApiException.InvalidState(failed.ExitStatus ?? "");
@@ -385,7 +429,9 @@ internal sealed partial class GuestOperationsService
             outcome = string.Format(CultureInfo.CurrentCulture, Messages.PbsRestore_HalfVmKept, vmId);
         }
 
-        return string.IsNullOrWhiteSpace(message) ? outcome : $"{message.TrimEnd()} {outcome}";
+        return Completed(outcome);
+
+        string Completed(string text) => string.IsNullOrWhiteSpace(message) ? text : $"{message.TrimEnd()} {text}";
     }
 
     private async Task RefreshNetworkWhenDoneAsync(DatacenterRecord datacenter, string upid)

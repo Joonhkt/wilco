@@ -1,6 +1,6 @@
 @inject IProxmoxApiClient _Api
 @inject IToastService _Toasts
-@inject NavigationManager _Navigation
+@inject IConfiguration _Config
 @inject AccessState _Access
 @using Entities.Services
 @using Entities.Settings
@@ -20,11 +20,12 @@
             <span class="ob-pill @LokiTone">@LokiPill</span>
         }
     </header>
-    @if (_Loki is null)
+    @if (_Loki is null && _LokiError is null)
     {
         <LoadingSpinner Inline/>
     }
-    else
+    <ApiErrorAlert Error="_LokiError" OnRetry="LoadStatesAsync"/>
+    @if (_Loki is not null)
     {
         <div class="ob-rows">
             <div class="ob-row">
@@ -113,11 +114,12 @@
             <span class="ob-pill @PromTone">@PromPill</span>
         }
     </header>
-    @if (_Prom is null)
+    @if (_Prom is null && _PromError is null)
     {
         <LoadingSpinner Inline/>
     }
-    else
+    <ApiErrorAlert Error="_PromError" OnRetry="LoadStatesAsync"/>
+    @if (_Prom is not null)
     {
         <div class="ob-rows">
             <div class="ob-row">
@@ -140,7 +142,7 @@
                     <span class="ob-k">@T("Jeton de collecte")</span>
                     <span class="ob-v"><span class="ob-mask">••••••••••••</span><span class="ob-pill act-green">@T("défini")</span>
                         <span class="ob-m ob-wide">@PromDetail</span></span>
-                    <span class="ob-a"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Regenerate ? "act-red" : "act-yellow")" disabled="@Locked" title="@(ViewAsTip ?? T("L'ancien jeton cesse aussitôt : la collecte s'arrête jusqu'à ce que Prometheus reçoive le nouveau."))" @onclick="RegenerateAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_Confirm == TokenGesture.Regenerate ? T("Confirmer la régénération") : T("Régénérer"))</button></span>
+                    <span class="ob-a"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Regenerate ? "act-red" : "act-yellow")" disabled="@TokenLocked" title="@(ViewAsTip ?? T("L'ancien jeton cesse aussitôt : la collecte s'arrête jusqu'à ce que Prometheus reçoive le nouveau."))" @onclick="RegenerateAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> @(_Confirm == TokenGesture.Regenerate ? T("Confirmer la régénération") : T("Régénérer"))</button></span>
                 </div>
             }
             else
@@ -148,7 +150,7 @@
                 <div class="ob-row">
                     <span class="ob-k">@T("Jeton de collecte")</span>
                     <span class="ob-v"><span class="ob-m">@T("Aucun jeton. Il s'affiche une seule fois, à sa création.")</span></span>
-                    <span class="ob-a"><button type="button" class="btn btn-cmd btn-sm act-green" disabled="@Locked" title="@ViewAsTip" @onclick="CreateTokenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Activer et créer un jeton")</button></span>
+                    <span class="ob-a"><button type="button" class="btn btn-cmd btn-sm act-green" disabled="@TokenLocked" title="@ViewAsTip" @onclick="CreateTokenAsync"><i class="bi bi-key" aria-hidden="true"></i> @T("Activer et créer un jeton")</button></span>
                 </div>
             }
             <div class="ob-row">
@@ -168,7 +170,7 @@
         }
         @if (_Prom.HasToken && _NewToken is null)
         {
-            <div class="ob-foot"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Remove ? "act-red" : "btn-secondary")" disabled="@Locked" title="@ViewAsTip" @onclick="DeleteTokenAsync"><i class="bi bi-dash-circle" aria-hidden="true"></i> @(_Confirm == TokenGesture.Remove ? T("Confirmer le retrait") : T("Retirer le jeton"))</button></div>
+            <div class="ob-foot"><button type="button" class="btn btn-sm @(_Confirm == TokenGesture.Remove ? "act-red" : "btn-secondary")" disabled="@TokenLocked" title="@ViewAsTip" @onclick="DeleteTokenAsync"><i class="bi bi-dash-circle" aria-hidden="true"></i> @(_Confirm == TokenGesture.Remove ? T("Confirmer le retrait") : T("Retirer le jeton"))</button></div>
         }
     }
 </section>
@@ -182,11 +184,12 @@
             <span class="ob-pill @GrafTone">@GrafPill</span>
         }
     </header>
-    @if (_Graf is null)
+    @if (_Graf is null && _GrafError is null)
     {
         <LoadingSpinner Inline/>
     }
-    else
+    <ApiErrorAlert Error="_GrafError" OnRetry="LoadStatesAsync"/>
+    @if (_Graf is not null)
     {
         <div class="ob-rows">
             <div class="ob-row">
@@ -320,6 +323,9 @@
     private PrometheusCollectDto? _Prom;
     private GrafanaStatusDto? _Graf;
     private GrafanaStatusDto? _Preview;
+    private ErrorDetail? _LokiError;
+    private ErrorDetail? _PromError;
+    private ErrorDetail? _GrafError;
     private DetailDialog? _PushDialog;
     private string? _NewToken;
     private string _LokiSecret = "";
@@ -340,6 +346,9 @@
 
     // "View as": read-only, the API refuses any submission; the buttons say so instead of failing with a toast.
     private bool Locked => _Busy || _Access.IsViewingAs;
+
+    // Last reading failed: the state shown may be old, no action on the token until it is read again.
+    private bool TokenLocked => Locked || _PromError is not null;
 
     private string? ViewAsTip => _Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : null;
 
@@ -369,9 +378,11 @@
         var loki = _Api.GetLokiStatusAsync();
         var prom = _Api.GetPrometheusCollectAsync();
         var graf = _Api.GetGrafanaAsync();
-        _Loki = (await loki).Data ?? _Loki ?? new LokiStatusDto();
-        _Prom = (await prom).Data ?? _Prom ?? new PrometheusCollectDto();
-        _Graf = (await graf).Data ?? _Graf ?? new GrafanaStatusDto();
+        // Unreadable: said, with "Retry", never taken for "no token" (creating one revokes the token in use).
+        var (lokiRead, promRead, grafRead) = (await loki, await prom, await graf);
+        (_Loki, _LokiError) = (lokiRead.Data ?? _Loki, lokiRead.Success ? null : lokiRead.Error);
+        (_Prom, _PromError) = (promRead.Data ?? _Prom, promRead.Success ? null : promRead.Error);
+        (_Graf, _GrafError) = (grafRead.Data ?? _Graf, grafRead.Success ? null : grafRead.Error);
     }
 
     private void CancelLoki() => (_LokiEdit, _LokiSecret) = (false, "");
@@ -486,7 +497,8 @@
 
     // --- Prometheus ---
 
-    private string MetricsUrl => ObservabiliteRules.MetricsUrl(new Uri(_Navigation.BaseUri).Scheme, new Uri(_Navigation.BaseUri).Authority) ?? "";
+    // The page is served by the API, which publishes no port: its address on the network of the containers, never that of the interface.
+    private string MetricsUrl => ObservabiliteRules.MetricsUrl(_Config["ApiBaseUrl"]) ?? "";
 
     private string ScrapeBlock => MetricsUrl.Length > 0 ? ObservabiliteRules.ScrapeBlock(MetricsUrl) : "";
 
@@ -543,8 +555,11 @@
             await OnSettingChanged.InvokeAsync(reread);
     }
 
-    private async Task RegenerateAsync()
+    private async Task RegenerateAsync(MouseEventArgs click)
     {
+        // Second click of a double click: asking is not confirming.
+        if (_Confirm == TokenGesture.Regenerate && click.Detail > 1)
+            return;
         if (_Confirm != TokenGesture.Regenerate)
         {
             _Confirm = TokenGesture.Regenerate;
@@ -555,9 +570,9 @@
         await CreateTokenAsync();
     }
 
-    private async Task DeleteTokenAsync()
+    private async Task DeleteTokenAsync(MouseEventArgs click)
     {
-        if (_Busy)
+        if (_Busy || (_Confirm == TokenGesture.Remove && click.Detail > 1))
             return;
 
         if (_Confirm != TokenGesture.Remove)

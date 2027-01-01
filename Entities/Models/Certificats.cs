@@ -136,6 +136,10 @@ public sealed record WilcoCertificateAuditRequest
 
     /// <summary>Self-signed certificate regenerated (9486) rather than imported (9476).</summary>
     public bool Regenerated { get; init; }
+
+    /// <summary>Written before a regeneration: the certificate about to be replaced (the new one is not known yet).</summary>
+    public bool Asked { get; init; }
+
     public string? Error { get; init; }
 }
 

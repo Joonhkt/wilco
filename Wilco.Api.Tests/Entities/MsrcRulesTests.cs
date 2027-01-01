@@ -161,7 +161,7 @@ public sealed class MsrcRulesTests
 
         void WindowsProbe_WhenVersion24_ShouldReadTheBuildAndHotFixesOnly()
         {
-            var powershell = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(NodeSshRules.WindowsProbeEncoded()));
+            var powershell = NodeScriptParts.WindowsProbe;
 
             Assert.Multiple(() =>
             {

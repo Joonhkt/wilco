@@ -81,12 +81,14 @@ public static partial class ClipboardText
     /// </summary>
     /// <param name="job">Displayed job.</param>
     /// <param name="toolName">Readable name of the tool.</param>
-    /// <param name="stateText">Label of a state (that of the badge).</param>
+    /// <param name="stateText">Label of the state of the job or of a subtask (that of the badge).</param>
+    /// <param name="stepText">Label of the state of a step: it only warns, "partial failures" is for a job.</param>
     /// <param name="now">Time of the copy: duration of a job or step still in progress.</param>
-    public static string Job(JobDto job, string toolName, Func<JobState, string> stateText, DateTimeOffset now)
+    public static string Job(JobDto job, string toolName, Func<JobState, string> stateText, Func<JobStepDto, string> stepText, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(stateText);
+        ArgumentNullException.ThrowIfNull(stepText);
 
         var text = new StringBuilder();
         text.Append(OneLine(job.Title)).Append('\n');
@@ -98,9 +100,11 @@ public static partial class ClipboardText
             Field(Messages.Clipboard_Started, DisplayFormat.DateTime(job.StartedAt)),
             Field(Messages.Clipboard_Duration, JobRules.Elapsed(job.StartedAt, job.EndedAt, now)),
             Field(Messages.Clipboard_Correlation, job.CorrelationId))).Append('\n');
+        // A step skipped by a person is not done: "0 / 1", as on the pages.
+        var done = job.Done - JobRules.Passed(job);
         text.Append(job.Failed > 0
-            ? string.Format(CultureInfo.CurrentCulture, Messages.Clipboard_StepsDoneFailed, job.Done, job.StepTotal, job.Failed)
-            : string.Format(CultureInfo.CurrentCulture, Messages.Clipboard_StepsDone, job.Done, job.StepTotal));
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Clipboard_StepsDoneFailed, done, job.StepTotal, job.Failed)
+            : string.Format(CultureInfo.CurrentCulture, Messages.Clipboard_StepsDone, done, job.StepTotal));
 
         var number = 0;
         if (job.Phases.Count == 0)
@@ -108,7 +112,7 @@ public static partial class ClipboardText
             foreach (var step in job.Steps)
             {
                 number++;
-                AppendStep(text, step, number, number == 1 ? "\n\n" : "\n", stateText, now);
+                AppendStep(text, step, number, number == 1 ? "\n\n" : "\n", stepText, now);
             }
 
             return text.ToString();
@@ -124,17 +128,17 @@ public static partial class ClipboardText
             if (phase.ContinuedBy is { } by)
                 text.Append(Separator).Append(string.Format(CultureInfo.CurrentCulture, Messages.Clipboard_PhaseContinuedBy, by));
             foreach (var step in JobPhases.StepsOf(job, phase.Index))
-                AppendStep(text, step, ++number, "\n", stateText, now);
+                AppendStep(text, step, ++number, "\n", stepText, now);
         }
 
         return text.ToString();
     }
 
     /// <summary>A step: "n. [state] label · start · duration", then its message, its UPID and the command of a manual action, indented.</summary>
-    private static void AppendStep(StringBuilder text, JobStepDto step, int number, string before, Func<JobState, string> stateText, DateTimeOffset now)
+    private static void AppendStep(StringBuilder text, JobStepDto step, int number, string before, Func<JobStepDto, string> stepText, DateTimeOffset now)
     {
         text.Append(before);
-        text.Append(CultureInfo.InvariantCulture, $"{number}. [{stateText(step.State)}] {OneLine(step.Label)}");
+        text.Append(CultureInfo.InvariantCulture, $"{number}. [{stepText(step)}] {OneLine(step.Label)}");
         if (step.StartedAt is { } started)
             text.Append(Separator).Append(Join(
                 Field(Messages.Clipboard_Started, DisplayFormat.DateTime(started)),

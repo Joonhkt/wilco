@@ -142,13 +142,14 @@ internal sealed partial class NewVmService
         }
 
         var name = request.Name.Trim();
-        // Node bridge (create_container): bridge checked on the node, free number of the cluster; otherwise VNet, number derived from the reserved IP.
+        // Node bridge: bridge checked on the node, free number of the cluster; otherwise VNet, number derived from the reserved IP.
         NewVmVnetDto? vnet = null;
         int vmId;
+        int? addressNumber = null;
         if (onBridge)
         {
             await EnsureBridgeAsync(datacenter, node.Name, request.Bridge!, ct);
-            vmId = await ReserveNextVmIdAsync(datacenter, ct);
+            (vmId, addressNumber) = await ReserveOnBridgeAsync(datacenter, request.Ip, node.Name, user, ct);
         }
         else
             (vnet, vmId) = await ReserveIpAsync(datacenter, request.Vnet, request.Octet, node.Name, defaults, user, ct);
@@ -178,13 +179,17 @@ internal sealed partial class NewVmService
                 $"/datacenters/{Uri.EscapeDataString(datacenter.Id)}/vms/{vmId.ToString(CultureInfo.InvariantCulture)}");
             started = true;
             // Template not downloaded or job interrupted before creation: the number is released at the end of the job.
-            HoldUntilFinished(job, datacenter.Id, [vmId]);
+            KeepUntilNetworkRead(datacenter, addressNumber);
+            HoldUntilFinished(job, datacenter.Id, Numbers(vmId, addressNumber));
             return job;
         }
         finally
         {
             if (!started)
-                _Reserved.TryRemove((datacenter.Id, vmId), out _);
+            {
+                foreach (var number in Numbers(vmId, addressNumber))
+                    _Reserved.TryRemove((datacenter.Id, number), out _);
+            }
         }
     }
 
@@ -194,28 +199,6 @@ internal sealed partial class NewVmService
         var interfaces = NodeParsers.Network(await clients.CreateReader(datacenter).GetAsync<JsonElement>($"nodes/{Uri.EscapeDataString(node)}/network", ct: ct));
         if (!interfaces.Any(i => i.Name == bridge && i.Type is "bridge" or "OVSBridge"))
             throw ApiException.Validation(F(Messages.NewLxc_Error_BridgeNotFound, bridge, node));
-    }
-
-    /// <summary>
-    ///     First free number of the cluster (/cluster/nextid) that this service has not already reserved, checked again then reserved, one creation
-    ///     at a time.
-    /// </summary>
-    private async Task<int> ReserveNextVmIdAsync(DatacenterRecord datacenter, CancellationToken ct)
-    {
-        await _Gate.WaitAsync(ct);
-        try
-        {
-            var vmId = await VmIds.NextAsync(clients.CreateReader(datacenter), ct);
-            while (_Reserved.ContainsKey((datacenter.Id, vmId)))
-                vmId++;
-            await EnsureFreeInClusterAsync(datacenter, vmId, ct);
-            _Reserved[(datacenter.Id, vmId)] = 0;
-            return vmId;
-        }
-        finally
-        {
-            _Gate.Release();
-        }
     }
 
     /// <summary>Download of a repository template by the node (POST aplinfo): arming veto, audit (3467), task awaited by the job.</summary>

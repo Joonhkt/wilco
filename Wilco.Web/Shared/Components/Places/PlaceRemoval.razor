@@ -1,0 +1,28 @@
+@* Before the removal of a server that a module serves: what stays there, or what ends and the lines to take off. *@
+<div class="place">
+    @if (Leaving.Stays is { } stays)
+    {
+        <PlaceNote IsGood="false" Text="@stays"/>
+    }
+    else
+    {
+        @foreach (var end in Ends)
+        {
+            <p>@end</p>
+        }
+        <PlaceLines Lines="Leaving.Lines" Said="@(file => T("Retirez aussi cette ligne sur **{0}**, dans `{1}` :", Host, file))"/>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceLeaving Leaving { get; set; } = null!;
+
+    /// <summary>The server, as the person knows it.</summary>
+    [Parameter, EditorRequired]
+    public string Host { get; set; } = "";
+
+    /// <summary>What the removal ends, when the module forgets the server.</summary>
+    [Parameter]
+    public IReadOnlyList<string> Ends { get; set; } = [];
+}

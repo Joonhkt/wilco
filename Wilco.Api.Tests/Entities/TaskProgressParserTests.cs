@@ -10,6 +10,7 @@ public sealed class TaskProgressParserTests
     public void AllRules()
     {
         Scenarios.Run(
+            ("Parse_WhenCephImagesAreCopied_ShouldReadTheirPercentAndNeverShowTheRawLine", Parse_WhenCephImagesAreCopied_ShouldReadTheirPercentAndNeverShowTheRawLine),
             ("Parse_WhenAMigrationCopiesLocalDisksThenRam_ShouldFollowEachPhase", Parse_WhenAMigrationCopiesLocalDisksThenRam_ShouldFollowEachPhase),
             ("Parse_WhenLiveMigrationWithoutLocalDisk_ShouldNeverGoBackAndEndAtOne", Parse_WhenLiveMigrationWithoutLocalDisk_ShouldNeverGoBackAndEndAtOne),
             ("Parse_WhenZfsSendOfOneDisk_ShouldReadPercentRateAndRemaining", Parse_WhenZfsSendOfOneDisk_ShouldReadPercentRateAndRemaining),
@@ -51,11 +52,32 @@ public sealed class TaskProgressParserTests
             ("""Duration_WhenUnreadable_ShouldBeNull ("bientôt")""", () => Duration_WhenUnreadable_ShouldBeNull("bientôt")),
             ("""UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull ("2026-10-27 00:10:07 conntrack state migration not supported or disabled, active")""", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("2026-10-27 00:10:07 conntrack state migration not supported or disabled, active")),
             ("""UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull ("2026-10-27 00:10:07 INFO: set migration_caps")""", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("2026-10-27 00:10:07 INFO: set migration_caps")),
+            ("UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull (no content)", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("no content")),
+            ("UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull (dd)", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("disk-import: 40+43 records in")),
+            ("UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull (ssh command)", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("2026-12-28 02:49:12 # /usr/bin/ssh -e none -o 'BatchMode=yes'")),
             ("""UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull ("   ")""", () => UsefulLine_WhenTechnicalOrEmpty_ShouldBeNull("   ")),
             ("Read_WhenTheTaskEndedWithWarnings_ShouldGiveFullBar", Read_WhenTheTaskEndedWithWarnings_ShouldGiveFullBar),
             ("""Size_WhenProxmoxSizeGiven_ShouldGiveBytes ("0 B", 0)""", () => Size_WhenProxmoxSizeGiven_ShouldGiveBytes("0 B", 0)),
             ("""Size_WhenProxmoxSizeGiven_ShouldGiveBytes ("352.3 MiB", 352.3 * 1024 * 1024)""", () => Size_WhenProxmoxSizeGiven_ShouldGiveBytes("352.3 MiB", 352.3 * 1024 * 1024)),
             ("""Size_WhenProxmoxSizeGiven_ShouldGiveBytes ("16.0 GiB", 16.0 * 1024 * 1024 * 1024)""", () => Size_WhenProxmoxSizeGiven_ShouldGiveBytes("16.0 GiB", 16.0 * 1024 * 1024 * 1024)));
+
+        void Parse_WhenCephImagesAreCopied_ShouldReadTheirPercentAndNeverShowTheRawLine()
+        {
+            List<string> lines =
+            [
+                "2026-12-31 10:00:00 starting migration of VM 100 to node 'pve2' (10.0.0.2)", "2026-12-31 10:00:00 found local disk 'rbd:vm-100-disk-0' (attached)",
+                "2026-12-31 10:00:00 found local disk 'rbd:vm-100-disk-1' (attached)", "Exporting image: 50% complete...", "Importing image: 48% complete..."
+            ];
+            var first = TaskProgressParser.Parse(lines, TimeSpan.FromMinutes(1));
+            var second = TaskProgressParser.Parse([.. lines, "Exporting image: 100% complete...done.", "Importing image: 100% complete...done.", "Exporting image: 2% complete..."], TimeSpan.FromMinutes(2));
+            Assert.Multiple(() =>
+            {
+                Assert.That(first.Phase, Is.EqualTo(TaskProgressPhase.Disks));
+                Assert.That(first.Fraction, Is.InRange(0.2, 0.25), "la moitié du premier de deux disques");
+                Assert.That(second.Fraction, Is.InRange(0.45, 0.5), "le second disque ne fait pas reculer la barre");
+                Assert.That(GuestSheetRules.ProgressText(first, "qmigrate"), Does.Contain("%").And.Not.Contain("image"));
+            });
+        }
 
         void Parse_WhenAMigrationCopiesLocalDisksThenRam_ShouldFollowEachPhase()
         {
@@ -359,6 +381,8 @@ public sealed class TaskProgressParserTests
             Assert.That(TaskProgressParser.Read(new TaskLogDto { Lines = lines, State = TaskState.Ok }, TimeSpan.FromMinutes(5))!.Fraction, Is.EqualTo(1));
             Assert.That(TaskProgressParser.Read(new TaskLogDto { Lines = lines, State = TaskState.Running }, TimeSpan.FromMinutes(5))!.Fraction, Is.LessThan(0.95));
             Assert.That(TaskProgressParser.Read(new TaskLogDto { Lines = lines, State = TaskState.Error }, TimeSpan.FromMinutes(5)), Is.Null);
+            Assert.That(TaskProgressParser.Read(new TaskLogDto { Lines = lines, State = TaskState.Warning, ExitStatus = TaskExitRules.InterruptedBySignal }, TimeSpan.FromMinutes(5)),
+                Is.Null, "interrompue : pas une barre à 100 %");
         }
 
         void Parse_WhenPlannedDisksAreKnown_ShouldCountTheFutureDiskFromTheFirstOne()

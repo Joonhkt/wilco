@@ -176,7 +176,7 @@ internal sealed class GuestRemainsService(
                 }
 
                 result.Add(new OtherDatacenterGuests([.. guests.Select(g => g.VmId)], await backups.GetCopiesAsync(other, false, ct),
-                    theirs.Any(w => mine.Any(m => SameStore(m, w)))));
+                    theirs.Any(w => mine.Any(m => PbsWriterSet.Compare(m, w) != StorageMatch.Different))));
             }
             catch (ApiException ex)
             {
@@ -190,13 +190,7 @@ internal sealed class GuestRemainsService(
 
     /// <summary>Storages of this datacenter that write to the same place as an unreadable neighbor.</summary>
     private static void BlindUnread(List<PbsWriterSource> mine, List<PbsWriterSource> theirs, HashSet<string> blind) =>
-        blind.UnionWith(mine.Where(m => theirs.Any(w => SameStore(m, w))).Select(m => m.Dto.Storage));
-
-    /// <summary>Same PBS server (host and port, or fingerprint), same datastore, same namespace.</summary>
-    private static bool SameStore(PbsWriterSource a, PbsWriterSource b) =>
-        string.Equals(a.Dto.Datastore, b.Dto.Datastore, StringComparison.Ordinal) && PbsContentRules.Namespace(a.Dto.Namespace) == PbsContentRules.Namespace(b.Dto.Namespace)
-        && (string.Equals(a.Dto.Server, b.Dto.Server, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port
-            || !string.IsNullOrEmpty(a.Fingerprint) && string.Equals(a.Fingerprint, b.Fingerprint, StringComparison.OrdinalIgnoreCase));
+        blind.UnionWith(mine.Where(m => theirs.Any(w => PbsWriterSet.Compare(m, w) != StorageMatch.Different)).Select(m => m.Dto.Storage));
 
     public async Task<GuestRemainsDto> GetAsync(string datacenterId, int vmId, bool refresh, CancellationToken ct)
     {

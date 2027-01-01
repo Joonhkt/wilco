@@ -40,7 +40,7 @@ public sealed class GuestPackagesAndSignInMarkupTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(markup, Does.Contain("@T(\"Suivi des clients\")"));
+                Assert.That(markup, Does.Contain("@T(\"Failles et correctifs\")"));
                 Assert.That(markup, Does.Not.Contain("Metz\")"), "page neutre avant la connexion");
             });
         }

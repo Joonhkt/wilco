@@ -1,9 +1,15 @@
+using System.Text.Json.Serialization;
+
 namespace Entities.Models;
 
 /// <summary>Maintenance SSH key of the nodes, as seen from the interface: never the private key.</summary>
 public sealed record NodeSshStatusDto
 {
     public bool HasKey { get; init; }
+
+    /// <summary>Datacenters and PBS served by a remote connector, which has its own key: <see cref="HasKey" /> is not needed there. Null: none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RemoteKeyEndpoints { get; init; }
 
     /// <summary>OpenSSH line of the public key.</summary>
     public string? PublicKey { get; init; }
@@ -54,6 +60,17 @@ public sealed record NodeSshHostDto
     public string ScriptVersionText => Services.NodeScriptVersion.Text(ScriptVersion);
 
     public Services.NodeSshScriptState ScriptState { get; init; }
+
+    /// <summary>Nobody has compared this fingerprint yet: the host is only read. Absent once confirmed.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unconfirmed { get; init; }
+}
+
+/// <summary>A person compared the fingerprint shown for a node or a PBS with the one of the machine.</summary>
+public sealed record HostKeyConfirmRequest
+{
+    /// <summary>Fingerprint that was shown: refused if it is no longer the one kept.</summary>
+    public string Fingerprint { get; init; } = "";
 }
 
 /// <summary>Result of a trial of the key on a node ("Test").</summary>

@@ -8,6 +8,7 @@ using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Novell.Directory.Ldap;
+using Wilco.Api.Exceptions;
 using Wilco.Connecteur.Proxmox;
 
 namespace Wilco.Api.Services.Connexion;
@@ -17,6 +18,9 @@ internal sealed record DirectoryPerson(string Dn, string PrincipalId, string Log
 {
     /// <summary>Account disabled in Active Directory (userAccountControl): counted as gone by the presence re-read.</summary>
     public bool Disabled { get; init; }
+
+    /// <summary>False when the directory did not give all their groups (nested groups cut short): none is then taken away from them.</summary>
+    public bool GroupsComplete { get; init; } = true;
 }
 
 /// <summary>The directory does not answer (no server reachable, certificate refused, read account refused).</summary>
@@ -40,11 +44,15 @@ internal interface IDirectoryClient
     Task<IReadOnlyList<(string Key, string Name)>> SearchGroupsAsync(DirectoryConfig config, string text, CancellationToken ct);
 }
 
-internal sealed class DirectoryClient(ISettingsService settings, ILogger<DirectoryClient> logger) : IDirectoryClient
+internal sealed class DirectoryClient(ISettingsService settings, EndpointUrlRules urls, ILogger<DirectoryClient> logger) : IDirectoryClient
 {
     private const int InvalidCredentials = 49;
     private const int SizeLimitExceeded = 4;
     private const int CountLimit = 10000;
+    private const int MaxGroups = 500;
+    private const int Busy = 51;
+    private const int Unavailable = 52;
+    private const int OtherError = 80;
 
     private static readonly string[] _PersonAttributes =
         ["objectGUID", "entryUUID", "sAMAccountName", "uid", "userPrincipalName", "mail", "displayName", "cn", "memberOf", "userAccountControl"];
@@ -90,13 +98,23 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
         {
             await connection.BindAsync(person.Dn, password, ct);
         }
-        catch (LdapException ex) when (ex.ResultCode == InvalidCredentials)
+        catch (LdapException ex) when (RefusesPerson(ex.ResultCode))
         {
             return null;
+        }
+        catch (LdapException ex)
+        {
+            throw new DirectoryUnavailableException(string.Format(CultureInfo.CurrentCulture, Messages.Connexion_Directory_Refused, ex.ResultCodeToString(CultureInfo.InvariantCulture)), ex);
         }
 
         return person;
     }
+
+    /// <summary>
+    ///     Did the directory judge the person (wrong password, account locked, expired or restricted)? Then the sign-in is refused; otherwise the
+    ///     directory itself failed: busy (51), unavailable (52), and codes of the LDAP library from 80 on (cut, timeout, unreadable response).
+    /// </summary>
+    internal static bool RefusesPerson(int resultCode) => resultCode is not (Busy or Unavailable) and < OtherError;
 
     public async Task<DirectoryPerson?> FindAsync(DirectoryConfig config, string login, CancellationToken ct)
     {
@@ -186,8 +204,7 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
         CertificateWatcher watcher, TimeSpan timeout, CancellationToken ct)
     {
         var options = new LdapConnectionOptions().ConfigureRemoteCertificateValidationCallback(watcher.Validate);
-        if (ipv4Only)
-            options = options.ConfigureIpAddressFilter(ip => ip.AddressFamily == AddressFamily.InterNetwork);
+        options = options.ConfigureIpAddressFilter(ip => (!ipv4Only || ip.AddressFamily == AddressFamily.InterNetwork) && urls.IsAllowed(ip));
         if (server.Ldaps)
             options = options.UseSsl();
         var connection = new LdapConnection(options) { ConnectionTimeout = (int)timeout.TotalMilliseconds };
@@ -196,6 +213,7 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
         try
         {
             timer.CancelAfter(timeout);
+            await urls.EnsureHostAllowedAsync(server.Host, timer.Token);
             await connection.ConnectAsync(server.Host, server.Port, timer.Token);
             if (!server.Ldaps)
                 await connection.StartTlsAsync(timer.Token);
@@ -206,6 +224,13 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
         {
             connection.Dispose();
             throw new DirectoryUnavailableException(Messages.Connexion_Directory_BindRefused, ex);
+        }
+        catch (ApiException ex)
+        {
+            // Name that now leads to this machine or its link-local network: the read account does not go there.
+            connection.Dispose();
+            logger.LogWarning("Annuaire {Host}:{Port} non contacté : {Error}", server.Host, server.Port, ex.Message);
+            return (null, new DirectoryUnavailableException(ex.Message, ex));
         }
         catch (Exception ex) when (ex is LdapException or IOException or SocketException or System.Security.Authentication.AuthenticationException
                                        or OperationCanceledException && !ct.IsCancellationRequested)
@@ -232,7 +257,8 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
         var groups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dn in Values(entry, "memberOf"))
             groups.TryAdd(dn, SignInRules.CommonName(dn));
-        foreach (var group in await MemberGroupsAsync(connection, config.BaseDn, entry.Dn, uid, ct))
+        var (members, complete) = await MemberGroupsAsync(connection, config.BaseDn, entry.Dn, uid, ct);
+        foreach (var group in members)
             groups.TryAdd(group.Dn, Name(group));
 
         var objectId = SignInRules.ObjectGuid(entry.GetBytesValueOrDefault("objectGUID", null!)) ?? Value(entry, "entryUUID");
@@ -241,27 +267,31 @@ internal sealed class DirectoryClient(ISettingsService settings, ILogger<Directo
             Value(entry, "displayName") ?? Value(entry, "cn") ?? uid ?? login.Trim(), Value(entry, "mail"),
             groups.Select(g => (SignInRules.GroupKey(null, SignInRules.DirectorySource, g.Key), g.Value)).ToList())
         {
-            Disabled = SignInRules.AccountDisabled(Value(entry, "userAccountControl"))
+            Disabled = SignInRules.AccountDisabled(Value(entry, "userAccountControl")),
+            GroupsComplete = complete
         };
     }
 
-    /// <summary>The person's groups: Active Directory nested groups ("in chain" rule), otherwise direct membership (OpenLDAP).</summary>
-    private static async Task<IReadOnlyList<LdapEntry>> MemberGroupsAsync(LdapConnection connection, string baseDn, string dn, string? uid, CancellationToken ct)
+    /// <summary>The person's groups: Active Directory nested groups ("in chain" rule), otherwise direct membership (OpenLDAP); false if some may be missing.</summary>
+    private static async Task<(IReadOnlyList<LdapEntry> Groups, bool Complete)> MemberGroupsAsync(LdapConnection connection, string baseDn, string dn, string? uid, CancellationToken ct)
     {
+        var complete = true;
         try
         {
             var nested = await SearchAsync(connection, baseDn, $"(&{SignInRules.GroupClass}(member:1.2.840.113556.1.4.1941:={SignInRules.EscapeFilter(dn)}))",
-                _GroupAttributes, 500, ct);
+                _GroupAttributes, MaxGroups, ct);
             // OpenLDAP ignores the Active Directory rule (no result, no error): direct membership then.
             if (nested.Count > 0)
-                return nested;
+                return (nested, nested.Count < MaxGroups);
         }
-        catch (LdapException)
+        catch (LdapException ex)
         {
-            // Rule refused by the directory: direct membership.
+            // Rule refused by the directory: direct membership. Directory busy or cut: the nested groups are missing.
+            complete = RefusesPerson(ex.ResultCode);
         }
 
-        return await SearchAsync(connection, baseDn, SignInRules.MemberGroupsFilter(dn, uid), _GroupAttributes, 500, ct);
+        var direct = await SearchAsync(connection, baseDn, SignInRules.MemberGroupsFilter(dn, uid), _GroupAttributes, MaxGroups, ct);
+        return (direct, complete && direct.Count < MaxGroups);
     }
 
     private static async Task<List<LdapEntry>> SearchAsync(LdapConnection connection, string baseDn, string filter, string[] attributes, int max, CancellationToken ct)

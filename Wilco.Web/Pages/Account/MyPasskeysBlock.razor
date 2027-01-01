@@ -80,7 +80,7 @@ else
                             @* Connector rule (RefusRetrait): the last active passkey cannot be removed; a pending passkey, always. *@
                             var lastActive = !passkey.Pending && _Data.Items.Count(p => !p.Pending) < 2;
                             <button type="button" class="btn btn-icon" disabled="@(_Busy || lastActive)" @onclick="() => RemoveAsync(passkey)"
-                                    title="@(lastActive ? T("Ta seule passkey active : on ne la retire pas") : T("Retirer {0}", passkey.Name))"
+                                    title="@(lastActive ? T("Votre seule passkey active : on ne la retire pas") : T("Retirer {0}", passkey.Name))"
                                     aria-label="@T("Retirer {0}", passkey.Name)">
                                 <i class="bi bi-trash" aria-hidden="true"></i>
                             </button>
@@ -286,7 +286,7 @@ else
 
     private async Task RemoveAsync(PasskeyDto passkey)
     {
-        if (!await _Dialogs.ConfirmAsync(T("Retirer la passkey"), T("Tu ne pourras plus signer avec {0}. Les autres passkeys ne changent pas.", passkey.Name),
+        if (!await _Dialogs.ConfirmAsync(T("Retirer la passkey"), T("Vous ne pourrez plus signer avec {0}. Les autres passkeys ne changent pas.", passkey.Name),
                 T("Retirer {0}", passkey.Name), danger: true, icon: CommandIcons.Delete))
             return;
         _Busy = true;

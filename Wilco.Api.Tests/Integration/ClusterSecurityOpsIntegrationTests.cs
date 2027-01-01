@@ -92,10 +92,10 @@ public sealed class ClusterSecurityOpsIntegrationTests
         var dc = await SetUpAsync();
         var count = (await GetAsync<ClusterFirewallDto>($"/api/datacenters/{dc.Id}/firewall")).Rules.Count;
 
-        await OkAsync(HttpMethod.Post, dc.Id, "rules", new FirewallRuleRequest { Type = "in", Action = "DROP", Proto = "tcp", Dport = "3389", Comment = "rdp" });
+        var added = await OkAsync(HttpMethod.Post, dc.Id, "rules", new FirewallRuleRequest { Type = "in", Action = "DROP", Proto = "tcp", Dport = "3389", Comment = "rdp" });
         var moved = await OkAsync(HttpMethod.Put, dc.Id, "rules/0",
-            new FirewallRuleRequest { Type = "in", Action = "REJECT", Proto = "tcp", Dport = "3389", Comment = "rdp", MoveTo = count });
-        var removed = await OkAsync(HttpMethod.Delete, dc.Id, $"rules/{count}", null);
+            new FirewallRuleRequest { Type = "in", Action = "REJECT", Proto = "tcp", Dport = "3389", Comment = "rdp", MoveTo = count, Digest = added.Digest });
+        var removed = await OkAsync(HttpMethod.Delete, dc.Id, $"rules/{count}?digest={moved.Digest}", null);
         await OkAsync(HttpMethod.Post, dc.Id, "ipsets", new FirewallIpSetRequest { Name = "lyon", Comment = "Lyon" });
         var entry = await OkAsync(HttpMethod.Post, dc.Id, "ipsets/lyon/entries", new FirewallIpSetEntryRequest { Cidr = "172.22.0.0/24" });
         var entryRemoved = await OkAsync(HttpMethod.Delete, dc.Id, $"ipsets/lyon/entries?cidr={Uri.EscapeDataString("172.22.0.0/24")}", null);
@@ -147,10 +147,11 @@ public sealed class ClusterSecurityOpsIntegrationTests
     public async Task Firewall_WhenARuleIsModifiedThenDeleted_ShouldAuditItsContentBeforeAndAfter()
     {
         var dc = await SetUpAsync();
+        var read = await GetAsync<ClusterFirewallDto>($"/api/datacenters/{dc.Id}/firewall");
 
-        await OkAsync(HttpMethod.Put, dc.Id, "rules/1",
-            new FirewallRuleRequest { Type = "in", Action = "REJECT", Proto = "tcp", Dport = "8006", Source = "172.22.0.0/24", Comment = "admin-lyon" });
-        await OkAsync(HttpMethod.Delete, dc.Id, "rules/1", null);
+        var edited = await OkAsync(HttpMethod.Put, dc.Id, "rules/1",
+            new FirewallRuleRequest { Type = "in", Action = "REJECT", Proto = "tcp", Dport = "8006", Source = "172.22.0.0/24", Comment = "admin-lyon", Digest = read.Digest });
+        await OkAsync(HttpMethod.Delete, dc.Id, $"rules/1?digest={edited.Digest}", null);
         var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.Firewall}&datacenterId={dc.Id}");
 
         Assert.Multiple(() =>
@@ -308,6 +309,17 @@ public sealed class ClusterSecurityOpsIntegrationTests
             Assert.That(preview.Blocked, Is.EqualTo("Rien à faire."), "« Lancer » désactivé");
             Assert.That(again.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
         });
+    }
+
+    [TestCase("pve-node-01", "Rien à faire.")]
+    [TestCase("pve-node-03", "Clé SSH jamais essayée (empreinte non épinglée).")]
+    public async Task Scripts_WhenAskedForOneNodeThatHasNothingToRun_ShouldSayWhy(string node, string reason)
+    {
+        var dc = await SetUpAsync(joined: ["pve-node-01"]);
+
+        var response = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/all-nodes/scripts", new NodeScriptsRequest { Nodes = [node], RemoveNag = false });
+
+        Assert.That((await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!.Error?.Message, Is.EqualTo(reason));
     }
 
     [Test]

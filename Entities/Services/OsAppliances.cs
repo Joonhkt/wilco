@@ -14,16 +14,17 @@ public sealed record OsAppliance(string Product, string Name, string Version, st
 /// </summary>
 public static partial class OsAppliances
 {
-    [GeneratedRegex(@"RELENG_(?<a>\d+)_(?<b>\d+)|pfSense(?:\s+(?:CE|Plus))?[\s-]+v?(?<c>\d+)\.(?<d>\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Numbers of nine digits at most: a longer one, written by the VM, is not a version.
+    [GeneratedRegex(@"RELENG_(?<a>\d{1,9})_(?<b>\d{1,9})(?!\d)|pfSense(?:\s+(?:CE|Plus))?[\s-]+v?(?<c>\d{1,9})\.(?<d>\d{1,9})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PfSenseVersion();
 
-    [GeneratedRegex(@"OPNsense[\s-]+v?(?<a>\d+)\.(?<b>\d+)|stable/(?<c>\d+)\.(?<d>\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"OPNsense[\s-]+v?(?<a>\d{1,9})\.(?<b>\d{1,9})(?!\d)|stable/(?<c>\d{1,9})\.(?<d>\d{1,9})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex OpnSenseVersion();
 
-    [GeneratedRegex(@"TrueNAS[\s-]+(?:SCALE[\s-]+)?v?(?<a>\d+)\.(?<b>\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"TrueNAS[\s-]+(?:SCALE[\s-]+)?v?(?<a>\d{1,9})\.(?<b>\d{1,9})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ScaleVersion();
 
-    [GeneratedRegex(@"TrueNAS[\s-]+(?:CORE[\s-]+)?v?(?<a>\d+)\.(?<b>\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"TrueNAS[\s-]+(?:CORE[\s-]+)?v?(?<a>\d{1,9})\.(?<b>\d{1,9})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CoreVersion();
 
     /// <summary>The system according to the agent's texts (name, full name, kernel); null: it is none of these four, or its version is not read.</summary>

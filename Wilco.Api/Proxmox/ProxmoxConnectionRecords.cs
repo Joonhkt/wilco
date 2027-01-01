@@ -31,5 +31,8 @@ internal static class ProxmoxConnectionRecords
     ///     read back from PostgreSQL (µs) give the same key, otherwise the first one passes for more recent and the state of the entry nodes is lost.
     /// </summary>
     internal static string CacheKeyOf(DatacenterRecord record) =>
-        record.Id + "|" + (record.UpdatedAt.UtcTicks - record.UpdatedAt.UtcTicks % TimeSpan.TicksPerMicrosecond).ToString(CultureInfo.InvariantCulture);
+        record.Id + "|" + VersionOf(record).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Date of the last change of a record, in ticks, to the microsecond that PostgreSQL keeps.</summary>
+    internal static long VersionOf(DatacenterRecord record) => record.UpdatedAt.UtcTicks - record.UpdatedAt.UtcTicks % TimeSpan.TicksPerMicrosecond;
 }

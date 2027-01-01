@@ -90,10 +90,10 @@ internal sealed class NotificationDestinations(
         await using (var db = await contexts.CreateDbContextAsync(ct))
         {
             var row = await RowAsync(db, viewer.OwnerId, NotificationRoute.Webhook, ct);
-            row.Url = secrets.Ranger(SecretsIntegrations.PersonalWebhookUrl, row.Id, url);
+            row.Url = secrets.Colonne(url);
             (row.Format, row.Host, row.Label, row.UpdatedAt) = (request.Format.ToString(), host, host, time.GetUtcNow());
             (row.LastTestAt, row.LastTestSuccess, row.LastTestMessage) = (null, null, null);
-            await db.SaveChangesAsync(ct);
+            await db.SaveWithVaultAsync(() => secrets.Ecrire(SecretsIntegrations.PersonalWebhookUrl, row.Id, url), ct);
         }
 
         await AuditAsync(viewer, "Webhook", $"{request.Format} · {host}");

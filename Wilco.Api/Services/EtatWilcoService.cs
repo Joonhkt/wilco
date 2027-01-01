@@ -96,7 +96,7 @@ internal sealed class EtatWilcoService(
         var alerts = EtatWilcoRules.Alerts(pieces, prod, chain.Bilan, now, TimeSpan.FromSeconds(settings.GetInteger(EtatWilcoSettings.MuteAfterSeconds)),
             settings.GetInteger(EtatWilcoSettings.CertificateDays), push.Allegees, push.Ecartees,
             TimeSpan.FromMinutes(settings.GetInteger(EtatWilcoSettings.PortalMuteAfterMinutes)), now - TimeSpan.FromSeconds(coreUptime),
-            Entities.Services.OutboundAddressRules.LoopbackAllowed);
+            Entities.Services.OutboundAddressRules.LoopbackAllowed, chainVault.LastFailure);
         return new EtatWilcoDto
         {
             At = now, Pieces = pieces, Alerts = alerts, PortalConfigured = link.Configure,
@@ -197,8 +197,13 @@ internal sealed class EtatWilcoService(
 
                 var heads = chainVault.KnownHeads;
                 var written = chainVault.WrittenHeads;
+                // End erased, noted at a write: read from the genesis, the missing row is required; nothing to resume until it is accepted or found again.
+                var missing = chainVault.MissingHeads;
+                if (missing != default)
+                    previous = null;
                 var pass = previous is null
-                    ? await audit.VerifyChainAsync(written.Entries?.Hash ?? heads.Entries, written.Outcomes?.Hash ?? heads.Outcomes, null, null, token, maxListed)
+                    ? await audit.VerifyChainAsync(missing.Entries ?? written.Entries?.Hash ?? heads.Entries, missing.Outcomes ?? written.Outcomes?.Hash ?? heads.Outcomes,
+                        null, null, token, maxListed)
                     : await audit.VerifyChainAsync(Required(written.Entries, previous.Entries.Resume), Required(written.Outcomes, previous.Outcomes.Resume),
                         previous.Entries.Resume, previous.Outcomes.Resume, token, maxListed);
                 var result = previous is null ? pass : previous.Then(pass, maxListed);
@@ -207,9 +212,13 @@ internal sealed class EtatWilcoService(
                 {
                     if (generation == _Generation)
                     {
-                        _Reprise = pass.Resumable ? result : null;
+                        _Reprise = pass.Resumable && (missing == default || pass.Intact) ? result : null;
                         if (pass.Intact)
+                        {
                             chainVault.Remember(pass.Entries.Head, pass.Outcomes.Head);
+                            if (missing != default)
+                                chainVault.ClearMissing();
+                        }
                     }
                 }
 

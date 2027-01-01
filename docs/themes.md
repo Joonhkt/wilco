@@ -84,7 +84,7 @@ Seuls `name`, `light` et `dark` sont obligatoires.
 | `logoMail` | Logo des mails : un **PNG** de 200 Ko au plus. |
 | `spinner` | Indicateur de chargement : un `.svg`, à la place de l'horizon artificiel de {app}. |
 | `spinnerMotion` | Mouvement de l'indicateur : `roll` (il balance, puis se stabilise ; d'office), `spin` (il tourne) ou `still` (immobile). |
-| `backgrounds` | Fond des pages `login`, `dashboard`, `health`, `tools` et `datacenters` : `shapes` (formes rondes) ou une image du .zip. Une page absente garde un bandeau uni. |
+| `backgrounds` | Fond des pages `login`, `dashboard`, `health`, `tools` et `datacenters` : `shapes` (formes rondes) ou une image du .zip. Une page absente garde un bandeau uni. La connexion garde son dessin, sauf avec une image. |
 | `typography`, `fonts` | [Polices](#polices) du thème. |
 
 Le réglage « Apparence : mouvement de l'indicateur de chargement » passe devant `spinnerMotion`, sauf s'il est sur « Suivre le thème ». Un système en mouvement réduit garde toujours l'indicateur immobile.

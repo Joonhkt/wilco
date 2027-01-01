@@ -43,10 +43,12 @@ public static class MaintenanceStuckRules
 
     /// <summary>
     ///     Choices offered for a VM: move anyway only if there is a host where it physically fits (<paramref name="target" />).
-    ///     The words about the update only when the maintenance includes one (<paramref name="withUpdate" />).
+    ///     The words about the update only when the maintenance includes one (<paramref name="withUpdate" />). Held by snapshots alone
+    ///     (<paramref name="snapshots" />, named by the question): deleting them lets it leave.
     /// </summary>
-    public static IReadOnlyList<JobManualChoiceDto> Choices(string? target, bool withUpdate = true) =>
+    public static IReadOnlyList<JobManualChoiceDto> Choices(string? target, bool withUpdate = true, bool snapshots = false) =>
     [
+        .. snapshots ? new[] { new JobManualChoiceDto(MaintenanceBlockerRules.DeleteSnapshots, Messages.Maintenance_Stuck_Snapshots, "bi-camera", Danger: true) } : [],
         .. target is null ? [] : new[] { new JobManualChoiceDto(Move, string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Stuck_Move, target), "bi-arrow-right-circle") },
         new JobManualChoiceDto(Shutdown, withUpdate ? Messages.Maintenance_Stuck_Shutdown : Messages.Maintenance_Stuck_ShutdownNoUpdate, "bi-power", Danger: true),
         new JobManualChoiceDto(Ignore, Messages.Maintenance_Stuck_Ignore, "bi-skip-end-fill"),

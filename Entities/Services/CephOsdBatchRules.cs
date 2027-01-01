@@ -86,10 +86,28 @@ public static class CephOsdBatchRules
                 return F(Messages.CephOsdBatch_NodeNotReady, disk.Node);
             if (node.FreeDisks.All(d => d.DevPath != disk.DevPath))
                 return F(Messages.CephOsdBatch_NotFree, NodePlanRules.ShortDevice(disk.DevPath), disk.Node);
+            if (IsAnother(disk, node))
+                return F(Messages.CephOsd_DiskChanged, NodePlanRules.ShortDevice(disk.DevPath), disk.Node);
         }
 
         return null;
     }
+
+    /// <summary>The free disk that has this name now is not the one shown (other serial number, or none any more).</summary>
+    public static bool IsAnother(CephDiskRef disk, CephSetupNodeDto node)
+    {
+        ArgumentNullException.ThrowIfNull(disk);
+        ArgumentNullException.ThrowIfNull(node);
+        return !string.IsNullOrEmpty(disk.Serial) && node.FreeDisks.FirstOrDefault(d => d.DevPath == disk.DevPath) is { } now
+               && !string.Equals(now.Serial, disk.Serial, StringComparison.Ordinal);
+    }
+
+    /// <summary>Disk ticked in the plan shown, with its serial number (compared again at the launch).</summary>
+    public static CephDiskRef Shown(CephSetupPlanDto? plan, string node, string devPath) => new()
+    {
+        Node = node, DevPath = devPath,
+        Serial = plan?.Nodes.FirstOrDefault(n => n.Name == node)?.FreeDisks.FirstOrDefault(d => d.DevPath == devPath)?.Serial
+    };
 
     /// <summary>Creation order: node after node (by name), then disk by disk.</summary>
     public static IReadOnlyList<CephDiskRef> Order(IEnumerable<CephDiskRef> disks) =>

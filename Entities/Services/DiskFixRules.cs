@@ -52,14 +52,16 @@ public static class DiskFixRules
     public static bool Names(string vdev, string devPath, string? byIdLink)
     {
         var kernel = devPath.StartsWith("/dev/", StringComparison.Ordinal) ? devPath[5..] : devPath;
-        if (Same(vdev, kernel) || vdev.StartsWith(kernel, StringComparison.Ordinal) && IsPartitionSuffix(kernel, vdev[kernel.Length..]))
+        if (Same(vdev, kernel) || IsPartOf(vdev, kernel) && IsPartitionSuffix(kernel, vdev[kernel.Length..]))
             return true;
         if (byIdLink is null)
             return false;
         var id = byIdLink[(byIdLink.LastIndexOf('/') + 1)..];
-        return Same(vdev, id) || vdev.StartsWith(id + "-part", StringComparison.Ordinal);
+        return Same(vdev, id) || IsPartOf(vdev, id) && vdev[id.Length..].StartsWith("-part", StringComparison.Ordinal);
 
+        // An empty name (unread path) names no disk.
         static bool Same(string a, string b) => b.Length > 0 && string.Equals(a, b, StringComparison.Ordinal);
+        static bool IsPartOf(string a, string b) => b.Length > 0 && a.StartsWith(b, StringComparison.Ordinal);
 
         // "sda" + "1"; "nvme0n1" + "p1": a kernel name ending with a digit only takes the "p" + digits suffix
         // (otherwise "nvme0n12" would pass for a partition of "nvme0n1"), the others only digits (otherwise "sdap1" for "sda").

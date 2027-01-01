@@ -200,7 +200,7 @@ public sealed class JobActionsController(IJobRunner jobs, IInfraScope scope, IAu
         var journal = await jobs.GetJournalAsync(id, step, phase, ct);
         // Maintenance of a member node: the VMs they do not see are never named.
         if (job is not null && await views.CallerMaskAsync(job, ct) is var mask && !ReferenceEquals(mask, GuestMask.None))
-            journal = mask is null ? new JobJournalDto { Running = journal.Running } : MaintenanceProjection.Journal(journal, mask);
+            journal = mask is null ? new JobJournalDto { Running = journal.Running } : MaintenanceProjection.Journal(journal, job.Steps, mask);
         return Ok(ApiResponse<JobJournalDto>.Ok(journal));
     }
 

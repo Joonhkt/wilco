@@ -1,5 +1,6 @@
 @using Wilco.Pages.Vms
 @inject IProxmoxApiClient _Api
+@inject AccessState _Access
 
 @* Vulnerabilities of a node: the same page as the Software tab of a VM, on the node's packages (read with the services, every 24 h). *@
 @if (_Error is not null)
@@ -8,7 +9,10 @@
 }
 else
 {
-    <GuestSoftwareTab HostNode="@Detail.Node.Summary.Name" Datacenter="new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection)" Software="_Software" PendingPackages="Detail.Node.PendingUpdates" OnRefreshed="@(read => _Software = read)"/>
+    <GuestSoftwareTab HostNode="@Detail.Node.Summary.Name" Datacenter="new DatacenterRef(Detail.Datacenter.Id, Detail.Datacenter.Name, Detail.Datacenter.Protection)" Software="_Software" PendingPackages="Detail.Node.PendingUpdates" OnRefreshed="@(read => _Software = read)"
+                      OnUpdatePackage="@(_Access.HoldsMaintenance(Detail.Datacenter.Id, Detail.Node.Summary.Name) ? EventCallback.Factory.Create<FixDto>(this, UpdateAsync) : default)"
+                      UpdateBlocked="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : null)"/>
+    <HostPackagesDialog @ref="_Dialog"/>
 }
 
 @code {
@@ -18,6 +22,12 @@ else
     private GuestSoftwareDto? _Software;
     private ErrorDetail? _Error;
     private string? _LoadedFor;
+    private HostPackagesDialog? _Dialog;
+
+    /// <summary>"Update openssl" in the detail of a vulnerability: the window of this host, on this package and those of its source.</summary>
+    private Task UpdateAsync(FixDto fix) => _Dialog is null || fix.Package is not { } package ? Task.CompletedTask
+        : _Dialog.ShowAsync([new GuestRefDto { DatacenterId = Detail.Datacenter.Id, DatacenterName = Detail.Datacenter.Name, Node = Detail.Node.Summary.Name, Name = Detail.Node.Summary.Name }],
+            new PackageFocus(package, fix.Version, fix.Packages.Count == 0 ? [package] : fix.Packages, fix.Fixed));
 
     protected override async Task OnParametersSetAsync()
     {

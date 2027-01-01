@@ -34,6 +34,9 @@ public sealed class RevocationsPortees(string? chemin, TimeProvider temps) : IDi
     /// <summary>True if the scope with identifier <paramref name="id" /> is revoked.</summary>
     public async Task<bool> RevoqueeAsync(string id, CancellationToken ct) => await AvecAsync(e => (e.Revoquees.ContainsKey(id), false), ct);
 
+    /// <summary>True if the scope was already accepted, by this startup or an earlier one.</summary>
+    public async Task<bool> DejaVueAsync(string id, CancellationToken ct) => await AvecAsync(e => (e.Vues.ContainsKey(id), false), ct);
+
     /// <summary>Notes an accepted scope (its first sight counts for the offline window).</summary>
     public Task VueAsync(string id, DateTimeOffset fin, CancellationToken ct) =>
         AvecAsync(e => (true, e.Vues.TryAdd(id, Borne(fin))), ct);
@@ -101,7 +104,7 @@ public sealed class RevocationsPortees(string? chemin, TimeProvider temps) : IDi
 
     private Etat Lire()
     {
-        if (chemin is null || !File.Exists(chemin))
+        if (chemin is null || !FichierDonnees.Existe(chemin))
             return new Etat();
         // Unreadable file: we do not start again from an empty state (revocations would be lost); the host stops on the error.
         var etat = JsonSerializer.Deserialize<Etat>(File.ReadAllBytes(chemin), _Json) ?? throw new InvalidDataException(chemin);

@@ -30,6 +30,12 @@ public sealed record PasskeysDto
     /// <summary>Simulated passkey (demo): the browser does not ask for any key.</summary>
     public bool Simulated { get; init; }
 
+    /// <summary>True while "Production arming by passkey" is off: production is armed with a code, and a last passkey can be removed.</summary>
+    public bool LastRemovable { get; init; }
+
+    /// <summary>True for an admin while no administrator passkey is active.</summary>
+    public bool NeedsAnchor { get; init; }
+
     /// <summary>True for an admin: they countersign the pending passkeys.</summary>
     public bool CanCountersign { get; init; }
 
@@ -64,10 +70,6 @@ public sealed record PasskeyNameRequest
 }
 
 /// <summary>
-///     Scope to sign: actions (object + function codes from docs/numeros.md), targets ("qemu/104"), number of operations. Console: the passkey
-///     of the day for the consoles of this datacenter's VMs.
-/// </summary>
-/// <summary>
 ///     Scope of a scheduled job to sign in advance (schedule, scheduled maintenance, API token): its nature ("plan",
 ///     "maintenance", "jeton") and what it allows; the end is set by the API ("Passkey scope of a schedule" setting).
 /// </summary>
@@ -76,6 +78,9 @@ public sealed record PasskeyJobChallengeRequest
     public string Kind { get; init; } = "";
     public PasskeyScopeRequest Scope { get; init; } = new();
 
+    /// <summary>Schedule on a backup server in production: the same signature names it.</summary>
+    public string? PbsId { get; init; }
+
     /// <summary>API token ("jeton" nature): its rights; the API derives the families of signed actions from them (<see cref="Entities.Services.ApiTokenGestures" />).</summary>
     public string? TokenScope { get; init; }
 
@@ -83,10 +88,32 @@ public sealed record PasskeyJobChallengeRequest
     public int TokenDays { get; init; }
 }
 
+/// <summary>Scope to sign: actions (object + function codes from docs/numeros.md), targets ("qemu/104"), number of operations.</summary>
 public sealed record PasskeyScopeRequest
 {
     public IReadOnlyList<string> Gestures { get; init; } = [];
     public IReadOnlyList<string> Targets { get; init; } = [];
     public int Count { get; init; } = 1;
-    public bool Console { get; init; }
 }
+
+/// <summary>Screen, terminal or both of a VM to open under one signature.</summary>
+public sealed record ConsolePasskeyRequest
+{
+    public IReadOnlyList<ConsoleMode> Modes { get; init; } = [];
+}
+
+/// <summary>Files and folders of a backup to download under one signature.</summary>
+public sealed record BackupFilesPasskeyRequest
+{
+    public string? Volume { get; init; }
+    public IReadOnlyList<string> Paths { get; init; } = [];
+}
+
+/// <summary>Production arming by passkey, switched on now: number of schedules that go on, and names of those to sign again (remote connector).</summary>
+/// <param name="Continuing">Go on without asking anything.</param>
+/// <param name="ToSign">Names.</param>
+/// <param name="ByModule">A module serves a backup server, a Docker host or an HAProxy: an action of several signatures is refused there.</param>
+public sealed record PasskeySchedulesDto(int Continuing, IReadOnlyList<string> ToSign, bool ByModule = false);
+
+/// <summary>What was signed opens until this time.</summary>
+public sealed record PasskeyOpeningDto(DateTimeOffset Until);

@@ -28,19 +28,41 @@ public sealed record ActionPlanRun(
     IReadOnlyList<string>? NodeNames = null,
     string? TargetId = null,
     bool PbsArmed = false,
-    DateTimeOffset? TargetsSetAt = null);
+    DateTimeOffset? TargetsSetAt = null)
+{
+    /// <summary>
+    ///     Snapshots of each VM, read when the run starts ("back to the last snapshot"): a step acts on the latest of then, never on the one that
+    ///     became the latest since. VM missing: unreadable; null: not read (no such step).
+    /// </summary>
+    internal IReadOnlyDictionary<int, SnapshotsAtStart>? LastSnapshots { get; init; }
 
-/// <summary>Outcome of a run: the launched job, or the reason for the refusal (nothing launched).</summary>
-public sealed record ActionPlanLaunch(JobDto? Job, string? Refusal);
+    /// <summary>How its author approved it, exactly as it is (<see cref="ScheduleSeals" />); null: not approved, it opens nothing on production.</summary>
+    internal ScheduleArmedBy? ApprovedBy { get; init; }
+
+    /// <summary>Started by its set time under its own approval: neither "Run now" by a person, nor a schedule made by a key.</summary>
+    internal bool IsOnItsOwn => User.Automated && Inputs.KeyId is null;
+}
+
+/// <summary>Snapshots of a VM when the run starts: the latest (null: it had none), and when the oldest was taken.</summary>
+internal sealed record SnapshotsAtStart(SnapshotDto? Last, DateTimeOffset? Oldest);
 
 /// <summary>
-///     Launches a run of the action scheduler: the person's rights computed again, datacenter armed at the set time (otherwise refusal noted and
-///     audited, like scheduled maintenances), then ONE job: one step per VM, each chaining its actions one after the other through
+///     Outcome of a run: the launched job, or the reason for the refusal (nothing launched); <paramref name="MustBeSaved" />: refused until somebody saves the
+///     schedule again.
+/// </summary>
+public sealed record ActionPlanLaunch(JobDto? Job, string? Refusal, bool MustBeSaved = false);
+
+/// <summary>
+///     Launches a run of the action scheduler: the person's rights computed again, and on production the approval given when it was saved, which opens this
+///     run only and never arms the person (otherwise refusal noted and audited, like scheduled maintenances), then ONE job: one step per VM, each chaining its actions one after the other through
 ///     the existing VM operations (audit, tracking, invalidation); a failed action stops the rest for THAT VM, the others continue.
 /// </summary>
 public interface IActionPlanRunner
 {
     Task<ActionPlanLaunch> LaunchAsync(ActionPlanRun run, CancellationToken ct);
+
+    /// <summary>Was the VM that holds this number today born after it was chosen (<paramref name="setAt" />)? Unknown or not found: no.</summary>
+    Task<bool> IsReplacedAsync(string datacenterId, int vmId, DateTimeOffset setAt, CancellationToken ct);
 }
 
 internal sealed class ActionPlanRunner(
@@ -50,7 +72,6 @@ internal sealed class ActionPlanRunner(
     IMaintenanceService maintenance,
     INodeHardwareService hardware,
     IToolsService tools,
-    INodeSshService nodeSsh,
     INodeTuningService tuning,
     IHostBackupService hostBackups,
     IClusterPowerService clusterPower,
@@ -70,23 +91,103 @@ internal sealed class ActionPlanRunner(
     TimeProvider time,
     ILogger<ActionPlanRunner> logger,
     IPasskeyService? passkeys = null,
-    Proxmox.GuestCreationCache? creations = null) : IActionPlanRunner
+    Proxmox.GuestCreationCache? creations = null,
+    LinkedModules.RecordKeepers? keepers = null,
+    IPasskeyJobScopeStore? people = null,
+    MaintenanceRegistry? maintenances = null,
+    IGuestStopStore? guestStops = null) : IActionPlanRunner
 {
+    /// <summary>VM that a run has shut down: which one it was, and whether the sequence was to start it again.</summary>
+    private sealed record ChainStop(string Name, GuestIdentity? Identity, bool StartPlanned);
+
+    /// <summary>Last job of each schedule, empty while it is being launched: a schedule never runs twice at once.</summary>
+    private readonly Dictionary<int, string> _LastJobs = [];
+
+    private bool Reserve(int scheduleId)
+    {
+        lock (_LastJobs)
+        {
+            if (_LastJobs.TryGetValue(scheduleId, out var last) && (last.Length == 0 || jobs.Get(last) is { IsFinished: false }))
+                return false;
+            _LastJobs[scheduleId] = "";
+            return true;
+        }
+    }
+
+    /// <summary>Job launched (null: nothing was).</summary>
+    private void Release(int scheduleId, string? jobId)
+    {
+        lock (_LastJobs)
+        {
+            if (jobId is null)
+                _LastJobs.Remove(scheduleId);
+            else
+                _LastJobs[scheduleId] = jobId;
+        }
+    }
+
     public async Task<ActionPlanLaunch> LaunchAsync(ActionPlanRun run, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(run);
-        var user = run.User;
+        var reserved = Reserve(run.ScheduleId);
+        string? jobId = null;
+        try
+        {
+            var launch = await LaunchOnceAsync(run, reserved, ct);
+            jobId = launch.Job?.Id;
+            return launch;
+        }
+        finally
+        {
+            if (reserved)
+                Release(run.ScheduleId, jobId);
+        }
+    }
+
+    private async Task<ActionPlanLaunch> LaunchOnceAsync(ActionPlanRun run, bool reserved, CancellationToken ct)
+    {
+        // Made by a key: its job carries the key (arming, revocation, audit), never the person alone.
+        var user = run.User with { TokenId = run.Inputs.KeyId ?? run.User.TokenId };
         DatacenterRecord? datacenter = null;
         var vmCount = run.VmIds.Count;
+        var mustBeSaved = false;
         try
         {
             datacenter = await inventory.GetDatacenterAsync(run.DatacenterId, ct);
+            // Its steps read the VMs as they go ("the last snapshot"): two runs at once would act twice on the same one.
+            if (!reserved)
+                throw ApiException.Conflict(Messages.ActionPlanner_Refused_StillRunning);
             if (run.Protection == DatacenterProtection.Test && datacenter.Protection == DatacenterProtection.Production)
+            {
+                mustBeSaved = run.User.Automated;
                 throw ApiException.Locked(F(Messages.ActionPlanner_Refused_BecameProduction, datacenter.Name), datacenter.Name);
+            }
+
+            var pbsTarget = run.TargetKind == PlanTargetKind.Pbs && (run.PbsArmed || run.IsOnItsOwn)
+                ? await pbsServers.GetAsync(run.TargetId ?? "", ct) ?? throw ApiException.Validation(F(Messages.Error_Pbs_NotFound, run.TargetId ?? ""))
+                : null;
+            // Nor without its author, whatever the server: an account that is gone has no rights left, it would be refused at each time without anybody being told.
+            if ((run is { IsOnItsOwn: true, ApprovedBy: null } && (datacenter.Protection == DatacenterProtection.Production
+                    || pbsTarget?.Protection == DatacenterProtection.Production))
+                || (run.User.Automated && people is not null && await people.PersonGoneAsync(user.Id, ct)))
+            {
+                mustBeSaved = true;
+                throw ApiException.Locked(Messages.ActionPlanner_Refused_ToSave, datacenter.Name);
+            }
+
+            // Approved while the PBS was a test one: like the datacenter.
+            if (run is { IsOnItsOwn: true, PbsArmed: false } && pbsTarget is { Protection: DatacenterProtection.Production })
+            {
+                mustBeSaved = true;
+                throw ApiException.Locked(F(Messages.ActionPlanner_Refused_BecameProduction, pbsTarget.Name), pbsTarget.Name);
+            }
+
+            if (run.IsOnItsOwn && keepers is not null)
+                await keepers.EnsureSchedulableAsync(user, run.DatacenterId, run.TargetKind, run.TargetId, ct);
             var rights = await resolver.ResolveScheduledAsync(run.Inputs, ct);
             if (rights.Blocked || (ActionPlannerScope.IsPartial(AccessScope.Of(rights.Grants, Capabilities.Infrastructure), run.DatacenterId)
                     ? !await OnPartAsync(run, rights.Grants, datacenter, ct)
-                    : run.Steps.Select(s => ActionScheduleRules.Capability(s.Kind)).Distinct(StringComparer.Ordinal)
+                    : run.Steps.SelectMany(s => ActionScheduleRules.Functions(s.Kind)).Distinct(StringComparer.Ordinal)
                         .Any(capability => run.TargetKind == PlanTargetKind.Pbs
                             ? !AccessScope.Of(rights.Grants, capability).IsEverything
                             : !AccessScope.Of(rights.Grants, capability).CoversDatacenter(run.DatacenterId))))
@@ -95,21 +196,41 @@ internal sealed class ActionPlanRunner(
             user = user with { Roles = run.Inputs.RolesWith(rights.Roles, rights.Blocked) };
             // Production under passkey: the scope signed while scheduling, checked again and counted by the connector, arms this single run
             // (own flow, child jobs limited to the signed actions); otherwise a clear refusal, nothing is written.
+            // Schedule made by a key: its PBS keeps the rule of the key.
             string? flow = null;
-            if (passkeys is not null && PasskeyScheduling.Required(datacenter, settings))
+            var owner = PasskeyScheduling.Owner("plan", run.ScheduleId);
+            var signedPbs = run.Inputs.KeyId is null && pbsTarget is not null && PasskeyScheduling.Required(pbsTarget, settings) ? pbsTarget : null;
+            if (passkeys is not null && (signedPbs is not null || PasskeyScheduling.Required(datacenter, settings)))
             {
                 flow = "plan-run:" + Guid.NewGuid().ToString("N");
-                var until = time.GetUtcNow() + TimeSpan.FromHours(Math.Max(1, settings.GetInteger(SecuritySettings.JobArmingMaxHours)));
-                await PasskeyScheduling.RearmAsync(passkeys, arming, PasskeyScheduling.Owner("plan", run.ScheduleId), user, datacenter, flow, until, ct);
+                if (run is not { IsOnItsOwn: true, ApprovedBy: { } approvedBy })
+                    await PasskeyScheduling.RearmAsync(passkeys, arming, owner, user, datacenter, flow, ArmedUntil(), ct);
+                else if (!await PasskeyScheduling.OpenAsync(passkeys, arming, owner, approvedBy, user, [datacenter, .. signedPbs is null ? [] : new[] { signedPbs }],
+                             PasskeyPlan.ForActionPlanRuns(run.Steps.Select(s => s.Kind)).Gestures, flow, ArmedUntil(), ct))
+                {
+                    mustBeSaved = true;
+                    throw ApiException.Locked(Messages.ActionPlanner_Refused_ToSave, datacenter.Name);
+                }
             }
-            // Arming checked at the set time, never given by the scheduler.
+            // Signed with a passkey removed since: it stops, even where nothing is signed any more.
+            else if (run is { IsOnItsOwn: true, ApprovedBy: ScheduleArmedBy.Passkey } && passkeys is not null && await passkeys.IsJobRevokedAsync(owner, ct))
+            {
+                mustBeSaved = true;
+                throw ApiException.Locked(Messages.ActionPlanner_Refused_ToSave, datacenter.Name);
+            }
+            // Its own approval: this run alone is open. The person is not armed by it, and their disarm does not stop it.
+            else if (run.IsOnItsOwn)
+            {
+                flow = "plan-run:" + Guid.NewGuid().ToString("N");
+                arming.HoldForScheduledJob(flow, user.ArmingId, datacenter);
+            }
+            // Run now: arming of the person; schedule made by a key: that of the key at the set time, never that of its person.
             else if (!arming.IsArmed(user.ArmingId, datacenter))
-                throw ApiException.Locked(F(Messages.ActionPlanner_Refused_NotArmed, datacenter.Name), datacenter.Name);
+                throw ApiException.Locked(F(run.Inputs.KeyId is null ? Messages.ActionPlanner_Refused_NotArmed : Messages.ActionPlanner_Refused_KeyNotArmed, datacenter.Name),
+                    datacenter.Name);
             // PBS server armed at scheduling together with the datacenter: its arming holds for the set time, without arming again.
             // Schedules from before (PbsArmed false) keep the previous behaviour.
-            var pbsServer = run is { TargetKind: PlanTargetKind.Pbs, PbsArmed: true }
-                ? await pbsServers.GetAsync(run.TargetId ?? "", ct) ?? throw ApiException.Validation(F(Messages.Error_Pbs_NotFound, run.TargetId ?? ""))
-                : null;
+            var pbsServer = run.PbsArmed ? pbsTarget : null;
 
             var guestList = await inventory.GetGuestsAsync(datacenter, ct);
             // Target read again at the set time: ticked nodes and their current VMs, or the whole datacenter; ticked VMs as is.
@@ -122,6 +243,8 @@ internal sealed class ActionPlanRunner(
             var asObject = run.TargetKind is PlanTargetKind.Cluster or PlanTargetKind.Pbs or PlanTargetKind.Docker
                            || (run.TargetKind == PlanTargetKind.Datacenter && run.Steps.Any(s => PlanTargetRules.IsDatacenterGesture(s.Kind)));
             vmCount = target.VmIds.Count;
+            if (run.Steps.Any(s => s.Kind is ActionStepKind.RollbackLast or ActionStepKind.RollbackLastDelete))
+                run = run with { LastSnapshots = await LastSnapshotsAsync(run.DatacenterId, target.VmIds, ct) };
             var title = F(Messages.ActionPlanner_Job_Title, run.Name, vmCount);
             var names = guestList.GroupBy(g => g.VmId).ToDictionary(g => g.Key, g => g.First().Name);
             var steps = run.TargetKind == PlanTargetKind.Node
@@ -147,7 +270,8 @@ internal sealed class ActionPlanRunner(
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            ex = ScheduledKeyRefusal.Of(ex, run.Inputs.KeyId);
+            // One that waits to be saved has its own line in the bell, not that of the keys as well.
+            ex = mustBeSaved ? ex : ScheduledKeyRefusal.Of(ex, run.Inputs.KeyId);
             var reason = ex is ApiException ? ex.Message : Messages.ActionPlanner_Refused_Unexpected;
             logger.LogWarning(ex, "Programmation {Id} ({Name}) non lancée", run.ScheduleId, run.Name);
             await audit.LogAsync(user, AuditActions.ActionScheduleRun, AuditEntityTypes.Datacenter, run.DatacenterId, new AuditContext
@@ -155,8 +279,30 @@ internal sealed class ActionPlanRunner(
                 EntityName = run.Name, Datacenter = datacenter, Success = false,
                 Detail = AuditDetail.Of(ScheduledKeyRefusal.AuditKey(ex, nameof(Messages.ActionPlanner_Audit_Refused)), run.Name, reason)
             });
-            return new ActionPlanLaunch(null, reason);
+            return new ActionPlanLaunch(null, reason, mustBeSaved);
         }
+    }
+
+    /// <summary>End of what a run launched now may write.</summary>
+    private DateTimeOffset ArmedUntil() => time.GetUtcNow() + TimeSpan.FromHours(Math.Max(1, settings.GetInteger(SecuritySettings.JobArmingMaxHours)));
+
+    /// <summary>Snapshots of each VM right now; one that cannot be read is left out (its step then fails, without acting).</summary>
+    private async Task<IReadOnlyDictionary<int, SnapshotsAtStart>> LastSnapshotsAsync(string datacenterId, IReadOnlyList<int> vmIds, CancellationToken ct)
+    {
+        var last = new System.Collections.Concurrent.ConcurrentDictionary<int, SnapshotsAtStart>();
+        await Parallel.ForEachAsync(vmIds, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (vmId, token) =>
+        {
+            try
+            {
+                var snapshots = await guests.GetSnapshotsAsync(datacenterId, vmId, token);
+                last[vmId] = new SnapshotsAtStart(SnapshotLastRules.Last(snapshots), snapshots.Min(s => s.Created));
+            }
+            catch (ApiException ex)
+            {
+                logger.LogWarning("Snapshots de la VM {VmId} illisibles au lancement : {Message}", vmId, ex.Message);
+            }
+        });
+        return last;
     }
 
     /// <summary>
@@ -190,6 +336,8 @@ internal sealed class ActionPlanRunner(
                 return null;
             }
 
+            var done = 0;
+            var stopped = new Dictionary<int, ChainStop>();
             try
             {
                 // In the order of the sequence: an action of the node, then the following actions on its VMs (each VM chains them), etc.
@@ -206,8 +354,23 @@ internal sealed class ActionPlanRunner(
                     if (vmSteps.Count > 0)
                     {
                         var chain = run with { Steps = [.. vmSteps] };
-                        foreach (var vmId in guestList.Where(g => !g.IsTemplate && g.Node == node && target.VmIds.Contains(g.VmId)).Select(g => g.VmId).Order())
-                            await RunChainAsync(chain, user, vmId, title, context, token);
+                        var startsLater = run.Steps.Skip(i).Any(s => s.Kind == ActionStepKind.Start);
+                        var guestIds = guestList.Where(g => !g.IsTemplate && g.Node == node && target.VmIds.Contains(g.VmId)).Select(g => g.VmId).Order().ToList();
+                        foreach (var vmId in guestIds)
+                        {
+                            try
+                            {
+                                done += await CountChainAsync(chain, user, vmId, title, context, token, stopped, startsLater) ?? 0;
+                            }
+                            catch (Exception ex) when (!token.IsCancellationRequested)
+                            {
+                                // The first failure stops the node: the VMs left as they were are named.
+                                var rest = guestIds.Where(id => id > vmId).Select(Named).ToList();
+                                throw new InvalidOperationException(rest.Count == 0 ? F(Messages.ActionPlanner_Node_GuestFailed, Named(vmId), ex.Message)
+                                    : F(Messages.ActionPlanner_Node_GuestFailedRest, Named(vmId), ex.Message.TrimEnd('.'), ObjectList.Block(rest)), ex);
+                            }
+                        }
+
                         vmSteps.Clear();
                     }
 
@@ -217,7 +380,9 @@ internal sealed class ActionPlanRunner(
                     await context.ReportAsync(F(Messages.ActionPlanner_Step_Running, i + 1, run.Steps.Count, label));
                     try
                     {
-                        if (!await RunNodeStepAsync(run, user, datacenter, node, step, title, context, token))
+                        if (await RunNodeStepAsync(run, user, datacenter, node, step, title, context, token))
+                            done++;
+                        else
                             await context.ReportAsync(F(Messages.ActionPlanner_Step_Skipped, label));
                     }
                     catch (Exception ex) when (!token.IsCancellationRequested)
@@ -226,13 +391,28 @@ internal sealed class ActionPlanRunner(
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 Volatile.Write(ref failed, true);
-                throw;
+                if (token.IsCancellationRequested)
+                    throw;
+                // The rest of the node is dropped, "Start" included: the VMs that it was to start again are named (Health keeps them too).
+                var left = new List<string>();
+                foreach (var (vmId, stop) in stopped.Where(s => s.Value.StartPlanned).OrderBy(s => s.Key))
+                {
+                    if (await RunningAsync(run.DatacenterId, vmId, token) != true)
+                        left.Add($"{stop.Name} ({vmId})");
+                }
+
+                if (left.Count == 0)
+                    throw;
+                throw new InvalidOperationException(F(Messages.ActionPlanner_Node_LeftOff, ex.Message.TrimEnd('.'), ObjectList.Block(left)), ex);
             }
 
+            await SayDoneAsync(context, done);
             return null;
+
+            string Named(int vmId) => guestList.FirstOrDefault(g => g.VmId == vmId) is { } g ? $"{g.Name} ({vmId})" : vmId.ToString(CultureInfo.InvariantCulture);
         }))];
     }
 
@@ -242,6 +422,22 @@ internal sealed class ActionPlanRunner(
     /// </summary>
     internal async Task<string?> RunChainAsync(ActionPlanRun run, AppUser user, int vmId, string title, JobStepContext context, CancellationToken ct)
     {
+        if (await CountChainAsync(run, user, vmId, title, context, ct) is { } done)
+            await SayDoneAsync(context, done);
+        return null;
+    }
+
+    private static Task SayDoneAsync(JobStepContext context, int done) =>
+        context.ReportAsync(F(Messages.ActionPlanner_Step_Done, Words.N(done, Messages.ActionPlanner_Done_Action, Messages.ActionPlanner_Done_Actions)));
+
+    /// <summary>
+    ///     Actions actually done on this VM; null if it is no longer the one chosen (said in the step). <paramref name="stopped" />: the VMs shut down by the
+    ///     run and not started again yet; <paramref name="startsLater" />: a "Start" comes after these steps (sequence of a node, cut into parts).
+    /// </summary>
+    private async Task<int?> CountChainAsync(ActionPlanRun run, AppUser user, int vmId, string title, JobStepContext context, CancellationToken ct,
+        Dictionary<int, ChainStop>? stopped = null, bool startsLater = false)
+    {
+        stopped ??= [];
         try
         {
             await inventory.FindGuestAsync(run.DatacenterId, vmId, ct);
@@ -253,10 +449,20 @@ internal sealed class ActionPlanRunner(
         }
 
         // Ticked VM (fixed list): the one chosen by the person, never the new VM that took its number; the VMs of a node are the current ones.
-        if (run.TargetKind == PlanTargetKind.Vm && await ReplacedAsync(run, vmId, ct))
+        var replaced = run.TargetKind == PlanTargetKind.Vm && run.TargetsSetAt is { } setAt ? await BornAfterAsync(run.DatacenterId, vmId, setAt, ct) : false;
+        if (replaced == true)
         {
             await context.ReportAsync(Messages.ActionPlanner_Vm_Replaced);
             return null;
+        }
+
+        // No trace of its creation: a snapshot from before the choice of the targets proves that it is the same VM, otherwise nothing does.
+        if (replaced is null && GoesBackBeforeTheRun(run.Steps))
+        {
+            if (run.LastSnapshots?.GetValueOrDefault(vmId) is not { } known)
+                throw ApiException.InvalidState(Messages.ActionPlanner_Snapshots_Unread);
+            if (!(known.Oldest < run.TargetsSetAt))
+                throw ApiException.InvalidState(Messages.ActionPlanner_Vm_Unproved);
         }
 
         string? snapshot = null;
@@ -266,12 +472,17 @@ internal sealed class ActionPlanRunner(
             var step = run.Steps[i];
             var label = ActionScheduleRules.Label(step.Kind);
             await context.ReportAsync(F(Messages.ActionPlanner_Step_Running, i + 1, run.Steps.Count, label));
+            var stops = step.Kind is ActionStepKind.Shutdown or ActionStepKind.ForceStop;
             try
             {
+                if (stops)
+                    await NoteStopAsync(run, vmId, startsLater || run.Steps.Skip(i + 1).Any(s => s.Kind == ActionStepKind.Start), stopped, context, ct);
                 if (await RunStepAsync(run, user, vmId, step, snapshot, title, context, ct))
                     done++;
                 else
                     await context.ReportAsync(F(Messages.ActionPlanner_Step_Skipped, label));
+                if (step.Kind == ActionStepKind.Start && stopped.Remove(vmId, out var back) && back.StartPlanned)
+                    await ForgetStopAsync(run.DatacenterId, vmId);
                 if (step.Kind == ActionStepKind.Snapshot)
                     snapshot = ActionScheduleRules.SnapshotName(step.SnapshotName, run.DueAt, time.LocalTimeZone, run.DatedSnapshot);
                 else if (step.Kind is ActionStepKind.DeleteSnapshot or ActionStepKind.RollbackLastDelete)
@@ -279,13 +490,87 @@ internal sealed class ActionPlanRunner(
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                throw new InvalidOperationException(F(Messages.ActionPlanner_Step_Failed, label, ex.Message), ex);
+                // The rest is dropped, "Start" included: a VM that this run shut down does not stay off without a word.
+                var said = stopped.Remove(vmId, out var stop) ? await AfterFailureAsync(run.DatacenterId, vmId, stop, step.Kind, user, ct) : null;
+                throw new InvalidOperationException(F(Messages.ActionPlanner_Step_Failed, label, said is null ? ex.Message : $"{ex.Message.TrimEnd('.')}. {said}"), ex);
             }
         }
 
         // Only actions actually done count: a step with nothing to do (VM already in the wanted state) is not "done".
-        await context.ReportAsync(F(Messages.ActionPlanner_Step_Done, done));
-        return null;
+        return done;
+    }
+
+    /// <summary>
+    ///     Before the stop of a running VM: which one it is, and, if the sequence is to start it again, a note that Health reads (a restart of wilco in the
+    ///     middle no longer forgets it).
+    /// </summary>
+    private async Task NoteStopAsync(ActionPlanRun run, int vmId, bool startPlanned, Dictionary<int, ChainStop> stopped, JobStepContext context, CancellationToken ct)
+    {
+        var guest = (await inventory.FindGuestAsync(run.DatacenterId, vmId, ct)).Guest;
+        if (!guest.IsRunning)
+            return;
+        var identity = startPlanned ? await guests.CaptureIdentityAsync(run.DatacenterId, vmId, ct) : null;
+        if (startPlanned && guestStops is not null)
+            await guestStops.AddAsync(new GuestStopRecord(run.DatacenterId, vmId, guest.Name, guest.Node, context.JobId, time.GetUtcNow()), ct);
+        stopped[vmId] = new ChainStop(guest.Name, identity, startPlanned);
+    }
+
+    /// <summary>VM running again, or its number taken by another one: its note goes away; a database error does not undo what is done.</summary>
+    private async Task ForgetStopAsync(string datacenterId, int vmId)
+    {
+        if (guestStops is null)
+            return;
+        try
+        {
+            await guestStops.CloseAsync(datacenterId, vmId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "VM {VmId} éteinte par une programmation : note non effacée", vmId);
+        }
+    }
+
+    /// <summary>State read at the source; null: unreadable, nothing is known.</summary>
+    private async Task<bool?> RunningAsync(string datacenterId, int vmId, CancellationToken ct)
+    {
+        try
+        {
+            return (await guests.LiveStateAsync(datacenterId, vmId, ct))?.Running;
+        }
+        catch (ApiException ex)
+        {
+            logger.LogWarning("VM {VmId} : état illisible après un échec ({Message})", vmId, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     Sequence stopped after it shut this VM down: started again if a "Start" was to follow and it is still the same VM, otherwise said off. Returns what
+    ///     to add to the failure; null: nothing to say (running, or not read).
+    /// </summary>
+    private async Task<string?> AfterFailureAsync(string datacenterId, int vmId, ChainStop stop, ActionStepKind failed, AppUser user, CancellationToken ct)
+    {
+        var running = await RunningAsync(datacenterId, vmId, ct);
+        // The stop itself failed: only a VM seen off was stopped by it.
+        if (running == true || (running is null && failed is ActionStepKind.Shutdown or ActionStepKind.ForceStop))
+            return null;
+        if (!stop.StartPlanned || failed == ActionStepKind.Start)
+            return running == false ? F(Messages.ActionPlanner_LeftOff, stop.Name) : null;
+        try
+        {
+            if (await guests.EnsureSameGuestAsync(stop.Identity, ct, stopped: true) == GuestIdentityMatch.Gone)
+                return null;
+            return (await guests.StartStoppedGuestAsync(datacenterId, vmId, stop.Name, user, ct)).Said;
+        }
+        catch (GuestReplacedException ex)
+        {
+            await ForgetStopAsync(datacenterId, vmId);
+            return F(Messages.ActionPlanner_NotStartedAgain, stop.Name, ex.Message);
+        }
+        catch (ApiException ex)
+        {
+            return F(Messages.ActionPlanner_NotStartedAgain, stop.Name, ex.Message);
+        }
     }
 
     /// <summary>
@@ -293,20 +578,39 @@ internal sealed class ActionPlanRunner(
     ///     (<see cref="GuestLifeRules.Replaced" />, margin from the Settings)? Its creation is read again at each run (never the one kept in
     ///     memory); unknown or VM not found: no. Deleted VMs are already removed from schedules (<see cref="ActionScheduleGuests" />).
     /// </summary>
-    internal async Task<bool> ReplacedAsync(ActionPlanRun run, int vmId, CancellationToken ct)
+    internal async Task<bool> ReplacedAsync(ActionPlanRun run, int vmId, CancellationToken ct) =>
+        run.TargetsSetAt is { } setAt && await IsReplacedAsync(run.DatacenterId, vmId, setAt, ct);
+
+    public async Task<bool> IsReplacedAsync(string datacenterId, int vmId, DateTimeOffset setAt, CancellationToken ct) =>
+        await BornAfterAsync(datacenterId, vmId, setAt, ct) == true;
+
+    /// <summary><see cref="IsReplacedAsync" />, null when there is no trace of the creation of the VM: a step that loses data does not take it for a no.</summary>
+    private async Task<bool?> BornAfterAsync(string datacenterId, int vmId, DateTimeOffset setAt, CancellationToken ct)
     {
-        if (run.TargetsSetAt is not { } setAt)
-            return false;
         try
         {
-            creations?.Forget(run.DatacenterId, vmId);
-            var born = (await guests.GetCreationAsync(run.DatacenterId, vmId, ct))?.Latest;
-            return GuestLifeRules.Replaced(setAt, born, TimeSpan.FromSeconds(settings.GetInteger(InventaireSettings.ReusedNumberMarginSeconds)));
+            creations?.Forget(datacenterId, vmId);
+            var born = (await guests.GetCreationAsync(datacenterId, vmId, ct))?.Latest;
+            return born is null ? null : GuestLifeRules.Replaced(setAt, born, TimeSpan.FromSeconds(settings.GetInteger(InventaireSettings.ReusedNumberMarginSeconds)));
         }
         catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status404NotFound)
         {
             return false;
         }
+    }
+
+    /// <summary>Goes back to a snapshot that the sequence has not taken itself.</summary>
+    private static bool GoesBackBeforeTheRun(IReadOnlyList<ActionStepDto> steps)
+    {
+        var own = false;
+        foreach (var step in steps)
+        {
+            if (step.Kind is ActionStepKind.RollbackLast or ActionStepKind.RollbackLastDelete && !own)
+                return true;
+            own = step.Kind == ActionStepKind.Snapshot || (own && step.Kind is not (ActionStepKind.DeleteSnapshot or ActionStepKind.RollbackLastDelete));
+        }
+
+        return false;
     }
 
     /// <summary>One action; false if there was nothing to do (VM already started, already on the target node…).</summary>
@@ -315,6 +619,8 @@ internal sealed class ActionPlanRunner(
     {
         var dc = run.DatacenterId;
         var guest = (await inventory.FindGuestAsync(dc, vmId, ct)).Guest;
+        // The list of Proxmox is late by some seconds: a VM just shut down still "runs" there, and its "Start" would be skipped.
+        var alreadyOn = step.Kind == ActionStepKind.Start && guest.IsRunning && await guests.LiveStateAsync(dc, vmId, ct) is not { Running: false };
         OperationResult result;
         switch (step.Kind)
         {
@@ -352,15 +658,22 @@ internal sealed class ActionPlanRunner(
                 result = await guests.SetProtectionAsync(dc, vmId, step.Kind == ActionStepKind.Protect, user, ct);
                 break;
             case ActionStepKind.RollbackLast or ActionStepKind.RollbackLastDelete:
-                // The snapshot of the sequence if there is one, otherwise the most recent of the VM; none: nothing to do.
-                var last = snapshot ?? SnapshotLastRules.Last(await guests.GetSnapshotsAsync(dc, vmId, ct))?.Name;
+                // The snapshot of the sequence if there is one, otherwise the most recent of the VM when the run started; none: nothing to do.
+                var (last, taken) = (snapshot, (DateTimeOffset?)null);
+                if (last is null)
+                {
+                    if (run.LastSnapshots?.GetValueOrDefault(vmId) is not { } atStart)
+                        throw ApiException.InvalidState(Messages.ActionPlanner_Snapshots_Unread);
+                    (last, taken) = (atStart.Last?.Name, atStart.Last?.Created);
+                }
+
                 if (last is null)
                     return false;
                 await WaitAsync(await guests.RollbackSnapshotAsync(dc, vmId, last,
-                    new SnapshotRollbackRequest { ConfirmName = guest.Name, StartAfter = guest.IsRunning }, user, ct), context, title, ct);
+                    new SnapshotRollbackRequest { ConfirmName = guest.Name, StartAfter = guest.IsRunning, Created = taken }, user, ct), context, title, ct);
                 if (step.Kind == ActionStepKind.RollbackLast)
                     return true;
-                result = await guests.DeleteSnapshotAsync(dc, vmId, last, guest.Name, user, ct);
+                result = await guests.DeleteSnapshotAsync(dc, vmId, last, guest.Name, user, ct, taken);
                 break;
             case ActionStepKind.MoveDisks:
                 var storage = step.Storage ?? "";
@@ -404,7 +717,7 @@ internal sealed class ActionPlanRunner(
                 }
 
                 break;
-            case ActionStepKind.Start when guest.IsRunning:
+            case ActionStepKind.Start when alreadyOn:
                 await context.ReportAsync(F(Messages.ClusterPower_GuestAlreadyRunning, guest.Name));
                 return false;
             case ActionStepKind.Shutdown or ActionStepKind.Reboot or ActionStepKind.ForceStop or ActionStepKind.Reset or ActionStepKind.Suspend
@@ -430,6 +743,12 @@ internal sealed class ActionPlanRunner(
         }
 
         await WaitAsync(result, context, title, ct);
+        // The restart task ends at the stop: the next action needs a VM that is really back.
+        if (step.Kind == ActionStepKind.Reboot)
+            await guests.EnsureRestartedAsync(dc, vmId, null, ct);
+        // Under HA, the task only forwards the request: the next action needs a VM that is really off.
+        else if (step.Kind is ActionStepKind.Shutdown or ActionStepKind.ForceStop)
+            await guests.EnsureStoppedAsync(dc, vmId, ct);
         return true;
     }
 
@@ -454,8 +773,16 @@ internal sealed class ActionPlanRunner(
                 await WaitAsync(await tools.RefreshUpdatesAsync(dc, node, user, ct), context, title, ct);
                 return true;
             case ActionStepKind.NodeSshScript:
-                var script = await nodeSsh.UpdateScriptAsync(dc, node, user, ct);
-                return script.Success ? true : throw new InvalidOperationException(script.Message);
+                // A job of its own, that the approval covers: the scheduler replaces no script under its own number.
+                try
+                {
+                    var one = new NodeScriptsRequest { Nodes = [node], UpdateScript = true, RemoveNag = false };
+                    return Done(await StartAndWaitAsync(() => nodeOps.StartScriptsAsync(dc, one, user, ct), ct));
+                }
+                catch (ApiException ex) when (ex.Message == Messages.ClusterOps_NothingToDo)
+                {
+                    return false;
+                }
             case ActionStepKind.NodeGovernor:
                 await tuning.SetGovernorAsync(dc, node, step.Governor ?? "", user, false, ct);
                 return true;
@@ -480,8 +807,9 @@ internal sealed class ActionPlanRunner(
         var request = PlanTargetRules.Maintenance(step.Kind) ?? throw new InvalidOperationException(step.Kind.ToString());
         if (step.Kind == ActionStepKind.NodeShutdown)
         {
-            // Shut down: maintenance ends at power-on (by hand); the run does not wait for it.
-            await maintenance.StartAsync(dc, node, request, user, ct, scheduled: true);
+            // Shut down: maintenance ends at power-on (by hand, or by another schedule); the run does not wait for it.
+            var stop = await maintenance.StartAsync(dc, node, request, user, ct, scheduled: true);
+            maintenances?.NoteScheduledStop(stop.Id);
             return true;
         }
 
@@ -497,8 +825,14 @@ internal sealed class ActionPlanRunner(
         PlanTargetResolution target, JobStepContext context, CancellationToken ct)
     {
         // Arming of the PBS server given at scheduling: kept for this job before its first write.
-        if (pbsServer is not null)
+        if (pbsServer is not null && run.IsOnItsOwn)
             arming.HoldForScheduledJob(context.JobId, user.ArmingId, pbsServer);
+        else if (pbsServer is not null)
+            arming.HoldForResumedJob(context.JobId, user.ArmingId, pbsServer, ArmedUntil());
+        // Armed by passkey: this job writes there under what the schedule signed for that server.
+        if (pbsServer is not null && run.Inputs.KeyId is null
+            && arming.BindJobScope(context.JobId, user.Id, pbsServer, OperationScope.Current, ArmedUntil()) is { Length: > 0 } refusal)
+            throw ApiException.Locked(F(Messages.Error_Passkey_JobRefused, pbsServer.Name, PasskeyRefusalTexts.Of(refusal)), pbsServer.Name);
         // Docker host: the number of a VM, chosen by the person; a new VM under this number is never targeted.
         if (run.TargetKind == PlanTargetKind.Docker && int.TryParse(run.TargetId, NumberStyles.None, CultureInfo.InvariantCulture, out var host)
             && await ReplacedAsync(run, host, ct))
@@ -605,7 +939,7 @@ internal sealed class ActionPlanRunner(
             case var kind when PlanTargetRules.DockerAction(kind) is { } action:
                 // Each stack of the host, read again at the set time, one after the other.
                 var vmId = int.Parse(run.TargetId ?? "", NumberStyles.None, CultureInfo.InvariantCulture);
-                var read = await docker.ReadAsync(dc, vmId, true, ct);
+                var read = await docker.ReadAsync(dc, vmId, true, ct, user);
                 if (read.Error is { } error)
                     throw new InvalidOperationException(error);
                 foreach (var stack in read.Stacks)

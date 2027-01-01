@@ -6,16 +6,17 @@
     Maintenance SSH key for nodes and PBS: the application creates the key (the private one never leaves the API) and gives the command to
     paste once per node or PBS, as root; the script it installs only accepts a few commands on the machine itself (update,
     HA maintenance, CPU governor, subscription banner, reading its status). "Try" runs the "check" command (nothing is
-    changed), records the fingerprint and reads the script version; a forgotten fingerprint is taken again at the next connection. The
+    changed), records the fingerprint and reads the script version; a person then compares it once with the machine and ticks it, before any
+    change; a forgotten fingerprint is taken again at the next connection. The
     script updates itself through the key ("Update the script"); the very first script requires pasting the command again
     one last time.
 *@
-<article class="nssh @(Status is { HasKey: true } ? "" : "off") @(Scoped ? "nssh-scoped" : "")" aria-label="@T("Clé SSH de maintenance")">
+<article class="nssh @(Status is { HasKey: true } or { RemoteKeyEndpoints: not null } ? "" : "off") @(Scoped ? "nssh-scoped" : "")" aria-label="@T("Clé SSH de maintenance")">
     @if (Scoped)
     {
         @* Page of a datacenter or a PBS: collapsed, a badge gives the state; the detail is one click away. *@
         <div class="nssh-fold-row" data-row-fit="actions">
-            <button type="button" class="nssh-fold" data-rf-keep aria-expanded="@_Open" @onclick="ToggleOpenAsync">
+            <button type="button" class="nssh-fold" data-rf-keep aria-expanded="@(_Open ? "true" : "false")" @onclick="ToggleOpenAsync">
                 <i class="bi bi-key" aria-hidden="true"></i>
                 <b>@T("Clé SSH de maintenance")</b>
                 @if (ScopedChip is { } chip)
@@ -56,22 +57,22 @@
     {
         <LoadingSpinner/>
     }
-    else if (!Status.HasKey && Scoped)
+    else if (Scoped && !Keyed(EndpointId!))
     {
         <p class="nssh-text">@T("Pas de clé SSH de maintenance : la créer dans Administration › Intégrations.")</p>
     }
-    else if (!Status.HasKey)
+    else
     {
+        @if (!Status.HasKey && !Scoped)
+        {
         <p class="nssh-text">
             @T("L'API de Proxmox ne fait ni la mise à jour d'un nœud, ni sa maintenance HA, ni la création ou la suppression d'un OSD Ceph : avec cette clé, l'assistant les lance (armement, audit) ; sans elle, elles restent manuelles.")
         </p>
         <div class="nssh-actions">
             <button class="btn btn-primary" @onclick="CreateAsync" disabled="@_Busy"><i class="bi bi-key" aria-hidden="true"></i> @T("Créer la clé")</button>
         </div>
-    }
-    else
-    {
-        @if (!Scoped)
+        }
+        else if (!Scoped)
         {
         <dl class="nssh-facts">
             <dt>@T("Empreinte")</dt>
@@ -81,6 +82,8 @@
         </dl>
         }
 
+        @if (Status.HasKey)
+        {
         <div class="nssh-install">
             <div class="nssh-install-head">
                 @if (Scoped && Mine.Count == 0)
@@ -155,18 +158,21 @@
                 </details>
             }
         </div>
+        }
 
+        @if (_Nodes.Count + _PbsServers.Count > 0)
+        {
         <div class="nssh-test">
             <b>@T("Essayer sur des nœuds")</b>
             @foreach (var (datacenter, nodes) in _Nodes)
             {
                 @* One group of squares per datacenter; an offline node grayed out, the reason on hover. *@
                 <span class="nssh-test-dc">@datacenter.Name</span>
-                <PickSquares Label="@(T("Nœud de {0} à essayer", datacenter.Name))">
+                <PickSquares Multi="true" Label="@(T("Nœud de {0} à essayer", datacenter.Name))">
                     @foreach (var (node, online) in nodes)
                     {
                         var key = $"{datacenter.Id}|{node}";
-                        <PickSquare Icon="@Box(key)" Name="@node" Selected="@_Targets.Contains(key)" Title="@Reason(key)"
+                        <PickSquare Multi="true" Icon="@Box(key)" Name="@node" Selected="@_Targets.Contains(key)" Title="@Reason(key)"
                                     Disabled="@(!online)" DisabledReason="@ToolChoiceHints.TargetRefusal(node, online, [])" OnClick="() => Toggle(key)">
                             @State(key, datacenter.Id, node)
                         </PickSquare>
@@ -177,11 +183,11 @@
             {
                 @* The PBS receive the same key and the same script (subscription banner, script update). *@
                 <span class="nssh-test-dc">@T("Serveurs PBS")</span>
-                <PickSquares Label="@T("PBS à essayer")">
+                <PickSquares Multi="true" Label="@T("PBS à essayer")">
                     @foreach (var pbs in _PbsServers)
                     {
                         var key = $"{pbs.Id}|{NodeSshRules.PbsNode}";
-                        <PickSquare Icon="@Box(key)" Name="@pbs.Name" Selected="@_Targets.Contains(key)" Title="@Reason(key)" OnClick="() => Toggle(key)">
+                        <PickSquare Multi="true" Icon="@Box(key)" Name="@pbs.Name" Selected="@_Targets.Contains(key)" Title="@Reason(key)" OnClick="() => Toggle(key)">
                             @State(key, pbs.Id, NodeSshRules.PbsNode)
                         </PickSquare>
                     }
@@ -198,6 +204,7 @@
                 }
             </div>
         </div>
+        }
 
         @if (Mine.Count > 0)
         {
@@ -219,7 +226,16 @@
                             }
                         </td>
                         <td>@host.Address</td>
-                        <td><code>@host.Fingerprint</code></td>
+                        <td>
+                            <code>@host.Fingerprint</code>
+                            @if (host.Unconfirmed)
+                            {
+                                <label class="nssh-compare">
+                                    <input type="checkbox" checked="@(_Confirming == host)" disabled="@_Busy" @onchange="() => ConfirmAsync(host)"/>
+                                    @T("Comparée sur {0} ({1}) : {app} peut y écrire", Machine(host), NodeJoinRules.HostKeyCommand)
+                                </label>
+                            }
+                        </td>
                         <td>@DisplayFormat.DateTime(host.PinnedAt)</td>
                         <td class="small @(host.ScriptState == NodeSshScriptState.Reinstall ? "text-warning" : "")">@NodeTuningRules.ScriptLabel(host.ScriptState, host.ScriptVersion)</td>
                         <td class="nssh-host-actions">
@@ -240,7 +256,7 @@
             </div>
         }
 
-        @if (!Scoped)
+        @if (!Scoped && Status.HasKey)
         {
         <div class="nssh-actions">
             <button class="btn btn-outline-danger" @onclick="DeleteAsync" disabled="@_Busy"><i class="bi bi-trash" aria-hidden="true"></i> @T("Supprimer la clé")</button>
@@ -267,6 +283,10 @@
     public EventCallback OnScript { get; set; }
 
     private bool Scoped => !string.IsNullOrEmpty(EndpointId);
+
+    /// <summary>A key can reach this datacenter or this PBS: that of the application, or that of its remote connector.</summary>
+    private bool Keyed(string id) => Status is { HasKey: true } || Status?.RemoteKeyEndpoints?.Contains(id) == true;
+
     private bool _Open;
     private bool _Loaded;
 
@@ -303,9 +323,9 @@
         if (!Scoped)
         {
             var nodes = await _Api.GetDatacenterNodesAsync();
-            _Nodes = (nodes.Data ?? []).Select(d => (d.Datacenter, d.Nodes.Select(n => (n.Summary.Name, n.Summary.Online)).OrderBy(n => n.Name, StringComparer.Ordinal).ToList()))
+            _Nodes = (nodes.Data ?? []).Where(d => Keyed(d.Datacenter.Id)).Select(d => (d.Datacenter, d.Nodes.Select(n => (n.Summary.Name, n.Summary.Online)).OrderBy(n => n.Name, StringComparer.Ordinal).ToList()))
                 .ToList();
-            _PbsServers = (await _Api.GetPbsServersAsync()).Data ?? [];
+            _PbsServers = ((await _Api.GetPbsServersAsync()).Data ?? []).Where(p => Keyed(p.Id)).ToList();
         }
         else if (Kind == EndpointKind.Pbs)
         {
@@ -329,12 +349,13 @@
     /// <summary>Reached hosts of the page (or all of them in Integrations).</summary>
     private IReadOnlyList<NodeSshHostDto> Mine => Status is null ? [] : Scoped ? [.. Status.Hosts.Where(h => h.DatacenterId == EndpointId)] : Status.Hosts;
 
-    /// <summary>State as a badge (page of a datacenter or a PBS): no key, not installed, script to update, installed.</summary>
+    /// <summary>State as a badge (page of a datacenter or a PBS): no key, not installed, fingerprint to confirm, script to update, installed.</summary>
     private (string Text, string Css)? ScopedChip => Status switch
     {
         null => null,
-        { HasKey: false } => (T("pas de clé"), "badge-secondary"),
+        _ when !Keyed(EndpointId!) => (T("pas de clé"), "badge-secondary"),
         _ when Mine.Count == 0 => (T("pas installée"), "badge-warning"),
+        _ when Mine.Any(h => h.Unconfirmed) => (T("empreinte à confirmer"), "badge-warning"),
         _ when Mine.Any(h => h.ScriptState is NodeSshScriptState.SelfUpdate or NodeSshScriptState.Reinstall) => (T("script à mettre à jour"), "badge-warning"),
         _ => (T("installée"), "badge-success")
     };
@@ -421,6 +442,7 @@
 
         Status = response.Data;
         _Toasts.ShowSuccess(T("Collez maintenant la commande d'installation sur chaque nœud."), T("Clé SSH créée"));
+        await LoadHostsAsync();
     });
 
     /// <summary>Tries the key on each checked machine, one after the other; each square turns green or red, a single message at the end.</summary>
@@ -481,9 +503,25 @@
         ? $"{node} · {_Nodes.FirstOrDefault(n => n.Datacenter.Id == id).Datacenter?.Name}"
         : Label(key);
 
+    private static string Machine(NodeSshHostDto host) => host.Kind == EndpointKind.Pbs ? host.DatacenterName : host.Node;
+
+    /// <summary>Box just ticked, until the answer.</summary>
+    private NodeSshHostDto? _Confirming;
+
+    /// <summary>The person compared the fingerprint shown: the changes may go through the key.</summary>
+    private async Task ConfirmAsync(NodeSshHostDto host) => await RunAsync(async () =>
+    {
+        _Confirming = host;
+        var response = await _Api.ConfirmNodeSshHostAsync(host.DatacenterId, host.Node, host.Fingerprint);
+        if (!response.Success)
+            _Toasts.ShowError(response.Error, T("Empreinte non confirmée"));
+        await ReloadAsync();
+        _Confirming = null;
+    });
+
     private async Task ForgetAsync(NodeSshHostDto host) => await RunAsync(async () =>
     {
-        if (!await _Dialogs.ConfirmAsync(T("Oublier l'empreinte"), T("Oublier l'empreinte de {0} ({1}) ? La prochaine connexion retiendra celle que le nœud présentera : à faire seulement si le nœud a été réinstallé.", host.Kind == EndpointKind.Pbs ? host.DatacenterName : host.Node, host.Fingerprint), T("Oublier")))
+        if (!await _Dialogs.ConfirmAsync(T("Oublier l'empreinte"), T("Oublier l'empreinte de {0} ({1}) ? La prochaine connexion retiendra celle que le nœud présentera : à faire seulement si le nœud a été réinstallé.", Machine(host), host.Fingerprint), T("Oublier")))
             return;
         var response = await _Api.ForgetNodeSshHostAsync(host.DatacenterId, host.Node);
         if (!response.Success)
@@ -511,6 +549,9 @@
 
     private async Task RunAsync(Func<Task> action)
     {
+        // Second click sent before the buttons are greyed out: one action at a time.
+        if (_Busy)
+            return;
         _Busy = true;
         try
         {

@@ -160,8 +160,9 @@ internal sealed class InfraScope(IAccessContext access, IInventoryService invent
             // The person who started the task follows it (lab profile: the VM is not in their infrastructure scope).
             if (IsMine(t.RequestedById))
                 return true;
+            // Not a known datacenter: a backup server, or a datacenter removed since, whose tasks nobody else sees.
             if (!pve.ContainsKey(t.DatacenterId))
-                return pbs.IsEverything;
+                return t.EndpointKind == EndpointKind.Pbs && pbs.IsEverything;
             if (read.CoversDatacenter(t.DatacenterId))
                 return true;
             return pools.TryGetValue(t.DatacenterId, out var guests) && int.TryParse(t.TargetId, CultureInfo.InvariantCulture, out var vmId)

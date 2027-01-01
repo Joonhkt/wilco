@@ -8,6 +8,6 @@ public interface ICurrentUserAccessor
 
 internal sealed class CurrentUserAccessor(IHttpContextAccessor httpContextAccessor) : ICurrentUserAccessor
 {
-    public AppUser Current =>
-        httpContextAccessor.HttpContext is { } context ? AppUser.FromHttpContext(context) : AppUser.System;
+    // A job reads it while the request that started it ends.
+    public AppUser Current => httpContextAccessor.ReadLive(AppUser.FromHttpContext) ?? AppUser.System;
 }

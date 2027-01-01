@@ -112,15 +112,17 @@ public static class ClientPortalAccountRules
 
     /// <summary>
     ///     No account shared between clients: code of the other client whose group maintained by wilco already contains this account, or null.
-    ///     Groups linked by hand (including partners) do not count.
+    ///     Groups linked by hand (including partners) do not count. The account that wilco noted for a client (<paramref name="accountId" />) counts
+    ///     too: the directory tells a new member late.
     /// </summary>
-    public static string? OtherClient(IEnumerable<string> accountGroupIds, IReadOnlyList<ClientPortalGroup> managed, string code)
+    public static string? OtherClient(IEnumerable<string> accountGroupIds, IReadOnlyList<ClientPortalGroup> managed, string code, string? accountId = null)
     {
         var siens = accountGroupIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return managed.Where(g => !string.Equals(g.Code, code, StringComparison.OrdinalIgnoreCase) && siens.Contains(g.GroupId))
+        return managed.Where(g => !string.Equals(g.Code, code, StringComparison.OrdinalIgnoreCase)
+                                  && (siens.Contains(g.GroupId) || (accountId is not null && string.Equals(g.AccountId, accountId, StringComparison.OrdinalIgnoreCase))))
             .Select(g => g.Code).Order(StringComparer.Ordinal).FirstOrDefault();
     }
 
-    /// <summary>An account removed from its client's group is deleted from the directory only if it is no longer in any other group.</summary>
-    public static bool DeleteAccount(IEnumerable<string> remainingGroupIds) => !remainingGroupIds.Any();
+    /// <summary>An account removed from its client's group is deleted from the directory only if nothing else is attached to it (group, directory role).</summary>
+    public static bool DeleteAccount(IEnumerable<string> remainingMemberships) => !remainingMemberships.Any();
 }

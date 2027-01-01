@@ -23,6 +23,15 @@ public sealed class PasskeyPlanTests
         Assert.That(plan.Count, Is.EqualTo(1));
     }
 
+    [TestCase(false, "2351 2394 2352 2311 2315 2354")]
+    [TestCase(true, "2351 2394 2352 2311 2315 2354 2397")]
+    public void ForNodeHardware_WhenTheNodeMustBeEmptiedFirst_ShouldAlsoSignAMaintenance(bool drain, string expected) =>
+        Assert.That(string.Join(' ', PasskeyPlan.ForNodeHardware(drain).Gestures), Is.EqualTo(expected));
+
+    [Test]
+    public void ForNodeScripts_WhenTheScriptIsUpdated_ShouldAlsoSignTheRemovalOfTheBanner() =>
+        Assert.That((string.Join(' ', PasskeyPlan.ForNodeScripts().Gestures), PasskeyPlan.ForNodeScripts().Count), Is.EqualTo(("2383 2385", 1)));
+
     [Test]
     public void ForPower_WhenAContainerIsTargeted_ShouldUseTheContainerObject()
     {
@@ -42,6 +51,17 @@ public sealed class PasskeyPlanTests
         Assert.That(plan.Count, Is.EqualTo(4));
     }
 
+    // A lock is removed by a command of the node: same number for a VM and a container, no guest in its path.
+    [TestCase(GuestType.Qemu)]
+    [TestCase(GuestType.Lxc)]
+    public void ForGuest_WhenALockIsRemoved_ShouldSignTheNumberOfTheNodeCommand(GuestType type)
+    {
+        var plan = PasskeyPlan.ForGuest(type, 201, AuditActions.GuestUnlock);
+
+        Assert.That(plan.Gestures, Is.EqualTo(new[] { OperationCodes.ForAudit(AuditActions.GuestUnlock, AuditEntityTypes.Node)!.Value.ToString() }));
+        Assert.That(plan.Targets, Is.Empty);
+    }
+
     [Test]
     public void ToRequest_WhenBuilt_ShouldCarryEverythingTheUserWillSign()
     {
@@ -51,7 +71,6 @@ public sealed class PasskeyPlanTests
         Assert.That(request.Gestures, Is.EqualTo(plan.Gestures));
         Assert.That(request.Targets, Is.EqualTo(plan.Targets));
         Assert.That(request.Count, Is.EqualTo(1));
-        Assert.That(request.Console, Is.False);
     }
 
     [Test]
@@ -181,6 +200,7 @@ public sealed class PasskeyPlanTests
     [TestCase(AuditActions.BackupJob, "2133")]
     [TestCase(AuditActions.HaRule, "2226")]
     [TestCase(AuditActions.ClusterOptions, "2251")]
+    [TestCase(AuditActions.DockerTerminal, "1392")]
     public void ForAudit_WhenTheActionCoversTheDatacenter_ShouldSignItsCodeWithoutTargets(string audit, string code)
     {
         var plan = PasskeyPlan.ForAudit(audit);
@@ -314,6 +334,14 @@ public sealed class PasskeyPlanTests
     }
 
     [Test]
+    public void ForPbsBackups_WhenTheyLeaveWithTheVm_ShouldCountEachOneOnThePbs()
+    {
+        var plan = PasskeyPlan.ForPbsBackups(3);
+
+        Assert.That((plan.Gestures.Single(), plan.Targets.Count, plan.Count), Is.EqualTo(("3137", 0, 3)));
+    }
+
+    [Test]
     public void ForGuest_WhenDestroy_ShouldBoundToTheGuest()
     {
         var plan = PasskeyPlan.ForGuest(GuestType.Qemu, 104, AuditActions.Destroy);
@@ -322,6 +350,44 @@ public sealed class PasskeyPlanTests
     }
 
     [Test]
-    public void ForNodeRemove_WhenCriticalGesture_ShouldNameTheNode() =>
-        Assert.That(PasskeyPlan.ForNodeRemove("pve3").Targets, Is.EqualTo(new[] { "nodes/pve3" }));
+    public void ForRestore_WhenAContainerIsReplaced_ShouldCoverTheDirectActionAndTheJob()
+    {
+        var plan = PasskeyPlan.ForRestore(GuestType.Lxc, 201);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Gestures, Does.Contain(OperationCodes.ForAudit(AuditActions.Restore, AuditEntityTypes.Container)!.Value.ToString()), "lancée tout de suite");
+            Assert.That(plan.Gestures, Does.Contain(OperationCodes.ForTool(ToolIds.GuestRestore).ToString()), "derrière un arrêt ou dans la file");
+            Assert.That(plan.Targets, Is.Empty, "l'écriture ne porte pas l'invité dans son chemin");
+            Assert.That(plan.Count, Is.EqualTo(1), "une seule opération, sous l'un des deux codes");
+        });
+    }
+
+    [Test]
+    public void ForRestore_WhenAVmIsReplaced_ShouldSignASingleCode() =>
+        Assert.That(PasskeyPlan.ForRestore(GuestType.Qemu, 101).Gestures, Has.Count.EqualTo(1));
+
+    [Test]
+    public void ForNodeRemove_WhenCriticalGesture_ShouldNameWhatThePlanChanges() =>
+        Assert.That(PasskeyPlan.ForNodeRemove(new NodeRemovalPlanDto { Node = "pve3", Targets = ["nodes/pve3", "qemu/104"] }).Targets, Is.EqualTo(new[] { "nodes/pve3", "qemu/104" }));
+
+    [Test]
+    public void ForContainerConvert_WhenSigned_ShouldNameTheOriginalAndItsNode() =>
+        Assert.That(PasskeyPlan.ForContainerConvert(201, "pve1").Targets, Is.EqualTo(new[] { "lxc/201", "nodes/pve1" }));
+
+    [Test]
+    public void ForOsType_WhenTooManyVmsToBeNamed_ShouldCoverTheDatacenter()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(PasskeyPlan.ForOsType([104, 105]).Targets, Is.EqualTo(new[] { "qemu/104", "qemu/105" }));
+            Assert.That(PasskeyPlan.ForOsType([.. Enumerable.Range(100, PasskeyPlan.MaxTargets)]).Targets, Has.Count.EqualTo(PasskeyPlan.MaxTargets));
+            Assert.That(PasskeyPlan.ForOsType([.. Enumerable.Range(100, PasskeyPlan.MaxTargets + 1)]).Targets, Is.Empty);
+        });
+    }
+
+    [TestCase(104, "qemu/104")]
+    [TestCase(null)]
+    public void ForReadyTemplate_WhenMadeOnTheSpot_ShouldNameTheVm(int? inPlace, params string[] targets) =>
+        Assert.That(PasskeyPlan.ForReadyTemplate(inPlace).Targets, Is.EqualTo(targets));
 }

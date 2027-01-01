@@ -160,6 +160,9 @@ Avec une ISO, {app} devine le système d'après son nom, et un clic le change. L
 - Si un PBS garde déjà des sauvegardes d'une ancienne VM sous ce numéro, la fenêtre vous avertit sans bloquer.
 - Un VNet est grisé si son réseau est inconnu, ou si le SDN n'est pas encore appliqué. **Ajouter un sous-réseau dans SDN** ou **Appliquer dans SDN** vous y mène.
 - **IP automatique (DHCP)** laisse le VNet donner l'adresse. Le dernier nombre ne sert alors qu'au numéro de la VM.
+- La liste propose aussi les **ponts** du nœud (vmbr0). Sans SDN, le premier pont est déjà choisi. Le **VLAN** est facultatif, et le numéro de la VM est le prochain libre.
+- Sur un pont, l'adresse vient du **DHCP**. Décochez-le pour taper une adresse fixe (192.0.2.10/24) et sa passerelle. {app} refuse une adresse déjà prise.
+- Sur un pont, l'adresse d'une VM installée depuis une ISO se règle dans son système. Plusieurs VM d'un coup sont en DHCP. Un script Helper-Scripts demande une adresse fixe, sans VLAN.
 - Avec un modèle prêt, l'opération attend que l'agent QEMU donne l'IP, puis affiche **prête : IP**. Sans réponse dans le délai, la VM est peut-être encore en train de démarrer.
 
 ### Première configuration {#premiere-configuration}
@@ -190,7 +193,7 @@ Le premier disque d'un modèle garde les options du modèle.
 
 - **Modèle** propose les modèles de conteneur du nœud et ceux du dépôt Proxmox, téléchargés au début de la création. **Accès root** prend un mot de passe et les clés de l'équipe.
 - **Script Helper-Scripts** propose le catalogue LXC de community-scripts, relu chaque nuit. Vous choisissez un script, ajustez ses valeurs, puis cliquez **Lancer le script**.
-- Le script s'exécute **en root sur le nœud**, par la clé SSH de maintenance. Il faut donc aussi la fonction **Maintenance des nœuds** sur le datacenter entier, et une clé déjà essayée sur ce nœud. Dans le menu des tâches, **Ouvrir la console** montre sa sortie en direct.
+- Le script s'exécute **en root sur le nœud**, par la clé SSH de maintenance. Il faut donc aussi la fonction **Maintenance des nœuds** sur le datacenter entier, et une clé déjà essayée sur ce nœud. Dans le menu des tâches, **Ouvrir la console** montre sa sortie en direct. Si le script ne crée pas le conteneur, la tâche finit en échec et donne sa dernière erreur.
 
 ### Pile Docker {#nouvelle-pile-docker}
 

@@ -24,7 +24,7 @@ public static class RebalanceProjection
             var leaving = moves.Where(m => m.From == n.Node).ToList();
             var arriving = moves.Where(m => m.To == n.Node).ToList();
             var after = n.MemTotal > 0
-                ? Math.Max(0, (n.RamBefore * n.MemTotal - leaving.Sum(m => m.Mem) + arriving.Sum(m => m.Mem)) / n.MemTotal)
+                ? Math.Max(0, (n.RamBefore * n.MemTotal - leaving.Sum(m => m.Freed ?? m.Mem) + arriving.Sum(m => m.Mem)) / n.MemTotal)
                 : n.RamAfter;
             return new RebalanceNodeView(n.Node, n.RamBefore, after, leaving.Count, arriving.Count, n.Excluded, n.MemTotal);
         }).ToList();

@@ -1,4 +1,5 @@
 using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -72,7 +73,7 @@ public sealed class PublicAddressTests
         async Task GenericSettings_WhenKeyIsTheAddress_ShouldRefuse()
         {
             var settings = Substitute.For<ISettingsService>();
-            var controller = new SettingsController(settings, Substitute.For<ICurrentUserAccessor>());
+            var controller = new SettingsController(settings, Substitute.For<ICurrentUserAccessor>(), Substitute.For<IPasskeyService>());
 
             await Assert.ThrowsAsync<ApiException>(() => controller.SetAsync(SecuritySettings.PublicAddress.Key, new SettingUpdateRequest { Value = "https://x.example" }, CancellationToken.None));
             await Assert.ThrowsAsync<ApiException>(() => controller.ResetAsync(SecuritySettings.PublicAddress.Key, CancellationToken.None));
@@ -183,6 +184,26 @@ public sealed class PublicAddressTests
         }
     }
 
+    [Test]
+    public async Task TestAsync_WhenNoAddressIsTyped_ShouldJudgeTheSavedOneToo()
+    {
+        var saved = Substitute.For<IPublicAddress>();
+        saved.Url.Returns("https://127.0.0.1:8082");
+        var factory = Substitute.For<IHttpClientFactory>();
+        var settings = Substitute.For<ISettingsService>();
+        settings.GetInteger(Arg.Any<SettingDefinition>()).Returns(5);
+        var service = new PublicAddressService(saved, settings, new Connexions([]), new ConnectorHttp(factory, settings, TimeProvider.System),
+            Substitute.For<IWebCertificateStore>(), Substitute.For<IAuditService>(), TimeProvider.System, NullLogger<PublicAddressService>.Instance, new EndpointUrlRules(false));
+
+        var refused = await Assert.ThrowsAsync<ApiException>(() => service.TestAsync(null, CancellationToken.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Message, Is.EqualTo(Messages.Validation_Webhook_Forbidden));
+            factory.DidNotReceiveWithAnyArgs().CreateClient(default!);
+        });
+    }
+
     private static System.Security.Cryptography.X509Certificates.X509Certificate2 SelfSigned(string name)
     {
         using var key = System.Security.Cryptography.ECDsa.Create();
@@ -211,6 +232,8 @@ public sealed class PublicAddressTests
         public Task<IReadOnlyList<OidcProvider>> ProvidersAsync(CancellationToken ct) => Task.FromResult(providers);
 
         public Task<OidcProvider?> ProviderAsync(string id, CancellationToken ct) => Task.FromResult(providers.FirstOrDefault(p => p.Id == id));
+
+        public Task<bool> SourceActiveAsync(string principalId, CancellationToken ct) => Task.FromResult(true);
 
         public Task<OidcProvider> DraftAsync(string? id, SignInProviderRequest request, CancellationToken ct) => throw new NotSupportedException();
 

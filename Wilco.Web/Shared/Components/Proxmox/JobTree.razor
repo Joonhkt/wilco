@@ -50,7 +50,7 @@ else
                 <div class="jt-head" @onclick="() => Toggle(phase.Index)" data-own-enter @onkeydown="e => OnHeadKey(e, phase.Index)" role="button" tabindex="0"
                      aria-expanded="@(open ? "true" : "false")" title="@(open ? T("Replier la sous-tâche") : T("Déplier la sous-tâche"))">
                     <span class="jt-number">@number</span>
-                    @StateMark(shown, isCurrent ? T("Sous-tâche en cours : {0}", JobStateBadge.Text(shown)) : JobStateBadge.Text(shown))
+                    @StateMark(shown, isCurrent ? T("Sous-tâche en cours : {0}", JobStateBadge.Text(shown)) : shown == JobState.Skipped && steps.Any(JobRules.WasPassed) ? T("Passée") : JobStateBadge.Text(shown))
                     <span class="jt-label">
                         @* The small icon of the step, that of the wizard's timeline, a single mapping. *@
                         @if (MaintenanceWizardLabelRules.PhaseIcon(Job, phase) is { } stepIcon)
@@ -78,7 +78,7 @@ else
                     }
                     <button type="button" class="btn btn-link btn-sm p-0 btn-icon journal-btn" title="@T("Journal de la sous-tâche")" aria-label="@T("Journal de la sous-tâche")"
                             @onclick="() => OpenPhaseJournalAsync(phase)" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
-                    <span class="jt-duration">@(phase.StartedAt is { } started ? JobRules.Elapsed(started, phase.EndedAt, now) : "")</span>
+                    <span class="jt-duration">@(phase.StartedAt is { } started ? JobRules.Elapsed(started, phase.EndedAt ?? Job.EndedAt, now) : "")</span>
                 </div>
                 @if (!string.IsNullOrEmpty(phase.Description) && open)
                 {
@@ -225,7 +225,7 @@ else
                 var watch = step is { State: JobState.Running, Watch: { } w } ? w : null;
                 <li class="jt-step jt-step-@StateCss(step.State) @(manual is not null || watch is not null ? "jt-step-attention" : "")" @key="step.Index">
                     <div class="jt-step-line">
-                        @StateMark(step.State, JobStateBadge.Text(step.State))
+                        @StateMark(step.State, JobStateBadge.StepText(step))
                         <span class="jt-step-label">
                             @if (manual is not null || watch is not null)
                             {
@@ -271,7 +271,7 @@ else
                             }
                         </span>
                         <span class="jt-duration" title="@(step.StartedAt is { } begun ? T("Début : {0}", DisplayFormat.DateTime(begun)) : null)">
-                            @JobRules.Elapsed(step.StartedAt, step.EndedAt, now)
+                            @JobRules.Elapsed(step.StartedAt, step.EndedAt ?? Job.EndedAt, now)
                         </span>
                     </div>
                     @if (step.State == JobState.Running && JobRules.StepProgressTask(Job, step) is { } progressTask
@@ -469,8 +469,8 @@ else
 
     /// <summary>State mark of a subtask or a step: the theme's loading indicator while it runs, otherwise its icon.</summary>
     private RenderFragment StateMark(JobState state, string title) => state == JobState.Running
-        ? @<span class="jt-state jt-state-running" role="img" aria-label="@JobStateBadge.Text(state)" title="@title"><RunningIcon /></span>
-        : @<i class="bi @StateIcon(state) jt-state jt-state-@StateCss(state)" role="img" aria-label="@JobStateBadge.Text(state)" title="@title"></i>;
+        ? @<span class="jt-state jt-state-running" role="img" aria-label="@title" title="@title"><RunningIcon /></span>
+        : @<i class="bi @StateIcon(state) jt-state jt-state-@StateCss(state)" role="img" aria-label="@title" title="@title"></i>;
 
     /// <summary>State icon of a subtask or a step.</summary>
     private static string StateIcon(JobState state) => state switch
@@ -571,46 +571,66 @@ else
     }
 
     /// <summary>Datacenter of the job (protection): the confirmation recalls it and offers to arm it if it is locked, except under the job's arming.</summary>
-    private async Task<OperationTarget?> TargetAsync()
+    private async Task<OperationTarget?> TargetAsync(JobDto job)
     {
-        _Datacenter ??= (await _Api.GetDatacenterAsync(Job.DatacenterId)).Data;
-        var protection = _Datacenter?.Protection ?? DatacenterProtection.Production;
+        // Kept from one answer to the next, but only for the same datacenter: its protection decides on the arming.
+        var datacenter = _Datacenter?.Id == job.DatacenterId ? _Datacenter : (await _Api.GetDatacenterAsync(job.DatacenterId)).Data;
+        _Datacenter = datacenter;
+        var protection = datacenter?.Protection ?? DatacenterProtection.Production;
         // Job running under its authorisation, started by the person who answers: no re-arming, the API checks it again.
-        return new OperationTarget(new DatacenterRef(Job.DatacenterId, Job.DatacenterName, protection), Job.Title,
-            ArmingRequired: !JobArmingRules.AnswersWithoutArming(Job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow), Passkey: PasskeyPlan.ForTool(Job.Tool));
+        return new OperationTarget(new DatacenterRef(job.DatacenterId, job.DatacenterName, protection), job.Title,
+            ArmingRequired: !JobArmingRules.AnswersWithoutArming(job, _Access.Current?.PrincipalId, DateTimeOffset.UtcNow), Passkey: PasskeyPlan.ForTool(job.Tool));
     }
 
     private async Task ResolveAsync(JobStepDto step, JobManualResolution resolution)
     {
+        var job = Job;
         var done = resolution == JobManualResolution.Done;
         // Go-ahead of a "by hand" step: "Run "Update"?", not the generic "is it done?" window.
         var gate = done && step.Manual?.Gate == true && Job.Phases.FirstOrDefault(p => p.Index == step.Phase) is not null;
         var gateLabel = gate ? JobPhases.ShortLabel(Job.Phases.First(p => p.Index == step.Phase)) : step.Label;
         var confirmed = await _Dialogs.ConfirmAsync(gate
             ? new ConfirmDialogRequest(string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_GateTitle, gateLabel), Messages.Ui_SousTaches_GateMessage,
-                Messages.Ui_SousTaches_GateConfirm, Target: await TargetAsync(), Icon: CommandIcons.StepGate)
+                Messages.Ui_SousTaches_GateConfirm, Target: await TargetAsync(job), Icon: CommandIcons.StepGate)
             : new ConfirmDialogRequest(
                 string.Format(CultureInfo.CurrentCulture, done ? Messages.Ui_SousTaches_DoneTitle : Messages.Ui_SousTaches_SkipTitle, step.Label),
                 done ? Messages.Ui_SousTaches_DoneMessage : Messages.Ui_SousTaches_SkipMessage,
                 done ? Messages.Ui_SousTaches_DoneConfirm : Messages.Ui_SousTaches_SkipConfirm,
-                Target: await TargetAsync(), Icon: done ? CommandIcons.StepDone : CommandIcons.StepSkip));
+                Target: await TargetAsync(job), Icon: done ? CommandIcons.StepDone : CommandIcons.StepSkip));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.ResolveJobManualAsync(Job.Id, step.Index, resolution);
+        var response = await _Api.ResolveJobManualAsync(job.Id, step.Index, resolution);
         _Busy = false;
         if (!response.Success)
             _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
     }
 
-    /// <summary>Click on "Skip": pending, it is skipped right away; running, the confirmation is shown on the line.</summary>
-    private Task AskPassAsync(JobStepDto step)
+    /// <summary>
+    ///     Click on "Skip": pending, it is skipped right away; running, the confirmation is shown on the line. Production armed by passkey: the task is
+    ///     stopped in the name of the person who skips, the signature of the job does not cover it; the confirmation is then a window that signs it.
+    /// </summary>
+    private async Task AskPassAsync(JobStepDto step)
     {
         if (!JobPassRules.NeedsConfirm(step.State))
-            return PassAsync(step);
+        {
+            await PassAsync(step);
+            return;
+        }
+
+        var job = Job;
+        if (JobRules.StepProgressTask(job, step) is { Node.Length: > 0 } task
+            && (await _Api.GetDatacenterAsync(job.DatacenterId)).Data is { Arming.Passkey: true } datacenter)
+        {
+            if (await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(T("Arrêter la tâche en cours ?"),
+                    T("Arrête la tâche en cours : la VM ou le disque reste où il est"), T("Arrêter et passer"), Danger: true, Icon: "bi-skip-forward",
+                    Target: new OperationTarget(new DatacenterRef(job.DatacenterId, job.DatacenterName, datacenter.Protection), step.Label, Passkey: PasskeyPlan.ForTaskStop(task)))))
+                await PassAsync(step);
+            return;
+        }
+
         _PassConfirm.Add(step.Index);
-        return Task.CompletedTask;
     }
 
     /// <summary>"Skip" a VM or a disk (confirmed on the line when the task is running); the API refuses readably without the rights or the arming.</summary>
@@ -638,13 +658,14 @@ else
     /// <summary>Answer to a choice question: confirmation (target datacenter, arming), then the choice identifier to the waiting step.</summary>
     private async Task ChooseAsync(JobStepDto step, JobManualChoiceDto choice)
     {
+        var job = Job;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(choice.Label, step.Manual?.Instruction ?? "", choice.Label, Danger: choice.Danger,
-            Target: await TargetAsync(), Icon: choice.Icon));
+            Target: await TargetAsync(job), Icon: choice.Icon));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.ResolveJobChoiceAsync(Job.Id, step.Index, choice.Id);
+        var response = await _Api.ResolveJobChoiceAsync(job.Id, step.Index, choice.Id);
         _Busy = false;
         if (!response.Success)
             _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ResolveFailed);
@@ -652,18 +673,19 @@ else
 
     private async Task ContinueAsync(JobPhaseDto phase)
     {
+        var job = Job;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
             string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_ContinueTitle, phase.Label),
             string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_ContinueMessage, phase.Message ?? "?"),
-            Messages.Ui_SousTaches_ContinueConfirm, Danger: true, Target: await TargetAsync(), Icon: CommandIcons.ForceContinue));
+            Messages.Ui_SousTaches_ContinueConfirm, Danger: true, Target: await TargetAsync(job), Icon: CommandIcons.ForceContinue));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.ContinueJobAsync(Job.Id);
+        var response = await _Api.ContinueJobAsync(job.Id);
         _Busy = false;
         if (response.Success)
-            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_Continued, Job.Title));
+            _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_Continued, job.Title));
         else
             _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_ContinueFailed);
     }
@@ -673,14 +695,15 @@ else
 
     private async Task RetryPhaseAsync(JobPhaseDto phase)
     {
+        var job = Job;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
             string.Format(CultureInfo.CurrentCulture, Messages.Ui_SousTaches_RetryPhaseTitle, phase.Label), Messages.Ui_SousTaches_RetryPhaseMessage,
-            Messages.Ui_SousTaches_RetryPhaseConfirm, Target: await TargetAsync(), Icon: CommandIcons.Relaunch));
+            Messages.Ui_SousTaches_RetryPhaseConfirm, Target: await TargetAsync(job), Icon: CommandIcons.Relaunch));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.RetryJobPhaseAsync(Job.Id);
+        var response = await _Api.RetryJobPhaseAsync(job.Id);
         _Busy = false;
         if (!response.Success)
             _Toasts.ShowError(response.Error, Messages.Ui_SousTaches_RetryPhaseFailed);
@@ -688,14 +711,15 @@ else
 
     private async Task RetryAsync(JobStepDto step)
     {
+        var job = Job;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
             string.Format(CultureInfo.CurrentCulture, Messages.Ui_Jobs_RetryTitle, step.Label), Messages.Ui_Jobs_RetryMessage, Messages.Ui_Jobs_RetryConfirm,
-            Target: await TargetAsync(), Icon: CommandIcons.Relaunch));
+            Target: await TargetAsync(job), Icon: CommandIcons.Relaunch));
         if (!confirmed)
             return;
 
         _Busy = true;
-        var response = await _Api.RetryJobStepAsync(Job.Id, step.Index);
+        var response = await _Api.RetryJobStepAsync(job.Id, step.Index);
         _Busy = false;
         if (!response.Success)
             _Toasts.ShowError(response.Error, Messages.Ui_Jobs_RetryFailed);

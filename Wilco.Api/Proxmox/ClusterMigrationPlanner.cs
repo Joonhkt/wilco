@@ -40,6 +40,8 @@ internal sealed record StoppedDiskMove(IReadOnlyList<string> Nodes, long Needed,
 /// <param name="StoppedStayVmIds">Stopped VMs and containers left on their server: they do not go (neither counted nor judged).</param>
 /// <param name="MoveOnly">"Move only": the server does not restart, a VM left on its local disk stays on.</param>
 /// <param name="LocalDiskMigrateMax">Default choice for a missing VM: migrated if its local disks total at most this (bytes), shut down beyond.</param>
+/// <param name="SnapshotsSeen">Snapshots the person saw: only these are deleted, one taken since keeps its VM in place (null: not compared).</param>
+/// <param name="DeleteSnapshotVmIds">VMs whose blocking snapshots are deleted, chosen one by one.</param>
 internal sealed record ClusterPlanOptions(
     int ReservePercent,
     int WarningPercent,
@@ -52,7 +54,9 @@ internal sealed record ClusterPlanOptions(
     long LocalDiskMigrateMax = long.MaxValue,
     bool MoveOnly = false,
     IReadOnlyDictionary<int, string>? LocalDiskStorages = null,
-    IReadOnlyCollection<int>? StoppedStayVmIds = null);
+    IReadOnlyCollection<int>? StoppedStayVmIds = null,
+    IReadOnlyDictionary<int, IReadOnlyList<string>>? SnapshotsSeen = null,
+    IReadOnlyCollection<int>? DeleteSnapshotVmIds = null);
 
 /// <summary>
 ///     Migration plan for "The whole cluster", simulated before launch (pure core, tested): each server, in the chosen order, is emptied by
@@ -417,8 +421,9 @@ internal static class ClusterMigrationPlanner
         var memory = MaintenancePlanner.ArrivalMemory(g.MemUsed, g.MemMax, g.Type == GuestType.Lxc);
         var ha = g.HaState is not (null or "ignored" or "error");
         var snapshots = g.Candidate.Snapshots ?? [];
-        var snapshotBlocked = decision.Target is not null && g.Type == GuestType.Qemu
-                                                          && MigrationStorageRules.SnapshotsBlock(snapshots, g.Running, sharedStorage: true) && !options.DeleteSnapshots;
+        var snapshotsHold = decision.Target is { } to && g.Candidate.SnapshotsHold(to, g.Running);
+        var deletion = MaintenanceSnapshotRules.Asked(options.DeleteSnapshots, options.DeleteSnapshotVmIds, g.VmId);
+        var snapshotBlocked = snapshotsHold && !MaintenanceSnapshotRules.MayDelete(deletion, g.VmId, snapshots, options.SnapshotsSeen);
         // "Leave them and shut them down": a VM on a local disk stays on its server, shut down during the step if it is running (no question).
         var leftOnDisk = MaintenanceLocalDiskRules.Stays(g.Candidate.LocalStorages is { Count: > 0 }, g.Candidate.Locked is not null, LocalChoice(g, options));
         var stoppedStays = MaintenanceStoppedRules.Stays(g.Running, g.VmId, options.StoppedStayVmIds);
@@ -426,7 +431,10 @@ internal static class ClusterMigrationPlanner
         var local = g.Candidate.LocalResources.Count > 0 || g.Candidate.Locked is not null || snapshotBlocked;
         var haMoved = !leaves && ha && !local && !leftOnDisk && options.HaMaintenance;
         var reason = snapshotBlocked
-            ? F(Messages.Tool_Evacuate_Snapshots, ObjectList.Block(snapshots))
+            ? MaintenanceSnapshotRules.UnseenReason(deletion, g.VmId, snapshots, options.SnapshotsSeen)
+              ?? F(Messages.Tool_Evacuate_Snapshots, ObjectList.Block(snapshots))
+            // As the preview of a node says it: what is deleted so that the VM can leave.
+            : leaves && snapshotsHold ? F(Messages.Maintenance_Snapshots_Deleted, ObjectList.Block(snapshots))
             : decision.Reasons.Count > 0 ? string.Join(Words.Semicolon, decision.Reasons)
             // A VM that does not leave always has its reason, unless it is stopped and left, or shut down at the person's request.
             : leaves || stoppedStays || (g.Running && shutdown.Contains(g.VmId)) ? null
@@ -446,7 +454,7 @@ internal static class ClusterMigrationPlanner
         return new Row(new MaintenanceGuestDto
         {
             VmId = g.VmId, Name = g.Name, Type = g.Type, Status = g.Running ? "running" : "stopped", Ha = ha, Migratable = leaves,
-            HaMoved = haMoved, Target = leaves ? decision.Target : null, Snapshots = snapshotBlocked ? snapshots : [], MemTotal = memory,
+            HaMoved = haMoved, Target = leaves ? decision.Target : null, Snapshots = snapshotsHold ? snapshots : [], DeleteSnapshots = leaves && snapshotsHold, MemTotal = memory,
             ShutdownChosen = chosen, Reason = reason
         }, g.Running, memory, stuck, stuck is not null && !local, Unread: g.Running && g.MemUsed <= 0, Used: g.MemUsed);
     }

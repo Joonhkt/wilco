@@ -23,7 +23,8 @@ internal sealed class TunnelPaire : IAsyncDisposable
 
     public LienTrames Connecteur { get; }
 
-    public static async Task<TunnelPaire> OuvrirAsync()
+    /// <param name="silence">Set: the connector gives up a core that says nothing for this long.</param>
+    public static async Task<TunnelPaire> OuvrirAsync(TimeSpan? silence = null)
     {
         using var ecoute = new TcpListener(IPAddress.Loopback, 0);
         ecoute.Start();
@@ -33,7 +34,10 @@ internal sealed class TunnelPaire : IAsyncDisposable
         var serveur = await accepte;
         return new TunnelPaire(
             new LienTrames(WebSocket.CreateFromStream(serveur.GetStream(), new WebSocketCreationOptions { IsServer = true })),
-            new LienTrames(WebSocket.CreateFromStream(client.GetStream(), new WebSocketCreationOptions { IsServer = false })));
+            new LienTrames(WebSocket.CreateFromStream(client.GetStream(), new WebSocketCreationOptions
+            {
+                IsServer = false, KeepAliveInterval = silence ?? WebSocket.DefaultKeepAliveInterval, KeepAliveTimeout = silence ?? Timeout.InfiniteTimeSpan
+            })));
     }
 
     public static Bonjour Bonjour => new("prod1", [VersionsContrat.Courante], "test", "empreinte", null);

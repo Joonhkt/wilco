@@ -265,6 +265,9 @@ public sealed class BackupPlannerRulesTests
                 Assert.That(BackupPlannerRules.Name(Job(generated, "21:00") with { Selection = BackupSelection.VmIds, VmIds = [104] }), Is.EqualTo("VM 104 → pbs-store"));
                 Assert.That(BackupPlannerRules.Name(Job(generated, "21:00") with { Selection = BackupSelection.All, Excluded = [1, 2] }),
                     Is.EqualTo("toutes les VM sauf 2 → pbs-store"));
+                Assert.That(BackupPlannerRules.LogName("nightly", "Every night"), Is.EqualTo("nightly"), "the audit says the name of the page");
+                Assert.That(BackupPlannerRules.LogName(generated, "Every night\nmore"), Is.EqualTo("Every night"));
+                Assert.That(BackupPlannerRules.LogName(generated, null), Is.EqualTo(generated));
             });
         }
 

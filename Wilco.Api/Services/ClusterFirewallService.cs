@@ -5,6 +5,7 @@ using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
+using Entities.Settings;
 using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
@@ -76,12 +77,13 @@ internal sealed partial class ClusterFirewallService(
     CephNodeMemory cephNodes,
     ISettingsService settings,
     FirewallGuardService guard,
+    OwnVmFirewall ownVm,
     ILogger<ClusterFirewallService> logger) : IClusterFirewallService
 {
     private const string Root = "cluster/firewall";
 
     /// <summary>Reason Proxmox gives when the sent version is no longer that of the file (PVE::Tools::assert_if_modified).</summary>
-    private const string ModifiedReason = "detected modified configuration";
+    internal const string ModifiedReason = "detected modified configuration";
 
     private static string E(string value) => Uri.EscapeDataString(value);
 
@@ -154,7 +156,7 @@ internal sealed partial class ClusterFirewallService(
                 }
             }, ct,
             describe: read => $"règle {pos} modifiée : {ClusterFirewallRules.DescribeChange(RuleAt(read, pos), rule with { Sport = RuleAt(read, pos).Sport })}{moved}",
-            digest: request.Digest);
+            digest: ReadVersion(request.Digest));
     }
 
     public Task<ClusterFirewallDto> DeleteRuleAsync(string datacenterId, int pos, string? digest, AppUser user, CancellationToken ct) =>
@@ -166,13 +168,13 @@ internal sealed partial class ClusterFirewallService(
             },
             (writer, read, token) => writer.DeleteAsync($"{Root}/rules/{Pos(pos)}", Digest(read).ToDictionary(), token), ct,
             describe: read => $"règle {pos} supprimée : {ClusterFirewallRules.Describe(RuleAt(read, pos))}",
-            digest: digest);
+            digest: ReadVersion(digest));
 
     public Task<ClusterFirewallDto> AddAccessRulesAsync(string datacenterId, AppUser user, CancellationToken ct) =>
         ChangeAsync(datacenterId, user, $"règles d'accès de {AppIdentity.Name} ajoutées en tête",
             read =>
             {
-                var access = ClusterFirewallRules.Access(read.State, wilcoAddress.Current);
+                var access = ClusterFirewallRules.Access(read.State, wilcoAddress.For(datacenterId));
                 if (access.WilcoAddress is null)
                     throw ApiException.InvalidState(Messages.Firewall_Lockout_NoAddress);
                 var rules = read.State.Rules;
@@ -182,7 +184,7 @@ internal sealed partial class ClusterFirewallService(
             },
             async (writer, read, token) =>
             {
-                var missing = ClusterFirewallRules.AccessRules(ClusterFirewallRules.Access(read.State, wilcoAddress.Current));
+                var missing = ClusterFirewallRules.AccessRules(ClusterFirewallRules.Access(read.State, wilcoAddress.For(datacenterId)));
                 if (missing.Count == 0)
                     throw ApiException.InvalidState(Messages.Firewall_AccessPresent);
                 // Inserted at the top one by one: the last one sent is the first.
@@ -313,12 +315,12 @@ internal sealed partial class ClusterFirewallService(
         {
             var plan = FirewallProfileRules.Plan(read.State.Rules, profiles);
             return new FirewallProfileTargetRead(read.State.Enabled, read.State.PolicyIn, read.PolicyOut, plan,
-                ClusterFirewallRules.Lockout(read.State, ClusterAfter(read, plan, profiles), wilcoAddress.Current));
+                ClusterFirewallRules.Lockout(read.State, ClusterAfter(read, plan, profiles), wilcoAddress.For(datacenter.Id)));
         }
 
         var host = await ReadNodeAsync(datacenter, node, ct);
         var nodePlan = FirewallProfileRules.Plan(host.Rules, profiles);
-        return new FirewallProfileTargetRead(host.Enabled, read.State.PolicyIn, read.PolicyOut, nodePlan, NodeLockout(read, host, nodePlan, profiles));
+        return new FirewallProfileTargetRead(host.Enabled, read.State.PolicyIn, read.PolicyOut, nodePlan, NodeLockout(wilcoAddress.For(datacenter.Id), read, host, nodePlan, profiles));
     }
 
     public async Task<string?> ApplyProfilesAsync(string datacenterId, string? node, IReadOnlyList<FirewallProfileResolved> profiles, AppUser user,
@@ -337,7 +339,7 @@ internal sealed partial class ClusterFirewallService(
                 {
                     var plan = FirewallProfileRules.Plan(read.State.Rules, profiles);
                     var options = ClusterOptions(new FirewallProfileTargetRead(read.State.Enabled, read.State.PolicyIn, read.PolicyOut, plan, null), profiles);
-                    await WriteProfileRulesAsync(writer, Root, plan, read.Digest, options, token);
+                    await WriteProfileRulesAsync(writer, Root, read.State.Rules, plan, options, token);
                 }, ct, action: AuditActions.FirewallProfileApply);
             return dto.OperationNumber;
         }
@@ -354,12 +356,12 @@ internal sealed partial class ClusterFirewallService(
             var enable = profiles.Any(p => p.EnableFirewall) && !host.Enabled;
             if (plan.RulesUnchanged && !enable)
                 return null;
-            if (NodeLockout(read, host, plan, profiles) is { } refusal)
+            if (NodeLockout(wilcoAddress.For(datacenter.Id), read, host, plan, profiles) is { } refusal)
                 throw ApiException.InvalidState(refusal);
             // A node has no policies of its own (set at the datacenter): only the activation is set. Automatic rollback set on the node.
             List<KeyValuePair<string, string?>> options = enable ? [new("enable", "1")] : [];
             await guard.RunAsync(datacenter, user, [node], details,
-                () => WriteProfileRulesAsync(clients.CreateWriter(datacenter, user), $"nodes/{E(node)}/firewall", plan, host.Digest, options, ct), ct);
+                writer => WriteProfileRulesAsync(writer, $"nodes/{E(node)}/firewall", host.Rules, plan, options, ct), ct);
             var number = await audit.LogAsync(user, AuditActions.FirewallProfileApply, AuditEntityTypes.Node, node, context with { Duration = stopwatch.Elapsed });
             logger.LogInformation("Pare-feu de {Node} ({Datacenter}) : {Details} par {User}", node, datacenter.Name, details, user.Email);
             return number;
@@ -374,26 +376,38 @@ internal sealed partial class ClusterFirewallService(
     }
 
     /// <summary>
-    ///     Write of a plan: marked rules removed from the highest position to the lowest (version read sent with the first: refusal
-    ///     if the file has changed), profile rules inserted at the top, from the last to the first, then options set. Options
-    ///     last: the policy cuts nothing before the rules that open are in place, and writing them no longer changes the file
-    ///     version before the removal (one version for the whole cluster.fw on the fake Proxmox: refusal).
+    ///     Write of a plan made from <paramref name="rules" />: profile rules inserted at the top, from the last to the first, then the old marked
+    ///     rules removed, then options set. New rules first: a write that stops halfway leaves both, never a target without its rules (applied
+    ///     again, the marked ones are cleaned up). The list is read again before the first write and before each removal, its version sent
+    ///     along: another list than the expected one and nothing more is removed, the positions no longer being those of the plan. Options last:
+    ///     the policy cuts nothing before the rules that open are in place.
     /// </summary>
-    internal static async Task WriteProfileRulesAsync(ProxmoxClient writer, string root, FirewallProfilePlan plan, string? digest,
+    internal static async Task WriteProfileRulesAsync(ProxmoxClient writer, string root, IReadOnlyList<FirewallRuleDto> rules, FirewallProfilePlan plan,
         IReadOnlyList<KeyValuePair<string, string?>> options, CancellationToken ct)
     {
-        var first = true;
-        foreach (var pos in plan.Deletes)
-        {
-            var query = first && digest is { Length: > 0 } ? new Dictionary<string, string?> { ["digest"] = digest } : null;
-            await writer.DeleteAsync($"{root}/rules/{Pos(pos)}", query, ct);
-            first = false;
-        }
-
+        var expected = rules.Select((r, i) => r with { Pos = i }).ToList();
+        if (!plan.RulesUnchanged)
+            await ExpectAsync(0);
         foreach (var rule in plan.Adds.Reverse())
             await writer.PostAsync($"{root}/rules", ClusterFirewallRules.Form(rule, null), ct);
+        foreach (var pos in plan.Deletes)
+        {
+            await writer.DeleteAsync($"{root}/rules/{Pos(pos + plan.Adds.Count)}", DigestQuery(await ExpectAsync(plan.Adds.Count)), ct);
+            expected.RemoveAt(expected.FindIndex(r => r.Pos == pos));
+        }
+
         if (options.Count > 0)
             await writer.PutAsync($"{root}/options", options, ct);
+
+        // The rules of the plan are still there, moved down by the ones just added; returns the version read.
+        async Task<string?> ExpectAsync(int added)
+        {
+            var json = await writer.GetAsync<JsonElement>($"{root}/rules", ct: ct);
+            var now = ClusterFirewallParsers.Rules(json);
+            if (now.Count != expected.Count + added || !now.Skip(added).Select(r => r with { Pos = 0 }).SequenceEqual(expected.Select(r => r with { Pos = 0 })))
+                throw ApiException.Conflict(Messages.Firewall_Changed);
+            return ClusterFirewallParsers.Digest(json, default);
+        }
     }
 
     /// <summary>Datacenter options to change: activation, input and output policies set by the profiles and different.</summary>
@@ -421,13 +435,13 @@ internal sealed partial class ClusterFirewallService(
     ///     Refusal of a profile plan on a node: wilco's access cut as is, or the day the datacenter firewall (off or not) and
     ///     that of the node are turned on; null: nothing to object.
     /// </summary>
-    private string? NodeLockout(FirewallRead read, NodeFirewall host, FirewallProfilePlan plan, IReadOnlyList<FirewallProfileResolved> profiles)
+    private static string? NodeLockout(string? ownAddress, FirewallRead read, NodeFirewall host, FirewallProfilePlan plan, IReadOnlyList<FirewallProfileResolved> profiles)
     {
         var (before, after) = NodeStates(read, host, plan, profiles);
-        if (ClusterFirewallRules.Lockout(before, after, wilcoAddress.Current) is { } refusal)
+        if (ClusterFirewallRules.Lockout(before, after, ownAddress) is { } refusal)
             return refusal;
         var lit = read.State with { Enabled = true };
-        return ClusterFirewallRules.Lockout(ClusterFirewallRules.NodeState(lit, true, host.Rules), ClusterFirewallRules.NodeState(lit, true, plan.Result), wilcoAddress.Current);
+        return ClusterFirewallRules.Lockout(ClusterFirewallRules.NodeState(lit, true, host.Rules), ClusterFirewallRules.NodeState(lit, true, plan.Result), ownAddress);
     }
 
     /// <summary>
@@ -460,6 +474,10 @@ internal sealed partial class ClusterFirewallService(
 
     // ------------------------------------------------------------------ common core
 
+    /// <summary>Version of the list read by the caller, required for a rule designated by its position: without it, another rule may be there by now.</summary>
+    internal static string ReadVersion(string? digest) =>
+        string.IsNullOrWhiteSpace(digest) ? throw ApiException.Validation(Messages.Firewall_NoVersion) : digest.Trim();
+
     /// <summary>
     ///     A change: firewall read again, version compared with the one the screen read (<paramref name="digest" />, refusal if the list has
     ///     changed), audit detail taken from the state read (<paramref name="describe" />: the rule before and after), resulting state evaluated
@@ -489,13 +507,14 @@ internal sealed partial class ClusterFirewallService(
             var state = simulate(read);
             if (after is not null)
                 state = after(state);
-            if (ClusterFirewallRules.Lockout(read.State, state, wilcoAddress.Current) is { } refusal)
+            if (ClusterFirewallRules.Lockout(read.State, state, wilcoAddress.For(datacenter.Id)) is { } refusal)
                 throw ApiException.InvalidState(refusal);
             if (check is not null)
                 await check(read, ct);
+            await ownVm.CheckClusterAsync(datacenter, read.State, state, ct);
             // cluster.fw is read by every node: automatic rollback set on all the online ones.
             await guard.RunAsync(datacenter, user, await GuardNodesAsync(datacenter, ct), context.Details ?? details,
-                () => write(clients.CreateWriter(datacenter, user), read, ct), ct);
+                writer => write(writer, read, ct), ct);
             number = await audit.LogAsync(user, action, AuditEntityTypes.Datacenter, datacenter.Id, context with { Duration = stopwatch.Elapsed });
             logger.LogInformation("Pare-feu de {Datacenter} : {Details} par {User}", datacenter.Name, details, user.Email);
         }
@@ -593,13 +612,14 @@ internal sealed partial class ClusterFirewallService(
         await Task.WhenAll(optionsTask, rulesTask, setsTask, aliasesTask, groupsTask, networkTask, cephTask, macrosTask, flowsTask, linksTask);
         var cephNetworks = cephTask.Result ? await CephNetworksAsync(reader, nodes, ct) : ([], []);
 
-        var sets = await Task.WhenAll(ClusterFirewallParsers.Names(setsTask.Result, "name").Select(async s => new FirewallIpSetDto
+        var parallel = settings.GetInteger(ReseauSettings.ParallelReads);
+        var sets = await BoundedReads.WhenAllAsync([.. ClusterFirewallParsers.Names(setsTask.Result, "name")], parallel, async s => new FirewallIpSetDto
         {
             Name = s.Name, Comment = s.Comment,
             Entries = ClusterFirewallParsers.Entries(await reader.GetAsync<JsonElement>($"{Root}/ipset/{E(s.Name)}", ct: ct))
-        }));
-        var groups = await Task.WhenAll(ClusterFirewallParsers.Names(groupsTask.Result, "group").Select(async g =>
-            (g.Name, g.Comment, Rules: ClusterFirewallParsers.Rules(await reader.GetAsync<JsonElement>($"{Root}/groups/{E(g.Name)}", ct: ct)))));
+        }, ct);
+        var groups = await BoundedReads.WhenAllAsync([.. ClusterFirewallParsers.Names(groupsTask.Result, "group")], parallel, async g =>
+            (g.Name, g.Comment, Rules: ClusterFirewallParsers.Rules(await reader.GetAsync<JsonElement>($"{Root}/groups/{E(g.Name)}", ct: ct))), ct);
         var (enabled, policyIn, policyOut) = ClusterFirewallParsers.Options(optionsTask.Result);
         var aliases = ClusterFirewallParsers.Aliases(aliasesTask.Result);
         var (nodeAddress, cidrs, interfaces) = networkTask.Result;
@@ -623,7 +643,7 @@ internal sealed partial class ClusterFirewallService(
         var online = nodes.Where(n => n.Online && !string.IsNullOrWhiteSpace(n.Ip)).OrderBy(n => n.Name, StringComparer.Ordinal).ToList();
         if (online.Count == 0)
             return (null, [], null);
-        var read = await Task.WhenAll(online.Select(async node =>
+        var read = await BoundedReads.WhenAllAsync(online, settings.GetInteger(ReseauSettings.ParallelReads), async node =>
         {
             try
             {
@@ -634,7 +654,7 @@ internal sealed partial class ClusterFirewallService(
                 logger.LogInformation("Réseau de {Node} illisible : {Message}", node.Name, ex.Message);
                 return null;
             }
-        }));
+        }, ct);
         // Interfaces of all the nodes (an "-iface" rule is judged against them); an unreadable node: interfaces unknown (caution).
         IReadOnlyList<FirewallInterface>? interfaces = read.Any(r => r is null) ? null
             : [.. read.SelectMany(r => r!).SelectMany(i => new[] { i.Cidr, i.Cidr6 }.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => new FirewallInterface(i.Name, c!)))];
@@ -740,7 +760,7 @@ internal sealed partial class ClusterFirewallService(
         IpSets = read.State.IpSets,
         Aliases = read.State.Aliases,
         Groups = read.Groups,
-        Access = ClusterFirewallRules.Access(read.State, wilcoAddress.Current),
+        Access = ClusterFirewallRules.Access(read.State, wilcoAddress.For(datacenter.Id)),
         Digest = read.Digest,
         LocalNetwork = read.State.LocalNetwork,
         CephRuleMissing = read.HasCeph && ClusterFirewallRules.CephRuleMissing(read.State),

@@ -143,6 +143,13 @@ public static class VulnerabilitiesReportRules
         return [.. guests.Where(g => g.Node is null).Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId }).DistinctBy(t => (t.DatacenterId, t.VmId))];
     }
 
+    /// <summary>Proxmox hosts among the machines, once each: the updates window names them, and never updates them itself.</summary>
+    public static List<GuestRefDto> Hosts(IEnumerable<GuestRefDto> guests)
+    {
+        ArgumentNullException.ThrowIfNull(guests);
+        return [.. guests.Where(g => g.Node is not null).DistinctBy(g => (g.DatacenterId, g.Node)).OrderBy(g => g.Node, StringComparer.Ordinal)];
+    }
+
     /// <summary>"Fix" of the bulk bar greyed out: view as, nothing fixable, Windows and Linux mixed, too many packages; null: enabled.</summary>
     public static string? ResolveBlocked(IReadOnlyList<VulnerableGuestDto> guests, bool viewingAs)
     {

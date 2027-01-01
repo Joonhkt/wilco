@@ -107,7 +107,7 @@ else
 {
     var info = ToolCatalog.Reports.First(r => r.Tab == CurrentTab);
     var detail = CurrentTab == "network" && Sub == "detail";
-    @* Each report on its own page: round back button (sheet-back, like the pages), title, reading time and new reading;
+    @* Each report on its own page: back button (sheet-back, like the pages), title, reading time and new reading;
        then "Only items to handle", "Collapse all" (and "Full detail" for Network). *@
     <div class="reports-head">
         <a class="sheet-back" href="@(detail ? "/reports/network" : "/reports")" title="@(detail ? T("Retour au Réseau") : T("Retour aux rapports"))"

@@ -8,9 +8,10 @@ namespace Wilco.Api.Services;
 /// <summary>
 ///     Console session opened by vncproxy (VNC) or termproxy (terminal), waiting for the browser's WebSocket connection.
 ///     <paramref name="ProxmoxUser" />: account of the terminal authentication ("user:ticket"), empty for VNC.
+///     <paramref name="OperationNumber" />: number of the opening, carried by its stream.
 /// </summary>
 public sealed record ConsoleSession(string Id, string DatacenterId, string GuestPath, int Port, string Ticket, string UserId, DateTimeOffset ExpiresAt,
-    string? ClientCode = null, ConsoleMode Mode = ConsoleMode.Vnc, string ProxmoxUser = "")
+    string? ClientCode = null, ConsoleMode Mode = ConsoleMode.Vnc, string ProxmoxUser = "", string? OperationNumber = null)
 {
     /// <summary>Neither the ticket nor the session identifier (which opens it) is displayed, even in a log.</summary>
     public override string ToString() => $"{nameof(ConsoleSession)} {{ DatacenterId = {DatacenterId}, GuestPath = {GuestPath}, UserId = {UserId}, Ticket = *** }}";
@@ -24,7 +25,7 @@ public interface IConsoleSessionStore
 {
     /// <summary><paramref name="clientCode" />: console opened from a client's page (Support); their rights are rechecked on that client.</summary>
     ConsoleSession Add(string datacenterId, string guestPath, int port, string ticket, string userId, string? clientCode = null,
-        ConsoleMode mode = ConsoleMode.Vnc, string proxmoxUser = "");
+        ConsoleMode mode = ConsoleMode.Vnc, string proxmoxUser = "", string? operationNumber = null);
 
     /// <summary>Removes and returns the session if it exists, has not expired and belongs to this user.</summary>
     ConsoleSession? Take(string id, string userId);
@@ -37,11 +38,11 @@ internal sealed class ConsoleSessionStore(TimeProvider time, ISettingsService se
     private readonly ConcurrentDictionary<string, ConsoleSession> _Sessions = new(StringComparer.Ordinal);
 
     public ConsoleSession Add(string datacenterId, string guestPath, int port, string ticket, string userId, string? clientCode = null,
-        ConsoleMode mode = ConsoleMode.Vnc, string proxmoxUser = "")
+        ConsoleMode mode = ConsoleMode.Vnc, string proxmoxUser = "", string? operationNumber = null)
     {
         Purge();
         var session = new ConsoleSession(Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant(), datacenterId, guestPath, port, ticket,
-            userId, time.GetUtcNow() + Lifetime, clientCode, mode, proxmoxUser);
+            userId, time.GetUtcNow() + Lifetime, clientCode, mode, proxmoxUser, operationNumber);
         _Sessions[session.Id] = session;
         return session;
     }

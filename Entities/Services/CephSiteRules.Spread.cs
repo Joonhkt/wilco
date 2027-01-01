@@ -137,6 +137,8 @@ public static partial class CephSiteRules
             return Messages.CephFix_SpreadNothing;
         if (HealthReasons(overview) is { Count: > 0 } reasons)
             return F(Messages.CephFix_SpreadRefused, string.Join(Words.Semicolon, reasons));
+        if (CephHealthFixRules.MinAboveCopies(plan.Pools, overview.Pools) is { } single)
+            return single;
         if (plan.Pools.Any(p => IsOwnRule(p.Rule)) && Validate(new CephSitesRequest(), overview.Hosts, overview.Pools) is { } error)
             return error;
         var sites = Nodes(overview.Hosts).Where(h => h.Site is not null).GroupBy(h => h.Site!, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToList();

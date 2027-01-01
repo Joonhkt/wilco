@@ -39,7 +39,7 @@ public sealed partial class GettingStartedCardTests
         Assert.Multiple(() =>
         {
             Assert.That(volumes, Is.Not.Empty);
-            Assert.That(volumes.Where(v => !section.Contains('`' + v + '`', StringComparison.Ordinal)), Is.Empty, "un volume du compose manque dans l'aide");
+            Assert.That(volumes.Where(v => !section.Contains($"`{v}`", StringComparison.Ordinal) && !section.Contains($"`{v}.tgz`", StringComparison.Ordinal)), Is.Empty, "un volume du compose manque dans l'aide");
         });
     }
 

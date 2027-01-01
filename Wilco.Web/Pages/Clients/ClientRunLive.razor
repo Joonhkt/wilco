@@ -24,8 +24,8 @@
             </span>
             <div class="run-live-title">
                 <div class="run-live-label">@run.Label</div>
-                <div class="run-live-meta" title="@(T("Tâche Semaphore n° {0}, lancée le {1} par {2}", run.TaskId, DisplayFormat.DateTime(run.StartedAt), run.User))">
-                    @T("n° {0}", run.TaskId) · @run.User · @TaskDisplay.Start(run.StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)
+                <div class="run-live-meta" title="@(run.TaskId > 0 ? T("Tâche Semaphore n° {0}, lancée le {1} par {2}", run.TaskId, DisplayFormat.DateTime(run.StartedAt), run.User) : run.Message)">
+                    @(run.TaskId > 0 ? T("n° {0}", run.TaskId) + " · " : "")@run.User · @TaskDisplay.Start(run.StartedAt, DateTimeOffset.UtcNow, TimeZoneInfo.Local)
                 </div>
             </div>
             <span class="run-live-elapsed" title="@(T("{0} · durée", ConnectorText.TaskStatus(run.Status)))">@JobRules.Elapsed(run.StartedAt, run.EndedAt, DateTimeOffset.UtcNow)</span>
@@ -155,7 +155,7 @@
         _Stopping = true;
         var confirm = new ConfirmDialogRequest(T("Arrêter « {0} »", run.Label), T("Demander à Semaphore d'arrêter la tâche n° {0} de {1}, lancée par {2}. Ce qui est déjà fait n'est pas défait.", run.TaskId, run.ClientName, run.User), T("Arrêter"), Danger: true,
             Target: new OperationTarget(Datacenter, $"{run.ClientName} ({run.ClientCode})", Client: run.ClientCode,
-                ArmingRequired: ClientOperationRules.StopRequiresArming(run.Kind)),
+                ArmingRequired: ClientOperationRules.StopRequiresArming(run.Kind), Passkey: PasskeyPlan.ForAudit(AuditActions.ClientRunStop)),
             Icon: CommandIcons.Shutdown);
         await _Runner.RunClientAsync(confirm, () => ApiClient.StopClientRunAsync(Code, run.Id), T("Arrêt de {0}", run.Label));
         _Stopping = false;

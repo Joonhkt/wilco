@@ -44,6 +44,7 @@ public sealed class HealthFixNoeudTests
             ("NodeOffline_WhenTheNodeIsMissingFromTheProxmoxList_ShouldRefuseThePowerCycle", NodeOffline_WhenTheNodeIsMissingFromTheProxmoxList_ShouldRefuseThePowerCycle),
             ("SystemDiskClean_WhenTheNodeIsMute_ShouldBlockAndNeverRunAlone", SystemDiskClean_WhenTheNodeIsMute_ShouldBlockAndNeverRunAlone),
             ("NodeOffline_WhenThePowerCanBeSwitchedOn_ShouldPowerOnThroughTheService", NodeOffline_WhenThePowerCanBeSwitchedOn_ShouldPowerOnThroughTheService),
+            ("NodeOffline_WhenTheNodeIsInMaintenance_ShouldNotOfferToPowerItOn", NodeOffline_WhenTheNodeIsInMaintenance_ShouldNotOfferToPowerItOn),
             ("NodeLoadMigrate_WhenNoTargetHasRoom_ShouldBlockAndNeverMigrate", NodeLoadMigrate_WhenNoTargetHasRoom_ShouldBlockAndNeverMigrate),
             ("NodeLoadMigrate_WhenTheHeaviestHasNoRoom_ShouldOfferTheNextGuestThatFits", async () =>
             {
@@ -99,7 +100,7 @@ public sealed class HealthFixNoeudTests
             context = context with { Finding = context.Finding with { Key = "pbs1|entry-point|b" } };
 
             var diagnosis = await fix.DiagnoseAsync(context, CancellationToken.None);
-            await fix.ApplyAsync(context, CancellationToken.None);
+            await fix.ApplyShownAsync(context);
 
             Assert.That(diagnosis.Blocker, Is.Null);
             Assert.That(diagnosis.Gesture, Is.EqualTo("Mettre en pause l'URL"));
@@ -373,6 +374,21 @@ public sealed class HealthFixNoeudTests
             Assert.That((await fix.DiagnoseAsync(Context("node-peak-disk", "n1"), CancellationToken.None)).Blocker, Is.Not.Null);
             Assert.That(fix.IsSafeAuto, Is.False);
             Assert.That(async () => await fix.ApplyAsync(Context("node-peak-disk", "n1"), CancellationToken.None), Throws.InstanceOf<Wilco.Api.Exceptions.ApiException>());
+        }
+
+        async Task NodeOffline_WhenTheNodeIsInMaintenance_ShouldNotOfferToPowerItOn()
+        {
+            var hardware = Substitute.For<INodeHardwareService>();
+            hardware.GetAsync("dc1", "n1", Arg.Any<CancellationToken>()).Returns(new NodeHardwareDto
+            {
+                Card = new ManagementCardDto { DatacenterId = "dc1", Node = "n1", Address = "10.0.0.1", Username = "u" }, Read = true, CanPowerOn = true, Maintenance = "Maintenance of n1"
+            });
+            var fix = new NodeOfflineFix(hardware, Substitute.For<IInventoryService>());
+            var diagnosis = await fix.DiagnoseAsync(Context("node-offline", "n1"), CancellationToken.None);
+            Assert.That(diagnosis.Gesture, Is.Null);
+            Assert.That(diagnosis.Blocker, Does.Contain("Maintenance of n1"));
+            Assert.That(async () => await fix.ApplyAsync(Context("node-offline", "n1"), CancellationToken.None), Throws.InstanceOf<ApiException>());
+            await hardware.DidNotReceiveWithAnyArgs().PowerOnAsync(default!, default!, default!, default);
         }
 
         async Task NodeOffline_WhenThePowerCanBeSwitchedOn_ShouldPowerOnThroughTheService()

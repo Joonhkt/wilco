@@ -60,6 +60,10 @@ public partial interface IProxmoxApiClient
     Task<ApiResponse<NodeSshStatusDto>> CreateNodeSshKeyAsync(CancellationToken ct = default);
     Task<ApiResponse<bool>> DeleteNodeSshKeyAsync(CancellationToken ct = default);
     Task<ApiResponse<bool>> ForgetNodeSshHostAsync(string datacenterId, string node, CancellationToken ct = default);
+
+    /// <summary>The person compared this fingerprint of a node or a PBS: the changes may go through the key.</summary>
+    Task<ApiResponse<bool>> ConfirmNodeSshHostAsync(string datacenterId, string node, string fingerprint, CancellationToken ct = default);
+
     Task<ApiResponse<NodeSshTestDto>> TestNodeSshAsync(string datacenterId, string node, CancellationToken ct = default);
 
     /// <summary>Replaces the maintenance script of a joined node or PBS with the application's one (arming required).</summary>

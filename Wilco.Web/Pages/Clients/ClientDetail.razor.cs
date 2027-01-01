@@ -395,7 +395,8 @@ public sealed partial class ClientDetail
         _Busy = true;
         var result = await _Runner.RunClientAsync(
             new ConfirmDialogRequest($"{title} — {name}", message, confirm, Danger: danger,
-                Target: new OperationTarget(d.Datacenter, $"{name} ({d.Client.Code})", Client: d.Client.Code), Icon: icon,
+                Target: new OperationTarget(d.Datacenter, $"{name} ({d.Client.Code})", Client: d.Client.Code,
+                    Passkey: PasskeyPlan.ForClientAction(action, d.Vms)), Icon: icon,
                 HeavyTargetName: retype ? d.Client.Code : null, Notice: MaintenanceNotice()),
             () => _Api.RunClientActionAsync(d.Client.Code, action, retype ? d.Client.Code : null), title);
         _Busy = false;
@@ -419,11 +420,13 @@ public sealed partial class ClientDetail
             new ConfirmDialogRequest(T("Supprimer la fiche {0}", DisplayFormat.Of(name)),
                 T("La fiche disparaît du registre avec ses tâches, ses liens de partenaire et les droits donnés sur ce client (le journal d'audit en garde la trace). Rien n'est touché dans Proxmox ni dans Semaphore. Refusé si le client a été déployé ou si son pool contient une machine."),
                 T("Supprimer"), Danger: true, HeavyTargetName: name,
-                Target: new OperationTarget(d.Datacenter, $"{name} ({d.Client.Code})", Client: d.Client.Code), Icon: CommandIcons.Delete),
+                Target: new OperationTarget(d.Datacenter, $"{name} ({d.Client.Code})", Client: d.Client.Code,
+                    Passkey: PasskeyPlan.ForAudit(AuditActions.ClientDelete)), Icon: CommandIcons.Delete),
             () => _Api.DeleteClientSheetAsync(d.Client.Code, name), T("Suppression de la fiche {0}", DisplayFormat.Of(name)),
             T("Fiche {0} supprimée.", DisplayFormat.Of(name)), retryable: false);
         _Busy = false;
-        if (result is null)
+        // Another client opened during the deletion: the person stays there (a page already without its client goes back to the list).
+        if (result is null || _Disposed || (_Detail is { } shown && shown.Client.Code != d.Client.Code))
             return;
         _Navigation.NavigateTo(AppLinks.ClientsRegistry);
     }
@@ -494,7 +497,8 @@ public sealed partial class ClientDetail
         _Checking = true;
         var result = await _Runner.RunClientAsync(
             new ConfirmDialogRequest($"{title} — {d.Client.Name}", message, T("Lancer"),
-                Target: new OperationTarget(d.Datacenter, T("{0} ({1}) · pare-feu", d.Client.Name, d.Client.Code), Client: d.Client.Code), Icon: CommandIcons.Start,
+                Target: new OperationTarget(d.Datacenter, T("{0} ({1}) · pare-feu", d.Client.Name, d.Client.Code), Client: d.Client.Code,
+                    Passkey: PasskeyPlan.ForAudit(AuditActions.ClientCheck)), Icon: CommandIcons.Start,
                 Notice: MaintenanceNotice()),
             () => _Api.CheckClientAsync(d.Client.Code, scope), title);
         _Checking = false;

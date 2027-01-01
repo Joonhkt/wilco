@@ -40,7 +40,10 @@ public sealed class QemuGaRulesTests
 
     private string Path(string name) => System.IO.Path.Combine(_Dir, name);
 
-    /// <summary>Runs the script (sh, on standard input) on this file; returns its output and exit code.</summary>
+    /// <summary>
+    ///     Runs the script (sh, on standard input) on this file; returns its output and exit code. The notices of awk itself are left out: recent
+    ///     versions of gawk say that an escape of the program is needless, which changes nothing in what the script does.
+    /// </summary>
     private static (int Code, string Output) Run(string script, string file)
     {
         var info = new ProcessStartInfo("sh") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -49,7 +52,8 @@ public sealed class QemuGaRulesTests
         using var process = Process.Start(info)!;
         process.StandardInput.Write(script);
         process.StandardInput.Close();
-        var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        var output = process.StandardOutput.ReadToEnd()
+                     + string.Join('\n', process.StandardError.ReadToEnd().Split('\n').Where(l => !l.StartsWith("awk: ", StringComparison.Ordinal)));
         Assert.That(process.WaitForExit(20000), Is.True, "le script ne rend pas la main");
         return (process.ExitCode, output);
     }

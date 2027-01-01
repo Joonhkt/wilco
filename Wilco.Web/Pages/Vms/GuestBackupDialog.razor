@@ -4,8 +4,8 @@
 
 @*
     "New backup" window: storage as squares (the datacenter default preselected), mode as
-    pills, compression (file storage only), notes, protected; "Back up" launches vzdump (confirmation, without arming except in stop mode:
-    ArmingExemptions allow list of the API).
+    pills, compression (file storage only), notes, protected; "Back up" launches vzdump (confirmation, without arming except in stop mode, or
+    when the storage is full: "Back up and prune" then erases old backups; ArmingExemptions allow list of the API).
 *@
 <DetailDialog @ref="_Dialog" Title="@T("Nouvelle sauvegarde")" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
     <ChildContent>
@@ -31,6 +31,10 @@
             else if (Data.Storages.FirstOrDefault(s => s.Storage == _Storage)?.OwnerWarning is { } owner)
             {
                 <span class="text-danger small"><i class="bi bi-exclamation-octagon"></i> @owner</span>
+            }
+            else if (Full is { } full)
+            {
+                <span class="text-warning small"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @T("Maximum atteint pour cette VM ({0}) : purger efface les plus anciennes, selon la rétention du stockage", full)</span>
             }
             else if (Data.ConfiguredStorage is { } configured && configured != Data.DefaultStorage && Data.DefaultSource != BackupDefaultSource.ScheduledJob)
             {
@@ -67,7 +71,7 @@
             </div>
             <label class="vmx-check" title="@T("Ni purgée par la rétention, ni supprimée")"><input type="checkbox" class="form-check-input" @bind="_Protected"/> @T("Protégée")</label>
             <ApiErrorAlert Error="_ActionError"/>
-            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), ArmingRequired: _Mode == BackupMode.Stop, Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Backup))"
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), ArmingRequired: _Mode == BackupMode.Stop || Full is not null, Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.Backup))"
                                  ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </ChildContent>
@@ -80,19 +84,22 @@
         }
         else if (_BusyMessage is not null || Locked)
         {
+            // A button of its own for "and prune" (@key): a click sent before it was displayed keeps the meaning of the previous one.
+            var prune = Full is not null;
             @* Busy VM: "Queue" here, without a window on top; only one pending action per VM. *@
             <span class="vm-dialog-busy" role="status">@(_BusyMessage ?? GuestLockRules.Tooltip)</span>
-            <button type="button" class="btn btn-secondary vm-dialog-primary" disabled="@(string.IsNullOrEmpty(_Storage) || _Access.IsViewingAs || _Busy || !_Ready)"
-                    @onclick="QueueAsync">
+            <button type="button" @key="prune" class="btn btn-secondary vm-dialog-primary" disabled="@(string.IsNullOrEmpty(_Storage) || _Access.IsViewingAs || _Busy || !_Ready)"
+                    @onclick="() => QueueAsync(prune)">
                 <i class="bi bi-archive" aria-hidden="true"></i> @T("Ajouter à la suite")
             </button>
         }
         else
         {
+            var prune = Full is not null;
             <DisabledReason Reason="@BackupBlocker" Above="true">
-                <button type="button" class="btn btn-cmd @(_Mode == BackupMode.Stop ? "btn-danger" : "btn-primary") vm-dialog-primary"
-                        disabled="@(BackupBlocker is not null || _Busy)" @onclick="BackupAsync">
-                    <i class="bi bi-archive" aria-hidden="true"></i> @T("Sauvegarder")
+                <button type="button" @key="prune" class="btn btn-cmd @(_Mode == BackupMode.Stop || Full is not null ? "btn-danger" : "btn-primary") vm-dialog-primary"
+                        disabled="@(BackupBlocker is not null || _Busy)" @onclick="() => BackupAsync(prune)">
+                    <i class="bi bi-archive" aria-hidden="true"></i> @(Full is null ? T("Sauvegarder") : T("Sauvegarder et purger"))
                 </button>
             </DisabledReason>
         }
@@ -172,13 +179,22 @@
     [Parameter]
     public ActionStepKind ScheduledKind { get; set; } = ActionStepKind.Backup;
 
+    // Each opening takes a number: the end of a backup sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
+    /// <summary>Maximum of the chosen storage, reached for this VM. A scheduled step never prunes: the storage may have room by then.</summary>
+    private int? Full => ScheduleMode ? null : Data.Storages.FirstOrDefault(s => s.Storage == _Storage)?.Full;
+
     private bool IsPbs => Data.Storages.FirstOrDefault(s => s.Storage == _Storage)?.Type == "pbs";
 
     /// <summary>Opens the window: storage of the scheduled task, otherwise datacenter default, if they are on this node, otherwise the only PBS, otherwise the first one (API rule).</summary>
     public async Task ShowAsync()
     {
+        _Openings.Next();
+        _ActionError = null;
         _Storage = Data.DefaultStorage ?? Data.Storages.FirstOrDefault()?.Storage ?? "";
-        (_Mode, _Compression, _Notes, _Protected, _Busy, _BusyMessage) = (Data.DefaultMode, Data.DefaultCompression, "", false, false, null);
+        _Busy = false;
+        (_Mode, _Compression, _Notes, _Protected, _BusyMessage) = (Data.DefaultMode, Data.DefaultCompression, "", false, null);
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
@@ -192,24 +208,38 @@
         + (s.Storage == Data.DefaultStorage ? $" · {BackupStorageChooser.SourceLabel(Data.DefaultSource)}" : "");
 
     private Func<Task<ApiResponse<OperationResult>>> Call => () => _Api.BackupAsync(Datacenter.Id, Guest.Summary.VmId,
-        new BackupRequest { Storage = _Storage, Mode = _Mode, Compression = _Compression, Notes = _Notes, Protected = _Protected });
+        new BackupRequest { Storage = _Storage, Mode = _Mode, Compression = _Compression, Notes = _Notes, Protected = _Protected, Prune = Full is not null });
 
-    private async Task BackupAsync()
+    /// <param name="prune">What the button clicked said: the oldest backups only go when it was "Back up and prune".</param>
+    private async Task BackupAsync(bool prune)
     {
+        if (_Busy || BackupBlocker is not null || prune != (Full is not null))
+            return;
+
         _Busy = true;
         _ActionError = null;
-        var result = await _Runner.RunInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), message => _BusyMessage = message, error => _ActionError = error);
+        var opening = _Openings.Current;
+        var result = await _Runner.RunInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), message => _BusyMessage = _Openings.IsCurrent(opening) ? message : _BusyMessage,
+            error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Busy = false;
         if (result is not null && _Dialog is not null)
             await _Dialog.CloseAsync();
     }
 
     /// <summary>"Queue": the backup waits for the end of the current task, in a job (banner, in yellow).</summary>
-    private async Task QueueAsync()
+    private async Task QueueAsync(bool prune)
     {
+        if (_Busy || BackupBlocker is not null || prune != (Full is not null))
+            return;
+
         _Busy = true;
         _ActionError = null;
-        var result = await _Runner.RunQueuedInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), error => _ActionError = error);
+        var opening = _Openings.Current;
+        var result = await _Runner.RunQueuedInFormAsync(Call, T("Sauvegarde — {0}", Guest.Summary.Name), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Busy = false;
         if (result is not null && _Dialog is not null)
             await _Dialog.CloseAsync();

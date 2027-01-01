@@ -77,8 +77,10 @@ internal static class ProvisionnementPaths
         return mode && ProxmoxIdentityRules.IsPersonAclUser(compte) && ProxmoxIdentityRules.IsPersonAcl(chemin, role);
     }
 
+    // ";" also separates parameters for Proxmox: a second one would hide in the value of the first.
     private static bool RequeteDeLecturePermise(string requete) =>
-        requete.Split('&', StringSplitOptions.RemoveEmptyEntries).All(champ => Uri.UnescapeDataString(champ.Split('=', 2)[0]) == "full");
+        !requete.Contains(';', StringComparison.Ordinal)
+        && requete.Split('&', StringSplitOptions.RemoveEmptyEntries).All(champ => Uri.UnescapeDataString(champ.Split('=', 2)[0]) == "full");
 
     private static bool EstDuRealm(string userId) => userId.EndsWith("@" + ProxmoxIdentityRules.Realm, StringComparison.Ordinal);
 

@@ -28,6 +28,7 @@ public sealed class ConnecteurEcransMarkupTests
         Assert.Multiple(() =>
         {
             Assert.That(fenetre, Does.Contain("ConnecteurEnrolRules.Fini(_Etat?.Etat)"));
+            Assert.That(fenetre, Does.Contain("ConnecteurEnrolRules.EstCelui(_Cree?.Id, c.Id)"));
             Assert.That(fenetre, Does.Contain("while (!ct.IsCancellationRequested && !_Lie && !_Fini)"));
             Assert.That(fenetre, Does.Contain("else if (!_Lie && !_Fini && _PasskeyRequise)"));
             Assert.That(fenetre, Does.Contain("else if (!_Lie && !_Fini)"));
@@ -54,6 +55,14 @@ public sealed class ConnecteurEcransMarkupTests
     [TestCase(null, false)]
     public void Cancelled_OrRevoked_ShouldEndTheFollowUp(string? etat, bool fini) =>
         Assert.That(global::Entities.Services.ConnecteurEnrolRules.Fini(etat), Is.EqualTo(fini));
+
+    [TestCase("prod-3-a1b2c3", "prod-3-a1b2c3", true)]
+    [TestCase("prod-3-a1b2c3", "prod-3-a1b2c3-958d6b3229552c28", true)]
+    [TestCase("prod-3-a1b2c3", "prod-3-a1b2c4-958d6b3229552c28", false)]
+    [TestCase("prod-3-a1b2c3", "prod-3-a1b2c34", false)]
+    [TestCase(null, "prod-3-a1b2c3", false)]
+    public void EstCelui_WhenLinked_ShouldFollowTheNumberThatEndsWithItsMark(string? cree, string id, bool attendu) =>
+        Assert.That(global::Entities.Services.ConnecteurEnrolRules.EstCelui(cree, id), Is.EqualTo(attendu));
 
     [Test]
     public void ReloadGate_WhenARequestArrivesDuringARead_ShouldReadOnceMore()

@@ -1,6 +1,9 @@
 ﻿/* VM page: header on the common template of the pages (sheet-* from proxmox.css: identity, lock banner,
    power as large na-btn buttons), then the tabs (DetailTabs component). Tokens from theme.css / wilco.css only. */
 
+/* Windows of the page: only there to follow the VM shown, without a box of its own in the layout. */
+.vm-dialogs { display: contents; }
+
 /* ------------------------------------------------------------------ Header */
 
 /* State pill (sheet-chip): light background of the state color, solid dot in front. */
@@ -205,7 +208,7 @@ button.vm-head-card:not(:disabled):hover { background: var(--bg-hover); }
 .vm-client-chip { color: var(--pill-active-text, var(--primary)); background: var(--primary-light); text-decoration: none; }
 .vm-client-chip:hover { color: var(--primary); text-decoration: none; filter: brightness(0.97); }
 
-/* Page embedded in the Inventory (trial views): "Expand", a round button like the ✕ (without its drop-down label). */
+/* Page embedded in the Inventory (trial views): "Expand", a button like the back one (without its drop-down label). */
 .vm-embed-expand {
     display: inline-flex;
     flex: none;
@@ -215,7 +218,7 @@ button.vm-head-card:not(:disabled):hover { background: var(--bg-hover); }
     height: 44px;
     padding: 0;
     border: 1px solid var(--border-color);
-    border-radius: 50%;
+    border-radius: var(--radius-10);
     background: var(--bg-card);
     color: var(--text-primary);
     font-size: 1rem;

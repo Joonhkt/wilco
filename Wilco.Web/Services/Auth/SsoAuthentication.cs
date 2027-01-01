@@ -76,9 +76,19 @@ internal static class SsoAuthentication
                 return Results.Redirect(LocalAuthentication.LoginPath);
             var access = await accounts.AccessAsync(subject, context.User.FindFirst("preferred_username")?.Value ?? subject, context.RequestAborted,
                 context.User.FindFirst(SignInRules.SourceClaim)?.Value);
+            if (access is not null)
+                sessions.Record(subject, access);
+            // Account disabled, or password changed since this sign-in: the session closes, as at each reading of the account; it never takes
+            // the new date of the password here.
+            if (access is not null && (!access.Active
+                || LocalLoginRules.PasswordChangedSince(context.User.FindFirst(LocalAuthentication.PasswordStampClaim)?.Value, access.PasswordStamp)))
+            {
+                await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return Results.Redirect(LocalAuthentication.LoginPath);
+            }
+
             if (access is { Grants.Count: > 0 })
             {
-                sessions.Record(subject, access);
                 await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, LocalAuthentication.WithAccess(context.User, access, time.GetUtcNow()));
                 return Results.LocalRedirect("/");
             }

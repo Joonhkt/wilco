@@ -29,7 +29,7 @@ internal static class AuditCsv
             AppendLine(builder,
             [
                 e.Timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), e.UserEmail, e.Action, AuditDisplay.EntryLabel(e), e.EntityType,
-                e.EntityId, e.EntityName, e.DatacenterName, e.Success ? "OK" : "Erreur", e.TaskStatus,
+                e.EntityId, e.EntityName, e.DatacenterName, AuditDisplay.StatusLabel(AuditDisplay.Status(e)), e.TaskStatus,
                 e.DurationMs.ToString(CultureInfo.InvariantCulture), e.IpAddress, e.Details, e.OperationNumber, e.Upid, e.CorrelationId
             ]);
         }

@@ -23,11 +23,11 @@ public static partial class BackupExclusionRules
             var volume = value.Split(',')[0];
             if (type == GuestType.Qemu)
             {
-                if (VmDiskKeyRegex().IsMatch(key) && options.GetValueOrDefault("media") != "cdrom" && volume != "none" && options.GetValueOrDefault("backup") == "0")
+                if (VmDiskKeyRegex().IsMatch(key) && options.GetValueOrDefault("media") != "cdrom" && volume != "none" && options.GetValueOrDefault("backup") is "0" or "no" or "off" or "false")
                     excluded.Add(key);
             }
             else if (MountKeyRegex().IsMatch(key) && volume.Contains(':', StringComparison.Ordinal) && !volume.StartsWith('/')
-                     && options.GetValueOrDefault("backup") != "1")
+                     && options.GetValueOrDefault("backup") is not ("1" or "yes" or "on" or "true"))
                 excluded.Add(key);
         }
 

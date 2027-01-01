@@ -31,7 +31,7 @@ internal static class LocalApiTokens
         });
 
     /// <summary>Technical token of the interface ("service:web", WilcoWeb role) for its calls to the API outside a person's session.</summary>
-    public static string ForWeb(byte[] key, TimeProvider time) => Create(key, "service:web", "web", [UserRoles.WilcoWeb], time.GetUtcNow().UtcDateTime);
+    public static string ForWeb(byte[] key, TimeProvider time) => Create(key, LocalAuth.WebSubject, "web", [UserRoles.WilcoWeb], time.GetUtcNow().UtcDateTime);
 
     private static Dictionary<string, object> Claims(string subject, string name, IEnumerable<string> roles, string? source)
     {
@@ -126,6 +126,30 @@ internal sealed class LocalAccountClient(IHttpClientFactory factory, IOptions<Ui
         catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning(ex, "Connexion de {User} non tracée dans le journal : API injoignable", login);
+        }
+    }
+
+    /// <summary>
+    ///     Sign-out kept by the API, for the restarts of the interface; an unreachable API does not block the sign-out, which then only
+    ///     holds until the next restart (noted in the interface log).
+    /// </summary>
+    public async Task SignOutAsync(string subject, long atMilliseconds, CancellationToken ct)
+    {
+        var token = LocalApiTokens.ForWeb(Key, time);
+        using var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/auth/local/sign-out")
+        {
+            Content = JsonContent.Create(new SignOutEvent { Subject = subject, AtMilliseconds = atMilliseconds })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        try
+        {
+            using var response = await factory.CreateClient(HttpClientName).SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+                logger.LogWarning("Déconnexion de {Subject} non enregistrée par l'API : {Status}", subject, (int)response.StatusCode);
+        }
+        catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            logger.LogWarning(ex, "Déconnexion de {Subject} non enregistrée : API injoignable", subject);
         }
     }
 

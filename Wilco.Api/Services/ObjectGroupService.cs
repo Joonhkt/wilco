@@ -329,7 +329,9 @@ internal sealed partial class ObjectGroupService(
     {
         if (edited.Members.FirstOrDefault(m => m.Type == ObjectMemberType.Group && !groups.ContainsKey(m.Id)) is { } group)
             return F(Messages.ObjectGroups_Error_UnknownGroup, group.Label ?? group.Id);
-        var datacenters = edited.Members.Select(ObjectGroupRules.DatacenterOf).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        // A suspended member names nothing any more: it stays until somebody removes it, and nobody adds one.
+        var kept = groups.GetValueOrDefault(edited.Id)?.Members.Where(m => AccessRules.IsSuspended(m.Id)).Select(m => (m.Type, m.Id)).ToHashSet() ?? [];
+        var datacenters = edited.Members.Where(m => !kept.Contains((m.Type, m.Id))).Select(ObjectGroupRules.DatacenterOf).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
         if (datacenters.Count == 0)
             return null;
         var known = await db.Endpoints.AsNoTracking().Where(e => e.Kind == EndpointKind.Pve && datacenters.Contains(e.Id)).Select(e => e.Id).ToListAsync(ct);

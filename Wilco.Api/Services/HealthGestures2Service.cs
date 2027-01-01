@@ -46,15 +46,19 @@ internal sealed class HealthGestures2Service(IInventoryService inventory, IProxm
         var replication = await ClusterFacts.ReadReplicationAsync(reader, nodes, ct);
         var locality = await ClusterFacts.ReadLocalityAsync(reader, chosen, storages, replication, ct);
         string? TypeOf(string node, string storage) => storages.FirstOrDefault(s => s.Storage == storage && s.Node == node)?.Type;
+        // Replications not read: the one of a VM may be among them, a second one is never created blindly.
+        string? Reason(GuestSummary g, string on) => replication.Error is { } unread
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Sante_Gestes2_Repl_Unreadable, unread)
+            : ReplicationPlanRules.Reason(locality[g.VmId], s => TypeOf(g.Node, s), g.Node, on, Already(g.VmId));
         string? Already(int vmId) => replication.Jobs.FirstOrDefault(j => j.Guest == vmId && j.Disabled != 1 && !string.IsNullOrEmpty(j.Target))?.Target;
 
         // Source: the requested one, otherwise the node that carries the most replicable VMs.
-        var eligibleOn = chosen.Where(g => ReplicationPlanRules.Reason(locality[g.VmId], s => TypeOf(g.Node, s), g.Node, g.Node, Already(g.VmId)) is null)
+        var eligibleOn = chosen.Where(g => Reason(g, g.Node) is null)
             .GroupBy(g => g.Node, StringComparer.Ordinal).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).FirstOrDefault()?.Key;
         var from = string.IsNullOrEmpty(source) ? eligibleOn ?? chosen.FirstOrDefault()?.Node ?? "" : source;
         var rows = chosen.Select(g =>
         {
-            var reason = ReplicationPlanRules.Reason(locality[g.VmId], s => TypeOf(g.Node, s), g.Node, from, Already(g.VmId));
+            var reason = Reason(g, from);
             return new ReplicationVmDto(g.VmId, g.Name, g.Node, g.DiskTotal, reason is null, reason);
         }).ToList();
 
@@ -87,15 +91,20 @@ internal sealed class HealthGestures2Service(IInventoryService inventory, IProxm
         if (target.Free < rows.Sum(r => r.Size))
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Gestes2_Repl_NoRoom, target.Node, DisplayFormat.Bytes(target.Free), DisplayFormat.Bytes(rows.Sum(r => r.Size))));
         var datacenter = await inventory.GetDatacenterAsync(request.DatacenterId, ct);
-        var existing = (await ClusterFacts.ReadReplicationAsync(clients.CreateReader(datacenter), await inventory.GetNodesAsync(datacenter, ct), ct)).Jobs.Select(j => j.Id).ToList();
+        var replication = await ClusterFacts.ReadReplicationAsync(clients.CreateReader(datacenter), await inventory.GetNodesAsync(datacenter, ct), ct);
+        if (replication.Error is { } unread)
+            throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Gestes2_Repl_Unreadable, unread));
+        var existing = replication.Jobs.Select(j => j.Id).ToList();
         try
         {
-            return await HealthFixRuns.EachAsync(rows, r => r.Name, async r =>
+            var result = await HealthFixRuns.EachAsync(rows, r => r.Name, async r =>
             {
                 var id = ReplicationPlanRules.NextJobId(r.VmId, existing);
                 existing.Add(id);
                 return await guests.CreateReplicationAsync(request.DatacenterId, r.VmId, id, target.Node, schedule, user, ct);
             });
+            // Asked for and not made (no longer eligible since the window was opened): said, never a plain success.
+            return ReplicationPlanRules.NotDone(request.VmIds, plan.Vms) is { } left ? result with { Warning = left } : result;
         }
         finally
         {

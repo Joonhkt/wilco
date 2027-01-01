@@ -32,8 +32,8 @@ public sealed class LaboRetryMarkupTests
             {
                 Assert.That(service, Does.Contain("e.Id == request.ReplacesEnvironmentId && e.State == LaboState.Failed").And.Contain("Messages.Error_Labo_RetryNotFailed"),
                     "seulement un environnement en échec, parmi ceux de la personne");
-                Assert.That(service, Does.Contain("e.Name == request.Name && e.Id != replacedId").And.Contain("e.State != LaboState.Deleting && e.Id != replacedId"), "nom et quota libérés");
-                Assert.That(service, Does.Contain("await DeleteAsync(replacedId, user, access, ct)"), "suppression par le geste habituel (audité)");
+                Assert.That(service, Does.Contain("e.Name == request.Name && e.Id != replaced?.Id").And.Contain("e.State != LaboState.Deleting && e.Id != replaced?.Id"), "nom et quota libérés");
+                Assert.That(service, Does.Contain("await DeleteAsync(replaced.Id, user, access, ct)"), "suppression par le geste habituel (audité)");
             });
         }
     }

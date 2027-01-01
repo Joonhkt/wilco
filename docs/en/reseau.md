@@ -148,8 +148,10 @@ Health shows “Network with different names” when a bridge links the same por
 
 - Nodes are handled one at a time: the bridge is recreated, the network reloaded, then the VM cards reconnected. A card that could not be reconnected is listed in the summary.
 - A VM connected to this bridge loses the network for a few seconds. If the bridge carries an address (Ceph, storage, migration), that network is cut for a moment, and the window says so.
-- A failure puts the old bridge back and stops the operation.
-- Some cases are greyed out and never touched: the management or corosync interface, the bridge of a VLAN or of the SDN, an ambiguous bond, a name already taken, and a node with pending network changes.
+- A failure puts the old bridge back and stops the operation. The node also puts it back by itself if it no longer answers {app} (`noeuds.reseau.retour`). Without a maintenance key, or with a script that is too old, nothing is therefore renamed.
+- **Stop** cancels what is not applied yet. If the bridge is already renamed, the cards are still reconnected.
+- Some cases are greyed out and never touched: the management or corosync interface, the bridge that carries the VM of {app}, the one of a VLAN or of the SDN, an ambiguous bond, a name already taken, and a node with pending network changes.
+- If the cards of a VM, the SDN or the addresses of the cluster cannot be read, nothing is renamed and the reason is given.
 
 ## Pin card names {#epingler-les-cartes}
 

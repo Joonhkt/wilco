@@ -5,6 +5,7 @@
 @using Wilco.Pages.Datacenters
 @inject IProxmoxApiClient _Api
 @inject WilcoCertificateStore _Wilco
+@inject AccessState _Access
 @inject IToastService _Toasts
 @inject IJSRuntime _Js
 
@@ -22,7 +23,7 @@
         <span class="page-subtitle">@T("Tous les certificats que {app} connaît")</span>
     </div>
     <CsvExportButton FileName="certificats" Build="BuildCsv"/>
-    <button type="button" class="btn act-blue" disabled="@(!_Wilco.CanImport)" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
+    <button type="button" class="btn act-blue" disabled="@(!_Wilco.CanImport || _Access.IsViewingAs)" title="@ViewAsTip" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
 </div>
 
 <ApiErrorAlert Error="_Error" OnRetry="LoadAsync"/>
@@ -249,10 +250,10 @@ else
             }
             else if (entry.Group == CertificateGroup.Wilco && _Wilco.CanImport)
             {
-                <button type="button" class="btn btn-cmd act-blue" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
+                <button type="button" class="btn btn-cmd act-blue" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="ImportWilcoAsync"><i class="bi bi-upload" aria-hidden="true"></i> @T("Importer un certificat")</button>
                 @if (_Wilco.CanRegenerate)
                 {
-                    <button type="button" class="btn btn-secondary" @onclick="() => _ConfirmRegenerate = true"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Régénérer")</button>
+                    <button type="button" class="btn btn-secondary" disabled="@_Access.IsViewingAs" title="@ViewAsTip" @onclick="() => _ConfirmRegenerate = true"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Régénérer")</button>
                 }
             }
             else if (entry is { Group: CertificateGroup.Pinned, Ipmi: false, State: CertificateState.Changed, PresentedFingerprint: not null, DatacenterId: { } pinDc })
@@ -260,7 +261,7 @@ else
                 @if (entry.PresentedPubliclyTrusted)
                 {
                     @* Let's Encrypt or equivalent: the datacenter form opens and is retested, "Switch to "Check"" is offered there first. *@
-                    <a class="btn btn-primary" href="@($"/infrastructure?edit={Uri.EscapeDataString(pinDc)}&test=1")"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Passer en « Vérifier »")</a>
+                    <a class="btn btn-primary" href="@AppLinks.AcceptCertificate(pinDc)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Passer en « Vérifier »")</a>
                 }
                 <button type="button" class="btn @(entry.PresentedPubliclyTrusted ? "btn-secondary" : "btn-primary")" @onclick="() => _Accept!.ShowAsync(new DatacenterRef(pinDc, entry.DatacenterName ?? pinDc, entry.Protection), entry)"><i class="bi bi-shield-check" aria-hidden="true"></i> @T("Accepter la nouvelle empreinte")</button>
             }
@@ -327,19 +328,44 @@ else
 
     private Task ImportWilcoAsync() => _Import!.ShowWilcoAsync();
 
+    /// <summary>"View as" is read only: the certificate of wilco itself does not change there either.</summary>
+    private string? ViewAsTip => _Access.IsViewingAs ? Messages.Error_ViewAs_ReadOnly : null;
+
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
 
-    /// <summary>"Regenerate" (9486): new self-signed served right away, audited; no write to Proxmox, no arming.</summary>
+    /// <summary>
+    ///     "Regenerate" (9486): the audit first, then the new self-signed one, served right away; no write to Proxmox, no arming. Without its
+    ///     trace (API unreachable, "view as"), the current certificate stays in place.
+    /// </summary>
     private async Task RegenerateAsync()
     {
         if (_Sending)
             return;
+        if (_Access.IsViewingAs)
+        {
+            _Toasts.ShowError(Messages.Error_ViewAs_ReadOnly);
+            return;
+        }
 
         _Sending = true;
         try
         {
             _ConfirmRegenerate = false;
+            if (_Wilco.CanRegenerate && _Wilco.Current is { } replaced)
+            {
+                var asked = await _Api.AuditWilcoCertificateAsync(new WilcoCertificateAuditRequest
+                {
+                    Subject = replaced.GetNameInfo(X509NameType.SimpleName, false), Fingerprint = TlsCertificateProvider.Fingerprint(replaced),
+                    NotAfter = new DateTimeOffset(replaced.NotAfter.ToUniversalTime(), TimeSpan.Zero), Regenerated = true, Asked = true
+                });
+                if (!asked.Success)
+                {
+                    _Toasts.ShowError(asked.Error, T("Trace d'audit du certificat non écrite."));
+                    return;
+                }
+            }
+
             X509Certificate2? created;
             try
             {

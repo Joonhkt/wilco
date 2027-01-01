@@ -15,7 +15,7 @@ internal static class EvacuationRetry
 {
     /// <summary>Definitive Proxmox refusals, which a new attempt does not change (incompatible storage, snapshot, local disk or resource).</summary>
     private static readonly string[] _Certain =
-        ["cannot migrate from storage type", "snapshot", "is not available on node", "can't migrate local", "local cdrom", "no such storage"];
+        ["cannot migrate from storage type", "snapshot", "is not available on node", "can't migrate local", "local cdrom", "no such storage", TaskExitRules.InterruptedBySignal];
 
     /// <summary>
     ///     Next node with room for the VM (same reserve as the plan), the freest after its arrival: allowed by Proxmox, online,

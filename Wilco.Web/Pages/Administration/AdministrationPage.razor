@@ -8,7 +8,7 @@
 @using System.Security.Claims
 
 @*
-    Administration page: one square per permitted administration page (Settings, Integrations,
+    Administration page: one square per permitted administration page (Settings, Integrations, Modules,
     Datacenters and PBS, Permissions), with a sentence and no figure; underneath, the link to the audit log for those who can read it.
     With a single permitted page, it opens that page directly; with none ("View as", no administration right),
     it says so.
@@ -171,7 +171,7 @@ else if (_Tiles.Count > 0)
     private static string Accent(string href) => href switch
     {
         "/settings" => "--admin-accent-settings",
-        "/integrations" => "--admin-accent-integrations",
+        "/integrations" or "/modules" => "--admin-accent-integrations",
         "/infrastructure" => "--admin-accent-datacenters",
         "/rights" => "--admin-accent-rights",
         _ => "--primary"
@@ -182,6 +182,7 @@ else if (_Tiles.Count > 0)
     {
         "/settings" => T("Délais, seuils, limites et options de l'application."),
         "/integrations" => T("Messagerie, Teams, Odoo, Semaphore, Guacamole, Uptime Kuma."),
+        "/modules" => T("Un conteneur par produit : proxy, pare-feu, sauvegarde."),
         "/infrastructure" => T("Ajouter ou modifier un datacenter Proxmox ou un serveur PBS."),
         "/rights" => T("Comptes, groupes, profils, rôles et « voir comme »."),
         "/configuration" => T("Reprendre la configuration, partie par partie."),

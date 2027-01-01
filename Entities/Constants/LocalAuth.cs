@@ -9,6 +9,9 @@ public static class LocalAuth
     public const string Issuer = "wilco-web";
     public const string Audience = "wilco-api";
 
+    /// <summary>Subject of the interface's technical token, the only one whose WilcoWeb role counts.</summary>
+    public const string WebSubject = "service:web";
+
     /// <summary>Minimum size of the shared key (decoded base64), in bytes.</summary>
     public const int MinSigningKeyBytes = 32;
 

@@ -70,6 +70,9 @@
     private WallLinkCreatedDto? _Created;
     private string _Label = "";
     private bool _Busy;
+
+    /// <summary>Changes at each opening and closing: a link that arrives afterwards is not kept in memory (its token is a secret).</summary>
+    private int _Opening;
     // Revoke: the first click arms (the button becomes "Confirm revocation"), the second revokes.
     private long? _ConfirmRevoke;
     private long _Days = SettingRules.DefaultInteger(DashboardSettings.WallLinkDays);
@@ -84,6 +87,7 @@
 
     public async Task ShowAsync()
     {
+        _Opening++;
         _Busy = false;
         _Created = null;
         _Label = "";
@@ -111,13 +115,18 @@
         if (_Busy)
             return;
         _Busy = true;
+        var opening = _Opening;
         try
         {
             var response = await _Api.CreateWallLinkAsync(Wall.Name, new WallLinkCreateRequest(_Label.Trim()));
             if (response.Data is { } created)
             {
-                _Created = created;
-                _Label = "";
+                if (opening == _Opening)
+                {
+                    _Created = created;
+                    _Label = "";
+                }
+
                 await LoadAsync();
                 await OnChanged.InvokeAsync();
             }
@@ -126,7 +135,8 @@
         }
         finally
         {
-            _Busy = false;
+            if (opening == _Opening)
+                _Busy = false;
         }
     }
 
@@ -162,5 +172,9 @@
         }
     }
 
-    private void OnClosed() => (_Created, _ConfirmRevoke) = (null, null);
+    private void OnClosed()
+    {
+        _Opening++;
+        (_Created, _ConfirmRevoke) = (null, null);
+    }
 }

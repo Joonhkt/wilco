@@ -124,6 +124,27 @@ public sealed class WebhooksIntegrationTests
     }
 
     [Test]
+    public async Task SaveAndTest_WhenTheAddressChangesWithoutTheSecret_ShouldAskForItAgain()
+    {
+        var hook = await CreateAsync("Adresse changée", "adresse-1", WebhookFormat.Json, Secret);
+        var moved = new WebhookRequest { Name = hook.Name, Format = WebhookFormat.Json, Enabled = true, Url = Base + "adresse-2" };
+
+        var test = await _Client.PostAsJsonAsync($"/api/webhooks/{hook.Id}/test", moved, ApiFactory.Json);
+        var save = await _Client.PutAsJsonAsync($"/api/webhooks/{hook.Id}", moved, ApiFactory.Json);
+        var received = _State.WebhookCalls.Any(c => c.Path == "adresse-2");
+        var same = await _Client.PutAsJsonAsync($"/api/webhooks/{hook.Id}", moved with { Url = Base + "adresse-1" }, ApiFactory.Json);
+        var typed = await _Client.PutAsJsonAsync($"/api/webhooks/{hook.Id}", moved with { Secret = "autre-cle-hmac" }, ApiFactory.Json);
+        var cleared = await _Client.PutAsJsonAsync($"/api/webhooks/{hook.Id}", moved with { Url = Base + "adresse-3", ClearSecret = true }, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((test.StatusCode, save.StatusCode), Is.EqualTo((HttpStatusCode.BadRequest, HttpStatusCode.BadRequest)));
+            Assert.That(received, Is.False, "secret enregistré jamais utilisé vers la nouvelle adresse");
+            Assert.That(new[] { same, typed, cleared }.Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.OK));
+        });
+    }
+
+    [Test]
     public async Task Test_WhenServerFailsOrRefuses_ShouldTryOnceThenRecordIt()
     {
         var failing = await CreateAsync("En panne", "fail-essai", WebhookFormat.Slack, null);

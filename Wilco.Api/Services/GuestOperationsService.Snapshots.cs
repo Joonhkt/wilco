@@ -56,7 +56,7 @@ internal sealed partial class GuestOperationsService
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         await EnsureNotTemplateAsync(context, user, AuditActions.SnapshotRollback, Messages.Error_Snapshot_Template);
         EnsureConfirmed(context, request.ConfirmName);
-        await EnsureSnapshotExistsAsync(context, snapshot, ct);
+        var target = await EnsureSnapshotShownAsync(context, user, AuditActions.SnapshotRollback, snapshot, request.Created, ct);
 
         if (request.KeepCurrent)
             await EnsureKeepCurrentPossibleAsync(context, ct);
@@ -64,10 +64,14 @@ internal sealed partial class GuestOperationsService
             await KeepCurrentStateAsync(context, snapshot, user, ct);
 
         var form = request.StartAfter ? new Dictionary<string, string?> { ["start"] = "1" } : null;
-        return await ExecuteAsync(context, user, AuditActions.SnapshotRollback,
+        var result = await ExecuteAsync(context, user, AuditActions.SnapshotRollback,
             string.Format(CultureInfo.CurrentCulture, Messages.Task_SnapshotRollback, context.Guest.Name, LaboRules.ShownSnapshotName(snapshot, context.Guest.Tags)),
             $"snapshot « {snapshot} »{(request.StartAfter ? ", puis démarrage" : "")}",
             client => client.PostAsync($"{context.Path}/snapshot/{Uri.EscapeDataString(snapshot)}/rollback", form, ct), ct: ct);
+        // Proxmox stops the VM by itself, and only starts it again at the very end: failed on the way, nobody else would say that it is off.
+        if (context.Guest.IsRunning && (request.StartAfter || target.IncludesRam) && result.Upid is { } upid)
+            _ = NoteOffAfterAsync(datacenterId, vmId, upid, startsAtItsEnd: true);
+        return result;
     }
 
     /// <summary>
@@ -113,11 +117,11 @@ internal sealed partial class GuestOperationsService
     }
 
     public async Task<OperationResult> DeleteSnapshotAsync(string datacenterId, int vmId, string snapshot, string confirmName, AppUser user,
-        CancellationToken ct)
+        CancellationToken ct, DateTimeOffset? created = null)
     {
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         EnsureConfirmed(context, confirmName);
-        await EnsureSnapshotExistsAsync(context, snapshot, ct);
+        await EnsureSnapshotShownAsync(context, user, AuditActions.SnapshotDelete, snapshot, created, ct);
         if (await EfiWithoutOvmfAsync(clients, context, ct))
             throw ApiException.InvalidState(Messages.Error_SnapshotDelete_EfiWithoutOvmf);
 

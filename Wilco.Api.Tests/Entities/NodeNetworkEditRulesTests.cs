@@ -164,7 +164,20 @@ public sealed class NodeNetworkEditRulesTests
 
         Assert.That(form[0], Is.EqualTo(new KeyValuePair<string, string?>("type", "bridge")));
         Assert.That(form.Any(kv => kv.Key == "iface"), Is.False);
-        Assert.That(form.Single(kv => kv.Key == "delete").Value, Is.EqualTo("cidr,gateway,mtu,comments"));
+        Assert.That(form.Single(kv => kv.Key == "delete").Value, Is.EqualTo("bridge_vlan_aware,cidr,gateway,mtu,comments"));
+    }
+
+    [TestCase("active-backup", "eno4", "bond-primary=eno4")]
+    [TestCase("active-backup", "eno5", "delete=bond_xmit_hash_policy,bond-primary,gateway,mtu,comments")]
+    [TestCase("802.3ad", "eno4", "delete=bond_xmit_hash_policy,bond-primary,gateway,mtu,comments")]
+    public void Form_WhenBondHasAPreferredMember_ShouldKeepItOnlyWhileItFits(string mode, string second, string expected)
+    {
+        var current = new NodeInterfaceDto { Name = "bond0", Type = "bond", BondMode = "active-backup", BondPrimary = "eno4", Slaves = ["eno3", "eno4"], Cidr6 = "2001:db8::2/64" };
+
+        var form = NodeNetworkEditRules.Form(new NodeIfaceEditRequest { Kind = NodeIfaceKind.Bond, Name = "bond0", Ports = ["eno3", second], BondMode = mode, Cidr = "192.0.2.2/24" }, current)
+            .Select(kv => $"{kv.Key}={kv.Value}").ToList();
+
+        Assert.That(form, Does.Contain(expected).And.Contain("cidr6=2001:db8::2/64"));
     }
 
     [Test]

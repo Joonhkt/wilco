@@ -63,7 +63,7 @@ else
                                 <ApiTokenRightsPicker @bind-Scope="_EditScope" Available="item.Available"/>
                                 @* Object groups: an administrator narrows a person's key, never widens it. *@
                                 <ApiTokenPerimeterPicker Choices="item.Groups" @bind-OnlyHere="_EditOnlyHere" @bind-Ticked="_EditTicked" Owner="@(item.OwnerName ?? item.OwnerLogin)"
-                                                         WholeAllowed="@(token.PerimeterGroups.Count == 0)" Lost="@(token.PerimeterGroups.Where(g => g.Lost).Select(g => g.Name).ToList())"/>
+                                                         WholeAllowed="@(!ApiTokenPerimeterRules.IsNarrowed(token))" Lost="@(token.PerimeterGroups.Where(g => g.Lost).Select(g => g.Name).ToList())"/>
                                 <button type="button" class="btn btn-primary btn-sm" @onclick="() => SaveScopeAsync(item)" disabled="@(_Busy || string.IsNullOrEmpty(_EditScope) || !ApiTokenPerimeterRules.CanSave(_EditOnlyHere, _EditTicked))"><i class="bi bi-check-lg" aria-hidden="true"></i> @T("Enregistrer")</button>
                                 <button type="button" class="btn btn-link btn-sm" @onclick="() => _Editing = null">@T("Annuler")</button>
                             </div>
@@ -90,8 +90,8 @@ else
         var token = item.Token;
         _Editing = token.Id;
         _EditScope = token.Scope ?? ApiTokenScopes.WriteAll;
-        _EditTicked = ApiTokenPerimeterRules.InitialTicks(token.PerimeterGroups, item.Groups).ToHashSet(StringComparer.Ordinal);
-        _EditOnlyHere = token.PerimeterGroups.Count > 0;
+        _EditTicked = ApiTokenPerimeterRules.InitialTicks(ApiTokenPerimeterRules.Shown(token), item.Groups).ToHashSet(StringComparer.Ordinal);
+        _EditOnlyHere = ApiTokenPerimeterRules.IsNarrowed(token);
     }
 
     private async Task SaveScopeAsync(ApiTokenAdminDto item)

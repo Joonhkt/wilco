@@ -20,7 +20,8 @@ namespace Wilco.Api.Mcp.Tools;
 ///     copy. Each tool takes over the checks of its API action (<see cref="McpMirrorAttribute" />: roles, function on the host VM
 ///     — a Docker host is its VM, member of its object groups —, key limit, rate limit, refusals audited), then the arming as on screen
 ///     (the service re-reads the datacenter's arming; the action and the stack or containers are named in the request), and calls the same
-///     service. Saving, trying, testing or forgetting a connection, the key and a compose read at an address do not arm, as on screen.
+///     service. Saving, trying or testing a connection, the key and a compose read at an address do not arm, as on screen;
+///     forgetting the connection of a production asks a person first.
 ///     Logs and terminal remain closed to a token (WebSocket relay, [NotByToken]): no tool.
 /// </summary>
 [McpServerToolType]
@@ -87,12 +88,13 @@ internal sealed class SDockerMcpTools(InfraMcpGate gate, IDockerService docker, 
             InfraMcpRules.LectGeneric(await docker.TestHostAsync(dc.Id, vmId, gate.User, ct), InfraMcpRules.MaxLimit), ct);
 
     [McpServerTool(Name = "forget_docker_host", Title = "Forget a Docker host", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Forget the Docker connection of a VM and its host key (nothing changes on the VM). Ask the user to type the VM name and pass it as confirmName.")]
+    [Description("Forget the Docker connection of a VM and its host key (nothing changes on the VM). Ask the user to type the VM name and pass it as confirmName." +
+                 Arming)]
     [McpMirror(typeof(DockerHostController), nameof(DockerHostController.ForgetAsync))]
     public Task<string> ForgetDockerHostAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(Vm)] [Range(NewVmRules.MinVmId, NewVmRules.MaxVmId)] int vmId,
         [Description("The VM name or VMID, " + Typed)] [Required] [MaxLength(64)] string confirmName, CancellationToken ct = default) =>
-        OnHostAsync(datacenter, vmId, null, null, async dc =>
+        OnHostAsync(datacenter, vmId, TokenArmingRules.DockerForget, null, async dc =>
         {
             var host = await docker.ForgetHostAsync(dc.Id, vmId, gate.User, ct);
             return InfraMcpRules.Done(string.Format(C, Messages.Mcp_SDocker_Forgotten, host.VmName));
@@ -120,12 +122,15 @@ internal sealed class SDockerMcpTools(InfraMcpGate gate, IDockerService docker, 
         [Description("Stack or Container.")] [Required] [AllowedValues(nameof(DockerTargetKind.Stack), nameof(DockerTargetKind.Container))] string kind,
         [Description("Stack or container name.")] [Required] [MaxLength(128)] string name,
         [Description("Update or Remove.")] [Required] [AllowedValues(nameof(DockerAction.Update), nameof(DockerAction.Remove))] string action,
-        [Description("Remove only: the name, " + Typed)] [MaxLength(128)] string? confirmName = null, CancellationToken ct = default)
+        [Description("Remove only: the name, " + Typed)] [MaxLength(128)] string? confirmName = null,
+        [Description("Remove a stack without containers: true deletes its whole folder with the data kept in it. Tell the user first.")] bool? withFolder = null,
+        CancellationToken ct = default)
     {
         var (target, wanted) = (Enum.Parse<DockerTargetKind>(kind), Enum.Parse<DockerAction>(action));
+        var folder = target == DockerTargetKind.Stack && wanted == DockerAction.Remove && withFolder == true;
         return OnHostAsync(datacenter, vmId, wanted == DockerAction.Remove ? TokenArmingRules.DockerRemove : TokenArmingRules.DockerUpdate,
-            InfraMcpRules.DockerArmingName(target, name), async dc => InfraMcpRules.EcrJob(name.Trim(), await docker.RunAsync(dc.Id, vmId,
-                new DockerActionRequest { Kind = target, Name = name.Trim(), Action = wanted, Confirm = confirmName?.Trim() }, false, false, gate.User, ct)), ct,
+            InfraMcpRules.DockerArmingName(target, name, folder), async dc => InfraMcpRules.EcrJob(name.Trim(), await docker.RunAsync(dc.Id, vmId,
+                new DockerActionRequest { Kind = target, Name = name.Trim(), Action = wanted, Confirm = confirmName?.Trim(), WithFolder = folder }, false, false, gate.User, ct)), ct,
             before: wanted == DockerAction.Remove ? _ => Confirm(confirmName, name.Trim(), nameof(ChangeDockerHostAsync)) : null);
     }
 
@@ -231,7 +236,7 @@ internal sealed class SDockerMcpTools(InfraMcpGate gate, IDockerService docker, 
             // Origin: its files read with the checks of their reading (Configuration function on this VM), never returned to the agent.
             var from = await gate.DatacenterAsync(fromDatacenter, ct, Tool(nameof(CopyDockerHostStackAsync)));
             await gate.CheckAsync(FilesMirror, new McpTarget(from.Id, fromVmId), Tool(nameof(CopyDockerHostStackAsync)), false, ct);
-            var files = await docker.GetFilesAsync(from.Id, fromVmId, stack.Trim(), ct);
+            var files = await docker.GetFilesAsync(from.Id, fromVmId, stack.Trim(), gate.User, ct, whole: true);
             return InfraMcpRules.EcrJob(copy, await docker.CopyStackAsync(dc.Id, vmId, new DockerStackCopyRequest
             {
                 FromDatacenterId = from.Id, FromVmId = fromVmId, Stack = stack.Trim(), Name = copy, Compose = files.Compose, Env = files.Env, Start = start
@@ -297,7 +302,7 @@ internal sealed class SDockerMcpTools(InfraMcpGate gate, IDockerService docker, 
         if (compose is not null && env is not null)
             return new DockerStackFilesRequest { Compose = compose, Env = env };
         await gate.CheckAsync(FilesMirror, new McpTarget(dc.Id, vmId), Tool(method), false, ct);
-        var current = await docker.GetFilesAsync(dc.Id, vmId, stack, ct);
+        var current = await docker.GetFilesAsync(dc.Id, vmId, stack, gate.User, ct, whole: true);
         return new DockerStackFilesRequest { Compose = compose ?? current.Compose, Env = env ?? current.Env };
     }
 

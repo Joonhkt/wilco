@@ -114,6 +114,44 @@ public sealed class ConfigurationTransferIntegrationTests
         });
     }
 
+    /// <summary>The file carries the tokens of the PBS servers too: each must be armed, like the datacenters.</summary>
+    [Test]
+    public async Task ExportAndImport_WhenAPbsServerIsNotArmed_ShouldRefuseAndNameItUntilArmed()
+    {
+        // Production: not armed by default, unlike a test server.
+        var created = await _Client.PostAsJsonAsync("/api/pbs", ApiFactory.FakePbsServer("PBS export") with { Protection = DatacenterProtection.Production }, ApiFactory.Json);
+        Assert.That(created.StatusCode, Is.EqualTo(HttpStatusCode.Created), await created.Content.ReadAsStringAsync());
+        var pbs = (await created.Content.ReadFromJsonAsync<ApiResponse<DatacenterDto>>(ApiFactory.Json))!.Data!;
+        try
+        {
+            var secrets = await _Client.PostAsJsonAsync("/api/configuration/export", Export(ConfigurationSecrets.Encrypted, "mot-de-passe-export"), ApiFactory.Json);
+            var database = await _Client.PostAsJsonAsync("/api/configuration/export",
+                new ConfigurationExportRequest { Database = true, Secrets = ConfigurationSecrets.Encrypted, Password = "mot-de-passe-export" }, ApiFactory.Json);
+            var plain = await PostAsync<ConfigurationExportDto>("/api/configuration/export", Export(ConfigurationSecrets.Excluded));
+            var import = await _Client.PostAsJsonAsync("/api/configuration/importer", await VerifiedAsync(new ConfigurationImportRequest
+            {
+                ContentBase64 = plain.ContentBase64, Modes = new Dictionary<string, ConfigurationImportMode> { [ConfigurationParts.Datacenters] = ConfigurationImportMode.Merge }
+            }), ApiFactory.Json);
+            var refusals = new[] { secrets, database, import };
+            var texts = new List<string>();
+            foreach (var refusal in refusals)
+                texts.Add(await refusal.Content.ReadAsStringAsync());
+            await _Client.ArmPbsAsync(pbs.Id);
+            var armed = await _Client.PostAsJsonAsync("/api/configuration/export", Export(ConfigurationSecrets.Encrypted, "mot-de-passe-export"), ApiFactory.Json);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(refusals.Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.Forbidden), string.Join('\n', texts));
+                Assert.That(texts, Is.All.Contain("PBS export"));
+                Assert.That(armed.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            });
+        }
+        finally
+        {
+            await _Client.DeleteAsync($"/api/pbs/{pbs.Id}");
+        }
+    }
+
     [Test]
     public async Task Verify_WhenSameConfiguration_ShouldSayUnchangedAndWriteNothing()
     {
@@ -851,6 +889,73 @@ public sealed class ConfigurationTransferIntegrationTests
         });
     }
 
+    /// <summary>The passkey signed a schedule as it was: written or removed by the file, its signature goes; untouched, it stays.</summary>
+    [Test]
+    public async Task Import_WhenItWritesOrRemovesASignedSchedule_ShouldDropItsSignature()
+    {
+        ActionScheduleRow Schedule(string name, string datacenter) => new()
+        {
+            DatacenterId = datacenter, Name = name, VmIdsJson = "[]", StepsJson = "[]", WhenJson = "{}", UserId = "u", UserEmail = "u@example.com", UserRolesJson = "[]", AccessJson = "{}"
+        };
+        string Reference(ActionScheduleRow row) => PasskeyScheduling.Owner("plan", row.Id);
+        await using var db = await DbAsync();
+        var datacenter = await db.Endpoints.Where(e => e.Kind == EndpointKind.Pve).Select(e => e.Id).FirstAsync();
+        var (changed, same, removed) = (Schedule("changed", datacenter), Schedule("same", datacenter), Schedule("removed", datacenter));
+        db.ActionSchedules.AddRange(changed, same);
+        await db.SaveChangesAsync();
+        var export = await PostAsync<ConfigurationExportDto>("/api/configuration/export", Export(ConfigurationSecrets.Excluded));
+        changed.Name = "changed since";
+        db.ActionSchedules.Add(removed);
+        await db.SaveChangesAsync();
+        db.PasskeyJobScopes.AddRange(new[] { changed, same, removed }.Select(s => new PasskeyJobScopeRow
+        {
+            Reference = Reference(s), UserId = "u", DatacenterId = datacenter, ProofJson = "{}", CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(1)
+        }));
+        await db.SaveChangesAsync();
+        var request = new ConfigurationImportRequest
+        {
+            ContentBase64 = export.ContentBase64, Modes = new Dictionary<string, ConfigurationImportMode> { [ConfigurationParts.Schedules] = ConfigurationImportMode.Replace }
+        };
+
+        await PostAsync<ConfigurationImportReportDto>("/api/configuration/verifier", request);
+        var verified = await db.PasskeyJobScopes.CountAsync();
+        await ImportVerifiedAsync(request);
+        var left = await db.PasskeyJobScopes.Select(s => s.Reference).ToListAsync();
+        await db.PasskeyJobScopes.ExecuteDeleteAsync();
+        await db.ActionSchedules.ExecuteDeleteAsync();
+
+        Assert.That(verified, Is.EqualTo(3), "a check writes nothing");
+        Assert.That(left, Is.EqualTo(new[] { Reference(same) }));
+    }
+
+    /// <summary>Schedules ticked without their datacenter: the refusal names them and says what to tick, not a rule of the database.</summary>
+    [Test]
+    public async Task Verify_WhenTheDatacenterOfAScheduleWouldNotExist_ShouldNameTheSchedule()
+    {
+        await using var db = await DbAsync();
+        var datacenter = await db.Endpoints.Where(e => e.Kind == EndpointKind.Pve).Select(e => e.Id).FirstAsync();
+        db.ActionSchedules.Add(new ActionScheduleRow
+        {
+            DatacenterId = datacenter, Name = "Nuit de Lyon", VmIdsJson = "[]", StepsJson = "[]", WhenJson = "{}", UserId = "u", UserEmail = "u@example.com", UserRolesJson = "[]", AccessJson = "{}"
+        });
+        await db.SaveChangesAsync();
+        var export = await PostAsync<ConfigurationExportDto>("/api/configuration/export", Export(ConfigurationSecrets.Excluded));
+        await db.ActionSchedules.ExecuteDeleteAsync();
+        var content = await RewriteAsync(export.ContentBase64, array =>
+        {
+            foreach (var row in array.OfType<JsonObject>().Where(r => r["Name"]?.ToString() == "Nuit de Lyon"))
+                row["DatacenterId"] = "absent";
+        });
+
+        var (status, body) = await SendAsync("/api/configuration/verifier", new ConfigurationImportRequest
+        {
+            ContentBase64 = content, Modes = new Dictionary<string, ConfigurationImportMode> { [ConfigurationParts.Schedules] = ConfigurationImportMode.Merge }
+        });
+
+        Assert.That(status, Is.EqualTo(HttpStatusCode.BadRequest), body);
+        Assert.That(body, Does.Contain("Nuit de Lyon").And.Contain("Datacenters").And.Not.Contain("FK_"));
+    }
+
     [Test]
     public async Task Verify_WhenARowOfAnotherTableIsUnreadable_ShouldRefuseTheWholeFile()
     {
@@ -883,7 +988,7 @@ public sealed class ConfigurationTransferIntegrationTests
     }
 
     [Test]
-    public async Task Import_WhenTheApplyFailsHalfway_ShouldLeaveTheDatabaseUnchanged()
+    public async Task Import_WhenTheDatabaseRefusesALaterPart_ShouldSayItAtTheCheckAndLeaveTheDatabaseUnchanged()
     {
         await using (var db = await DbAsync())
         {
@@ -908,16 +1013,17 @@ public sealed class ConfigurationTransferIntegrationTests
         await using var before = await DbAsync();
         var endpoints = await before.Endpoints.CountAsync();
 
-        var (status, body) = await SendAsync("/api/configuration/importer", await VerifiedAsync(new ConfigurationImportRequest
+        // The check writes everything then undoes it: the refusal comes before the import.
+        var (status, body) = await SendAsync("/api/configuration/verifier", new ConfigurationImportRequest
         {
             ContentBase64 = content,
             Modes = new Dictionary<string, ConfigurationImportMode> { [ConfigurationParts.Settings] = ConfigurationImportMode.Merge, [ConfigurationParts.Datacenters] = ConfigurationImportMode.Merge }
-        }));
+        });
         await using var after = await DbAsync();
 
         Assert.Multiple(async () =>
         {
-            Assert.That((int)status, Is.Not.EqualTo(200).And.Not.EqualTo(403), body);
+            Assert.That((int)status, Is.EqualTo(400), body);
             Assert.That(await SettingAsync(DebianSite), Is.Null, "réglage de la première partie remis en arrière");
             Assert.That(await after.Endpoints.CountAsync(), Is.EqualTo(endpoints), "aucun datacenter ajouté");
         });

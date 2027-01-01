@@ -55,6 +55,23 @@ public static partial class TextRules
         return false;
     }
 
+    /// <summary>
+    ///     Address to show or to write in a log: without its account ("user:password@"), its query nor its fragment, where a token may be. Works on
+    ///     the text: an address with parameters ("app-{{version}}.tgz") keeps them.
+    /// </summary>
+    public static string ShownAddress(string? url)
+    {
+        var text = (url ?? "").Trim();
+        var end = text.IndexOfAny(['?', '#']);
+        if (end >= 0)
+            text = text[..end];
+        var start = text.IndexOf("://", StringComparison.Ordinal);
+        start = start < 0 ? 0 : start + 3;
+        var path = text.IndexOf('/', start);
+        var account = text[start..(path < 0 ? text.Length : path)].LastIndexOf('@');
+        return account < 0 ? text : text[..start] + text[(start + account + 1)..];
+    }
+
     /// <summary>Text cut at <paramref name="max" /> characters without splitting a surrogate pair (the last complete character).</summary>
     public static int SafeCut(string value, int max) =>
         max > 0 && max < value.Length && char.IsHighSurrogate(value[max - 1]) && char.IsLowSurrogate(value[max]) ? max - 1 : Math.Min(max, value.Length);
@@ -88,8 +105,8 @@ public static partial class TextRules
         return value[..(end > 0 ? end : SafeCut(value, max))].TrimEnd(',', ';', ':', '.', ' ') + "…";
     }
 
-    /// <summary>Text cut at <paramref name="max" /> characters at most, without a cut mark.</summary>
-    public static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    /// <summary>Text cut at <paramref name="max" /> characters at most, without a cut mark nor half a surrogate pair (refused by the database).</summary>
+    public static string Cut(string value, int max) => value.Length <= max ? value : value[..SafeCut(value, max)];
 
     /// <summary>SHA-256 hash of a text (UTF-8), in lowercase hexadecimal (64 characters).</summary>
     public static string Sha256Hex(string text) =>

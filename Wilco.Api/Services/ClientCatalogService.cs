@@ -246,7 +246,7 @@ internal sealed class ClientCatalogService(
         $"fonction={row.Capability}", $"confirmation={row.Confirmation}",
         $"paramètres={string.Join(",", row.Parameters.Select(p => $"{p.Name}:{p.Type}{(p.Required ? "*" : "")}{(p.DefaultValue is null ? "" : "=" + (p.Type == ClientParameterType.Secret ? "?" : p.DefaultValue))}"))}", $"rang={row.SortOrder}", $"actif={(row.Active ? "oui" : "non")}",
         $"description={(row.Description is null ? "-" : $"{row.Description.Length} caractères #{Fingerprint(row.Description)}")}",
-        $"choix={string.Join(",", row.Parameters.Select(p => $"{p.Name}:[{string.Join("|", p.Choices.Select(c => $"{c.Value}={c.Label}"))}]").Where(c => !c.EndsWith("[]", StringComparison.Ordinal)))}",
+        $"choix={string.Join(",", row.Parameters.Select(p => $"{p.Name}:[{string.Join("|", p.Type == ClientParameterType.Secret ? [.. p.Choices.Select(_ => "?")] : p.Choices.Select(c => $"{c.Value}={c.Label}"))}]").Where(c => !c.EndsWith("[]", StringComparison.Ordinal)))}",
         $"libellés=#{Fingerprint(string.Join("\n", row.Parameters.Select(p => $"{p.Name}\t{p.Label}\t{p.Help}")))}"
     ];
 

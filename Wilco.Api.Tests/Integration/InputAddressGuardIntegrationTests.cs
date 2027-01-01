@@ -171,6 +171,20 @@ public sealed class InputAddressGuardIntegrationTests
         });
     }
 
+    /// <summary>Same rule as the card of a node: the typed password never goes to a link-local address or a metadata service.</summary>
+    [TestCase("169.254.10.1")]
+    [TestCase("169.254.169.254")]
+    [TestCase("https://meta.example.test")]
+    public async Task PbsManagementCard_WhenTheAddressIsLinkLocalOrMetadata_ShouldRefuse(string address)
+    {
+        var pbs = await _Client.PostDataAsync<DatacenterDto>("/api/pbs", ApiFactory.FakePbsServer("PBS carte " + Guid.NewGuid().ToString("N")[..6], DatacenterProtection.Test));
+
+        var saved = await ReadAsync(await _Client.PutAsJsonAsync($"/api/pbs/{pbs.Id}/mute/card",
+            new ManagementCardRequest { Kind = ManagementCardKind.Redfish, Address = address, Username = "root", Password = "secret-de-carte" }, ApiFactory.Json));
+
+        Assert.That(saved, Is.EqualTo((HttpStatusCode.BadRequest, (string?)Refused)));
+    }
+
     [TestCase("ldap://127.0.0.1:389")]
     [TestCase("ldaps://0.0.0.0:636")]
     [TestCase("ldaps://169.254.169.254:636")]

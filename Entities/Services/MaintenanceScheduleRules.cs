@@ -28,6 +28,17 @@ public static class MaintenanceScheduleRules
             : null;
     }
 
+    /// <summary>VMs that the choices of the request name by their number (shut down, left, moved anyway, CD removed, snapshots deleted…), each once.</summary>
+    public static IReadOnlySet<int> ChosenVmIds(MaintenanceRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return ((int[])
+        [
+            .. request.ShutdownVmIds, .. request.EjectCdVmIds, .. request.StoppedStayVmIds, .. request.RunningStayVmIds, .. request.MoveAnywayVmIds,
+            .. request.DeleteSnapshotVmIds, .. request.ReturnStayVmIds, .. request.ReturnAnywayVmIds, .. request.LocalDiskShutdownVmIds, .. request.LocalDiskMoves.Keys, .. request.SnapshotsSeen?.Keys ?? []
+        ]).ToHashSet();
+    }
+
     /// <summary>Pending schedules whose time has come, the oldest first.</summary>
     public static IReadOnlyList<ScheduledMaintenanceDto> Due(IEnumerable<ScheduledMaintenanceDto> scheduled, DateTimeOffset now) =>
         [.. scheduled.Where(s => s.State == ScheduledMaintenanceState.Pending && s.RunAt <= now).OrderBy(s => s.RunAt)];

@@ -56,7 +56,7 @@ internal sealed partial class LaboService
                     EnvironmentName = env?.Name,
                     DeployedBy = env?.OwnerName ?? "",
                     ExpiresAt = env?.ExpiresAt,
-                    DeleteAt = env is null ? null : LaboLifetime.DeleteAt(env.ExpiresAt, settings.GraceDays),
+                    DeleteAt = env is null ? null : LaboLifetime.DeleteAt(env.ExpiresAt, env.ExpiredNoticeAt, settings.GraceDays),
                     Mine = mine,
                     Shared = env is null
                 };
@@ -156,7 +156,7 @@ internal sealed partial class LaboService
 
         try
         {
-            await clients.CreateWriter(datacenter, user).PostAsync("pools",
+            await PoolsService.CreateAsync(clients.CreateReader(datacenter), clients.CreateWriter(datacenter, user), rights, datacenter.Id,
                 new Dictionary<string, string?> { ["poolid"] = pool, ["comment"] = $"Labo {AppIdentity.Name} (environnements de test)" }, ct);
         }
         catch (ApiException ex) when (ProxmoxErrorParser.IsAlreadyExists(ex.Message))

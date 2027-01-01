@@ -15,10 +15,15 @@ namespace Wilco.Api.Services;
 /// </summary>
 public sealed record GuestLockInfo(DatacenterRecord Datacenter, string GuestName, string What, DateTimeOffset? Eta)
 {
+    public GuestType Type { get; init; }
     public string Node { get; init; } = "";
     public string? Lock { get; init; }
     public TaskDto? Holding { get; init; }
     public bool Stale { get; init; }
+
+    /// <summary>The VM is moving to another datacenter: its lock belongs to that job, even between two of its tasks.</summary>
+    public bool Moving { get; init; }
+
     public TaskDto? Origin { get; init; }
     public IReadOnlyList<string> Errors { get; init; } = [];
 
@@ -31,7 +36,7 @@ public sealed record GuestLockInfo(DatacenterRecord Datacenter, string GuestName
 
     public GuestLockDto ToDto() => new()
     {
-        What = What, Eta = Eta, Lock = Lock, Stale = Stale, Holding = Holding, Origin = Origin, Errors = Errors
+        What = What, Eta = Eta, Lock = Lock, Stale = Stale && !Moving, Holding = Holding, Origin = Origin, Errors = Errors
     };
 }
 
@@ -79,9 +84,12 @@ internal sealed partial class GuestOperationsService
         {
             var origin = GuestLockRules.OriginTask(vmId, node, status.Lock, tasks);
             var errors = origin is null ? [] : GuestLockRules.OriginErrors(await LogAsync(reader, origin, ct) ?? [], vmId);
-            return new GuestLockInfo(context.Datacenter, context.Guest.Name, string.Format(CultureInfo.CurrentCulture, Messages.Lock_Stale, status.Lock), null)
+            var moving = await IsMovingAsync(datacenterId, vmId, ct);
+            var left = moving ? GuestSheetRules.LockTitle(status.Lock, null).ToLower(CultureInfo.CurrentCulture)
+                : string.Format(CultureInfo.CurrentCulture, Messages.Lock_Stale, status.Lock);
+            return new GuestLockInfo(context.Datacenter, context.Guest.Name, left, null)
             {
-                Node = node, Lock = status.Lock, Stale = true, Origin = origin, Errors = errors
+                Type = context.Guest.Type, Node = node, Lock = status.Lock, Stale = true, Moving = moving, Origin = origin, Errors = errors
             };
         }
 
@@ -94,9 +102,13 @@ internal sealed partial class GuestOperationsService
         var progress = !string.IsNullOrEmpty(holding.TargetId) && await LogAsync(reader, holding, ct) is { } lines ? GuestLockEta.Progress(lines) : null;
         return new GuestLockInfo(context.Datacenter, context.Guest.Name, what, GuestLockEta.Estimate(holding.StartedAt, time.GetUtcNow(), progress, history))
         {
-            Node = node, Lock = status.Lock, Holding = holding
+            Type = context.Guest.Type, Node = node, Lock = status.Lock, Holding = holding
         };
     }
+
+    /// <summary>A job moves this VM to another datacenter now (original or copy); one that waits for an answer lets go of it.</summary>
+    private async Task<bool> IsMovingAsync(string datacenterId, int vmId, CancellationToken ct) =>
+        moves is not null && (await moves.UnfinishedAsync(datacenterId, [vmId], ct)).Any(r => r.JobId is { } id && jobs.Get(id) is { IsFinished: false, IsWaiting: false });
 
     /// <summary>
     ///     Waits for the VM to be free (re-read at a configured interval, at most "Waiting operation: maximum duration"), reason and estimated
@@ -109,8 +121,24 @@ internal sealed partial class GuestOperationsService
         var deadline = started + TimeSpan.FromMinutes(maxMinutes);
         var interval = TimeSpan.FromSeconds(settings.GetInteger(OperationsSettings.LockWaitPollSeconds));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Interrupted);
-        while (await GetLockAsync(datacenterId, vmId, linked.Token) is { } locked)
+        while (true)
         {
+            GuestLockInfo? locked;
+            try
+            {
+                locked = await GetLockAsync(datacenterId, vmId, linked.Token);
+            }
+            // Proxmox not answering for a moment says nothing about the lock: the wait goes on, up to its deadline.
+            catch (ApiException ex) when (ex is ProxmoxApiException { ProxmoxStatus: null or >= 500 } or { Code: ApiErrorCodes.ProxmoxUnreachable }
+                                          && time.GetUtcNow() < deadline)
+            {
+                logger.LogInformation("Verrou de la VM {VmId} illisible pendant l'attente : {Message}", vmId, ex.Message);
+                await Task.Delay(interval, time, linked.Token);
+                continue;
+            }
+
+            if (locked is null)
+                break;
             var now = time.GetUtcNow();
             if (now >= deadline)
                 throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_TimedOut, locked.GuestName, maxMinutes));
@@ -131,14 +159,22 @@ internal sealed partial class GuestOperationsService
     /// <summary>
     ///     Step of a job (maintenance, rebalancing, bulk migration…) on a locked VM: it waits, in yellow,
     ///     instead of failing, then resumes. VM moved during the wait (the lock was a migration): refusal, the operation targeted the old node.
+    ///     What the step had checked is checked again after the wait: same machine under the number, and, for a change built from a reading of
+    ///     the configuration, same lines.
     /// </summary>
-    private async Task WaitInJobAsync(GuestContext context, JobStepContext step, CancellationToken ct)
+    private async Task WaitInJobAsync(GuestContext context, JobStepContext step, string auditAction, CancellationToken ct)
     {
+        var raw = await clients.RawConfigAsync(context, ct);
+        var before = GuestIdentityRules.WithoutGeneration(await IdentityOfAsync(context, context.Guest.VmId, raw, ct));
         var waited = await WaitUnlockedAsync(context.Datacenter.Id, context.Guest.VmId, step, ct);
         inventory.Invalidate(context.Datacenter.Id);
         var fresh = await inventory.FindGuestAsync(context.Datacenter.Id, context.Guest.VmId, ct);
         if (!string.Equals(fresh.Guest.Node, context.Guest.Node, StringComparison.Ordinal))
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_MovedWhileWaiting, context.Guest.Name, context.Guest.Node, fresh.Guest.Node));
+        if (await EnsureSameGuestAsync(before, true, false, null, ct) == GuestIdentityMatch.Gone)
+            throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Lock_GuestGone, context.Guest.VmId, context.Guest.Name));
+        if (GuestLockRules.BuiltFromReading(auditAction) && GuestLockRules.LinesChanged(raw, await clients.RawConfigAsync(fresh, ct)))
+            throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Lock_ChangedWhileWaiting, context.Guest.Name));
         await step.ReportAsync(string.Format(CultureInfo.CurrentCulture, Messages.Lock_Waited, Math.Max(1, (int)Math.Ceiling(waited.TotalMinutes))));
     }
 

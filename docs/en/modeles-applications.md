@@ -18,14 +18,14 @@ This part is for the person who prepares the installations. You need the **Manag
 2. Give a name and a key (`web-app`: lowercase letters, digits, dashes).
 3. Choose the **source**:
    - **Command line** runs in the work folder (`git clone …`, `curl … -o …`).
-   - **File to download** asks for an `https` URL and, preferably, its SHA-256. Without it, the card says “not checked”.
+   - **File to download** asks for an `https` URL and, preferably, its SHA-256. Without it, the card says “not checked”. The URL holds no account and no password: use a secret parameter.
    - **File on the server** is uploaded once to {app} (1 GiB at most by default). The VM fetches it through a **one-time link**, then checks its SHA-256.
 4. Write the **install** line. `{{fichier}}` is the downloaded file, and `{{version}}` or `{{port}}` a declared parameter.
 5. Declare the parameters, 8 at most: version, port, domain, integer, choice, text (with its pattern) or secret.
 6. Choose **Who** can run it (everyone, groups, people) and **Where**: the lab environments, these and the test datacenters, or all VMs.
 
 - A `curl … | sh` source or a URL without SHA-256 hands control of the VM to the site that serves it: pin the version.
-- A **secret** is typed in the editor. It is encrypted, never read back, and never shown to the person who runs the template.
+- A **secret** is typed in the editor. It is encrypted, never read back, and never shown to the person who runs the template. If you change the source or the install command, type it again: the old one is forgotten.
 - The “lab environments” are the VMs created by the Lab space, whatever the datacenter name.
 - Each save raises the revision of the template and is audited.
 
@@ -66,6 +66,7 @@ Here you choose a template and its values, without seeing or writing any command
 
 ### Who may run it {#qui-peut-lancer}
 
+- **Who** holds the exact name of a group of the Permissions page, or the sign-in name of a person (often their email address with OpenID or a directory), separated by commas. An unknown name opens the template to nobody.
 - On **their own lab environment**, a person runs any “Lab environments” template that is open to them, with no other right.
 - Elsewhere, the template must be open to them and allowed in that place. They also need the **Install an app** function on the VM.
 - In production, arming is asked for.

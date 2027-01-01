@@ -39,6 +39,17 @@ internal sealed class OidcClient(IHttpClientFactory factory, ISettingsService se
 {
     public const string HttpClientName = "wilco-signin";
 
+    /// <summary>Discovery document and keys (public, no secret sent): the only reads that follow a redirect.</summary>
+    public const string DiscoveryClientName = "wilco-signin-discovery";
+
+    /// <summary>Signatures by the provider's private key only: a shared key (HS…) published among its keys signs nothing.</summary>
+    private static readonly string[] _SignatureAlgorithms =
+    [
+        SecurityAlgorithms.RsaSha256, SecurityAlgorithms.RsaSha384, SecurityAlgorithms.RsaSha512,
+        SecurityAlgorithms.RsaSsaPssSha256, SecurityAlgorithms.RsaSsaPssSha384, SecurityAlgorithms.RsaSsaPssSha512,
+        SecurityAlgorithms.EcdsaSha256, SecurityAlgorithms.EcdsaSha384, SecurityAlgorithms.EcdsaSha512
+    ];
+
     private readonly ConcurrentDictionary<string, ConfigurationManager<OpenIdConnectConfiguration>> _Managers = new(StringComparer.Ordinal);
     private static readonly JsonWebTokenHandler _Handler = new() { MapInboundClaims = false };
 
@@ -57,7 +68,7 @@ internal sealed class OidcClient(IHttpClientFactory factory, ISettingsService se
     {
         var manager = _Managers.GetOrAdd(authority, a =>
         {
-            var retriever = new HttpDocumentRetriever(factory.CreateClient(HttpClientName)) { RequireHttps = !urls.AllowsPlainHttp };
+            var retriever = new HttpDocumentRetriever(factory.CreateClient(DiscoveryClientName)) { RequireHttps = !urls.AllowsPlainHttp };
             return new ConfigurationManager<OpenIdConnectConfiguration>(a + "/.well-known/openid-configuration", new OpenIdConnectConfigurationRetriever(), retriever);
         });
         using var timer = Timer(ct);
@@ -94,6 +105,7 @@ internal sealed class OidcClient(IHttpClientFactory factory, ISettingsService se
             ValidIssuer = configuration.Issuer,
             ValidAudience = provider.ClientId,
             IssuerSigningKeys = configuration.SigningKeys,
+            ValidAlgorithms = _SignatureAlgorithms,
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(2)
         });

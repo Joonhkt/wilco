@@ -238,18 +238,26 @@ for those who can. *@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (_LoadedFor == ClientCode)
+        // The VM counts too: the suggestion is that of its own web service.
+        var shown = Shown;
+        if (_LoadedFor == shown)
             return;
-        _LoadedFor = ClientCode;
+        (_LoadedFor, _Suggestion) = (shown, null);
         await LoadAsync();
     }
 
+    /// <summary>What the panel is about: the client and, on the page of a VM, the VM.</summary>
+    private string Shown => $"{ClientCode}|{DatacenterId}|{VmId}";
+
     private async Task LoadAsync()
     {
+        var shown = Shown;
         var user = (await _AuthProvider.GetAuthenticationStateAsync()).User;
         _CanManage = !_Access.IsViewingAs && UserRoles.AnyOf(user, UserRoles.ManageIntegrations);
         _Hidden = false;
         var listed = await _Api.GetProbesAsync(ClientCode);
+        if (shown != Shown)
+            return;
         if (Compact && listed.Data is null && listed.Error?.Code == ApiErrorCodes.NotFound)
         {
             _Hidden = true;
@@ -266,6 +274,8 @@ for those who can. *@
         // Gatus unreachable: the probe list is already displayed, only their state waits for the reading.
         StateHasChanged();
         var status = await _Api.GetProbeStatusAsync(ClientCode);
+        if (shown != Shown)
+            return;
         _StatusError = status.Data is null ? status.Error?.Message ?? "" : null;
         _StatusNotSet = status.Data is null && status.Error?.Code == ApiErrorCodes.ConnectorNotConfigured;
         // Unreadable state: no old icon or curve kept, the text "the state is not read" says the same as the lines.

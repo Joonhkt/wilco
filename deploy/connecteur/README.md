@@ -33,7 +33,8 @@ before the one in `/etc/wilco-connecteur` (read-only, fallback). Connector alrea
 Core keys: the accepted rotation and `revoquer-coeur` are written to `/var/lib/wilco-connecteur/cles-coeur/<enrolment>` (keyring read before
 the one in `/etc`, revocations of both combined); a damaged keyring means it refuses to start (restore it, delete it to start again from `/etc`,
 or enrol again). To revoke: `wilco-connecteur revoquer-coeur` (LXC, as user `wilco`); stack:
-`docker compose --profile connecteur run --rm connecteur revoquer-coeur` (the service applies it within 2 s).
+`docker compose --profile connecteur run --rm connecteur revoquer-coeur` (the service applies it within 2 s: the tunnel, consoles
+and file transfers close, and it stays closed until a new enrolment).
 
 LXC with the script: `bash -c "$(curl -fsSL <url>/wilco-connecteur-lxc.sh)" -- --coeur … --jeton … --empreinte-ac …`.
 

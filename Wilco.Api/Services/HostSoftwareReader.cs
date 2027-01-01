@@ -65,7 +65,7 @@ internal sealed class HostSoftwareReader(
         {
             try
             {
-                read = HostSoftwareRules.FromAptVersions(await clients.CreateReader(datacenter).GetAsync<JsonElement>($"nodes/{node}/apt/versions", ct: ct)) ?? read;
+                read = HostSoftwareRules.FromAptVersions(await clients.CreateReader(datacenter).GetAsync<JsonElement>($"nodes/{Uri.EscapeDataString(node)}/apt/versions", ct: ct)) ?? read;
             }
             catch (Exception ex) when (ex is ApiException or HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {

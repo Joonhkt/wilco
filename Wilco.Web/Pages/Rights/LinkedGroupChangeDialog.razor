@@ -20,7 +20,7 @@
         </header>
         <div class="dialog-content">
             <div class="lgc-change">
-                <span class="lgc-from">@($"{RoleName(change.FromProfile)} · {change.FromScopeLabel}")</span>
+                <span class="lgc-from">@From(change)</span>
                 <span class="lgc-arrow" aria-hidden="true">→</span>
                 <strong class="@(blocks ? "lgc-bad" : "")">@($"{RoleName(change.ToProfile)} · {change.ToScopeLabel}")</strong>
             </div>
@@ -46,7 +46,7 @@
                     <ul class="lgc-members">
                         @foreach (var person in people.Take(8))
                         {
-                            <li><strong>@person.DisplayName</strong><span>@($"{(person.Local ? T("Compte local") : person.SourceLabel)} · {Status(person)}")</span></li>
+                            <li><strong>@RightsListRules.WithLogin(person.DisplayName, person.Login)</strong><span>@($"{(person.Local ? T("Compte local") : person.SourceLabel)} · {Status(person)}")</span></li>
                         }
                     </ul>
                 }
@@ -165,6 +165,12 @@
             : T(Words.Of(count, "{0} personne déjà venue a désormais **{1}** sur **{2}** :", "{0} personnes déjà venues ont désormais **{1}** sur **{2}** :"), count,
                 RoleName(change.ToProfile), change.ToScopeLabel);
     }
+
+    /// <summary>What the group gives today: every role it has, since the save replaces them all.</summary>
+    private string From(LinkedGroupChange change) =>
+        change.Group.Assignments.Count < 2
+            ? $"{RoleName(change.FromProfile)} · {change.FromScopeLabel}"
+            : ObjectList.Values(change.Group.Assignments.Select(a => $"{RoleName(a.Profile)} · {a.ScopeLabel ?? a.ScopeId ?? T("Tout")}"));
 
     private string Status(LinkedGroupChangePersonDto person) => LinkedGroupChangeTexts.Status(person, RoleName, Datacenters);
 

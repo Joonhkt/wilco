@@ -124,9 +124,7 @@ internal sealed class SemaphoreClient(IIntegrationStore store, ConnectorHttp htt
             variables = SemaphoreJson.MergeVars(ConnectorHttp.Parse(Name, reply, SemaphoreJson.ReadEnvironment).ExtraVarsJson, extraVarsJson);
         }
 
-        var created = await CallAsync(settings, HttpMethod.Post, $"/project/{Id(projectId)}/tasks", SemaphoreJson.TaskBody(templateId, variables, secretVarsJson),
-            Resource(Messages.Connector_Resource_Project, projectId), ct);
-        var task = ConnectorHttp.Parse(Name, created, SemaphoreJson.ReadTask);
+        var task = await LaunchAsync(settings, projectId, SemaphoreJson.TaskBody(templateId, variables, secretVarsJson), ct);
         // The task is already started in Semaphore: the caller's cancellation must not make them lose it over a mere re-read of a name.
         task = await WithTemplateNameAsync(settings, task with { EnvironmentId = task.EnvironmentId ?? environmentId }, CancellationToken.None);
         logger.LogInformation("Tâche Semaphore {Task} lancée : projet {Project}, template {Template} « {TemplateName} », environnement {Environment}",
@@ -139,9 +137,7 @@ internal sealed class SemaphoreClient(IIntegrationStore store, ConnectorHttp htt
         if (IntegrationValidator.SemaphoreVars(extraVarsJson) is { } error)
             throw ApiException.Validation(error);
         var settings = await SettingsAsync(ct);
-        var created = await CallAsync(settings, HttpMethod.Post, $"/project/{Id(projectId)}/tasks", SemaphoreJson.PlanTaskBody(templateId, extraVarsJson),
-            Resource(Messages.Connector_Resource_Project, projectId), ct);
-        var task = ConnectorHttp.Parse(Name, created, SemaphoreJson.ReadTask);
+        var task = await LaunchAsync(settings, projectId, SemaphoreJson.PlanTaskBody(templateId, extraVarsJson), ct);
         logger.LogInformation("Plan OpenTofu lancé dans Semaphore : tâche {Task}, projet {Project}, template {Template}", task.Id, projectId, templateId);
         return task;
     }
@@ -234,16 +230,54 @@ internal sealed class SemaphoreClient(IIntegrationStore store, ConnectorHttp htt
         }
     }
 
+    /// <summary>
+    ///     Task sent to Semaphore. Answer lost, cut by a proxy or unreadable: the task may be running, never taken as a refusal
+    ///     (<see cref="SemaphoreLaunchUnknownException" />). Once sent, the caller's cancellation no longer cuts the wait for the answer.
+    /// </summary>
+    private async Task<SemaphoreTaskDto> LaunchAsync(IntegrationSettings settings, int projectId, string json, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ConnectorReply reply;
+        try
+        {
+            reply = await ReplyAsync(settings, HttpMethod.Post, $"/project/{Id(projectId)}/tasks", json, CancellationToken.None);
+        }
+        catch (ApiException ex) when (ex.AnswerLost)
+        {
+            throw new SemaphoreLaunchUnknownException(ex.Message, ex.TechnicalDetails);
+        }
+
+        if (!reply.IsSuccess)
+        {
+            var failure = ConnectorHttp.Failure(Name, reply, Resource(Messages.Connector_Resource_Project, projectId), SemaphoreJson.ReadError(reply.Body));
+            throw (int)reply.Status is 408 or >= 500 ? new SemaphoreLaunchUnknownException(failure.Message, failure.TechnicalDetails) : failure;
+        }
+
+        try
+        {
+            return ConnectorHttp.Parse(Name, reply, SemaphoreJson.ReadTask);
+        }
+        catch (ApiException ex)
+        {
+            throw new SemaphoreLaunchUnknownException(ex.Message, ex.TechnicalDetails);
+        }
+    }
+
     private async Task<ConnectorReply> CallAsync(IntegrationSettings settings, HttpMethod method, string path, string? json, string? resource,
         CancellationToken ct)
+    {
+        var reply = await ReplyAsync(settings, method, path, json, ct);
+        return reply.IsSuccess ? reply : throw ConnectorHttp.Failure(Name, reply, resource, SemaphoreJson.ReadError(reply.Body));
+    }
+
+    private async Task<ConnectorReply> ReplyAsync(IntegrationSettings settings, HttpMethod method, string path, string? json, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(method, ConnectorHttp.Endpoint(settings, "/api" + path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.Secret);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (json is not null)
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-        var reply = await http.SendAsync(ConnectorHttp.SemaphoreClient, Name, settings, request, ct);
-        return reply.IsSuccess ? reply : throw ConnectorHttp.Failure(Name, reply, resource, SemaphoreJson.ReadError(reply.Body));
+        return await http.SendAsync(ConnectorHttp.SemaphoreClient, Name, settings, request, ct);
     }
 
     private static void CheckEnvironment(string name, string extraVarsJson)

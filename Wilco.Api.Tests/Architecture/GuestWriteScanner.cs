@@ -15,7 +15,7 @@ internal static partial class GuestWriteScanner
     /// <summary>Reads and confirmations of the operations service (in addition to the "Get…"): any other member of the interface counts as a write.</summary>
     private static readonly HashSet<string> _Reads = new(StringComparer.Ordinal)
     {
-        "LiveStateAsync", "CaptureIdentityAsync", "ConfirmShownAsync", "EnsureSameGuestAsync", "EnsureBackupShownAsync", "DumpCloudInitAsync",
+        "LiveStateAsync", "CutCopyAsync", "CheckMigrationAsync", "CaptureIdentityAsync", "ConfirmShownAsync", "EnsureSameGuestAsync", "EnsureRestartedAsync", "EnsureStoppedAsync", "EnsureBackupShownAsync", "EnsureBackupOwnedAsync", "IsBackupProvenAsync", "DumpCloudInitAsync",
         "PlanSnapshotLastAsync", "PreviewFirewallProfilesAsync", "PendingPutBackAsync", "RunningTargetsAsync", "WaitUnlockedAsync", "RelocationNetworkAsync",
         // Console: vncproxy of the arming allow list, no write on the machine.
         "OpenConsoleAsync", "OpenClientConsoleAsync"
@@ -419,6 +419,12 @@ internal static partial class GuestWriteScanner
         }).ToList();
     }
 
+    /// <summary>
+    ///     Never the gate of a method that goes through them: the first compares the machine with that of just before a wait, inside every write, not
+    ///     with the one confirmed; the second passes the gate for its own deletions, on one answer among others.
+    /// </summary>
+    private static readonly string[] _OwnGate = ["WaitInJobAsync", "DeleteBlockingSnapshotsAsync"];
+
     /// <summary>Methods of the type that pass the gate (up to the fixed point: a helper that calls a gated helper is one).</summary>
     private static HashSet<string> GatedHelpers(List<(string Name, string Body)> members, HashSet<string> gates, HashSet<string> guests, bool surface)
     {
@@ -428,7 +434,7 @@ internal static partial class GuestWriteScanner
         {
             grown = false;
             foreach (var (name, body) in members)
-                if (!helpers.Contains(name) && !Writes.Contains(name) && IsGate(body, gates, guests, helpers, surface))
+                if (!_OwnGate.Contains(name) && !helpers.Contains(name) && !Writes.Contains(name) && IsGate(body, gates, guests, helpers, surface))
                     grown = helpers.Add(name) || grown;
         }
         while (grown);

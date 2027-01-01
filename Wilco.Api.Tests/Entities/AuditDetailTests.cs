@@ -1,6 +1,8 @@
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
+using Wilco.Connecteur.Zone;
+using Wilco.Connecteur.Zone.Passkeys;
 
 namespace Wilco.Api.Tests.Entities;
 
@@ -12,6 +14,8 @@ public sealed class AuditDetailTests
     public void AllRules()
     {
         Scenarios.Run(
+            ("Render_WhenAValueIsAMoment_ShouldReadItInLocalTime", Render_WhenAValueIsAMoment_ShouldReadItInLocalTime),
+            ("Render_WhenARunIsRefused_ShouldSayTheReasonInWords", Render_WhenARunIsRefused_ShouldSayTheReasonInWords),
             ("Render_WhenAnAdminRequestIsWritten_ShouldNotMixLanguagesNorSayUtc", Render_WhenAnAdminRequestIsWritten_ShouldNotMixLanguagesNorSayUtc),
             ("Render_WhenAValueIsItselfADetail_ShouldRenderItInTheSameLanguage", Render_WhenAValueIsItselfADetail_ShouldRenderItInTheSameLanguage),
             ("Details_WhenTheEntryHasParts_ShouldReadInTheLanguageOfThePerson", Details_WhenTheEntryHasParts_ShouldReadInTheLanguageOfThePerson),
@@ -40,6 +44,30 @@ public sealed class AuditDetailTests
                 Assert.That(old.Render(Languages.French), Does.EndWith(" : a, b"));
                 Assert.That(old.Render(Languages.English), Does.EndWith(": a, b"));
                 Assert.That(written.Render(Languages.French), Does.EndWith(" :\na\nb"));
+            });
+        }
+
+        void Render_WhenAValueIsAMoment_ShouldReadItInLocalTime()
+        {
+            var local = new DateTime(2026, 7, 11, 23, 32, 0, DateTimeKind.Local);
+            var detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_Removed), new DateTimeOffset(local).ToUniversalTime().ToString("O"));
+            Assert.That(detail.Render(Languages.French), Does.EndWith(" : 11/07/2026 23:32"));
+        }
+
+        void Render_WhenARunIsRefused_ShouldSayTheReasonInWords()
+        {
+            var run = AuditDetail.Of(nameof(Messages.AuditText_Passkey_RunRefused), "12", CodesPasskey.PorteeRevoquee);
+            var key = AuditDetail.Of(nameof(Messages.AuditText_Passkey_TokenRefused), "7", "POST /nodes", CodesVeto.NonArme);
+            var unknown = AuditDetail.Of(nameof(Messages.AuditText_Passkey_RunRefused), "12", "code-futur");
+            string[] codes = [CodesVeto.NonArme, CodesVeto.CommandeNonSignee, CodesVeto.PorteeInvalide, CodesPasskey.PorteeRefusee, CodesPasskey.PorteeDepassee,
+                CodesPasskey.PorteeRevoquee, CodesPasskey.SignatureRefusee, CodesPasskey.PersonneInactive, CodesPasskey.AucunePasskey];
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Render(Languages.French), Is.EqualTo("Passage de la programmation 12 refusé : la signature a été annulée"));
+                Assert.That(run.Render(Languages.English), Is.EqualTo("Run of schedule 12 refused: the signature was withdrawn"));
+                Assert.That(key.Render(Languages.French), Is.EqualTo("Écriture de la clé 7 refusée : POST /nodes (aucune signature ne couvre cette action)"));
+                Assert.That(unknown.Render(Languages.French), Does.EndWith(": code-futur"));
+                Assert.That(codes.Where(c => PasskeyRefusalTexts.Of(c) == c), Is.Empty);
             });
         }
 

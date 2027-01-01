@@ -96,11 +96,15 @@ public sealed partial class DatacenterFormDialog
 
         _Busy = true;
         _SaveError = null;
+        var opening = _Opening;
         var response = await _Api.BootstrapTokenAsync(new TokenBootstrapRequest
         {
             Settings = settings, Account = _RootAccount.Trim(), Password = _RootPassword, Otp = _NeedOtp ? _RootOtp.Trim() : null, Access = _TokenAccess,
             Role = _TokenRole, LaboRole = _TokenLaboRole
         });
+        // Opened again meanwhile: the token of the former entry does not fill the new one.
+        if (opening != _Opening)
+            return;
         _Busy = false;
         if (!response.Success || response.Data is not { } result)
         {

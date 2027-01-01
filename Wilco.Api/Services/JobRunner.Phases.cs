@@ -120,7 +120,7 @@ internal sealed partial class JobRunner
             job.StepDefs[index] = step;
             return current with { Steps = [.. current.Steps, new JobStepDto { Index = index, Label = label, Phase = phase }] };
         });
-        await PersistAsync(snapshot.Id, ct => store.SaveAsync(snapshot, ct));
+        await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveAsync(Latest(job), ct), ct));
         await RunStepAsync(job, index);
         if (job.Snapshot.Steps.FirstOrDefault(s => s.Index == index) is { State: JobState.Ok })
             return true;
@@ -160,7 +160,7 @@ internal sealed partial class JobRunner
                 Phases = current.Phases.Select(p => p.Index == phase ? p with { Planned = true } : p).ToList()
             };
         });
-        await PersistAsync(snapshot.Id, ct => store.SaveAsync(snapshot, ct));
+        await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveAsync(Latest(job), ct), ct));
     }
 
     private async Task EndPhaseAsync(RunningJob job, int phase)
@@ -170,7 +170,7 @@ internal sealed partial class JobRunner
         var message = failed is null ? null : Words.Labeled(failed.Label, failed.Message);
         var updated = await UpdatePhaseAsync(job, phase, p => p with { EndedAt = time.GetUtcNow(), Message = message ?? p.Message });
         await AuditPhasedAsync(job,
-            AuditDetail.Of(nameof(Messages.AuditText_Phase_End), updated.Label, EndDetail(updated.State))
+            AuditDetail.Of(nameof(Messages.AuditText_Phase_End), updated.Label, EndDetail(updated.State, partial: failed is not null, passed: steps.Any(JobRules.WasPassed)))
             + (message is null ? null : AuditDetail.Of(nameof(Messages.AuditText_Parenthesis), message)),
             success: updated.State != JobState.Error && failed is null);
     }

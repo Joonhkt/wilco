@@ -18,7 +18,7 @@
         {
             <div class="task-log-meta">
                 <OperationNo Number="@job.OperationNumber"/>
-                <JobStateBadge State="@job.State"/>
+                <JobStateBadge State="@job.State" Failed="@job.Failed"/>
                 <span><i class="bi bi-buildings" aria-hidden="true"></i> @job.DatacenterName</span>
             </div>
         }

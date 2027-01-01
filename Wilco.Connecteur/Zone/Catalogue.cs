@@ -30,6 +30,9 @@ public static class Catalogue
             return null;
         if (corps.Noeud.Length > 0 && ProxmoxValidator.NodeName(corps.Noeud) is not null)
             return null;
+        // Only sent to a connector that says it takes the word of the core: this one never does.
+        if (corps.CleHote is not null)
+            return null;
         if (corps.Arguments is not { Count: <= 1 } arguments || arguments.Any(a => !Borne(a, MaxArgument)))
             return null;
         return commande;

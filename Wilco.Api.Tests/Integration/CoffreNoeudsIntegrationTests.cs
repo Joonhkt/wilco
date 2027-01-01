@@ -1,14 +1,18 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Entities.Constants;
 using Entities.Interfaces;
 using Entities.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 using Wilco.Connecteur.Coffre;
 using Wilco.FakePve;
 
@@ -78,6 +82,25 @@ public sealed class CoffreNoeudsIntegrationTests
             Assert.That(tested.Ok, Is.True, tested.Error);
             Assert.That(await AuditTextAsync(), Does.Not.Contain(RedfishPassword), "ni dans l'audit");
         });
+    }
+
+    [Test]
+    public async Task SaveCard_WhenTheDatabaseRefusesTheNewAddress_ShouldKeepTheNewPasswordOutOfTheVault()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        await _Client.ArmAsync(dc.Id);
+        var card = new ManagementCardRequest { Kind = ManagementCardKind.Idrac, Address = "http://bmc.test/pve1", Username = "root", Password = RedfishPassword };
+        var saved = await _Client.PutAsJsonAsync($"/api/datacenters/{dc.Id}/nodes/pve1/hardware/card", card, ApiFactory.Json);
+        Assert.That(saved.StatusCode, Is.EqualTo(HttpStatusCode.OK), await saved.Content.ReadAsStringAsync());
+        var contexts = await BeforeWriteContexts.CreateAsync(Contexts, "node_management_cards", () => throw new InvalidOperationException("base arrêtée"));
+        await using var scope = _Factory.Services.CreateAsyncScope();
+        var user = new AppUser("oid-a", "a@b", [UserRoles.DevOps], null, null);
+        var service = ActivatorUtilities.CreateInstance<NodeHardwareService>(scope.ServiceProvider, contexts, Substitute.For<IProxmoxClientFactory>());
+
+        await Assert.ThatAsync(() => service.SaveCardAsync(dc.Id, "pve1", card with { Address = "http://bmc.test/pve2", Password = "nouveau" }, user, CancellationToken.None),
+            Throws.InstanceOf<DbUpdateException>());
+
+        Assert.That(Coffre.Lire(CleSecret.DeLaCarte(dc.Id, "pve1")), Is.EqualTo(RedfishPassword), "ancienne adresse : ancien mot de passe");
     }
 
     [Test]

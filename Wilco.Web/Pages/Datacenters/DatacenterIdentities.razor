@@ -87,7 +87,7 @@
                             }
                         </p>
                     }
-                    <p class="idb-hint">@T("Contrôle fait à {0} · aucune écriture tant qu'un groupe est douteux", Time(data.LastPass))</p>
+                    <p class="idb-hint">@T("Contrôle fait à {0} · seuls les départs et les retraits passent tant qu'un groupe est douteux", Time(data.LastPass))</p>
                     break;
                 case IdentityBlockState.ReadFailed:
                     <p class="idb-alert idb-alert-danger">
@@ -175,7 +175,7 @@
             return;
         _Loaded = Datacenter.Id;
         _Later.Cancel();
-        (_Data, _Error, _ShowAll) = (null, null, false);
+        (_Data, _Error, _ShowAll, _Busy) = (null, null, false, false);
         await LoadAsync();
     }
 
@@ -239,10 +239,14 @@
             return;
 
         _Busy = true;
-        var response = Pbs ? await _Api.RunPbsIdentitiesAsync(Datacenter.Id) : await _Api.RunIdentitiesAsync(Datacenter.Id);
+        var id = Datacenter.Id;
+        var response = Pbs ? await _Api.RunPbsIdentitiesAsync(id) : await _Api.RunIdentitiesAsync(id);
+        // Another datacenter displayed during the pass: the accounts of the old one are not shown under the new one.
+        if (_Loaded != id)
+            return;
         (_Data, _Error, _Busy) = (response.Data ?? _Data, response.Success ? null : response.Error, false);
         // The pass runs in the background: the state is read again a moment later.
-        ScheduleRefresh(Datacenter.Id);
+        ScheduleRefresh(id);
     }
 
     private async Task OnChangedAsync()

@@ -40,6 +40,7 @@ internal sealed class StoragePurgeService(
     ITaskTracker tracker,
     IAuditService audit,
     ISettingsService settings,
+    IPbsWriterService writers,
     TimeProvider time,
     ILogger<StoragePurgeService> logger) : IStoragePurgeService
 {
@@ -54,6 +55,8 @@ internal sealed class StoragePurgeService(
     public async Task<StoragePurgePreviewDto> PreviewAsync(string datacenterId, string storage, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
+        if (await SharedAsync(datacenter, Id(storage), ct) is { } shared)
+            return new StoragePurgePreviewDto { Storage = storage, Refusal = shared };
         var preview = await ReadAsync(datacenter, Id(storage), ct);
         if (preview.Refusal is not null)
             return preview;
@@ -75,7 +78,7 @@ internal sealed class StoragePurgeService(
         var title = F(Messages.StoragePurge_Title, id);
         try
         {
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.StoragePurge, null), ct);
         }
         catch (ApiException ex)
         {
@@ -135,6 +138,12 @@ internal sealed class StoragePurgeService(
             throw ApiException.Conflict(expired);
         }
 
+        if (await SharedAsync(datacenter, id, ct) is { } shared)
+        {
+            await FailedAsync(datacenter, user, id, title, shared);
+            throw ApiException.InvalidState(shared);
+        }
+
         var preview = await ReadAsync(datacenter, id, ct);
         if (StoragePurgeRules.Refusal(preview, request.Confirm) is { } refusal)
         {
@@ -152,13 +161,32 @@ internal sealed class StoragePurgeService(
 
         _Shown.TryRemove(request.PreviewId.Trim(), out _);
         var details = StoragePurgeRules.AuditText(preview, selection);
-        var steps = selection.Delete.Select(v => new JobStep(F(Messages.StoragePurge_StepVolume, v.VolId, v.Node), token => WriteAsync(datacenter, user, id, v.Node,
-            $"{details}{Words.Semicolon}{v.VolId}",
-            w => w.DeleteAsync($"nodes/{Uri.EscapeDataString(v.Node)}/storage/{Uri.EscapeDataString(id)}/content/{Uri.EscapeDataString(v.VolId)}", ct: token)))).ToList();
+        var steps = selection.Delete.Select(v => new JobStep(F(Messages.StoragePurge_StepVolume, v.VolId, v.Node), async token =>
+        {
+            if (await SharedAsync(datacenter, id, token) is { } since)
+            {
+                await FailedAsync(datacenter, user, id, title, since);
+                throw ApiException.InvalidState(since);
+            }
+
+            // Rule and backups read again right before: protected since, or kept by a changed rule, the backup stays.
+            var now = await ReadAsync(datacenter, id, token);
+            if (StoragePurgeRules.Changed(now, shown.Rule) || StoragePurgeRules.Select([v], now).Delete.Count == 0)
+                throw new JobStepSkippedException(F(Messages.StoragePurge_KeptNow, v.VolId));
+            return await WriteAsync(datacenter, user, id, v.Node, $"{details}{Words.Semicolon}{v.VolId}",
+                w => w.DeleteAsync($"nodes/{Uri.EscapeDataString(v.Node)}/storage/{Uri.EscapeDataString(id)}/content/{Uri.EscapeDataString(v.VolId)}", ct: token));
+        })).ToList();
         // Shown ones absent, new ones left: reported at the end of the job, without touching anything.
         steps.AddRange(StoragePurgeRules.Notes(selection).Select(note => new JobStep(note, _ => throw new JobStepSkippedException(note))));
         return await jobs.StartAsync(ToolIds.StoragePurge, title, datacenter, user, steps, 1, $"/datacenters/{Uri.EscapeDataString(datacenter.Id)}?tab=storage");
     }
+
+    /// <summary>
+    ///     Reason to delete nothing: the rule of a storage that another datacenter also writes on would remove its backups too. A datacenter that
+    ///     may write there but cannot be read counts as one. Null: this datacenter is alone there.
+    /// </summary>
+    private async Task<string?> SharedAsync(DatacenterRecord datacenter, string id, CancellationToken ct) =>
+        (await writers.BackupStorageSharingAsync(datacenter, id, ct)).Refusal(id);
 
     /// <summary>Storage rule, relevant nodes, dry run and sizes ("backup" content) of each, names of the VMs.</summary>
     private async Task<StoragePurgePreviewDto> ReadAsync(DatacenterRecord datacenter, string id, CancellationToken ct)

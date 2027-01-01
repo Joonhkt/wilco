@@ -540,7 +540,7 @@ public sealed class PaletteCatalogTests
         PrincipalId = "user:sarah", Spaces = [Spaces.Labo, Spaces.Clients], Roles = [UserRoles.WilcoLabo, UserRoles.WilcoClients]
     };
 
-    private static UiAccess Session(EffectiveAccessDto? rights, params string[] roles) => UiAccess.Of(role => roles.Contains(role), rights, viewingAs: false);
+    private static UiAccess Session(EffectiveAccessDto? rights, params string[] roles) => UiAccess.Of(role => roles.Contains(role), rights, viewingAs: false, modulesOpen: true);
 
     private static IEnumerable<string> Hrefs(UiAccess access) => PaletteCatalog.For(access).Select(e => e.Href);
 }

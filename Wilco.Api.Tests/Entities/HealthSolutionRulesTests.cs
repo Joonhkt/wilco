@@ -334,6 +334,7 @@ public sealed class HealthSolutionRulesTests
         ("backup-job-disabled", "/datacenters/dc1?tab=backups", null, "/datacenters/dc1?tab=backups&job=job-2&action=enable"),
         ("pbs-unreachable", "/pbs/pbs1", null, "/infrastructure?tab=pbs"),
         ("dc-unreachable", "/datacenters/dc1", null, "/infrastructure"),
+        ("dc-unreachable", "/infrastructure?edit=dc1&test=1", null, "/infrastructure?edit=dc1&test=1"),
         ("vm-duplicate-name", "/datacenters/dc1", null, "/datacenters/dc1/vms/102?action=rename&next=103"),
     ];
 }

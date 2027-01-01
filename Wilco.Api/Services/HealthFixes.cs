@@ -27,7 +27,8 @@ public sealed record HealthFixDiagnosis(string Cause, string? Gesture = null, st
     HealthFixReclaimDto? Reclaim = null, bool RootTotp = false, bool OtherAccounts = false, int OtherAccountsCount = 0, IReadOnlyList<string>? Zones = null,
     HealthFixZfsDto? Zfs = null, HealthFixWearDto? Wear = null, HealthFixRealmDto? Realm = null, HealthFixStorageNodesDto? StorageNodes = null,
     IReadOnlyList<HealthFixRepoRowDto>? Repos = null, HealthFixQDeviceDto? QDevice = null, int Migrations = 0, bool NoMaintenanceKey = false,
-    HealthFixArrivalDto? Arrival = null, HealthFixPoolSitesDto? PoolSites = null, HealthFixZfsArcDto? ZfsArc = null);
+    HealthFixArrivalDto? Arrival = null, HealthFixPoolSitesDto? PoolSites = null, HealthFixZfsArcDto? ZfsArc = null,
+    HealthFixLeftOffDto? LeftOff = null);
 
 /// <summary>
 ///     Right of the action that a fix takes up: the roles and function of the original page, on top of "Node maintenance"
@@ -201,6 +202,9 @@ internal sealed class HealthFixService(
             return ReadAsync(user, targetId, check, subject, shown, ct);
         if (registry.Find(check)?.IsHeavyRead == true)
             return Task.FromResult<HealthFixDto?>(null);
+        // "View as": read with the rights of the person viewed, never served from (nor kept with) those of the one who looks.
+        if (access.Current is { ViewAs: true })
+            return ReadAsync(user, targetId, check, subject, shown, ct, light: true);
         // One reading per person, item and 30 s: the opening and the end of each check reread all the items.
         return _Light.GetOrAddAsync($"{user.Id}|{targetId}|{check}|{subject}", TimeSpan.FromSeconds(30), token => ReadAsync(user, targetId, check, subject, shown, token, light: true), ct);
     }
@@ -246,7 +250,7 @@ internal sealed class HealthFixService(
             Repos = diagnosis.Repos ?? [], QDevice = diagnosis.QDevice, RootTotp = diagnosis.RootTotp, OtherAccounts = diagnosis.OtherAccounts,
             OtherAccountsCount = diagnosis.OtherAccountsCount, Zones = diagnosis.Zones ?? [], Migrations = diagnosis.Migrations,
             NoMaintenanceKey = diagnosis.NoMaintenanceKey, Arrival = diagnosis.Arrival,
-            PoolSites = diagnosis.PoolSites, ZfsArc = diagnosis.ZfsArc
+            PoolSites = diagnosis.PoolSites, ZfsArc = diagnosis.ZfsArc, LeftOff = diagnosis.LeftOff
         };
     }
 
@@ -335,7 +339,9 @@ internal sealed class HealthFixService(
         HealthFixOutput.Stop();
         var window = TimeSpan.FromHours(settings.GetInteger(HealthSettings.SafeFixesWindowHours));
         var lines = new List<string>();
-        foreach (var section in await health.CurrentSectionsAsync(ct))
+        var sections = await health.CurrentSectionsAsync(ct);
+        var waits = await datacenters.GetAutomaticWaitsAsync(ct);
+        foreach (var section in sections.Where(s => !waits.ContainsKey(s.Id)))
         {
             foreach (var finding in section.Findings)
             {

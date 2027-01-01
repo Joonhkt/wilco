@@ -5,8 +5,11 @@ using System.Text.Json;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Services;
 
@@ -42,6 +45,72 @@ public sealed class JobsIntegrationTests
     {
         _Client.Dispose();
         await _Factory.DisposeAsync();
+    }
+
+    /// <summary>What a resume after a restart relies on: the arming kept by the job, written with it, and dropped when its person disarms.</summary>
+    [Test]
+    public async Task Disarm_WhenAJobIsRunning_ShouldEndTheArmingKeptInItsHistory()
+    {
+        var datacenter = await ApiFactory.CreateDatacenterAsync(_Client);
+        var record = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(datacenter.Id, CancellationToken.None))!;
+        var arming = _Factory.Services.GetRequiredService<IArmingService>();
+        var user = new AppUser("user:alice", "alice@example.com", [], null, null);
+        var gate = new TaskCompletionSource();
+        arming.Arm(user.ArmingId, record);
+        var job = await _Factory.Services.GetRequiredService<IJobRunner>().StartAsync(ToolIds.Maintenance, "Maintenance", record, user,
+            [new JobStep("Attendre", async _ =>
+            {
+                await gate.Task;
+                return null;
+            })], 1);
+
+        var kept = await StoredArmingAsync(job.Id, until => until is not null);
+        arming.Disarm(user.ArmingId, record);
+        var dropped = await StoredArmingAsync(job.Id, until => until is null);
+        gate.SetResult();
+
+        Assert.That((kept is not null, dropped), Is.EqualTo((true, (DateTimeOffset?)null)));
+    }
+
+    /// <summary>Disarming (or losing one's passkey) after the restart that cut the job counts too, for this person only.</summary>
+    [Test]
+    public async Task Disarm_WhenTheJobWasCutByARestart_ShouldEndTheArmingKeptInItsHistory()
+    {
+        var datacenter = await ApiFactory.CreateDatacenterAsync(_Client);
+        var record = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(datacenter.Id, CancellationToken.None))!;
+        JobDto Cut(string person) => new()
+        {
+            Id = Guid.NewGuid().ToString("N"), Tool = ToolIds.Maintenance, Title = "Maintenance", DatacenterId = datacenter.Id, DatacenterName = datacenter.Name,
+            RequestedBy = person, RequestedById = person, StartedAt = DateTimeOffset.UtcNow, State = JobState.Interrupted, ArmedUntil = DateTimeOffset.UtcNow.AddHours(3)
+        };
+        var (mine, theirs) = (Cut("user:carl"), Cut("user:dora"));
+        await Store(_Factory).SaveAsync(mine, CancellationToken.None);
+        await Store(_Factory).SaveAsync(theirs, CancellationToken.None);
+        await using var restarted = Restart();
+        using var client = restarted.CreateClient();
+        await WaitRecoveredAsync(restarted, mine.Id);
+
+        restarted.Services.GetRequiredService<IArmingService>().Disarm("user:carl", record);
+        var kept = (await StoredArmingAsync(mine.Id, until => until is null), await StoredArmingAsync(theirs.Id, until => until is not null) is not null);
+        // The other tests of this class read the whole history of interrupted jobs.
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.Jobs.Where(j => j.Id == mine.Id || j.Id == theirs.Id).ExecuteDeleteAsync();
+
+        Assert.That(kept, Is.EqualTo(((DateTimeOffset?)null, true)));
+    }
+
+    private async Task<DateTimeOffset?> StoredArmingAsync(string jobId, Func<DateTimeOffset?, bool> expected)
+    {
+        DateTimeOffset? until = null;
+        for (var i = 0; i < 100; i++)
+        {
+            until = (await Store(_Factory).GetAsync(jobId, CancellationToken.None))?.ArmedUntil;
+            if (expected(until))
+                break;
+            await Task.Delay(100);
+        }
+
+        return until;
     }
 
     [Test]
@@ -148,6 +217,54 @@ public sealed class JobsIntegrationTests
     }
 
     [Test]
+    public async Task Startup_WhenAJobWasCutAfterStoppingAVm_ShouldNameThatVmInTheLog()
+    {
+        var stale = Job("coupe-arret", ToolIds.GuestRestore, JobState.Running, DateTimeOffset.UtcNow.AddMinutes(-5));
+        await Store(_Factory).SaveAsync(stale, CancellationToken.None);
+        var stops = _Factory.Services.GetRequiredService<IGuestStopStore>();
+        await stops.AddAsync(new GuestStopRecord("dc-a", 7101, "web-eteinte", "pve-node-01", stale.Id, DateTimeOffset.UtcNow), CancellationToken.None);
+        await stops.AddAsync(new GuestStopRecord("dc-a", 7102, "autre-job", "pve-node-01", "job-fini", DateTimeOffset.UtcNow), CancellationToken.None);
+        var logs = new WarningLog();
+
+        await using var restarted = Restart();
+        await using var watched = restarted.WithWebHostBuilder(host => host.ConfigureLogging(logging => logging.AddProvider(logs)));
+        using var client = watched.CreateClient();
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (!logs.Messages.Any(m => m.Contains("web-eteinte", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
+            await Task.Delay(50);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(logs.Messages.Count(m => m.Contains("web-eteinte (7101", StringComparison.Ordinal)), Is.EqualTo(1), "la VM éteinte par le job coupé");
+            Assert.That(logs.Messages.Any(m => m.Contains("autre-job", StringComparison.Ordinal)), Is.False, "pas celles d'un autre job");
+        });
+    }
+
+    /// <summary>Warnings of the API, to read them back.</summary>
+    private sealed class WarningLog : ILoggerProvider, ILogger
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _Messages = new();
+
+        public IReadOnlyList<string> Messages => [.. _Messages];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+                _Messages.Enqueue(formatter(state, exception));
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Test]
     public async Task Startup_WhenAJobWasLeftRunning_ShouldMarkItInterrupted()
     {
         // Job written by an instance stopped in the middle of the run: one step done, one running, one pending.
@@ -168,7 +285,8 @@ public sealed class JobsIntegrationTests
         await WaitRecoveredAsync(restarted, stale.Id);
         var job = await GetAsync<JobDto>(client, $"/api/jobs/{stale.Id}");
         var recent = await GetAsync<IReadOnlyList<JobDto>>(client, "/api/jobs");
-        var interrupted = await GetAsync<JobPage>(client, "/api/jobs/history?state=Interrupted");
+        // Its tool only: a reading of the reports, started with the API, may still run at the restart and is then interrupted too.
+        var interrupted = await GetAsync<JobPage>(client, $"/api/jobs/history?state=Interrupted&tool={ToolIds.Evacuate}");
         var audit = await GetAsync<AuditPage>(client, "/api/audit?correlationId=chaine-coupee");
 
         Assert.Multiple(() =>

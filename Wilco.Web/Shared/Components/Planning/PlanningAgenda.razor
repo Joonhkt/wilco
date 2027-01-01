@@ -26,7 +26,8 @@
             <span class="pa-hours">
                 <button type="button" class="pa-pill pa-pill-button" aria-expanded="@(_HoursOpen ? "true" : "false")" aria-haspopup="dialog"
                         title="@T("Heures affichées")" @onclick="() => _HoursOpen = !_HoursOpen">
-                    @T("de {0} à {1}", BackupPlannerRules.Clock(_Window.From, DayStartHour), BackupPlannerRules.Clock(_Window.To, DayStartHour))
+                    @(_Window.To - _Window.From >= 1440 ? T("toute la journée")
+                        : T("de {0} à {1}", BackupPlannerRules.Clock(_Window.From, DayStartHour), BackupPlannerRules.Clock(_Window.To, DayStartHour)))
                 </button>
                 @if (_HoursOpen)
                 {
@@ -64,7 +65,7 @@
 
     @if (_View == PlanningView.Week)
     {
-        <div class="pa-grid" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+        <div class="pa-grid @(DayStartHour == 0 ? "" : "pa-nights")" data-drag-items>
             <span></span>
             <div class="pa-ticks" aria-hidden="true">
                 @foreach (var tick in _Window.Ticks)
@@ -78,7 +79,7 @@
                 var date = _Range.From.AddDays(row);
                 var blocks = _Placed.Where(b => b.Row == row && b.End > _Window.From && b.Start < _Window.To).ToList();
                 var lanes = blocks.Count == 0 ? 1 : blocks.Max(b => b.Lane) + 1;
-                <b class="pa-day @(date == Today ? "pa-today-day" : "")" title="@DayTitle(row)">@DayShort(row) <span class="pa-date">@date.Day.ToString(CultureInfo.CurrentCulture)</span></b>
+                <b class="pa-day @(date == Today ? "pa-today-day" : "")" title="@DayTitle(row)">@DayShort(row) <span class="pa-date">@DateLabel(date)</span></b>
                 <div class="pa-row" style="height:@(8 + lanes * 20)px">
                     @foreach (var tick in _Window.Ticks)
                     {
@@ -89,8 +90,9 @@
                         @for (var start = _Window.From; start < _Window.To; start += ClickStep)
                         {
                             var at = start;
-                            <span class="pa-add" title="@T("Programmer ici")" style="left:@Pct(_Window.Percent(at));width:@Pct(_Window.Percent(at + ClickStep) - _Window.Percent(at))"
-                                  @onclick="() => AddAsync(PlanningAgendaRules.SlotStart(date, DayStartHour, at, ClickStep))"></span>
+                            var slot = PlanningAgendaRules.SlotStart(date, DayStartHour, at, ClickStep);
+                            <span class="pa-add" title="@T("Programmer ici") · @slot.ToString("dddd d MMMM HH:mm", CultureInfo.CurrentCulture)" style="left:@Pct(_Window.Percent(at));width:@Pct(_Window.Percent(at + ClickStep) - _Window.Percent(at))"
+                                  @onclick="() => AddAsync(slot)"></span>
                         }
                     }
                     @foreach (var block in blocks)
@@ -350,6 +352,10 @@
 
     private string DayTitle(int day) =>
         DayStartHour == 0 ? DayLong(day) : T("Nuit du {0} au {1}", DayLong(day), DayLong((day + 1) % 7));
+
+    /// <summary>"31"; a row that is a night carries both of its days ("31 → 1"): after midnight, a click plans the second one.</summary>
+    private string DateLabel(DateOnly date) =>
+        DayStartHour == 0 ? date.Day.ToString(CultureInfo.CurrentCulture) : string.Create(CultureInfo.CurrentCulture, $"{date.Day} → {date.AddDays(1).Day}");
 
     private static string DayName(DateOnly day) => day.ToString("dddd d MMMM", CultureInfo.CurrentCulture);
 

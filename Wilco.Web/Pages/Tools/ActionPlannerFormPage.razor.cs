@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Entities.Constants;
 using Entities.Models;
 using Entities.Services;
@@ -25,7 +26,7 @@ public sealed partial class ActionPlannerFormPage
     private IReadOnlyList<PlanTargetKind> Kinds => OnPart ? [PlanTargetKind.Vm] : TargetKinds;
 
     private IEnumerable<PlannableAction> Offered => PlannableActions.Offered(_Form!.TargetKind)
-        .Where(a => !OnPart || _Access.HoldsInDatacenter(ActionScheduleRules.Capability(a.Step!.Value), _Form.DatacenterId));
+        .Where(a => !OnPart || ActionScheduleRules.Functions(a.Step!.Value).All(f => _Access.HoldsInDatacenter(f, _Form.DatacenterId)));
 
     private void ToggleNode(string node, bool on)
     {
@@ -125,15 +126,29 @@ public sealed partial class ActionPlannerFormPage
 
     private string? _Problem => _Form is null ? null : ActionScheduleRules.Validate(Request, DateTimeOffset.Now);
 
+    /// <summary>No datacenter, or nothing ticked in "Target" (no VM, no node…): there is nothing to arm yet, the button is greyed with this reason.</summary>
+    private string? _NoTarget => _Form is null ? null
+        : string.IsNullOrWhiteSpace(Request.DatacenterId) ? Entities.Resources.Messages.ActionPlanner_Validation_Datacenter
+        : PlanTargetRules.Validate(Request.TargetKind, Request.VmIds, Request.NodeNames, Request.TargetId, Request.DatacenterId);
+
     private DateTimeOffset? _Next => _Form is null || _Problem is not null ? null : ActionScheduleRules.Next(Request.When, DateTimeOffset.Now, TimeZoneInfo.Local);
 
-    /// <summary>Target card of the bottom bar: datacenter, VMs and nodes; the arming is only checked at the scheduled time.</summary>
-    /// <summary>Schedule on a PBS server: "Arm and schedule arms the DC AND the PBS", with a single code; null otherwise.</summary>
+    /// <summary>
+    ///     Schedule on a PBS server: "Arm and schedule arms the DC AND the PBS", with a single code or a single passkey signature; null otherwise.
+    /// </summary>
     private OperationTarget? PbsTarget =>
         Target is not null && _Form!.TargetKind == PlanTargetKind.Pbs && _Form.TargetId is { } id && _PbsServers.FirstOrDefault(p => p.Id == id) is { Name: { } name }
-            ? new OperationTarget(new DatacenterRef(id, name, _PbsProtection.GetValueOrDefault(id, DatacenterProtection.Production)), name, EndpointKind.Pbs, Passkey: PasskeyPlan.ForAudits([AuditActions.ActionScheduleCreate, AuditActions.ActionScheduleUpdate], count: 1, kind: EndpointKind.Pbs))
+            ? new OperationTarget(new DatacenterRef(id, name, _PbsProtection.GetValueOrDefault(id, DatacenterProtection.Production)), name, EndpointKind.Pbs, ArmingRequired: !IsOnlyRenamed)
             : null;
 
+    /// <summary>The schedule as it was opened, null when a save has to approve it (new, or waiting to be saved).</summary>
+    private ActionScheduleRequest? _Approved;
+
+    /// <summary>Only its name changes: free, what was approved stays.</summary>
+    private bool IsOnlyRenamed => _Approved is { } approved && Request is var request && approved.Name != request.Name
+                                  && JsonSerializer.Serialize(approved with { Name = request.Name }) == JsonSerializer.Serialize(request);
+
+    /// <summary>Target card of the bottom bar: datacenter, VMs and nodes; armed when it is saved, for all its runs.</summary>
     private OperationTarget? Target
     {
         get
@@ -142,7 +157,11 @@ public sealed partial class ActionPlannerFormPage
             if (dc is null)
                 return null;
             var nodes = _Guests.Where(g => _Form!.VmIds.Contains(g.VmId)).Select(g => g.Node).Distinct().Order().ToList();
-            var scope = _Form!.TargetKind == PlanTargetKind.Node ? ObjectList.Values(_Form.NodeNames.Order(StringComparer.Ordinal))
+            var scope = _Form!.TargetKind == PlanTargetKind.Node && _Form.NodeNames.Count == 0 ? T("Aucun objet choisi")
+                : _Form.TargetKind == PlanTargetKind.Node
+                ? _Form.Steps.Any(s => NodeGuests(s.Kind) is not null)
+                    ? T("Toutes les VM de {0}", ObjectList.Values(_Form.NodeNames.Order(StringComparer.Ordinal)))
+                    : ObjectList.Values(_Form.NodeNames.Order(StringComparer.Ordinal))
                 : _Form.TargetKind == PlanTargetKind.Cluster ? T("Le cluster du datacenter")
                 : _Form.TargetKind is PlanTargetKind.Pbs or PlanTargetKind.Docker
                     ? _PbsServers.Concat(_DockerHosts).FirstOrDefault(o => o.Id == _Form.TargetId).Name ?? T("Aucun objet choisi")
@@ -150,7 +169,8 @@ public sealed partial class ActionPlannerFormPage
                 : nodes.Count == 0
                 ? Words.N(_Form!.VmIds.Count, "VM", T("VM@@pluriel"))
                 : T("{0} sur {1}", Words.N(_Form!.VmIds.Count, "VM", T("VM@@pluriel")), ObjectList.Values(nodes));
-            return new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), scope, ArmingRequired: true, Detail: T("Armement demandé à la création, revérifié à l'heure dite"), Passkey: PasskeyPlan.ForActionPlanRuns(), PasskeyJob: "plan");
+            return new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), scope, ArmingRequired: !IsOnlyRenamed,
+                Detail: IsOnlyRenamed ? null : T("Armement demandé à l'enregistrement, valable pour tous ses passages"), Passkey: PasskeyPlan.ForActionPlanRuns(_Form.Steps.Select(s => s.Kind)), PasskeyJob: "plan");
         }
     }
 
@@ -181,8 +201,9 @@ public sealed partial class ActionPlannerFormPage
                 return;
             }
 
-            _Form = _Draft.Get(Key) ?? ActionPlannerForm.From(response.Data, TimeZoneInfo.Local);
+            _Form = _Draft.Get(Key) ?? ActionPlannerForm.From(response.Data, TimeZoneInfo.Local, DateTimeOffset.Now);
             (_StoredName, _StoredDatacenterId) = (response.Data.Name, response.Data.DatacenterId);
+            _Approved = response.Data.IsToSave ? null : ActionPlannerForm.From(response.Data, TimeZoneInfo.Local, DateTimeOffset.Now).ToRequest(TimeZoneInfo.Local);
         }
         // "dc" of the address: the route name ("labo") or the identifier.
         else if (!string.IsNullOrEmpty(Vms) && (RouteNames.DatacenterId(Dc) ?? Dc) is { } dcId && _Datacenters.Any(d => d.Id == dcId))
@@ -411,6 +432,10 @@ public sealed partial class ActionPlannerFormPage
     private static string DayName(DayOfWeek day) => CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(day);
 
     private static string DayInitial(DayOfWeek day) => DayName(day)[..1].ToUpper(CultureInfo.CurrentCulture);
+
+    /// <summary>Action of a node that acts on all its VMs (start, shut down, reboot, migrate): named as such, never "the VM".</summary>
+    private PlannableAction? NodeGuests(ActionStepKind kind) =>
+        PlannableActions.NodeGuests(_Form!.TargetKind, kind);
 
     private static string Hint(ActionStepKind kind) => kind switch
     {

@@ -80,7 +80,7 @@ public sealed class McpNewFunctionsTests
                 Assert.That(TokenArmingRules.IsHealthFixName(name), Is.True);
                 Assert.That(TokenArmingRules.HealthFixName("Paris", "pve1", "Accepter", seen), Is.Not.EqualTo(TokenArmingRules.HealthFixName("Paris", "pve1", "Accepter", "AB:CD")),
                     "une autre empreinte n'est pas couverte");
-                Assert.That(InfraMcpRules.HealthFixSeen(fix with { Comparisons = [] }), Is.Null, "sans empreinte : nom inchangé");
+                Assert.That(InfraMcpRules.HealthFixSeen(fix with { Comparisons = [], Shown = null }), Is.Null, "sans empreinte ni liste : nom inchangé");
                 Assert.That(InfraMcpRules.HealthFix(fix), Does.Contain(seen).And.Contain("00:11"), "diagnose montre les empreintes");
             });
         }

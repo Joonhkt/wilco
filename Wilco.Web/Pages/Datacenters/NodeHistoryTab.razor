@@ -23,14 +23,14 @@ else
             @sort.Header("Opération", j => j.Title)
             @sort.Header("Durée", j => j.EndedAt == null ? TimeSpan.MaxValue : j.EndedAt.Value - j.StartedAt)
             @sort.Header("Auteur", j => j.RequestedBy)
-            @sort.Header("Résultat", j => j.State, export: j => JobStateBadge.Text(j.State, j.FailedCount))
+            @sort.Header("Résultat", j => j.State, export: j => JobStateBadge.Text(j))
         </HeaderTemplate>
         <RowTemplate Context="job">
             <td><a href="@JobRules.PagePath(job.Id)" title="@T("Ouvrir l'opération")">@DisplayFormat.DateTime(job.StartedAt)</a></td>
             <td>@job.Title</td>
             <td>@JobRules.Elapsed(job.StartedAt, job.EndedAt, DateTimeOffset.UtcNow)</td>
             <td title="@JobDetailDialog.Requester(job.RequestedBy)">@(JobRules.IsSystem(job.RequestedBy) ? T("Système") : Sidebar.DisplayName(job.RequestedBy))</td>
-            <td><JobStateBadge State="job.State" Failed="job.FailedCount"/></td>
+            <td><JobStateBadge State="job.State" Failed="job.FailedCount" Passed="job.OnlyPassed"/></td>
         </RowTemplate>
     </SortableTable>
 }

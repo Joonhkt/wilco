@@ -40,5 +40,7 @@ WORKDIR /app
 COPY --from=build /app/publish .
 # VM vault (named volume): only writable folder, owned by app, 0700.
 RUN mkdir -p /var/lib/wilco-connecteur && chown app:app /var/lib/wilco-connecteur && chmod 700 /var/lib/wilco-connecteur
+# Same command as in the image of the Rust version: the compose file names the program of neither.
+RUN printf '#!/bin/sh\nexec dotnet /app/Wilco.Connecteur.Host.dll "$@"\n' > /usr/bin/wilco-connecteur && chmod 755 /usr/bin/wilco-connecteur
 USER app
 ENTRYPOINT ["dotnet", "Wilco.Connecteur.Host.dll"]

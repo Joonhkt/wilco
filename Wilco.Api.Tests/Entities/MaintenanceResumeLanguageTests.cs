@@ -100,4 +100,25 @@ public sealed class MaintenanceResumeLanguageTests
             Assert.That(LanguageScope.Render(reader, () => JobResume.SamePhases(stored, () => ClusterLabels("pve-node-01").Take(1))), Is.False);
         });
     }
+
+    [Test]
+    public void PowerTriedAt_WhenTheAnswerOfTheRestartWasLost_ShouldGiveTheAttemptAndLetTheNodeSayIfItWentThrough()
+    {
+        var label = string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Step_Reboot, "pve1");
+        var job = Job(label);
+        var lost = job with { Steps = [job.Steps[0] with { State = JobState.Error }] };
+        var tried = DateTimeOffset.UnixEpoch;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(MaintenanceResume.PowerTriedAt(lost, "pve1", shutdown: false), Is.EqualTo(tried));
+            Assert.That(MaintenanceResume.PowerTriedAt(lost, "pve1", shutdown: true), Is.Null, "autre étape");
+            Assert.That(MaintenanceResume.PowerTriedAt(lost, "pve2", shutdown: false), Is.Null, "autre nœud");
+            Assert.That(MaintenanceResume.PowerTriedAt(job, "pve1", shutdown: false), Is.Null, "réussie : PowerSentAt");
+            Assert.That(MaintenanceResume.PowerWentThrough(tried, online: false, 0, tried.AddMinutes(1)), Is.True, "éteint");
+            Assert.That(MaintenanceResume.PowerWentThrough(tried, online: true, 60, tried.AddMinutes(5)), Is.True, "redémarré depuis");
+            Assert.That(MaintenanceResume.PowerWentThrough(tried, online: true, 86400, tried.AddMinutes(5)), Is.False, "jamais arrêté : à refaire");
+            Assert.That(MaintenanceResume.PowerWentThrough(tried, online: true, 0, tried.AddMinutes(5)), Is.False, "durée inconnue");
+        });
+    }
 }

@@ -21,8 +21,9 @@ These rules apply to every tool on the page. Each section then only gives what i
 - **Reads**: the answer has one `Key: value` line per object or per fact, and one `- …` line per list item.
 - **Secrets**: no tool returns a secret (token, password, private key). It reads “set / not set”, or `***` in place of the value.
 - **Writes**: a tool has the same rights, the same key limit, the same rate and the same audit as the screen action. Every refusal leaves a trace.
-- **Arming**: in production, the first call of an armed gesture does nothing. It returns the link of the request, which names the object and the wanted value.
+- **Arming**: in production, the first call of an armed gesture does nothing. It returns the link of the request, which names the object and the wanted value. A person allows it with their passkey.
 - **Typed name**: a destructive gesture needs `confirmName`, the exact name typed by the person. It is checked before any call.
+- **Firewall rules**: changing or deleting a rule needs `digest`, the version returned when the list is read. The tool refuses if the list has changed since.
 - **Preview**: a bulk gesture, a maintenance or a deployment first returns a preview and its `previewId`, then only acts with it.
 
 ## Functions closed to keys {#fonctions-fermees-aux-cles}
@@ -263,7 +264,7 @@ These gestures can erase data: each one asks for arming in production. Details i
 Here you will find the gestures on PBS servers and the restores. Details in [Claude's tools by area](mcp-outils.md#ecritures-pbs).
 
 - Rights are checked on the PBS, the datastore or the VM.
-- A gesture on a production PBS asks for the arming of that PBS, through the request link or the code received by mail. The sync between two PBS asks for both.
+- A gesture on a production PBS asks for the arming of that PBS, through the request link. The sync between two PBS asks for both.
 - A restore or a gesture on a VM backup asks for the arming of the datacenter.
 - Adding, removing or testing a PBS server only writes in {app}, like the preview of a prune.
 - Deleting, shutting down, replacing a file or formatting a disk asks for `confirmName`.
@@ -275,6 +276,7 @@ Here you will find the gestures on PBS servers and the restores. Details in [Cla
 | `test_pbs`, `preview_pbs_prune_job` | The result, one line per fact; nothing is saved. |
 | `power_pbs`, `garbage_pbs_collect`, `verify_pbs`, `prune_pbs`, `create_pbs_namespace`, `create_pbs_datastore`, `save_pbs_job`, `delete_pbs_job`, `run_pbs_job`, `add_pbs_remote`, `delete_pbs_remote`, `create_pbs_sync_pair`, `restore_backup_restore`, `restore_pbs_restore`, `update_guest_backup_volumes`, `delete_guest_backup_volumes` | `<gesture>: started.`, the task (`wait_task`) or the job (`wait_job`) and the operation number if any. |
 | `upgrade_pbs`, `run_pbs_groups`, `test_pbs_restore` | The job started, its steps and its number (`wait_job`). |
+| `run_pbs_groups` to delete, without the count and the date | What each group holds, and the form to send back (`vm/100@12@1793700000`). |
 | `run_pbs_snapshot` | `<object>: done.` |
 | `list_backup_file`, `get_backup_file_search` | `path: kind, size, date`, one line per item; a search cut at the cap says so. |
 | `get_backup_file_access` | The rights the token lacks, or that nothing lacks. |
@@ -380,6 +382,7 @@ These tools act on the Docker hosts and on the list of datacenters. Details in [
 - These ask for no arming: connecting, trying, testing or forgetting a host, managing the key, reading a compose at an address.
 - A datacenter is added, coloured, tested or removed in {app} only. Only taking it out of production is armed.
 - A `.env` file is never returned nor logged. Docker logs and terminal have no tool.
+- `change_docker_host` only removes a stack without containers with `withFolder: true`, because its whole folder goes with it.
 
 | Tool | Returns |
 |---|---|

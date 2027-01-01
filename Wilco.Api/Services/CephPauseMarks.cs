@@ -12,6 +12,9 @@ public interface ICephPauseMarks
     /// <summary>noout set by wilco during a maintenance or a single flag.</summary>
     Task<bool> NooutSetByWilcoAsync(string datacenterId, CancellationToken ct);
 
+    /// <summary>When wilco last set noout (or was about to); null: not set by wilco, or unreadable database.</summary>
+    Task<DateTimeOffset?> NooutSetByWilcoAtAsync(string datacenterId, CancellationToken ct);
+
     /// <summary>
     ///     Records a setting of noout: <paramref name="wasSet" /> true (already set before), the existing mark is kept or created "not set by
     ///     wilco"; false, wilco sets it and the mark becomes "set by wilco". Never throws.
@@ -35,6 +38,21 @@ internal sealed class CephPauseMarks(IDbContextFactory<WilcoDbContext> contexts,
         {
             logger.LogWarning(ex, "Ceph : marque du noout de {Datacenter} illisible", datacenterId);
             return false;
+        }
+    }
+
+    public async Task<DateTimeOffset?> NooutSetByWilcoAtAsync(string datacenterId, CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await contexts.CreateDbContextAsync(ct);
+            return await db.CephPauseMarks.AsNoTracking().Where(m => m.DatacenterId == datacenterId && m.NooutSetByWilco)
+                .Select(m => (DateTimeOffset?)m.SetAt).FirstOrDefaultAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Ceph : marque du noout de {Datacenter} illisible", datacenterId);
+            return null;
         }
     }
 

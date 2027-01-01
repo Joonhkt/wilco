@@ -257,7 +257,7 @@ else
         if (_LoadedFor == DatacenterId)
             return;
         _LoadedFor = DatacenterId;
-        (_Firewall, _Error) = (null, null);
+        (_Firewall, _Usage, _Error) = (null, null, null);
         await LoadAsync();
     }
 

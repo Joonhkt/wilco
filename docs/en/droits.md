@@ -76,7 +76,7 @@ To check a permission you have just given, display the application as the person
 - **Blocked** always wins: the person has no permissions, whatever their other roles and groups.
 - A permission is given on **All** or on **object groups** (VMs, pools, storages, networks, ISOs), never directly on a node.
 - With **Permissions and accounts**, you can only give, remove or change a role whose every function you hold yourself, on that scope or a wider one. The other roles are greyed out, with the reason on hover.
-- Only Infra admin has no such ceiling, and only Infra admin can import permissions.
+- Only Infra admin has no such ceiling, and only Infra admin can import permissions, or export the secrets or the database.
 - An admin role is only given or removed with another admin ([details](#retrait-admin)).
 - Every change is logged in the [audit log](taches-audit.md).
 
@@ -164,7 +164,7 @@ Each action of the application requires a function. The ✎ sign marks those tha
 | Infrastructure | **See the infrastructure** | Datacenters, dashboard, inventory, VM pages, tasks, health, reports, Ctrl+K palette. On a pool or a VM: those VMs only. | all, datacenter, pool, VM | — |
 | Infrastructure | **VM lifecycle** ✎ | Start, stop, power off, restart, suspend, resume; autostart. Bulk actions included. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **VM console** ✎ | Open a VM's VNC console in the page (operation logged, without arming). Also Docker container logs. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
-| Infrastructure | **VM command** ✎ | Run a command in a VM or container, through the QEMU agent or the SSH key (armed, logged). Everything worth root in the VM needs it too: free cloud-init user-data, Docker stacks (create, copy, edit, apply), a container terminal, « Run » a read suggested by the AI. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
+| Infrastructure | **VM command** ✎ | Run a command in a VM or container, through the QEMU agent or the SSH key (armed, logged). Everything worth root in the VM needs it too: password of a VM account, account, password, SSH keys and free user-data of the cloud-init, Docker stacks (create, copy, edit, apply, change their folder), a container terminal, « Run » a read suggested by the AI. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Snapshots** ✎ | Take a snapshot, roll back to a snapshot (confirmation with arming; VM names asked only for the bulk “Roll back to the latest”). | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Delete snapshots** ✎ | Delete a snapshot (irreversible: confirmation with arming). | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Backups** ✎ | Start a backup (vzdump) of a VM, alone or in a group, and restore one of its backups onto it (VM stopped, overwritten). | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
@@ -172,7 +172,7 @@ Each action of the application requires a function. The ✎ sign marks those tha
 | Infrastructure | **High availability** ✎ | Add a VM to HA, change its requested state, remove it; take several VMs out of HA from the inventory, VM by VM. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Disk moves** ✎ | Move a VM's disk to another storage. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Install an app** ✎ | Run an app template open to the person in a VM (armed, logged), without seeing or writing a command. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
-| Infrastructure | **VM configuration** ✎ | Change CPU, RAM and network cards; add or grow a disk; CD drive, QEMU agent. Free cloud-init user-data also needs **VM command**. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
+| Infrastructure | **VM configuration** ✎ | Change CPU, RAM and network cards; add or grow a disk; CD drive, QEMU agent. What opens the VM (password, account and keys of the cloud-init, free user-data) needs **VM command**. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **VM creation and deletion** ✎ | Create a VM from an ISO (VNet and IP chosen), clone a VM, or delete a stopped VM (and its PBS backups). | all, datacenter | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Stop tasks and operations** ✎ | Stop a running Proxmox task, or a tool operation on a whole datacenter. | all, datacenter, pool, VM | See the infrastructure, Arm a datacenter |
 | Infrastructure | **Batch tools** ✎ | Tools on a datacenter's VMs: autostart, HA, OS type, disks, evacuation, return, cloud-init. | all, datacenter | See the infrastructure, Arm a datacenter |
@@ -230,6 +230,7 @@ An object group gathers what something needs to run: VMs, pool, storage, network
 - **In the editor**, a group can contain others, but never itself. **What it changes** shows before saving.
 - **Where is it used?** gives the groups that contain the object, then the people, groups and keys that hold these groups. A permission on **All**, the datacenter or the pool is not listed.
 - An object deleted in Proxmox stays listed as “not found”: remove it from the group.
+- **VM or pool deleted**: what was given on it is **suspended**, and says so. The next VM of the same number, or the next pool of the same name, gets nothing from it. Give the permission again if it really is the same VM, for example after a restore.
 - A group given to someone or to a key cannot be deleted. The refusal says to whom.
 - **A template** in an object group can be seen and cloned. It can be neither deleted nor configured.
 
@@ -374,7 +375,10 @@ The methods are set in [Settings › Security](parametres.md#connexion). Local a
 ### When a person arrives or leaves {#arrivee-et-depart}
 
 - **At first sign-in**, the person appears in **People** with their groups. With no permissions, they see “waiting for permissions”, and the application opens as soon as they are given one. The admins receive the **New person with no rights** notification ([Settings › Notifications](parametres.md#notifications)).
-- **If they leave the directory**, they lose their permissions and their session, and their API/MCP keys are revoked. The check runs at most every 15 min. If the directory is unreachable, nothing changes.
+- **If their account is disabled in the directory**, they lose their permissions and their session, and their API/MCP keys are revoked. **If the directory no longer finds them**, their keys are only suspended: they work again as soon as it does. The check runs at most every 15 min. If the directory is unreachable, nothing changes.
+- **If you disable or delete the directory or the OpenID provider**, the people who came through it lose their session and their permissions at the next request, and their API/MCP keys are revoked. This is refused if no admin could sign in any more: first create a local admin account or an [emergency account](parametres.md#connexion).
+- **The address of the directory** is refused on save if it is the machine of {app} itself or its link-local network.
+- **If a local account has the same name**, even disabled, signing in through the directory is refused: the password of a local account is never sent to the directory. `DOMAIN\name` and `name@domain` count as `name`.
 - **Test an account** shows a person's groups, then each role, its scope and the group that gives it, even before their first sign-in. With Entra ID, the Graph permission must be granted.
 
 ### Linking a group {#relier-un-groupe}
@@ -389,8 +393,9 @@ The methods are set in [Settings › Security](parametres.md#connexion). Local a
 
 - The **People** column counts the members in Entra and those who already came. **See members** lists them with their last sign-in and their roles, with filters and a CSV export.
 - Members are read again every 15 min by default. A person who already came gains or loses their permissions without signing in again.
-- **Refresh** reads them again right away, and says who arrives, who leaves and who is waiting for another admin.
+- **Refresh** reads them again from Microsoft right away, without waiting, and says who arrives, who leaves and who is waiting for another admin.
 - This requires the `GroupMember.Read.All` permission. Without it, nothing is read again, [Health](sante.md) reports it, and the page offers **Grant in Entra ID**.
+- Schedules follow the same rule: without this permission, they keep the groups of their author's last sign-in, even if that person has left a group since.
 
 ## What a person sees, “view as” {#ce-que-voit-une-personne-voir-comme}
 

@@ -9,14 +9,33 @@ namespace Wilco.Services.Auth;
 ///     Local mode: last reading of each person's account (active, password date, roles), kept up to date by the cookie
 ///     reread and the recheck of open pages, and their last sign-out. The API token of an open page follows it: up-to-date
 ///     roles, no token for a closed session (account disabled, password changed elsewhere, person signed out from another tab).
-///     In memory: a restart of the interface closes the open pages anyway.
+///     In memory; after a restart of the interface, the last sign-out is read back from the API at the person's first request
+///     (<see cref="LocalAuthentication" />).
 /// </summary>
 internal sealed class LocalSessions
 {
     private readonly ConcurrentDictionary<string, EffectiveAccessDto> _Latest = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _LoggedOut = new(StringComparer.Ordinal);
 
-    public void Record(string subject, EffectiveAccessDto access) => _Latest[subject] = access;
+    // People whose last sign-out has been read from the API since the interface started.
+    private readonly ConcurrentDictionary<string, bool> _SignOutRead = new(StringComparer.Ordinal);
+
+    public void Record(string subject, EffectiveAccessDto access)
+    {
+        _Latest[subject] = access;
+        RecordSignOut(subject, access);
+    }
+
+    /// <summary>Only the sign-out of this reading: a configuration account keeps the roles of the configuration.</summary>
+    public void RecordSignOut(string subject, EffectiveAccessDto access)
+    {
+        if (access.LoggedOutAt is { } at)
+            LogOut(subject, at);
+        _SignOutRead[subject] = true;
+    }
+
+    /// <summary>False: the interface has restarted and does not know yet whether this person signed out before.</summary>
+    public bool SignOutKnown(string subject) => _SignOutRead.ContainsKey(subject);
 
     /// <summary>Sign-out of the person at this instant (Unix milliseconds): their sessions opened before close.</summary>
     public void LogOut(string subject, long atMilliseconds) => _LoggedOut.AddOrUpdate(subject, atMilliseconds, (_, old) => Math.Max(old, atMilliseconds));

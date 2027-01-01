@@ -178,7 +178,8 @@ public static class GuestLifeStoryRules
     {
         At = task.StartedAt, Kind = source is null ? KindOfTask(task.Type) : GuestLifeEntryKind.Creation, Source = source, TaskType = task.Type,
         By = task.RequestedBy ?? NullIfEmpty(task.ProxmoxUser),
-        State = task.State, Upid = task.Upid, UpidText = task.UpidText, Node = task.Node, Wilco = task.RequestedBy is not null, Proxmox = !task.IsLocal,
+        // Stopped before its end: neither a birth nor a deletion, it cuts nothing.
+        State = TaskExitRules.IsInterrupted(task.ExitStatus) ? TaskState.Error : task.State, Upid = task.Upid, UpidText = task.UpidText, Node = task.Node, Wilco = task.RequestedBy is not null, Proxmox = !task.IsLocal,
         Operation = task.OperationNumber is { } n ? OperationNumber.ShortOf(n) : null
     };
 

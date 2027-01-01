@@ -80,6 +80,47 @@ public sealed class JobLauncherAccessTests
     public async Task StartAsync_WhenAnAdminLaunchedIt_ShouldStillSeeEverything() =>
         Assert.That(await ScopeSeenByTheJobAsync(Admin(), dispose: true), Is.EqualTo((true, true)));
 
+    // "Fixed, try again" on a subtask: the steps replayed after the request read like those of the start.
+    [Test]
+    public async Task RetryPhaseAsync_WhenTheRequestHasEnded_ShouldKeepTheLaunchersScope()
+    {
+        var accessor = new LiveHttpContextAccessor();
+        var access = new AccessContext(accessor);
+        var arming = Substitute.For<IArmingService>();
+        arming.IsArmed(Arg.Any<string>(), Arg.Any<DatacenterRecord>()).Returns(true);
+        var runner = new JobRunner(Substitute.For<ITaskTracker>(), arming, Substitute.For<ITokenArmingGrants>(), Substitute.For<IAuditService>(),
+            Substitute.For<IHubNotifier>(), Substitute.For<IJobRepository>(), Substitute.For<INotificationService>(), Substitute.For<INotificationEvents>(),
+            CatalogSettings.With((MaintenanceSettings.RetentionDays, 90)), new ManualTimeProvider(DateTimeOffset.UtcNow),
+            new HealthAfterChange(Substitute.For<IServiceProvider>()), NullLogger<JobRunner>.Instance, access: access);
+        var requestEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<(bool, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tries = 0;
+        var step = new JobStep("read", async _ =>
+        {
+            if (Interlocked.Increment(ref tries) == 1)
+                throw new InvalidOperationException("first try");
+            await requestEnded.Task;
+            var scope = access.Scope(Capabilities.Infrastructure);
+            seen.TrySetResult((scope.CoversDatacenter(Own), scope.CoversDatacenter(Foreign)));
+            return null;
+        });
+
+        var request = new DefaultHttpContext();
+        request.Items[WilcoClaimsTransformation.AccessItem] = Limited();
+        accessor.HttpContext = request;
+        await Task.Run(async () =>
+        {
+            var started = await runner.StartPhasesAsync(ToolIds.Maintenance, "Maintenance", TestData.Datacenter(), _User, [JobPhase.Of("Read", [step])]);
+            while (runner.Get(started.Id) is not { Phases: [{ AwaitingDecision: true }] })
+                await Task.Delay(20);
+            await runner.RetryPhaseAsync(started.Id, _User);
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+        accessor.HttpContext = null;
+        requestEnded.SetResult();
+
+        Assert.That(await seen.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo((true, false)));
+    }
+
     // Scheduler, background service: no person, the rule of the background process remains (everything).
     [Test]
     public async Task StartAsync_WhenNoRequestLaunchedIt_ShouldSeeEverythingAsBackgroundWork() =>

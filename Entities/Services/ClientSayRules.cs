@@ -32,7 +32,7 @@ public static partial class ClientSayRules
     public static (DateTimeOffset At, string? By)? LastStop(IEnumerable<TaskDto> tasks)
     {
         ArgumentNullException.ThrowIfNull(tasks);
-        var list = tasks.Where(t => t.State is TaskState.Ok or TaskState.Warning).ToList();
+        var list = tasks.Where(t => TaskExitRules.Succeeded(t.State, t.ExitStatus)).ToList();
         var stop = list.Where(t => t.Type is "qmshutdown" or "qmstop" or "vzshutdown" or "vzstop")
             .OrderByDescending(t => t.EndedAt ?? t.StartedAt).FirstOrDefault();
         if (stop is null || list.Any(t => t.Type is "qmstart" or "vzstart" && t.StartedAt >= (stop.EndedAt ?? stop.StartedAt)))

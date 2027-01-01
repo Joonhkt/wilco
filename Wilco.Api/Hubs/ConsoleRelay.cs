@@ -56,6 +56,8 @@ internal static class ConsoleRelay
         WebSocket upstream;
         try
         {
+            // Same number as the ticket: one opening, counted once in what was signed.
+            OperationScope.Current = session.OperationNumber;
             // The zone connector opens the socket to the same entry node as the requests (hence as the vncproxy), with the TLS policy of the datacenter.
             upstream = await clients.OpenSessionSocketAsync(datacenter, user, session.Mode == ConsoleMode.Terminal ? NatureFlux.Terminal : NatureFlux.Vnc,
                 SessionTarget(session), http.RequestAborted);
@@ -119,13 +121,13 @@ internal static class ConsoleRelay
 
     /// <summary>
     ///     Re-check of an open console: active account, "VM console" function still given on this VM (its pool is read again:
-    ///     a VM moved out of the operator's pool closes their console), datacenter still registered. Also serves the terminal and the Docker
-    ///     logs (same "VM console" function). Console opened from the page of a client (<paramref name="clientCode" />): "VM access" on this client
+    ///     a VM moved out of the operator's pool closes their console), datacenter still registered. Also serves the Docker logs (same function)
+    ///     and the Docker terminal (<paramref name="function" />: "VM command", root in the guest). Console opened from the page of a client (<paramref name="clientCode" />): "VM access" on this client
     ///     and VM still in its pool.
     /// </summary>
     internal static async Task<ConsoleCheck?> CheckAsync(AccessInputs? inputs, string datacenterId, int vmId, IAccessResolver access,
         IInventoryService inventory, ILogger logger, CancellationToken ct, string? clientCode = null, IClientRegistry? clientRegistry = null,
-        IExternalPresence? presence = null)
+        IExternalPresence? presence = null, string function = Capabilities.VmConsole)
     {
         try
         {
@@ -161,7 +163,7 @@ internal static class ConsoleRelay
                 return new ConsoleCheck(true, true, exists);
             var rights = await access.ResolveAsync(inputs, ct);
             if (clientCode is null || clientRegistry is null)
-                return new ConsoleCheck(rights.Active, ConsoleSessionRules.CanOperate(rights.Grants, datacenterId, vmId, pool), exists);
+                return new ConsoleCheck(rights.Active, ConsoleSessionRules.CanOperate(rights.Grants, datacenterId, vmId, pool, function), exists);
             // Page removed or client deleted: no more console.
             var client = await clientRegistry.FindAsync(clientCode, ct);
             return new ConsoleCheck(rights.Active, client is { IsDestroyed: false } && ConsoleSessionRules.CanOpenForClient(rights.Grants, client, vmId, pool), exists);

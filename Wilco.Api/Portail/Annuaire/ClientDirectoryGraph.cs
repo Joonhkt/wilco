@@ -44,6 +44,9 @@ public interface IClientDirectoryGraph
     /// <summary>Groups the account is a member of (identifiers).</summary>
     Task<IReadOnlyList<string>> AccountGroupsAsync(string accountId, CancellationToken ct);
 
+    /// <summary>Everything the account is attached to (identifiers): groups, roles of the directory, administrative units.</summary>
+    Task<IReadOnlyList<string>> AccountMembershipsAsync(string accountId, CancellationToken ct);
+
     /// <summary>Account added to the group; already a member: nothing.</summary>
     Task AddMemberAsync(string groupId, string accountId, CancellationToken ct);
 
@@ -104,14 +107,21 @@ internal sealed class ClientDirectoryGraph(IHttpClientFactory http, IClientDirec
         return cree?["id"]?.GetValue<string>()?.ToLowerInvariant() ?? throw ApiException.BadRequest(Messages.Error_ClientGroup_Graph, "POST /users: id");
     }
 
-    public async Task<IReadOnlyList<string>> AccountGroupsAsync(string accountId, CancellationToken ct)
+    public async Task<IReadOnlyList<string>> AccountGroupsAsync(string accountId, CancellationToken ct) =>
+        Identifiants((await AppartenancesAsync(accountId, ct)).Where(g => g["@odata.type"]?.GetValue<string>() is null or "#microsoft.graph.group"));
+
+    public async Task<IReadOnlyList<string>> AccountMembershipsAsync(string accountId, CancellationToken ct) => Identifiants(await AppartenancesAsync(accountId, ct));
+
+    private static List<string> Identifiants(IEnumerable<JsonObject> objets) =>
+        [.. objets.Select(o => o["id"]?.GetValue<string>()?.ToLowerInvariant()).OfType<string>()];
+
+    // An answer without a list is not an empty one: an account would be deleted, or taken for a free one, because of it.
+    private async Task<IEnumerable<JsonObject>> AppartenancesAsync(string accountId, CancellationToken ct)
     {
         var lu = await EnvoyerAsync(HttpMethod.Get, $"/users/{Id(accountId)}/memberOf?$select=id&$top=999", null, ct);
         if (lu.Statut == HttpStatusCode.NotFound)
             return [];
-        return [.. (Exiger(lu)?["value"] as JsonArray ?? []).OfType<JsonObject>()
-            .Where(g => g["@odata.type"]?.GetValue<string>() is null or "#microsoft.graph.group")
-            .Select(g => g["id"]?.GetValue<string>()?.ToLowerInvariant()).OfType<string>()];
+        return (Exiger(lu)?["value"] as JsonArray ?? throw ApiException.BadRequest(Messages.Error_ClientGroup_Graph, "GET /users/memberOf: value")).OfType<JsonObject>();
     }
 
     public async Task AddMemberAsync(string groupId, string accountId, CancellationToken ct)

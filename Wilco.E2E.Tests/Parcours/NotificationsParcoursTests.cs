@@ -18,7 +18,8 @@ public sealed class NotificationsParcoursTests : ParcoursTest
     [Test]
     public async Task Silence_WhenSetFromTheDatacenterSheet_ShouldShowInTheAuditSurviveAReloadAndEndWithRestore()
     {
-        var dc = await DatacenterIdAsync("qprod1");
+        var main = await Support.StackApi.MainAsync();
+        var (dc, person) = (main.Id, await Support.StackApi.PersonAsync());
         var url = $"datacenters/{dc}/notifications-silence";
         await Http.DeleteAsync(url);
         try
@@ -49,7 +50,7 @@ public sealed class NotificationsParcoursTests : ParcoursTest
 
             // Page 3: Audit, one more line under my name on this datacenter.
             await GotoAsync("/audit");
-            var cut = Page.Locator("tr.audit-row").Filter(new() { HasText = "Notifications coupées" }).Filter(new() { HasText = "qprod1" }).Filter(new() { HasText = "dev@local" });
+            var cut = Page.Locator("tr.audit-row").Filter(new() { HasText = "Notifications coupées" }).Filter(new() { HasText = main.Name }).Filter(new() { HasText = person });
             await Expect(cut.First).ToBeVisibleAsync(new() { Timeout = 30_000 });
             Assert.That(await AuditCountAsync(dc, "NotificationSilence"), Is.EqualTo(cuts + 1), "une entrée d'audit de plus");
 
@@ -64,7 +65,7 @@ public sealed class NotificationsParcoursTests : ParcoursTest
             await Expect(banner).ToBeHiddenAsync();
             Assert.That((await Http.GetFromJsonAsync<JsonElement>(url)).GetProperty("data").GetProperty("until").ValueKind, Is.EqualTo(JsonValueKind.Null), "plus de coupure");
             await GotoAsync("/audit");
-            var restored = Page.Locator("tr.audit-row").Filter(new() { HasText = "Notifications rétablies" }).Filter(new() { HasText = "qprod1" }).Filter(new() { HasText = "dev@local" });
+            var restored = Page.Locator("tr.audit-row").Filter(new() { HasText = "Notifications rétablies" }).Filter(new() { HasText = main.Name }).Filter(new() { HasText = person });
             await Expect(restored.First).ToBeVisibleAsync(new() { Timeout = 30_000 });
             Assert.That(await AuditCountAsync(dc, "NotificationSilenceEnd"), Is.EqualTo(ends + 1), "et celle du rétablissement");
             Assert.That(ConsoleErrors, Is.Empty, "erreurs de la console : " + string.Join(" | ", ConsoleErrors));

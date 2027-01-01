@@ -60,7 +60,7 @@ public sealed partial class InfraMcpIntegrationTests
         var disk = await mcp.CallToolAsync("remove_guest_disk", Vm(_Production, vm.VmId, ("disk", "scsi0"), ("confirmName", "scsi1")));
         var diskMissing = await mcp.CallToolAsync("remove_guest_disk", Vm(_Production, vm.VmId, ("disk", "scsi0")));
         var nic = await mcp.CallToolAsync("remove_guest_network", Vm(_Production, vm.VmId, ("nic", "net0"), ("confirmName", "net1")));
-        var rule = await mcp.CallToolAsync("delete_guest_firewall_rule", Vm(_Production, vm.VmId, ("pos", 0), ("confirmName", "pas-elle")));
+        var rule = await mcp.CallToolAsync("delete_guest_firewall_rule", Vm(_Production, vm.VmId, ("pos", 0), ("digest", "d"), ("confirmName", "pas-elle")));
         var ha = await mcp.CallToolAsync("remove_guest_ha", Vm(_Production, vm.VmId, ("confirmName", "pas-elle")));
         var haMissing = await mcp.CallToolAsync("remove_guest_ha", Vm(_Production, vm.VmId));
 

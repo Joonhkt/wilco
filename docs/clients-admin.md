@@ -186,6 +186,9 @@ Le déploiement est un job. Chaque étape attend la réussite de la précédente
 
 - Avec **Snapshot avant chaque installation**, la machine reçoit d'abord un snapshot `avant-install-JJMM-HHMMSS`. Il est retiré si l'installation réussit, gardé sinon pour revenir en arrière. Si le snapshot échoue, rien n'est installé.
 - La fiche est créée **inactive** au lancement, et activée à la fin.
+- L'état du plan est relu dans le lanceur avant de l'approuver ou de le refuser. Décidé là-bas entre-temps, il n'est pas approuvé ici.
+- L'armement est contrôlé à nouveau juste avant d'appliquer. Datacenter désarmé entre-temps : rien n'est appliqué, le plan reste en attente dans le lanceur et la fiche est gardée, inactive.
+- Si le lanceur ne répond plus, {app} relit son état plusieurs fois. Quand le plan peut encore être appliqué, la fiche **reste**, inactive : vérifiez dans le lanceur avant de la supprimer.
 - OpenTofu écrit dans Proxmox avec l'accès de Semaphore ou de Terrakube, pas avec celui de {app}. {app} garde le lancement et trace chaque geste.
 
 ### Préparer Semaphore ou Terrakube {#composer-preparer}
@@ -260,6 +263,8 @@ L'assistant **Nouveau client** (`/clients/new`) lance votre propre template Sema
 2. Cliquez **Calculer et vérifier** : le **plan** montre le pool, le **VLAN**, les **VM**, l'environnement et la fiche, en vert si c'est libre, en rouge si c'est pris. Rien n'est créé.
 3. Cliquez **Déployer** : l'environnement et la fiche sont créés, puis le déploiement est lancé et suivi. S'il réussit, **la fiche devient active**. Sinon, [relancez ou abandonnez](#reprendre-un-deploiement-en-echec).
 
+Si des numéros du plan ont été pris entre-temps, le déploiement est refusé et le nouveau plan s'affiche : relisez-le, puis confirmez à nouveau.
+
 Les règles sont lues dans l'environnement Semaphore « .regles », que {app} ne modifie jamais :
 
 | Variable | Rôle |
@@ -288,6 +293,7 @@ Détruire supprime les VM et le pool d'un client, sans retour possible. Le geste
 
 - Si la destruction réussit, la fiche est **marquée détruite**. Elle est gardée, mais ne peut plus être réactivée. L'environnement Semaphore reste tel quel.
 - Si elle échoue, rien n'est marqué.
+- Elle est refusée si un numéro de VM de l'environnement Semaphore est pris par une machine hors du pool du client, ou si ces numéros sont illisibles.
 
 ## Supprimer la fiche d'un client jamais déployé {#supprimer-la-fiche}
 

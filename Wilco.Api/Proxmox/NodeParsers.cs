@@ -187,6 +187,7 @@ internal static partial class NodeParsers
                 VlanAware = Flag(item, "bridge_vlan_aware"),
                 BridgeVids = Text(item, "bridge_vids") ?? Text(item, "bridge-vids"),
                 BondMode = Text(item, "bond_mode") ?? Text(item, "ovs_bonds"),
+                BondPrimary = Text(item, "bond-primary") ?? Text(item, "bond_primary"),
                 Slaves = Words(Text(item, "slaves")),
                 HashPolicy = Text(item, "bond_xmit_hash_policy") ?? Text(item, "bond-xmit-hash-policy"),
                 VlanId = vlanId,

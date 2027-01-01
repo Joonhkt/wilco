@@ -414,6 +414,30 @@ public sealed class CompteClientTests
         });
     }
 
+    // Remote connector: a core taken over may create a client on any pool; only the pools written on the connector's machine are reachable.
+    [TestCase("alpha", true)]
+    [TestCase("beta", false)]
+    [TestCase("", false)]
+    public async Task ExecuterAsync_WhenTheConnectorKeepsItsListOfClientPools_ShouldRefuseAVmOutsideIt(string pools, bool allowed)
+    {
+        var (own, _) = await TwoVmsAsync();
+        await RunAsync(Client());
+        using var cle = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var trousseau = new TrousseauCles();
+        trousseau.Ajouter("k", cle.ExportSubjectPublicKeyInfo());
+        using var connecteur = Connecteur(trousseau, _ => pools.Split(',', StringSplitOptions.RemoveEmptyEntries));
+
+        var resultat = await connecteur.ExecuterAsync(Signer(cle, Portail(), Start(own)), null, CancellationToken.None);
+
+        Assert.That(resultat.Code, Is.EqualTo(allowed ? null : CodesVeto.PortailRefuse));
+    }
+
+    [TestCase(null, "")]
+    [TestCase("demarrer", "demarrer")]
+    public void GetText_WhenThePortalActionsAreNotWrittenOnTheRemoteConnector_ShouldGiveNone(string? written, string expected) =>
+        Assert.That(new Wilco.Connecteur.Host.ReglagesHote(new Dictionary<string, string?> { [PortailSettings.AllowedGestures.Key] = written })
+            .GetText(PortailSettings.AllowedGestures), Is.EqualTo(expected));
+
     [Test]
     public async Task ExecuterAsync_WhenAPersonOrderNamesAClient_ShouldRefuseIt()
     {
@@ -456,7 +480,7 @@ public sealed class CompteClientTests
             corps));
     }
 
-    private ConnecteurLocal Connecteur(TrousseauCles trousseau)
+    private ConnecteurLocal Connecteur(TrousseauCles trousseau, Func<string, IReadOnlyCollection<string>>? pools = null)
     {
         var reglages = Substitute.For<ISettingsService>();
         reglages.GetInteger(SecuritySettings.ArmingMinutes).Returns(30);
@@ -466,7 +490,7 @@ public sealed class CompteClientTests
         handlers.Create(Arg.Any<ProxmoxConnection>(), Arg.Any<CertificateCapture?>()).Returns(_ => _Pve.GetTestServer().CreateHandler());
         var connecteur = new ConnecteurLocal("local", trousseau, handlers, new ArmementCoeur(new ArmingService(TimeProvider.System, reglages),
             Substitute.For<ITokenArmingGrants>(), Substitute.For<IDatacenterRepository>(), Substitute.For<IPbsServerRepository>(), null), reglages,
-            TimeProvider.System, NullLogger.Instance, coffre: _Coffre);
+            TimeProvider.System, NullLogger.Instance, coffre: _Coffre, poolsClients: pools);
         connecteur.Ouvrir(ProxmoxConnection.From(TestData.Datacenter(Dc) with { TokenId = _Options.TokenId, TokenSecret = _Options.TokenSecret }));
         return connecteur;
     }

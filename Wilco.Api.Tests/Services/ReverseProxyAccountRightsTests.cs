@@ -92,8 +92,8 @@ public sealed class ReverseProxyAccountRightsTests
         var commands = Substitute.For<IGuestCommandService>();
         var settings = Substitute.For<ISettingsService>();
         settings.GetText(ReverseProxySettings.WriteUser).Returns("wilco");
-        var service = new ReverseProxyAccountService(store, Substitute.For<IReverseProxyWriteService>(), Substitute.For<IReverseProxyService>(),
-            Substitute.For<IGuestServicesService>(), inventory, Substitute.For<IProxmoxClientFactory>(), commands, null!, null!, settings,
+        var service = new ReverseProxyAccountService(store, Substitute.For<IReverseProxyWriteService>(), Substitute.For<IReverseProxyService>(), null!,
+            Substitute.For<IGuestServicesService>(), inventory, Substitute.For<INetworkService>(), Substitute.For<IProxmoxClientFactory>(), commands, null!, null!, settings,
             Substitute.For<IAuditService>(), Substitute.For<IGuestOperationsService>(), guard, NullLogger<ReverseProxyAccountService>.Instance);
         return (service, commands, store);
     }
@@ -114,6 +114,7 @@ public sealed class ReverseProxyAccountRightsTests
         public Task<ReverseProxyDto?> SaveAsync(string? id, ReverseProxyRequest request, string by, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<ReverseProxyDto?> DeleteAsync(string id, CancellationToken ct) => throw new NotSupportedException();
+        public Task ForgetSecretAsync(string id, CancellationToken ct) => throw new NotSupportedException();
 
         public Task PinHostKeyAsync(string id, string fingerprint, CancellationToken ct) => throw new NotSupportedException();
     }

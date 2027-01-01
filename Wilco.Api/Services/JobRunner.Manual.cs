@@ -23,6 +23,8 @@ internal sealed partial class JobRunner
         job.Manual[index] = waiter;
         if (action is { Detect: { } seen, DoneMustBeSeen: true })
             job.ManualDetect[index] = seen;
+        if (action.NotYet is { } notYet)
+            job.ManualNotYet[index] = notYet;
         var manual = new JobManualActionDto
         {
             Instruction = action.Instruction, Command = action.Command, Context = action.Context, CanSkip = action.CanSkip, Detects = action.Detect is not null,
@@ -41,10 +43,12 @@ internal sealed partial class JobRunner
             F(Messages.SousTaches_Notify_ManualBody, job.Snapshot.Title, job.Snapshot.DatacenterName, action.Instruction,
                 action.Command ?? "—")));
         using var detection = CancellationTokenSource.CreateLinkedTokenSource(job.Cancellation.Token);
+        var over = false;
         var detecting = action.Detect is { } detect ? DetectAsync(job, index, waiter, detect, detection.Token) : Task.CompletedTask;
         try
         {
             var (resolution, by) = await WaitForPersonAsync(job, waiter.Task);
+            over = true;
             var detected = resolution == JobManualResolution.Detected;
             var resolved = manual with { Resolution = resolution, ResolvedBy = detected ? null : by.Email, ResolvedAt = time.GetUtcNow() };
             if (resolution == JobManualResolution.Skipped)
@@ -63,19 +67,21 @@ internal sealed partial class JobRunner
                 });
             }
 
-            await UpdateStepAsync(job, index, s => s with { State = JobState.Running, Manual = resolved });
+            // The instruction is over: followed again while the step goes on, it would undo what is being done.
+            var answered = detected ? Messages.SousTaches_Manual_Detected : F(Messages.SousTaches_Manual_DoneBy, by.Email);
+            await UpdateStepAsync(job, index, s => s with { State = JobState.Running, Manual = resolved, Message = answered });
             if (step.OnSuccess is not null)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromHours(Math.Max(1, settings.GetInteger(MaintenanceSettings.StepMaxHours))));
                 await step.OnSuccess(timeout.Token);
             }
 
-            await EndStepAsync(job, index, JobState.Ok,
-                detected ? Messages.SousTaches_Manual_Detected : F(Messages.SousTaches_Manual_DoneBy, by.Email), resolved);
+            await EndStepAsync(job, index, JobState.Ok, answered, resolved);
         }
         catch (OperationCanceledException) when (job.Cancellation.IsCancellationRequested)
         {
-            await EndStepAsync(job, index, JobState.Cancelled, WaitEndedMessage(job));
+            // Answered already: it was no longer waiting for this action.
+            await EndStepAsync(job, index, JobState.Cancelled, over && !job.WaitTimedOut ? Messages.SousTaches_Manual_CancelledAfter : WaitEndedMessage(job));
         }
         catch (Exception ex)
         {
@@ -87,6 +93,7 @@ internal sealed partial class JobRunner
         {
             job.Manual.TryRemove(index, out _);
             job.ManualDetect.TryRemove(index, out _);
+            job.ManualNotYet.TryRemove(index, out _);
             await detection.CancelAsync();
             await detecting;
         }

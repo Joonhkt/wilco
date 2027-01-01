@@ -113,7 +113,7 @@
         else
         {
             <AccessMap Endpoints="@([.. _Datacenters, .. _PbsServers])" Statuses="_Statuses" Tests="_Tests" @bind-SelectedKey="_SelectedKey"
-                       OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync"/>
+                       OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync" OnAllow="AllowAsync"/>
         }
     }
     else
@@ -133,7 +133,7 @@
                 @foreach (var endpoint in shown)
                 {
                     <EndpointCard @key="endpoint.Id" Endpoint="endpoint" Status="StatusOf(endpoint)" Test="_Tests.GetValueOrDefault(AccessMap.Key(endpoint.Kind, endpoint.Id))"
-                                  OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync"/>
+                                  OnTest="TestAsync" OnEdit="EditAsync" OnDelete="DeleteAsync" OnAllow="AllowAsync"/>
                 }
             </section>
         }
@@ -329,16 +329,37 @@
             DateTimeOffset.Now);
     }
 
+    /// <summary>"Allow the automatic tasks", once for each access.</summary>
+    private async Task AllowAsync(DatacenterDto endpoint)
+    {
+        var response = await _Api.AllowAutomaticTasksAsync(endpoint.Kind, endpoint.Id);
+        if (response.Success)
+        {
+            _Toasts.ShowSuccess(T("{0} : tâches automatiques autorisées", endpoint.Name));
+            await LoadAsync();
+        }
+        else
+            _Toasts.ShowError(response.Error, T("Tâches automatiques non autorisées"));
+    }
+
+    /// <summary>What the removal of a PBS ends when its module forgets it.</summary>
+    private static IReadOnlyList<string> _PbsEnds =>
+        [T("{app} oublie ce serveur et efface son jeton."), T("Supprimez aussi le jeton dans {0}.", "Proxmox Backup Server")];
+
     private async Task DeleteAsync(DatacenterDto endpoint)
     {
         var isPbs = endpoint.Kind == EndpointKind.Pbs;
+        var leaving = isPbs ? await PlaceChanges.LeavingAsync(_Api, new PlaceForm(PlaceFormKind.Pbs), endpoint.Id) : null;
         var confirmed = await _Dialogs.ConfirmAsync(new ConfirmDialogRequest(
             string.Format(CultureInfo.CurrentCulture, isPbs ? Messages.Ui_Pbs_DeleteTitle : Messages.Ui_Datacenter_DeleteTitle, endpoint.Name),
-            isPbs ? Messages.Ui_Pbs_DeleteMessage : Messages.Ui_Datacenter_DeleteMessage, Messages.Ui_Delete, Danger: true, HeavyTargetName: endpoint.Name));
+            isPbs ? Messages.Ui_Pbs_DeleteMessage : Messages.Ui_Datacenter_DeleteMessage, Messages.Ui_Delete, Danger: true, HeavyTargetName: endpoint.Name,
+            Notice: leaving is null ? null : @<PlaceRemoval Leaving="leaving" Host="@endpoint.Name" Ends="@_PbsEnds"/>));
         if (!confirmed)
             return;
 
-        var response = isPbs ? await _Api.DeletePbsServerAsync(endpoint.Id) : await _Api.DeleteDatacenterAsync(endpoint.Id);
+        var response = isPbs
+            ? await PlaceChanges.SendAsync(_Api, _Dialogs, T("Supprimer {0}", endpoint.Name), () => _Api.DeletePbsServerAsync(endpoint.Id))
+            : await _Api.DeleteDatacenterAsync(endpoint.Id);
         if (response.Success)
         {
             _Tests.Remove(AccessMap.Key(endpoint.Kind, endpoint.Id));

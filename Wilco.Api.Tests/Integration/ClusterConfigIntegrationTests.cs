@@ -1,6 +1,7 @@
 ﻿using Entities.Constants;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Services;
 using Wilco.Api.Services;
 using Wilco.FakePve;
 
@@ -161,6 +162,29 @@ public sealed class ClusterConfigIntegrationTests
             Assert.That(changed.VmIds, Is.Empty, "vmid retiré (delete)");
             Assert.That(changed.Excluded, Is.EqualTo(new[] { 105 }));
             Assert.That(deleted.Jobs.Select(j => j.Id), Does.Not.Contain("nuit-test"), "nom retapé sans tenir compte de la casse");
+        });
+    }
+
+    /// <summary>Two people on the same backup: the one whose page is older is refused, the change of the other one stays.</summary>
+    [Test]
+    public async Task BackupJob_WhenItChangedSinceItWasShown_ShouldRefuseTheOldPage()
+    {
+        var dc = await SetUpAsync();
+        var url = $"/api/datacenters/{dc.Id}/cluster-config/backup-jobs";
+        var storage = (await GetAsync<BackupJobsDto>(url)).Storages[0];
+        var created = await SendAsync<BackupJobsDto>(HttpMethod.Post, url,
+            new BackupJobRequest { Id = "deux-pages", Schedule = "21:30", Storage = storage, Selection = BackupSelection.VmIds, VmIds = [101], KeepDaily = 7 });
+        var shown = BackupCoverageRules.WithGuests(created.Jobs.Single(j => j.Id == "deux-pages"), []);
+
+        await SendAsync<BackupJobsDto>(HttpMethod.Put, $"{url}/deux-pages", shown with { VmIds = [101, 102] });
+        var stale = await _Client.PutAsJsonAsync($"{url}/deux-pages", shown with { Schedule = "22:00" }, ApiFactory.Json);
+        var after = (await GetAsync<BackupJobsDto>(url)).Jobs.Single(j => j.Id == "deux-pages");
+        await SendAsync<BackupJobsDto>(HttpMethod.Put, $"{url}/deux-pages", BackupCoverageRules.WithGuests(after, []) with { Schedule = "22:00" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((int)stale.StatusCode, Is.EqualTo(409));
+            Assert.That((after.VmIds, after.Schedule), Is.EqualTo((new[] { 101, 102 }, "21:30")));
         });
     }
 

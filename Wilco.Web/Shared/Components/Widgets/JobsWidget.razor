@@ -14,7 +14,7 @@
             @foreach (var job in jobs)
             {
                 <li>
-                    <JobStateBadge State="job.State" Failed="job.FailedCount"/>
+                    <JobStateBadge State="job.State" Failed="job.FailedCount" Passed="job.OnlyPassed"/>
                     <a class="text-reset dash-grow" href="@($"/tasks?tab=jobs&job={Uri.EscapeDataString(job.Id)}")" title="@job.Title">@job.Title</a>
                     <small class="text-muted" title="@T("{0} · lancé par {1}", job.DatacenterName, job.RequestedBy)">
                         @DisplayFormat.ShortDateTime(job.StartedAt)

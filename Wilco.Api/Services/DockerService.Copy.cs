@@ -1,6 +1,4 @@
-using System.Globalization;
 using Entities.Constants;
-using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -8,6 +6,7 @@ using Entities.Settings;
 using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -45,66 +44,54 @@ internal sealed partial class DockerService
         var scope = access.Scope(Capabilities.VmConfig);
         if (!(sourceGuest is null ? scope.CoversDatacenter(source.Id) : scope.CoversGuest(source.Id, request.FromVmId, sourceGuest.Pool)))
             throw ApiException.Forbidden(F(Messages.Roles_Error_FunctionDenied, FunctionCatalog.Find(Capabilities.VmConfig)?.Label ?? Capabilities.VmConfig, sourceVm));
-        var (_, sourceStacks, sourceError) = await ReadHostAsync(sourceRow, sourceVm, false, ct);
+        var (_, sourceStacks, sourceError) = await ReadHostAsync(sourceRow, sourceVm, false, user, ct);
         if (sourceError is not null)
             throw ApiException.InvalidState(sourceError);
         if (sourceStacks.All(s => s.Name != request.Stack))
             throw ApiException.NotFound(F(Messages.Docker_StackUnknown, request.Stack));
+        // Read with its secrets hidden: written elsewhere, they would be lost.
+        if (IsHidden(user, sourceRow) && await modules.IsGivenAsync(sourceRow.DatacenterId, sourceRow.VmId, null, ct)
+            && (Hides(request.Compose) ? "compose.yaml" : Hides(request.Env) ? ".env" : null) is { } file)
+            throw ApiException.Validation(F(Messages.Docker_HiddenValue, file));
 
         // Destination: the name must be free (otherwise refusal), arming of its datacenter.
         var (datacenter, row, vm) = await HostAsync(datacenterId, vmId, ct);
         EnsureWritable(row, vm);
-        var (_, stacks, error) = await ReadHostAsync(row, vm, false, ct, repair: await RepairForAsync(datacenter, row, user, ct));
+        var (_, stacks, error) = await ReadHostAsync(row, vm, false, user, ct, repair: await RepairForAsync(datacenter, row, user, ct));
         if (error is not null)
             throw ApiException.InvalidState(error);
         if (stacks.Any(s => s.Name == name))
             throw ApiException.Conflict(F(Messages.Docker_StackExists, name, vm));
         var what = F(Messages.Docker_Audit_StackCopy, request.Stack, sourceVm, name);
-        await EnsureArmedAsync(datacenter, row, vm, what, AuditActions.DockerStackCreate, user, ct);
-
         var (compose, env) = (DockerComposeRules.UnixText(request.Compose), DockerComposeRules.UnixText(request.Env ?? ""));
+        DockerWork? work = null;
+        if (await modules.ToChangeAsync(user, row, RecordUse.Root, ct) is { } module)
+            work = await module.CreateAsync(name, compose, env, request.Start, ct);
+        else
+            await EnsureArmedAsync(datacenter, row, vm, what, AuditActions.DockerStackCreate, user, ct, ToolIds.StackCopy);
+
         var directory = $"{row.StacksDir.TrimEnd('/')}/{name}";
         var copy = new JobStep(F(Messages.Docker_Step_CopyFiles, directory, vm), async (context, token) =>
         {
-            DockerRun? run = null;
-            try
-            {
-                run = await ExecuteAsync(row, vm, DockerCommands.CopyStack(row.StacksDir, name), DockerOutput.FilesInput(compose, env),
-                    lines => context.AppendOutputAsync(lines), token);
-            }
-            finally
-            {
-                var failure = CreationFailure(run, name, vm);
-                await audit.LogAsync(user, AuditActions.DockerStackCreate, AuditEntityTypes.VirtualMachine, vmId.ToString(CultureInfo.InvariantCulture),
-                    new AuditContext { EntityName = vm, Datacenter = datacenter, Success = failure is null,
-                        Detail = failure is null ? what : AuditDetail.Failure(what, failure) });
-            }
-
-            if (run.Exit == 5)
-                throw ApiException.Conflict(F(Messages.Docker_StackExists, name, vm));
-            if (run.Exit == 4)
-                throw ApiException.BadRequest(Messages.Docker_ComposeRefused, run.Output);
-            if (run.Error is not null)
-                throw ApiException.InvalidState(run.Error);
+            await WriteStackAsync(datacenter, row, vm, name, DockerCommands.CopyStack(row.StacksDir, name), compose, env, what, work, user, context, token);
             return null;
         });
 
         var target = new DockerStackDto { Name = name, Directory = directory, ComposeFile = "compose.yaml", ConfigFiles = [$"{directory}/compose.yaml"] };
         var (pull, up) = DockerCommands.Apply(target);
-        var steps = new List<JobStep>
+        var steps = new List<JobStep> { copy };
+        // One order of a module writes the files, and starts the stack with its images if asked.
+        if (work is null)
         {
-            copy,
-            Step(datacenter, row, vm, DockerTargetKind.Stack, name, DockerAction.Update, pull, user) with { Label = F(Messages.Docker_Step_Pull, name) }
-        };
-        if (request.Start)
-        {
-            steps.Add(Step(datacenter, row, vm, DockerTargetKind.Stack, name, DockerAction.Start, up, user) with
-            {
-                Label = F(Messages.Docker_Step_CopyStart, name), OnSuccess = token => KeepAppliedAsync(row, target, compose, user.Email, token)
-            });
+            steps.Add(Step(datacenter, row, vm, DockerTargetKind.Stack, name, DockerAction.Update, pull, user) with { Label = F(Messages.Docker_Step_Pull, name) });
+            if (request.Start)
+                steps.Add(Step(datacenter, row, vm, DockerTargetKind.Stack, name, DockerAction.Start, up, user) with { Label = F(Messages.Docker_Step_CopyStart, name) });
         }
 
-        return await jobs.StartAsync(ToolIds.StackCopy, F(Messages.Docker_Job_Copy, request.Stack, sourceVm, name, vm), datacenter, user, steps, 1,
-            DockerRules.HostUrl(datacenter.Id, vmId));
+        if (request.Start)
+            steps[^1] = steps[^1] with { OnSuccess = token => KeepAppliedAsync(row, target, compose, user.Email, token) };
+        return await StartJobAsync(ToolIds.StackCopy, F(Messages.Docker_Job_Copy, request.Stack, sourceVm, name, vm), datacenter, vmId, user, steps, work is not null);
     }
+
+    private static bool Hides(string? file) => file?.Contains("***", StringComparison.Ordinal) == true;
 }

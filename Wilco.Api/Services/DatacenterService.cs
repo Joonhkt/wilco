@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 
 namespace Wilco.Api.Services;
@@ -37,6 +38,9 @@ public interface IEndpointService
 
     /// <summary>Color chosen with one click on the indicator (one of the palette), audited like a modification.</summary>
     Task<DatacenterDto> SetColorAsync(string id, string color, AppUser user, CancellationToken ct);
+
+    /// <summary>"Allow the automatic tasks", once for each access point: before it, wilco does nothing there by itself.</summary>
+    Task<DatacenterDto> AllowAutomaticTasksAsync(string id, AppUser user, CancellationToken ct);
 }
 
 public interface IDatacenterService : IEndpointService
@@ -66,7 +70,10 @@ internal sealed class DatacenterService(
     TimeProvider time,
     HealthAfterChange health,
     EndpointUrlRules urls,
-    IClusterIdentityGuard clusters) : EndpointService(repository, clients, arming, audit, notifier, inventory, access, links, time, health, urls), IDatacenterService
+    IClusterIdentityGuard clusters,
+    ProductionPasskeyGuard? passkeyGuard = null,
+    OtherWilco? otherWilco = null)
+    : EndpointService(repository, clients, arming, audit, notifier, inventory, access, links, time, health, urls, passkeyGuard), IDatacenterService
 {
     protected override bool PasskeyRequired(DatacenterRecord record) =>
         record.Protection == DatacenterProtection.Production && settings.GetBoolean(ZoneSettings.ProductionPasskey);
@@ -88,6 +95,25 @@ internal sealed class DatacenterService(
             throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_ClusterTaken, declaredAs));
         if (check.OtherClusterUrl is { } other)
             throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_FallbackOtherCluster, other));
+    }
+
+    protected override Task<IReadOnlyList<string>> WarningsOfNewAsync(ProxmoxConnection connection, CancellationToken ct) =>
+        otherWilco?.WarningsAsync(connection, ct) ?? base.WarningsOfNewAsync(connection, ct);
+
+    protected override Task EnsureNewConfirmedAsync(ProxmoxConnection connection, string? typed, AppUser user, CancellationToken ct) =>
+        otherWilco?.EnsureConfirmedAsync(connection, typed, user, ct) ?? Task.CompletedTask;
+
+    /// <summary>The datacenter stays the one it was: what wilco keeps by VM number (rights, groups, schedules) would otherwise apply to other VMs.</summary>
+    protected override async Task EnsureSameClusterAsync(DatacenterRecord existing, ProxmoxConnection connection, CancellationToken ct)
+    {
+        var refusal = await clusters.CompareAsync(ProxmoxConnection.From(existing), connection, ct) switch
+        {
+            ClusterMove.OtherCluster => Messages.Error_Datacenter_OtherCluster,
+            ClusterMove.SeesNothing => Messages.Error_Datacenter_SeesNothing,
+            _ => null
+        };
+        if (refusal is not null)
+            throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, refusal, existing.Name));
     }
 
     /// <summary>
@@ -167,7 +193,10 @@ internal sealed class PbsServerService(
     TimeProvider time,
     HealthAfterChange health,
     EndpointUrlRules urls,
-    IPbsScope reach) : EndpointService(repository, clients, arming, audit, notifier, inventory, access, links, time, health, urls), IPbsServerService
+    IPbsScope reach,
+    ProductionPasskeyGuard? passkeyGuard = null,
+    ModuleServers? modules = null)
+    : EndpointService(repository, clients, arming, audit, notifier, inventory, access, links, time, health, urls, passkeyGuard, modules), IPbsServerService
 {
     /// <summary>A PBS server where the caller reaches something: the server itself, a member datastore, or a datastore of their datacenters.</summary>
     protected override async Task<Func<string, bool>> VisibleAsync(CancellationToken ct)
@@ -212,7 +241,10 @@ internal sealed class PbsServerService(
         + (result.Warnings.Count > 0 ? Words.Semicolon + string.Join(Words.Semicolon, result.Warnings) : "");
 }
 
-/// <summary>Common base: CRUD with prior connection test, secret kept if empty, audited arming.</summary>
+/// <summary>
+///     Common base: CRUD with prior connection test, secret kept if empty, audited arming. <paramref name="modules" />: for the PBS only, which a module may
+///     keep; it then tries the connection and has the secret, the record here has none.
+/// </summary>
 internal abstract class EndpointService(
     IEndpointRepository repository,
     IProxmoxClientFactory clients,
@@ -224,7 +256,9 @@ internal abstract class EndpointService(
     IWebLinksStore links,
     TimeProvider time,
     HealthAfterChange health,
-    EndpointUrlRules urls) : IEndpointService
+    EndpointUrlRules urls,
+    ProductionPasskeyGuard? passkeyGuard,
+    ModuleServers? modules = null) : IEndpointService
 {
     protected abstract EndpointKind Kind { get; }
     protected abstract string EntityType { get; }
@@ -237,6 +271,12 @@ internal abstract class EndpointService(
     protected virtual Task ValidateBackupDefaultsAsync(ProxmoxClient client, string datacenterName, BackupDefaultsDto defaults, CancellationToken ct) =>
         Task.CompletedTask;
 
+    /// <summary>What the person reads before adding what they have just tested (PVE datacenter only: another {app} there).</summary>
+    protected virtual Task<IReadOnlyList<string>> WarningsOfNewAsync(ProxmoxConnection connection, CancellationToken ct) => Task.FromResult<IReadOnlyList<string>>([]);
+
+    /// <summary>What the person confirms to add this access point (PVE datacenter only: another {app} is active there), or a refusal.</summary>
+    protected virtual Task EnsureNewConfirmedAsync(ProxmoxConnection connection, string? typed, AppUser user, CancellationToken ct) => Task.CompletedTask;
+
     /// <summary>Reason to refuse the deletion of this access point (409, traced), or null if it can be deleted.</summary>
     protected virtual Task<string?> DeletionRefusalAsync(DatacenterRecord existing, CancellationToken ct) => Task.FromResult<string?>(null);
 
@@ -248,8 +288,10 @@ internal abstract class EndpointService(
     public async Task<IReadOnlyList<DatacenterDto>> GetAllAsync(AppUser user, CancellationToken ct)
     {
         var visible = await VisibleAsync(ct);
-        return (await repository.GetAllAsync(ct)).Where(dc => visible(dc.Id))
-            .Select(dc => ForCaller(ToDto(dc, arming.Status(user.ArmingId, dc), clients.EntryPoints(dc)), access))
+        var all = await repository.GetAllAsync(ct);
+        var waits = await repository.GetAutomaticWaitsAsync(ct);
+        return all.Where(dc => visible(dc.Id))
+            .Select(dc => ForCaller(ToDto(dc, arming.Status(user.ArmingId, dc), clients.EntryPoints(dc)), access) with { AutomaticWaiting = waits.ContainsKey(dc.Id) })
             .ToList();
     }
 
@@ -258,7 +300,10 @@ internal abstract class EndpointService(
         var record = (await VisibleAsync(ct))(id)
             ? await GetRecordAsync(id, ct)
             : throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_NotFound, id));
-        return ForCaller(ToDto(record, arming.Status(user.ArmingId, record), clients.EntryPoints(record)), access);
+        return ForCaller(ToDto(record, arming.Status(user.ArmingId, record), clients.EntryPoints(record)), access) with
+        {
+            AutomaticWaiting = (await repository.GetAutomaticWaitsAsync(ct)).ContainsKey(id)
+        };
     }
 
     /// <summary>
@@ -284,12 +329,18 @@ internal abstract class EndpointService(
 
         var name = request.Name.Trim();
         var connection = ProxmoxConnection.From(request, request.TokenSecret!.Trim(), null, Kind);
+        var keeper = modules is null ? null : await modules.KeeperAsync(ModuleServers.Pbs, request.Module, ct);
         try
         {
             if (await repository.NameExistsAsync(name, null, ct))
                 throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_NameTaken, name));
-            await EnsureReachableAsync(connection, ct);
-            await EnsureClusterNotDeclaredAsync(connection, null, ct);
+            if (keeper is null)
+            {
+                await EnsureReachableAsync(connection, ct);
+                await EnsureClusterNotDeclaredAsync(connection, null, ct);
+            }
+            else
+                await urls.EnsureUrlsAllowedAsync([connection.ApiUrl], ct);
         }
         catch (ApiException ex)
         {
@@ -305,8 +356,10 @@ internal abstract class EndpointService(
         };
         if (record.BackupDefaults.Storage is not null)
             await ValidateBackupDefaultsAsync(clients.CreateForTest(connection, new CertificateCapture(), urls.ConnectGuard), record.Name, record.BackupDefaults, ct);
+        // Last: a signature or a code serves once.
+        await EnsureNewConfirmedAsync(connection, request.ConfirmName, user, ct);
         // Number given on add (never reused): it is part of the number of this operation and the following ones.
-        record = record with { Number = await repository.InsertAsync(record, ct) };
+        record = keeper is null ? record with { Number = await repository.InsertAsync(record, ct) } : await AddByModuleAsync(keeper, record, user);
 
         await audit.LogAsync(user, AuditActions.Create, EntityType, record.Id,
             new AuditContext { EntityName = record.Name, Datacenter = record, Duration = stopwatch.Elapsed, Details = Describe(record) });
@@ -315,7 +368,7 @@ internal abstract class EndpointService(
         await notifier.DatacentersChangedAsync();
         // Health of this block alone, in the background: a first datacenter does not wait for the scheduled run showing "Not checked yet".
         health.AfterAdd(record.Id);
-        return ToDto(record, arming.Status(user.ArmingId, record));
+        return ToDto(record, arming.Status(user.ArmingId, record)) with { AutomaticWaiting = true };
     }
 
     public async Task<DatacenterDto> UpdateAsync(string id, DatacenterUpsertRequest request, AppUser user, CancellationToken ct)
@@ -328,9 +381,8 @@ internal abstract class EndpointService(
 
         // Taking a prod out of production arms it automatically: only someone who has already armed it can do it (otherwise the veto is bypassed).
         if (existing.Protection == DatacenterProtection.Production && request.Protection != DatacenterProtection.Production
-            && !arming.IsArmed(user.ArmingId, existing))
+            && await LeaveProductionRefusalAsync(existing, request.Signature, user, ct) is { } locked)
         {
-            var locked = ApiException.Locked(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_LeaveProductionUnarmed, existing.Name), existing.Name);
             await LogRefusalAsync(user, AuditActions.Update, id, existing.Name, existing, locked);
             throw locked;
         }
@@ -350,6 +402,7 @@ internal abstract class EndpointService(
             CreatedAt = existing.CreatedAt, CreatedBy = existing.CreatedBy, UpdatedAt = time.GetUtcNow(), Number = existing.Number, Color = existing.Color
         };
 
+        var byModule = false;
         var connectionChanged = updated.ApiUrl != existing.ApiUrl || updated.TokenId != existing.TokenId || secret != existing.TokenSecret
                                 || updated.VerifyTls != existing.VerifyTls || updated.TlsFingerprint != existing.TlsFingerprint
                                 || !updated.FallbackUrls.SequenceEqual(existing.FallbackUrls, StringComparer.Ordinal)
@@ -358,16 +411,32 @@ internal abstract class EndpointService(
         {
             try
             {
-                await EnsureReachableAsync(ProxmoxConnection.From(request, secret, id, Kind), ct);
+                arming.RequireForKey(user, existing);
+                byModule = await ChangeByModuleAsync(updated, request.TokenSecret, user, ct);
+                if (!byModule)
+                    await EnsureReachableAsync(ProxmoxConnection.From(request, secret, id, Kind), ct);
                 if (updated.ApiUrl != existing.ApiUrl || !updated.FallbackUrls.SequenceEqual(existing.FallbackUrls, StringComparer.Ordinal))
                     await EnsureClusterNotDeclaredAsync(ProxmoxConnection.From(request, secret, id, Kind), id, ct);
+                if (updated.ApiUrl != existing.ApiUrl || updated.TokenId != existing.TokenId || secret != existing.TokenSecret)
+                    await EnsureSameClusterAsync(existing, ProxmoxConnection.From(request, secret, id, Kind), ct);
             }
-            catch (ApiException ex)
+            catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
             {
                 await LogRefusalAsync(user, AuditActions.Update, id, existing.Name, existing, ex);
                 throw;
             }
         }
+
+        // Its module has just taken what was typed: the record follows, whoever left. The secret that wilco had stays as it was, for the same destination only.
+        if (byModule)
+        {
+            var isKept = ProxmoxValidator.KeepsDestination(ToDto(existing, new ArmingStatusDto()), request);
+            (updated, ct) = (updated with { TokenSecret = isKept ? existing.TokenSecret : "" }, CancellationToken.None);
+            // Before the new address can be read.
+            if (!isKept)
+                await repository.ForgetSecretAsync(id, ct);
+        }
+
         // Default storage changed: checked on the datacenter (existing, active, "backup" content), through the saved connection (fallback
         // URLs included) if it does not change.
         if (updated.BackupDefaults.Storage is not null && updated.BackupDefaults.Storage != existing.BackupDefaults.Storage)
@@ -394,9 +463,23 @@ internal abstract class EndpointService(
         return ToDto(updated, arming.Status(user.ArmingId, updated));
     }
 
+    /// <summary>Armed by passkey: this change has its own signature, the arming left by another signed gesture is not enough; otherwise, armed.</summary>
+    private async Task<ApiException?> LeaveProductionRefusalAsync(DatacenterRecord existing, PasskeyResponseRequest? signature, AppUser user, CancellationToken ct)
+    {
+        if (!PasskeyRequired(existing))
+            return arming.IsArmed(user.ArmingId, existing)
+                ? null
+                : ApiException.Locked(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_LeaveProductionUnarmed, existing.Name), existing.Name);
+        var refusal = passkeyGuard is null
+            ? string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_LeaveProductionUnsigned, existing.Name)
+            : await passkeyGuard.LeaveProductionRefusalAsync(existing, signature, user, ct);
+        return refusal is null ? null : ApiException.Forbidden(refusal);
+    }
+
     public async Task DeleteAsync(string id, AppUser user, CancellationToken ct)
     {
         var existing = await GetRecordAsync(id, ct);
+        arming.RequireForKey(user, existing);
         if (await DeletionRefusalAsync(existing, ct) is { } refusal)
         {
             await audit.LogAsync(user, AuditActions.Delete, EntityType, id,
@@ -404,13 +487,19 @@ internal abstract class EndpointService(
             throw ApiException.Conflict(refusal);
         }
 
+        // Refused by its module: nothing is deleted.
+        var removal = modules is null ? null : await modules.RemoveAsync(user, ModuleServers.Pbs, id, ct);
+        if (removal is { IsDone: true })
+            ct = CancellationToken.None;
         await repository.DeleteAsync(id, ct);
+        if (modules is not null)
+            await modules.ForgetAsync(ModuleServers.Pbs, id);
         clients.Evict(id);
         inventory.Invalidate(id);
         arming.Forget(id);
 
         await audit.LogAsync(user, AuditActions.Delete, EntityType, id,
-            new AuditContext { EntityName = existing.Name, Datacenter = existing, Details = Describe(existing) });
+            new AuditContext { EntityName = existing.Name, Datacenter = existing, Details = Describe(existing), Detail = removal?.Told(Describe(existing)) });
         await notifier.DatacentersChangedAsync();
     }
 
@@ -424,6 +513,8 @@ internal abstract class EndpointService(
                     ?? ProxmoxValidator.TlsCaCertificate(settings.TlsCaCertificate);
         if (error is not null)
             throw ApiException.Validation(error);
+        if (await TestByModuleAsync(request, user, ct) is { } shown)
+            return shown;
 
         var secret = settings.TokenSecret?.Trim();
         DatacenterRecord? existing = null;
@@ -440,14 +531,101 @@ internal abstract class EndpointService(
             throw ApiException.Validation(Messages.Validation_TokenSecretRequired);
 
         var result = await ProbeAsync(ProxmoxConnection.From(settings, secret, request.DatacenterId, Kind), ct);
-        await audit.LogAsync(user, AuditActions.TestConnection, EntityType, request.DatacenterId ?? settings.ApiUrl,
+        await LogTestAsync(request, existing, result, result.Success ? SuccessSummary(result) : result.ErrorMessage, user);
+        return result.Success && string.IsNullOrEmpty(request.DatacenterId)
+            ? result with { Warnings = [.. result.Warnings, .. await WarningsOfNewAsync(ProxmoxConnection.From(settings, secret, null, Kind), ct)] }
+            : result;
+    }
+
+    private Task LogTestAsync(ConnectionTestRequest request, DatacenterRecord? existing, ConnectionTestResult result, string? summary, AppUser user) =>
+        audit.LogAsync(user, AuditActions.TestConnection, EntityType, request.DatacenterId ?? request.Settings.ApiUrl,
             new AuditContext
             {
-                EntityName = string.IsNullOrWhiteSpace(settings.Name) ? settings.ApiUrl : settings.Name,
+                EntityName = string.IsNullOrWhiteSpace(request.Settings.Name) ? request.Settings.ApiUrl : request.Settings.Name,
                 Datacenter = existing,
                 Success = result.Success,
-                Details = (result.Success ? SuccessSummary(result) : result.ErrorMessage) + EntryPointsSummary(result)
+                Details = summary + EntryPointsSummary(result)
             });
+
+    // --- A PBS that a module keeps ---
+
+    /// <summary>The module tries the connection and keeps the secret, which leaves the record.</summary>
+    private async Task<DatacenterRecord> AddByModuleAsync(string keeper, DatacenterRecord record, AppUser user)
+    {
+        var bare = record with { TokenSecret = "" };
+        try
+        {
+            return await modules!.AddAsync(user, ModuleServers.Pbs, keeper, PlaceSettings(record, record.TokenSecret),
+                async () => (bare.Id, bare with { Number = await repository.InsertAsync(bare, CancellationToken.None) }),
+                id => repository.DeleteAsync(id, CancellationToken.None));
+        }
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
+        {
+            await LogRefusalAsync(user, AuditActions.Create, record.Name, record.Name, null, ex);
+            throw;
+        }
+    }
+
+    /// <summary>False: wilco reaches it itself.</summary>
+    private async Task<bool> ChangeByModuleAsync(DatacenterRecord updated, string? typed, AppUser user, CancellationToken ct)
+    {
+        switch (modules is null ? null : await modules.ServedAsync(user, ModuleServers.Pbs, updated.Id, ct))
+        {
+            case Served.There there:
+                throw there.Why;
+            case Served.Added added:
+                await urls.EnsureUrlsAllowedAsync([updated.ApiUrl], ct);
+                await modules!.ChangeAsync(user, added, PlaceSettings(updated, typed));
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>A PBS as its module takes it, which must recognise the certificate like that of any site when there is no fingerprint.</summary>
+    /// <param name="record">The PBS.</param>
+    /// <param name="secret">Of its token; empty: the module keeps the one that it has.</param>
+    private static Dictionary<string, object?> PlaceSettings(DatacenterRecord record, string? secret) => new(StringComparer.Ordinal)
+    {
+        ["label"] = record.Name, ["address"] = record.ApiUrl, ["certificate"] = record.TlsFingerprint ?? "", ["token-id"] = record.TokenId,
+        ["token"] = TextRules.NullIfBlank(secret)
+    };
+
+    /// <summary>
+    ///     For a PBS that a module keeps, or would keep: it shows the certificate, and the token is tried at the save. For one that it does not change from here:
+    ///     its own state, and nothing typed is tried. Null: wilco tests itself.
+    /// </summary>
+    private async Task<ConnectionTestResult?> TestByModuleAsync(ConnectionTestRequest request, AppUser user, CancellationToken ct)
+    {
+        if (modules is null)
+            return null;
+        var settings = request.Settings;
+        var existing = string.IsNullOrEmpty(request.DatacenterId) ? null : await GetRecordAsync(request.DatacenterId, ct);
+        var served = existing is null ? null : await modules.ServedAsync(user, ModuleServers.Pbs, existing.Id, ct);
+        if (existing is null ? await modules.KeeperAsync(ModuleServers.Pbs, settings.Module, ct) is null : served is Served.Here)
+            return null;
+
+        ConnectionTestResult result;
+        if (served is Served.There there)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.TokenSecret) || ProxmoxValidator.StoredSecretDestination(ToDto(existing!, new ArmingStatusDto()), settings) is not null)
+                throw there.Why;
+            var trouble = await modules.TroubleAsync(there, ct);
+            result = new ConnectionTestResult { Success = trouble is null, ErrorMessage = trouble };
+        }
+        else
+        {
+            var shown = await modules.ProbeAsync(user, ModuleServers.Pbs,
+                new PlaceProbeRequest { Address = settings.ApiUrl, Record = existing?.Id, Module = settings.Module }, ct);
+            var success = ProxmoxValidator.NormalizeFingerprint(settings.TlsFingerprint) is { } typed ? typed == shown.Certificate : shown.Trusted;
+            result = new ConnectionTestResult
+            {
+                Success = success, ErrorMessage = success ? null : string.Format(CultureInfo.CurrentCulture, Messages.Error_Proxmox_Tls, settings.ApiUrl),
+                Warnings = success ? [Messages.Module_Place_Tested] : [], ObservedFingerprint = shown.Certificate, PubliclyTrusted = shown.Trusted
+            };
+        }
+
+        await LogTestAsync(request, existing, result, result.ErrorMessage ?? string.Join(Words.Semicolon, result.Warnings), user);
         return result;
     }
 
@@ -533,6 +711,22 @@ internal abstract class EndpointService(
             new AuditContext { EntityName = existing.Name, Datacenter = updated, Detail = AuditDetail.Of(nameof(Messages.AuditText_Datacenter_Color), DatacenterColors.Of(existing.Number, existing.Color), chosen) });
         await notifier.DatacentersChangedAsync();
         return ToDto(updated, arming.Status(user.ArmingId, updated));
+    }
+
+    public async Task<DatacenterDto> AllowAutomaticTasksAsync(string id, AppUser user, CancellationToken ct)
+    {
+        var record = await GetRecordAsync(id, ct);
+        if ((await repository.GetAutomaticWaitsAsync(ct)).ContainsKey(id))
+        {
+            await audit.LogAsync(user, AuditActions.Update, EntityType, id,
+                new AuditContext { EntityName = record.Name, Datacenter = record, Detail = AuditDetail.Of(nameof(Messages.AuditText_Datacenter_AutomaticAllowed)) });
+            await repository.AllowAutomaticTasksAsync(id, ct);
+            await notifier.DatacentersChangedAsync();
+            // Its warning in Health goes away.
+            health.AfterAdd(id);
+        }
+
+        return ToDto(record, arming.Status(user.ArmingId, record));
     }
 
     public async Task<ArmingStatusDto> DisarmAsync(string id, AppUser user, CancellationToken ct)
@@ -641,6 +835,9 @@ internal abstract class EndpointService(
     /// <summary>Refusal of an access point already declared under another name (409), on add or when its URL changes; none by default.</summary>
     protected virtual Task EnsureClusterNotDeclaredAsync(ProxmoxConnection connection, string? selfId, CancellationToken ct) => Task.CompletedTask;
 
+    /// <summary>Refusal of a new address or token that no longer reads the same cluster, or no longer sees any VM (409); none by default.</summary>
+    protected virtual Task EnsureSameClusterAsync(DatacenterRecord existing, ProxmoxConnection connection, CancellationToken ct) => Task.CompletedTask;
+
     private async Task EnsureReachableAsync(ProxmoxConnection connection, CancellationToken ct)
     {
         var result = await ProbeAsync(connection, ct);
@@ -731,7 +928,7 @@ internal abstract class EndpointService(
         if (!before.FallbackUrls.SequenceEqual(after.FallbackUrls, StringComparer.Ordinal))
             changes.Add($"URL de secours : {Urls(before.FallbackUrls)} → {Urls(after.FallbackUrls)}");
         if (before.TokenId != after.TokenId) changes.Add($"Jeton : {before.TokenId} → {after.TokenId}");
-        if (before.TokenSecret != after.TokenSecret) changes.Add("Secret du jeton remplacé");
+        if (before.TokenSecret != after.TokenSecret) changes.Add(after.TokenSecret.Length > 0 ? "Secret du jeton remplacé" : "Ancien secret du jeton effacé");
         if (before.VerifyTls != after.VerifyTls || before.TlsFingerprint != after.TlsFingerprint || before.TlsCaCertificate != after.TlsCaCertificate)
             changes.Add($"Politique TLS : {TlsMode(before)} → {TlsMode(after)}");
         if (before.Protection != after.Protection) changes.Add($"Protection : {before.Protection} → {after.Protection}");

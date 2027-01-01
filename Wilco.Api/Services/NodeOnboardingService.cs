@@ -140,7 +140,7 @@ internal sealed partial class NodeOnboardingService(
         if (check.Check.Job)
         {
             // Package update: long, in a job (output followed), like the maintenance of a node.
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForAudit(AuditActions.NodeUpgrade, AuditEntityTypes.Node), ct);
             var (name, address) = (request.Name, request.Address);
             var step = new JobStep(F(Messages.Onboard_Step_Upgrade, name), async (context, token) =>
             {

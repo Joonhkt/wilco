@@ -2,9 +2,14 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Wilco.Api.Exceptions;
+using Wilco.Connecteur.Coffre;
 using Wilco.Connecteur.Tunnel;
+using Wilco.Contrats;
 
 namespace Wilco.Api.Tunnel;
 
@@ -73,15 +78,16 @@ public sealed record ReponseRetrait(string Etat, string? Certificat, string? Ac)
 ///     Enrollment of the connectors outside the stack:
 ///     <list type="bullet">
 ///         <item>"Add a production": single-use 256-bit token, valid 1 h, kept hashed;</item>
-///         <item>the VM sends its request (CSR) with the token: 6-digit link code computed on both sides (<see cref="Liaison" />);</item>
+///         <item>the VM sends its request (CSR) with the token: link code computed on both sides (<see cref="Liaison" />);</item>
 ///         <item>the admin links (passkey, or arming without passkey): the internal CA signs a 30-day certificate, which the VM picks up
 ///         once;</item>
 ///         <item>renewal through the tunnel with the current certificate; revocation ("Remove the connector");</item>
 ///         <item>the tunnel only admits the CURRENT certificate of a linked connector (allowlist of serial numbers).</item>
 ///     </list>
-///     State in memory, written to a JSON file in the data folder at each change (nothing secret: hashes and public PEMs).
+///     State written to a JSON file in the data folder at each change (nothing secret: hashes and public PEMs), then kept in memory: a change that
+///     cannot be written did not happen, and says so.
 /// </summary>
-public sealed class ServiceEnrolement
+public sealed partial class ServiceEnrolement
 {
     /// <summary>Validity of the enrollment token (decision: 1 h).</summary>
     public static readonly TimeSpan DureeJeton = TimeSpan.FromHours(1);
@@ -92,9 +98,14 @@ public sealed class ServiceEnrolement
     /// <summary>A picked-up certificate can be requested again once within this delay (write failed on the VM).</summary>
     public static readonly TimeSpan GardeRetrait = TimeSpan.FromMinutes(10);
 
+    /// <summary>Renewals given to one connector in an hour: each one issues a certificate and keeps a serial number for ever.</summary>
+    internal const int RenouvellementsParHeure = 3;
+
     private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly Lock _Verrou = new();
-    private readonly Dictionary<string, EnrolementConnecteur> _Tous = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (DateTimeOffset Debut, int Donnes)> _Renouvellements = new(StringComparer.Ordinal);
+    // Never modified in place: replaced after the file (Ranger).
+    private Dictionary<string, EnrolementConnecteur> _Tous = new(StringComparer.Ordinal);
     private readonly string? _Fichier;
     private readonly AcInterne _Ac;
     private readonly TimeProvider _Temps;
@@ -187,16 +198,12 @@ public sealed class ServiceEnrolement
                 return null;
             var enAttente = actuels.Where(e => e.Etat is EtatEnrolement.AttenteDemande or EtatEnrolement.AttenteLiaison && e.Datacenters.Any(datacenters.Contains))
                 .Select(e => e with { Etat = EtatEnrolement.Annule, JetonHache = null, RetraitHache = null, Demande = null }).ToList();
-            foreach (var annule in enAttente)
-            {
-                Ranger(annule);
-                _Logger.LogInformation("Enrôlement {Id} remplacé par une nouvelle liaison", annule.Id);
-            }
-
-            remplaces = enAttente;
             var e = new EnrolementConnecteur(NouvelId(nom), Nom(nom), [.. datacenters.Distinct(StringComparer.Ordinal)], EtatEnrolement.AttenteDemande, maintenant,
                 maintenant + DureeJeton, creePar, JetonHache: Hacher(jeton));
-            Ranger(e);
+            Ranger([.. enAttente, e]);
+            foreach (var annule in enAttente)
+                _Logger.LogInformation("Enrôlement {Id} remplacé par une nouvelle liaison", annule.Id);
+            remplaces = enAttente;
             return (e, jeton);
         }
     }
@@ -236,24 +243,30 @@ public sealed class ServiceEnrolement
 
     /// <summary>
     ///     Linking by the admin (after the code was compared and their passkey, or their arming): the CA signs the request. Null if the enrollment
-    ///     is not waiting for a link (unknown, expired, already linked, canceled).
+    ///     is not waiting for a link (unknown, expired, already linked, canceled). The connector gets its number here, which ends with the mark of its key:
+    ///     not the one of the enrollment any more.
     /// </summary>
     public EnrolementConnecteur? Lier(string id, string par)
     {
         lock (_Verrou)
         {
-            if (!_Tous.TryGetValue(id, out var brut) || Expirer(brut) is not { Etat: EtatEnrolement.AttenteLiaison } e)
+            // Six digits, kept from before the long code: never enough to link.
+            if (!_Tous.TryGetValue(id, out var brut) || Expirer(brut) is not { Etat: EtatEnrolement.AttenteLiaison, Code.Length: Liaison.LongueurTexte } e
+                || AcInterne.ClePublique(e.Demande) is not { } cle)
                 return null;
-            using var certificat = _Ac.Emettre(e.Demande, e.Id, _Temps.GetUtcNow());
+            var numero = Liaison.Numero(id, cle);
+            using var certificat = _Ac.Emettre(e.Demande, numero, _Temps.GetUtcNow());
             if (certificat is null)
                 return null;
             var lie = e with
             {
-                Etat = EtatEnrolement.Lie, Demande = null, Certificat = certificat.ExportCertificatePem(), Serie = certificat.SerialNumber,
+                Id = numero, Etat = EtatEnrolement.Lie, Demande = null, Certificat = certificat.ExportCertificatePem(), Serie = certificat.SerialNumber,
                 FinCertificat = certificat.NotAfter.ToUniversalTime(), LiePar = par
             };
-            Ranger(lie);
-            _Logger.LogInformation("Connecteur {Id} lié par {Admin}, certificat {Serie} jusqu'au {Fin:O}", e.Id, par, lie.Serie, lie.FinCertificat);
+            var suivant = new Dictionary<string, EnrolementConnecteur>(_Tous, StringComparer.Ordinal) { [numero] = lie };
+            suivant.Remove(id);
+            Ranger(suivant);
+            _Logger.LogInformation("Connecteur {Id} lié par {Admin}, certificat {Serie} jusqu'au {Fin:O}", numero, par, lie.Serie, lie.FinCertificat);
             return lie;
         }
     }
@@ -290,7 +303,7 @@ public sealed class ServiceEnrolement
     ///     Renewal requested through the tunnel, with the CURRENT certificate of this connector, in its last 10 days: new
     ///     certificate; the old one remains admitted until the first connection with the new one (no. 4: a certificate never written by the VM does
     ///     not force it to re-enroll), then moves to the revoked ones. Requested again with the old one, the never used certificate is revoked.
-    ///     Null if refused.
+    ///     Null if refused, beyond <see cref="RenouvellementsParHeure" />, or if the file cannot be written.
     /// </summary>
     public string? Renouveler(string id, string serieEnCours, string? demande)
     {
@@ -304,30 +317,44 @@ public sealed class ServiceEnrolement
                 return null;
             if ((depuisPrecedent ? e.FinPrecedente : e.FinCertificat) is not { } fin || fin <= maintenant || fin - maintenant > AvantFin)
                 return null;
+            // Asked again after a certificate that the VM could not write, never in a loop.
+            var (debut, donnes) = _Renouvellements.TryGetValue(id, out var recents) && maintenant - recents.Debut < TimeSpan.FromHours(1) ? recents : (maintenant, 0);
+            if (donnes >= RenouvellementsParHeure)
+            {
+                _Logger.LogWarning("Connecteur {Id} : renouvellement refusé, déjà {Nombre} en une heure", id, donnes);
+                return null;
+            }
+
             using var certificat = _Ac.Emettre(demande, id, maintenant);
             if (certificat is null)
                 return null;
+            _Renouvellements[id] = (debut, donnes + 1);
             var pem = certificat.ExportCertificatePem();
             IReadOnlyList<string> revoquees = depuisPrecedent || e.SeriePrecedente is null
                 ? [.. e.SeriesRevoquees ?? [], .. depuisPrecedent ? [e.Serie!] : Array.Empty<string>()]
                 : [.. e.SeriesRevoquees ?? [], e.SeriePrecedente];
-            Ranger(e with
-            {
-                Certificat = pem, Serie = certificat.SerialNumber, FinCertificat = certificat.NotAfter.ToUniversalTime(),
-                SeriePrecedente = depuisPrecedent ? e.SeriePrecedente : e.Serie, FinPrecedente = depuisPrecedent ? e.FinPrecedente : e.FinCertificat,
-                SeriesRevoquees = revoquees
-            });
+            if (!EssayerRanger(e with
+                {
+                    Certificat = pem, Serie = certificat.SerialNumber, FinCertificat = certificat.NotAfter.ToUniversalTime(),
+                    SeriePrecedente = depuisPrecedent ? e.SeriePrecedente : e.Serie, FinPrecedente = depuisPrecedent ? e.FinPrecedente : e.FinCertificat,
+                    SeriesRevoquees = revoquees
+                }))
+                return null;
             _Logger.LogInformation("Connecteur {Id} : certificat renouvelé ({Ancien} → {Nouveau})", id, e.Serie, certificat.SerialNumber);
             return pem;
         }
     }
 
-    /// <summary>Cancels an enrollment in progress or removes a linked connector (certificate revoked). Null if unknown or already finished.</summary>
-    public EnrolementConnecteur? Revoquer(string id)
+    /// <summary>
+    ///     Cancels an enrollment in progress or removes a linked connector (certificate revoked). Null if unknown or already finished, or if it is linked and
+    ///     <paramref name="lieAdmis" /> is false: the caller only checked that it could cancel an enrollment.
+    /// </summary>
+    public EnrolementConnecteur? Revoquer(string id, bool lieAdmis = true)
     {
         lock (_Verrou)
         {
-            if (!_Tous.TryGetValue(id, out var brut) || Expirer(brut) is not { Etat: not (EtatEnrolement.Annule or EtatEnrolement.Revoque) } e)
+            if (!_Tous.TryGetValue(id, out var brut) || Expirer(brut) is not { Etat: not (EtatEnrolement.Annule or EtatEnrolement.Revoque) } e
+                || (e.Etat == EtatEnrolement.Lie && !lieAdmis))
                 return null;
             var fini = e.Etat == EtatEnrolement.Lie
                 ? e with
@@ -357,9 +384,10 @@ public sealed class ServiceEnrolement
                 return false;
             if (string.Equals(e.Serie, certificat.SerialNumber, StringComparison.OrdinalIgnoreCase))
             {
-                if (e.SeriePrecedente is { } precedente)
+                // Not written: the production stays reachable, the previous certificate is revoked at the next connection or ends by itself.
+                if (e.SeriePrecedente is { } precedente
+                    && EssayerRanger(e with { SeriePrecedente = null, FinPrecedente = null, SeriesRevoquees = [.. e.SeriesRevoquees ?? [], precedente] }))
                 {
-                    Ranger(e with { SeriePrecedente = null, FinPrecedente = null, SeriesRevoquees = [.. e.SeriesRevoquees ?? [], precedente] });
                     _Logger.LogInformation("Connecteur {Id} : nouveau certificat en service, {Ancien} révoqué", e.Id, precedente);
                 }
 
@@ -377,22 +405,57 @@ public sealed class ServiceEnrolement
             ? e with { Etat = EtatEnrolement.Annule, JetonHache = null, RetraitHache = null, Demande = null }
             : e;
 
-    private void Ranger(EnrolementConnecteur e)
+    private void Ranger(params IReadOnlyList<EnrolementConnecteur> changes)
     {
-        _Tous[e.Id] = e;
-        if (_Fichier is null)
-            return;
-        Directory.CreateDirectory(Path.GetDirectoryName(_Fichier)!);
-        var temporaire = _Fichier + ".tmp";
-        File.WriteAllText(temporaire, JsonSerializer.Serialize(_Tous.Values.ToList(), _Json));
-        File.Move(temporaire, _Fichier, true);
+        var suivant = new Dictionary<string, EnrolementConnecteur>(_Tous, StringComparer.Ordinal);
+        foreach (var e in changes)
+            suivant[e.Id] = e;
+        Ranger(suivant);
+    }
+
+    /// <summary>File first, then memory: what the file does not say never happened. Not written: nothing changes, the error says so.</summary>
+    private void Ranger(Dictionary<string, EnrolementConnecteur> suivant)
+    {
+        if (_Fichier is not null)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_Fichier)!);
+                var temporaire = _Fichier + ".tmp";
+                File.Delete(temporaire);
+                CoffreFichier.EcrireFichier(temporaire, JsonSerializer.SerializeToUtf8Bytes(suivant.Values.ToList(), _Json));
+                File.Move(temporaire, _Fichier, true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _Logger.LogError(ex, "Enrôlements non écrits dans {Fichier} : rien n'est changé", _Fichier);
+                throw new ApiException(ApiErrorCodes.InternalError, Messages.Error_Enrolement_NotSaved, StatusCodes.Status500InternalServerError);
+            }
+        }
+
+        _Tous = suivant;
+    }
+
+    /// <summary>Same, for a change asked through the tunnel, where nobody reads the error (already logged): false if not written.</summary>
+    private bool EssayerRanger(EnrolementConnecteur e)
+    {
+        try
+        {
+            Ranger(e);
+            return true;
+        }
+        catch (ApiException)
+        {
+            return false;
+        }
     }
 
     private string NouvelId(string nom)
     {
         var base_ = new string([.. Nom(nom).ToLowerInvariant().Select(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' ? c : '-')]).Trim('-');
         base_ = string.Join('-', base_.Split('-', StringSplitOptions.RemoveEmptyEntries));
-        base_ = base_.Length == 0 ? "prod" : base_[..Math.Min(base_.Length, 40)].TrimEnd('-');
+        // 39: whole in the final number, before the mark of the key (63 characters in all).
+        base_ = base_.Length == 0 ? "prod" : base_[..Math.Min(base_.Length, 39)].TrimEnd('-');
         string id;
         do
             id = $"{base_}-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3))}";
@@ -420,21 +483,38 @@ public static class CommandeEnrolement
     ///     <c>docker run … enroler</c>: the VM's folder keeps certificate, key and CA; the address is that of the interface (relay
     ///     of the two enrollment calls); the CA fingerprint is pinned.
     /// </summary>
-    public static string Construire(string image, string coeur, string jeton, string empreinteAc) =>
-        $"docker run --rm -v /etc/wilco-connecteur:/etc/wilco-connecteur {image} enroler --coeur {coeur} --jeton {jeton} --empreinte-ac {empreinteAc}";
+    public static string Construire(string image, string coeur, string jeton, string empreinteAc, bool surParole = false) =>
+        $"docker run --rm -v /etc/wilco-connecteur:/etc/wilco-connecteur {image} enroler --coeur {coeur} --jeton {jeton} --empreinte-ac {empreinteAc}{SurParole(surParole)}";
+
+    /// <summary>
+    ///     The connector takes the word of the core for the arming, instead of waiting for passkeys that nobody uses here. A connector that
+    ///     does not know the option ignores it.
+    /// </summary>
+    private static string SurParole(bool surParole) => surParole ? $" --proof {Approbations.Coeur}" : "";
 
     /// <summary>
     ///     LXC tab: with the address of the installation script (setting), the line to run as root on a Proxmox node (creates the container
     ///     from the template, then enrolls it); without address, or with an address that is not https without any shell special character,
-    ///     the command to run on the node for a container already created from the template (&lt;CTID&gt; to replace).
+    ///     the command to run on the node for a container already created from the template (&lt;CTID&gt; to replace). The script refuses an
+    ///     option that it does not know: never <see cref="SurParole" /> there.
     /// </summary>
-    public static string ConstruireLxc(string? script, string coeur, string jeton, string empreinteAc)
+    public static string ConstruireLxc(string? script, string coeur, string jeton, string empreinteAc, bool surParole = false)
     {
         var arguments = $"--coeur {coeur} --jeton {jeton} --empreinte-ac {empreinteAc}";
         return AdresseScript(script) is { } adresse
             ? $"bash -c \"$(curl -fsSL {SettingRules.QuoteForShell(adresse)})\" -- {arguments}"
-            : $"pct exec <CTID> -- wilco-connecteur enroler {arguments}";
+            : $"pct exec <CTID> -- wilco-connecteur enroler {arguments}{SurParole(surParole)}";
     }
+
+    /// <summary>
+    ///     Address of wilco for the command line, from the one of the page: scheme, host and port alone (what precedes "@" would be read by the shell).
+    ///     Null if it is not https or if its host is neither a name nor an IP address.
+    /// </summary>
+    public static string? AdresseCoeur(string? page) =>
+        Uri.TryCreate(page, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+        && uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6
+            ? uri.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
+            : null;
 
     /// <summary>Script address retained only if https, absolute, without space or any character the shell would interpret.</summary>
     internal static string? AdresseScript(string? script) =>

@@ -111,6 +111,8 @@ public static class HealthGrouping
         "disk-zfs" => "{0} pools ZFS à regarder",
         "storage-full" => "{0} stockages presque pleins",
         "vm-locked" => "{0} VM verrouillées",
+        "temp-storage-left" => "{0} stockages temporaires restés",
+        "guest-left-off" => "{0} VM éteintes par {app}, pas redémarrées",
         "disk-smart" => "{0} disques en alerte SMART",
         "disk-wearout" => "{0} disques usés",
         _ => null

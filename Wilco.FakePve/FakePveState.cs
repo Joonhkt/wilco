@@ -59,6 +59,9 @@ public sealed partial class FakePveState
     /// <summary>End of the silence: the waiting requests and the following ones answer.</summary>
     public void Release() => Interlocked.Exchange(ref _Held, null)?.TrySetResult();
 
+    /// <summary>Tests: VM that the list of the cluster still gives as stopped, whatever its own status says (list late, as after a live copy).</summary>
+    internal int? ListedStopped { get; set; }
+
     /// <summary>Wait of a request as long as the datacenter is silent; null otherwise.</summary>
     internal Task? Held => Volatile.Read(ref _Held)?.Task;
 
@@ -101,6 +104,12 @@ public sealed partial class FakePveState
         }
     }
 
+    /// <summary>
+    ///     VMs that the token has no right on: left out of GET /cluster/resources, without an error, while their number stays taken
+    ///     (GET /cluster/nextid), like Proxmox.
+    /// </summary>
+    internal System.Collections.Concurrent.ConcurrentDictionary<int, byte> HiddenGuests { get; } = new();
+
     internal List<Dictionary<string, object?>> Resources()
     {
         lock (_Lock)
@@ -137,11 +146,11 @@ public sealed partial class FakePveState
             var haBySid = new Dictionary<string, FakeHaResource>(StringComparer.Ordinal);
             foreach (var h in _Ha)
                 haBySid.TryAdd(h.Sid, h);
-            foreach (var g in _Guests)
+            foreach (var g in _Guests.Where(g => !_Unlisted.Contains(g.VmId)))
             {
                 var entry = new Dictionary<string, object?>
                 {
-                    ["id"] = $"{g.Type}/{g.VmId}", ["type"] = g.Type, ["vmid"] = g.VmId, ["name"] = g.Name, ["node"] = g.Node, ["status"] = g.Status,
+                    ["id"] = $"{g.Type}/{g.VmId}", ["type"] = g.Type, ["vmid"] = g.VmId, ["name"] = g.Name, ["node"] = g.Node, ["status"] = g.VmId == ListedStopped ? "stopped" : g.Status == "inmigrate" ? "running" : g.Status,
                     ["cpu"] = g.Status == "running" ? LiveCpu(g) : 0, ["maxcpu"] = g.Cores, ["mem"] = g.Status == "running" ? LiveMem(g) : g.Mem, ["maxmem"] = g.MaxMem, ["disk"] = 0,
                     ["maxdisk"] = g.BootDiskSize, ["uptime"] = g.Status == "running" ? (long)(now - g.StartedAt).TotalSeconds : 0,
                     ["template"] = g.Template ? 1 : 0, ["tags"] = g.Config.GetValueOrDefault("tags")
@@ -173,6 +182,23 @@ public sealed partial class FakePveState
 
             return list;
         }
+    }
+
+    /// <summary>The number is taken by a VM or a container, the tasks that came due being ended.</summary>
+    internal bool HasGuest(int vmId)
+    {
+        lock (_Lock)
+        {
+            Tick();
+            return _Guests.Any(g => g.VmId == vmId);
+        }
+    }
+
+    /// <summary>The storage has room again for the backups of this VM.</summary>
+    internal void ForgetBackups(int vmId)
+    {
+        lock (_Lock)
+            _Backups.RemoveAll(b => b.VmId == vmId);
     }
 
     internal FakeGuest Guest(string node, string type, int vmId)
@@ -213,7 +239,7 @@ public sealed partial class FakePveState
         {
             var status = new Dictionary<string, object?>
             {
-                ["status"] = g.Status == "paused" ? "running" : g.Status, ["vmid"] = g.VmId, ["name"] = g.Name, ["cpus"] = g.Cores,
+                ["status"] = g.Status is "paused" or "inmigrate" ? "running" : g.Status, ["vmid"] = g.VmId, ["name"] = g.Name, ["cpus"] = g.Cores,
                 ["maxmem"] = g.MaxMem, ["mem"] = g.Mem, ["memhost"] = g.Status == "stopped" ? 0 : g.HostUsed, ["uptime"] = g.Status == "stopped" ? 0 : (long)(DateTimeOffset.UtcNow - g.StartedAt).TotalSeconds,
                 ["ha"] = _Ha.FirstOrDefault(h => h.Sid == g.Sid) is { } ha
                     ? new Dictionary<string, object?> { ["managed"] = 1, ["state"] = ha.State }
@@ -266,6 +292,16 @@ public sealed partial class FakePveState
             }
 
             return config;
+        }
+    }
+
+    /// <summary>"digest" of the VM's file, like Proxmox: it changes with every line, the lock and the snapshot sections.</summary>
+    internal string ConfigDigest(FakeGuest g)
+    {
+        lock (_Lock)
+        {
+            var lines = Config(g).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}: {c.Value}").Append($"lock: {g.Lock}").Concat(g.Snapshots.Select(s => $"[{s.Name}]"));
+            return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', lines))))[..40];
         }
     }
 
@@ -394,7 +430,7 @@ public sealed partial class FakePveState
             {
                 ["volid"] = $"{d.Storage}:{d.Volume}", ["size"] = d.Key.Length > 0 ? g.SizeOf(d.Key) : 0, ["vmid"] = g.VmId, ["content"] = content,
                 ["format"] = d.Volume.EndsWith(".qcow2", StringComparison.Ordinal) ? "qcow2" : "raw", ["ctime"] = g.StartedAt.ToUnixTimeSeconds()
-            }));
+            })).Concat(storage.Shared ? [] : CopiesContent(storage, node, content, vmId));
 
     internal Dictionary<string, object?> MigratePrecondition(FakeGuest g)
     {
@@ -405,14 +441,13 @@ public sealed partial class FakePveState
             var used = g.Disks().Select(d => d.Storage).Distinct().ToList();
             var allowed = new List<string>();
             var notAllowed = new Dictionary<string, object?>();
-            // Like Proxmox: allowed_nodes / not_allowed_nodes are only computed for a stopped VM (empty if it is running).
-            foreach (var node in _Nodes.Where(n => n.Name != g.Node && n.Online && g.Status != "running"))
+            // Like Proxmox 9: computed for a running VM too, and an allowed node also appears in not_allowed_nodes, empty.
+            foreach (var node in _Nodes.Where(n => n.Name != g.Node && n.Online))
             {
                 var missing = used.Where(id => _Storages.First(s => s.Id == id).IsOn(node.Name) is false).ToList();
                 if (missing.Count == 0)
                     allowed.Add(node.Name);
-                else
-                    notAllowed[node.Name] = new Dictionary<string, object?> { ["unavailable_storages"] = missing };
+                notAllowed[node.Name] = missing.Count == 0 ? [] : new Dictionary<string, object?> { ["unavailable_storages"] = missing };
             }
 
             // Like Proxmox: each snapshot covers the VM's disks ("referenced_in_snapshot": { name: 1 }, absent without a snapshot).
@@ -422,8 +457,10 @@ public sealed partial class FakePveState
                 {
                     var disk = new Dictionary<string, object?>
                     {
-                        ["volid"] = $"{d.Storage}:{d.Volume}", ["drivename"] = d.Key, ["size"] = 0,
-                        ["is_unused"] = d.Key.StartsWith("unused", StringComparison.Ordinal) ? 1 : 0
+                        ["volid"] = $"{d.Storage}:{d.Volume}", ["drivename"] = d.Key, ["size"] = g.SizeOf(d.Key),
+                        ["is_unused"] = d.Key.StartsWith("unused", StringComparison.Ordinal) ? 1 : 0,
+                        ["is_tpmstate"] = d.Key.StartsWith("tpmstate", StringComparison.Ordinal) ? 1 : 0,
+                        ["replicate"] = g.Config[d.Key].Contains("replicate=0", StringComparison.Ordinal) ? 0 : 1
                     };
                     if (g.Snapshots.Count > 0)
                         disk["referenced_in_snapshot"] = g.Snapshots.ToDictionary(s => s.Name, _ => (object?)1);
@@ -481,7 +518,12 @@ public sealed partial class FakePveState
                     {
                         ["node"] = _Guests.FirstOrDefault(g => g.Sid == h.Sid)?.Node, ["state"] = h.CrmState ?? h.State, ["uid"] = h.Sid
                     })
-                }
+                },
+                ["lrm_status"] = _Nodes.ToDictionary(n => n.Name, n => (object?)new Dictionary<string, object?>
+                {
+                    ["state"] = _HaMaintenance.Contains(n.Name) ? "maintenance" : HaActiveOn(n) ? "active" : "wait_for_agent_lock",
+                    ["mode"] = _HaMaintenance.Contains(n.Name) ? "maintenance" : "active"
+                })
             };
         }
     }
@@ -532,11 +574,10 @@ public sealed partial class FakePveState
             // HA maintenance (real format "node (state, date)").
             foreach (var node in _Nodes)
             {
-                var active = _Ha.Any(h => _Guests.FirstOrDefault(g => g.Sid == h.Sid) is { } g && g.Node == node.Name && (h.State != "stopped" || g.Status == "running"));
                 list.Add(new Dictionary<string, object?>
                 {
                     ["id"] = "lrm:" + node.Name, ["type"] = "lrm", ["node"] = node.Name,
-                    ["status"] = $"{node.Name} ({(_HaMaintenance.Contains(node.Name) ? "maintenance mode" : active ? "active" : "idle")}, {Stamp()})"
+                    ["status"] = $"{node.Name} ({(_HaMaintenance.Contains(node.Name) ? "maintenance mode" : HaActiveOn(node) ? "active" : "idle")}, {Stamp()})"
                 });
             }
 
@@ -554,6 +595,17 @@ public sealed partial class FakePveState
         }
     }
 
+    /// <summary>The local agent works: the node carries an HA resource requested as started, or still running.</summary>
+    private bool HaActiveOn(FakeNode node) =>
+        _Ha.Any(h => _Guests.FirstOrDefault(g => g.Sid == h.Sid) is { } g && g.Node == node.Name && (h.State != "stopped" || g.Status == "running"));
+
+    /// <summary>No VM under HA any more: the network of a node may change (tests).</summary>
+    public void ClearHaForTest()
+    {
+        lock (_Lock)
+            _Ha.Clear();
+    }
+
     private static string Stamp() => DateTime.UtcNow.ToString("ddd MMM d HH:mm:ss yyyy", CultureInfo.InvariantCulture);
 
     /// <summary>
@@ -562,7 +614,7 @@ public sealed partial class FakePveState
     ///     start/limit slice. On a node, the deep history of the presentable demo as well (/cluster/tasks: the recent ones only).
     /// </summary>
     internal List<Dictionary<string, object?>> Tasks(string? node, int? vmId, int limit, string? typeFilter = null, long? since = null, int start = 0,
-        long? until = null, string source = "all")
+        long? until = null, string source = "all", string? userFilter = null)
     {
         lock (_Lock)
         {
@@ -570,7 +622,8 @@ public sealed partial class FakePveState
             var all = node is null || source == "active" ? _Tasks : _Tasks.Concat(_OldTasks);
             return all
                 .Where(t => !t.Hidden && (node is null || t.Node == node) && (vmId is null || t.Id == vmId.Value.ToString(CultureInfo.InvariantCulture))
-                            && (string.IsNullOrEmpty(typeFilter) || t.Type == typeFilter) && (since is null || t.Start.ToUnixTimeSeconds() >= since)
+                            && (string.IsNullOrEmpty(typeFilter) || t.Type == typeFilter)
+                            && t.User.Contains(userFilter ?? "", StringComparison.Ordinal) && (since is null || t.Start.ToUnixTimeSeconds() >= since)
                             && (until is null || t.Start.ToUnixTimeSeconds() <= until)
                             && (node is null || source == "all" || (source == "active") != t.Finished))
                 .OrderByDescending(t => t.Start)
@@ -607,6 +660,8 @@ public sealed partial class FakePveState
         {
             Tick();
             var t = FindTask(node, upid);
+            if (_CopyTasksHidden && t.Type is "qmigrate" or "vzmigrate")
+                throw new FakePveException(500, "no such task");
             var status = new Dictionary<string, object?>
             {
                 ["upid"] = t.Upid, ["node"] = t.Node, ["type"] = t.Type, ["id"] = t.Id, ["user"] = t.User, ["starttime"] = t.Start.ToUnixTimeSeconds(),
@@ -697,7 +752,7 @@ public sealed partial class FakePveState
                 return [];
             var index = _Nodes.FindIndex(n => n.Name == node);
             if (Options.LiveDemo)
-                return LiveDemoUpdates(index);
+                return Left(LiveDemoUpdates(index));
             var list = new List<Dictionary<string, object?>>
             {
                 Package("pve-manager", "9.0.10", "9.0.11", "Proxmox Virtual Environment Management Tools"),
@@ -718,8 +773,11 @@ public sealed partial class FakePveState
                     list.Add(Package(name, "1.0-1", "1.0-2", $"{name} (Debian)", "Debian"));
             }
 
-            return index == _Nodes.Count - 1 && _Nodes.Count > 1 ? [] : list;
+            return index == _Nodes.Count - 1 && _Nodes.Count > 1 ? [] : Left(list);
         }
+
+        // Without the packages updated alone ("upgrade-only").
+        List<Dictionary<string, object?>> Left(List<Dictionary<string, object?>> updates) => [.. updates.Where(p => !_UpdatedAlone.Contains((node, (string)p["Package"]!)))];
 
         static Dictionary<string, object?> Package(string name, string old, string version, string title, string origin = "Proxmox") =>
             new() { ["Package"] = name, ["OldVersion"] = old, ["Version"] = version, ["Title"] = title, ["Origin"] = origin, ["Priority"] = "optional" };
@@ -831,14 +889,21 @@ public sealed partial class FakePveState
                 // Like Proxmox: reboot = shutdown then start, pending changes apply; reset does not.
                 "start" => () =>
                 {
+                    if (StartTaskFailures.Contains(g.VmId))
+                        throw new FakePveException(500, "start failed: QEMU exited with code 1");
                     ApplyPending(g);
-                    Start(g);
+                    if (!StartStaysOff.Contains(g.VmId))
+                        Start(g);
                     ha?.State = "started";
                 },
                 "reboot" => () =>
                 {
                     ApplyPending(g);
-                    Start(g);
+                    // Like Proxmox: qmreboot ends at the stop, the separate start that follows may fail; the VM then stays off.
+                    if (RebootStaysOff.Contains(g.VmId) || StartTaskFailures.Contains(g.VmId))
+                        g.Status = "stopped";
+                    else
+                        Start(g);
                 },
                 "reset" => () => Start(g),
                 _ => (Action)(() => g.Status = "paused")
@@ -895,6 +960,13 @@ public sealed partial class FakePveState
                 EnsureAllowed(string.Create(CultureInfo.InvariantCulture, $"/vms/{g.VmId}"), "VM.Config.Cloudinit");
             // Like Proxmox: a changed cloud-init setting stays pending until the image is regenerated (or at start).
             g.CloudInitImage ??= CloudInitSettings(g);
+            // Like Proxmox (assert_if_modified): lines built from another version of the file are refused.
+            if (values.GetValueOrDefault("digest") is { Length: > 0 } expected && !string.Equals(expected, ConfigDigest(g), StringComparison.Ordinal))
+                throw new FakePveException(500, "detected modified configuration - file changed by other user? Try again.");
+            // Like Proxmox: a disk of a protected VM is neither detached nor destroyed, and nothing of the request is written.
+            if (g.Config.GetValueOrDefault("protection") == "1" && values.GetValueOrDefault("delete") is { } gone
+                && gone.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Any(k => VolumeKeyRegex().IsMatch(k)))
+                throw new FakePveException(500, $"can't remove drive from VM {g.VmId} - protection mode enabled");
             foreach (var (key, value) in values)
             {
                 if (key == "delete")
@@ -1292,26 +1364,31 @@ public sealed partial class FakePveState
                 throw new FakePveException(500, $"base volume of VM {g.VmId} is still in use by linked clones");
             return NewTask(g.Node, "qmdestroy", g.VmId.ToString(CultureInfo.InvariantCulture), () =>
             {
+                if (DestroyTaskFailures.Contains(g.VmId))
+                    throw new FakePveException(500, "rbd error: listing images failed");
                 _Guests.Remove(g);
                 _Ha.RemoveAll(h => h.Sid == g.Sid);
             }, $"destroy VM {g.VmId}");
         }
     }
 
-    /// <summary>PUT .../resize (disk, size=+NG): task that rewrites size= in the disk line.</summary>
+    /// <summary>PUT .../resize (disk, size=+NG or final size): task that rewrites size= in the disk line; a smaller size is refused.</summary>
     internal string Resize(FakeGuest g, string? disk, string? size)
     {
         lock (_Lock)
         {
             if (disk is null || !g.Config.TryGetValue(disk, out var line))
                 throw new FakePveException(500, $"disk '{disk}' does not exist");
-            if (size is null || !size.StartsWith('+') || !size.EndsWith('G') ||
-                !int.TryParse(size[1..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var addGb))
+            if (size is null || !size.EndsWith('G') || !int.TryParse(size.TrimStart('+')[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var addGb))
                 throw new FakePveException(400, "size: value does not match the regex pattern");
 
             var parts = line.Split(',').ToList();
             var index = parts.FindIndex(p => p.StartsWith("size=", StringComparison.Ordinal));
             var current = index >= 0 ? SizeGb(parts[index][5..]) : 0;
+            if (!size.StartsWith('+'))
+                addGb -= (int)current;
+            if (addGb < 0)
+                throw new FakePveException(500, "shrinking disks is not supported");
             var updated = "size=" + (current + addGb).ToString(CultureInfo.InvariantCulture) + "G";
             return NewTask(g.Node, g.Type == "lxc" ? "resize" : "qmresize", g.VmId.ToString(CultureInfo.InvariantCulture), () =>
             {
@@ -1347,8 +1424,26 @@ public sealed partial class FakePveState
             throw new FakePveException(500, $"{(g.Type == "lxc" ? "CT" : "VM")} is locked ({g.Lock})");
     }
 
+    /// <summary>Tests: VM numbers whose deletion task fails, the VM staying whole.</summary>
+    internal HashSet<int> DestroyTaskFailures { get; } = [];
+
+    /// <summary>Tests: VM numbers whose rollback fails halfway: stopped, one disk back, the "rollback" lock left.</summary>
+    internal HashSet<int> RollbackHalfway { get; } = [];
+
+    /// <summary>Tests: VM numbers whose backup is stopped while Proxmox shuts the VM down for it: no backup, the VM off.</summary>
+    internal HashSet<int> BackupCutAtTheStop { get; } = [];
+
     /// <summary>Tests: VM numbers whose reboot task fails (the request is accepted, the failure is only reported by the task).</summary>
     internal HashSet<int> RebootTaskFailures { get; } = [];
+
+    /// <summary>Tests: VM numbers that a reboot leaves stopped although its task succeeds (Proxmox starts them again through another task, which fails).</summary>
+    internal HashSet<int> RebootStaysOff { get; } = [];
+
+    /// <summary>Tests: VM numbers whose start succeeds without the VM running (under HA, the task only passes the request on).</summary>
+    internal HashSet<int> StartStaysOff { get; } = [];
+
+    /// <summary>Tests: VM numbers that no longer start (CPU refused, not enough RAM): the start task fails, a reboot leaves them off.</summary>
+    internal HashSet<int> StartTaskFailures { get; } = [];
 
     /// <summary>Numbers whose next clone is refused "already exists" although <c>cluster/nextid</c> said it was free (race between two submissions).</summary>
     internal HashSet<int> CloneRaceIds { get; } = [];
@@ -1384,6 +1479,12 @@ public sealed partial class FakePveState
             {
                 EnsureNotLocked(g);
                 var snapshot = g.Snapshots.FirstOrDefault(s => s.Name == name) ?? throw new FakePveException(500, $"snapshot '{name}' does not exist");
+                if (RollbackHalfway.Contains(g.VmId))
+                {
+                    (g.Status, g.Lock) = ("stopped", "rollback");
+                    throw new FakePveException(500, "rbd error: (2) No such file or directory");
+                }
+
                 // Like Proxmox: the more recent snapshots stay in the tree, the current state starts again from this one, configuration included.
                 if (snapshot.Config is { } saved)
                 {
@@ -1416,6 +1517,7 @@ public sealed partial class FakePveState
                     g.Snapshots.Remove(snapshot);
                     if (g.Snapshots.Count == 0)
                         g.SnapshotHeldVolumes.Clear();
+                    SnapshotDeleted?.Invoke(g.VmId, name);
                 }, $"delete snapshot '{name}'");
         }
     }
@@ -1453,6 +1555,9 @@ public sealed partial class FakePveState
     {
         lock (_Lock)
         {
+            // Like Proxmox: a VM of another node is left out, and without any VM left the answer is "OK", without a task.
+            if (_Guests.Any(x => x.VmId == vmId && x.Node != node))
+                return "OK";
             var (run, refusal) = BackupStep(node, vmId, storage, notes, isProtected);
             var upid = NewTask(node, "vzdump", vmId.ToString(CultureInfo.InvariantCulture), run, $"INFO: starting new backup job: vzdump {vmId} --storage {storage}");
             if (refusal is not null)
@@ -1474,11 +1579,21 @@ public sealed partial class FakePveState
             {
                 if (refusal is not null)
                     throw new FakePveException(500, "job errors");
+                if (BackupCutAtTheStop.Contains(vmId))
+                {
+                    g.Status = "stopped";
+                    throw new FakePveException(500, "interrupted by signal");
+                }
+
                 var now = DateTimeOffset.UtcNow;
                 var kind = g.Type == "lxc" ? "lxc" : "qemu";
-                var volId = s.Type == "pbs"
-                    ? $"{s.Id}:backup/{(g.Type == "lxc" ? "ct" : "vm")}/{vmId}/{now:yyyy-MM-ddTHH:mm:ssZ}"
-                    : $"{s.Id}:backup/vzdump-{kind}-{vmId}-{now:yyyy_MM_dd-HH_mm_ss}.{(g.Type == "lxc" ? "tar" : "vma")}.zst";
+                string VolIdAt(DateTimeOffset at) => s.Type == "pbs"
+                    ? $"{s.Id}:backup/{(g.Type == "lxc" ? "ct" : "vm")}/{vmId}/{at:yyyy-MM-ddTHH:mm:ssZ}"
+                    : $"{s.Id}:backup/vzdump-{kind}-{vmId}-{at:yyyy_MM_dd-HH_mm_ss}.{(g.Type == "lxc" ? "tar" : "vma")}.zst";
+                // Named to the second: two backups of a VM never share one on Proxmox, where each takes longer than that.
+                while (_Backups.Any(b => b.VolId == VolIdAt(now)))
+                    now = now.AddSeconds(1);
+                var volId = VolIdAt(now);
                 var size = Math.Max(1L << 28, g.DiskSize / 4);
                 var backup = new FakeBackup(volId, s.Id, vmId, now.ToUnixTimeSeconds(), size, s.Type != "pbs" ? "vma.zst" : g.Type == "lxc" ? "pbs-ct" : "pbs-vm",
                     notes, isProtected);
@@ -1527,13 +1642,21 @@ public sealed partial class FakePveState
             // Like Proxmox: key on the storage and unencrypted backup, or failure mid-data (tests); the new VM is left
             // half done, locked "create" ("state is NOT cleaned up").
             var keyRefused = KeyRefusesArchive(archive);
-            var halfway = keyRefused || (created is not null && _FailNextRestoreHalfway);
-            if (created is not null)
-                _FailNextRestoreHalfway = false;
+            var halfway = keyRefused || _FailNextRestoreHalfway;
+            var taken = halfway && _TakeNumberAfterFailure;
+            _FailNextRestoreHalfway = _TakeNumberAfterFailure = false;
             var restoreUpid = NewTask(node, type == "lxc" ? "vzrestore" : "qmrestore", vmId.ToString(CultureInfo.InvariantCulture), () =>
             {
                 if (halfway)
                 {
+                    // The overwritten VM is erased first: nothing is left of its disks.
+                    if (created is null && !keyRefused)
+                        foreach (var key in g!.Disks().Select(d => d.Key).ToList())
+                            g.Config.Remove(key);
+                    // Someone else creates a machine under the number, which also stops half done.
+                    if (taken)
+                        NewTask(node, "qmcreate", vmId.ToString(CultureInfo.InvariantCulture), () => throw new FakePveException(500, "unable to create VM"),
+                            "create VM", TimeSpan.Zero);
                     throw new FakePveException(500, $"{(keyRefused ? KeyRefusalLine : "connection error: not connected")} - error before or during data restore, "
                                                     + $"some or all disks were not completely restored. VM {vmId} state is NOT cleaned up.");
                 }
@@ -1597,6 +1720,8 @@ public sealed partial class FakePveState
                 throw new FakePveException(500, $"can't migrate running VM without --online");
             if (g.Status == "running" && g.Type == "lxc" && !restart)
                 throw new FakePveException(500, $"CT is running - use online migration");
+            var map = StorageMap(targetStorage);
+            EnsureMigrationRequest(g, target, targetStorage, map);
             // VM under HA: Proxmox passes the request on to the HA manager, the real migration follows (FakePveState.Resilience).
             if (_Ha.FirstOrDefault(h => h.Sid == g.Sid) is { } ha)
                 return HaMigrate(g, target, ha);
@@ -1612,15 +1737,6 @@ public sealed partial class FakePveState
             // A template migrates offline; Proxmox refuses one whose base disk is local and which has linked clones.
             if (g.Template && localDisks.Count > 0 && _Guests.Any(c => c.Config.Values.Any(v => v.Contains($"base-{g.VmId}-disk-", StringComparison.Ordinal) && v.Contains('/', StringComparison.Ordinal))))
                 throw new FakePveException(500, $"can't migrate template {g.VmId}: base volume has linked clones on local storage");
-            var map = StorageMap(targetStorage);
-            foreach (var id in map.Values.Distinct())
-            {
-                var storage = _Storages.FirstOrDefault(s => s.Id == id && s.IsOn(target))
-                              ?? throw new FakePveException(500, $"storage '{id}' is not available on node '{target}'");
-                if (!storage.Accepts(g.Type == "lxc" ? "rootdir" : "images"))
-                    throw new FakePveException(500, $"storage '{id}' does not support content-type 'images'");
-            }
-
             string? Mapped(string source) => map.GetValueOrDefault(source) ?? map.GetValueOrDefault("*");
             var missing = g.Disks().Where(d => _Storages.First(s => s.Id == d.Storage).Shared || Mapped(d.Storage) is null)
                 .Select(d => d.Storage).Distinct().Where(id => !_Storages.First(s => s.Id == id).IsOn(target)).ToList();
@@ -1629,16 +1745,13 @@ public sealed partial class FakePveState
 
             var source = g.Node;
             g.Lock = "migrate";
-            var upid = NewTask(source, g.Type == "lxc" ? "vzmigrate" : "qmigrate", g.VmId.ToString(CultureInfo.InvariantCulture), () =>
+            string? upid = null;
+            upid = NewTask(source, g.Type == "lxc" ? "vzmigrate" : "qmigrate", g.VmId.ToString(CultureInfo.InvariantCulture), () =>
             {
-                g.Node = target;
                 g.Lock = null;
-                Relaunched(g);
-                foreach (var disk in localDisks)
-                {
-                    if (Mapped(disk.Storage) is { } to)
-                        g.Config[disk.Key] = to + g.Config[disk.Key][disk.Storage.Length..];
-                }
+                if (MigrationFails.Contains(g.VmId))
+                    throw new FakePveException(500, "migration problems");
+                FinishMigration(g, upid!, target, map);
             }, MigrationFirstLine(g, target), Options.CopyDuration);
             var task = _Tasks.First(t => t.Upid == upid);
             task.Live = MigrationLog(g, task.Start);
@@ -1771,6 +1884,9 @@ public sealed partial class FakePveState
     /// <summary>Response of an SSH command the script does not know (exit 2).</summary>
     private static FakeShellAnswer Refused(string? command) => new(2, [$"commande refusée : {command}"]);
 
+    /// <summary>Tests: keys received by the VNC screens, in order ("Shift+1e").</summary>
+    internal System.Collections.Concurrent.ConcurrentQueue<(int VmId, string Key)> ConsoleKeys { get; } = new();
+
     /// <summary>Tests: VMs whose configuration cannot be read (500, timeout), like a node that no longer answers.</summary>
     internal HashSet<int> UnreadableConfigs { get; } = [];
 
@@ -1802,10 +1918,17 @@ public sealed partial class FakePveState
         foreach (var task in _Tasks.Where(t => !t.Finished && t.End <= now).ToList())
         {
             task.Finished = true;
+            var end = EndsAs.GetValueOrDefault(task.Type, "OK");
+            if (end == "interrupted by signal")
+            {
+                task.ExitStatus = end;
+                continue;
+            }
+
             try
             {
                 task.Effect?.Invoke();
-                task.ExitStatus = "OK";
+                task.ExitStatus = end;
             }
             catch (FakePveException ex)
             {

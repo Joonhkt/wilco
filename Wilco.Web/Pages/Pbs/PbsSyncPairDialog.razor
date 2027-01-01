@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 
 @*
@@ -170,10 +171,11 @@
         [.. stores.Select(d => new SelectOption<string>(d.Name, d.Name) { Icon = "bi-database" })];
 
     private OperationTarget HereTarget => new(new DatacenterRef(Server.Id, Server.Name, Server.Protection), T("synchro {0}", _JobId.Trim()), EndpointKind.Pbs,
-        Passkey: PasskeyPlan.ForAudits([AuditActions.PbsSyncPair], count: 1, kind: EndpointKind.Pbs));
+        Passkey: PasskeyPlan.ForPbsSyncPair(source: _Direction == PbsSyncDirection.To));
 
     private OperationTarget? OtherTarget => Others.FirstOrDefault(s => s.Id == _OtherId) is { } other
-        ? new OperationTarget(new DatacenterRef(other.Id, other.Name, other.Protection), T("synchro {0}", _JobId.Trim()), EndpointKind.Pbs)
+        ? new OperationTarget(new DatacenterRef(other.Id, other.Name, other.Protection), T("synchro {0}", _JobId.Trim()), EndpointKind.Pbs,
+            Passkey: PasskeyPlan.ForPbsSyncPair(source: _Direction == PbsSyncDirection.From))
         : null;
 
     private PbsSyncPairRequest Request => new()
@@ -203,12 +205,18 @@
     private static string Host(string url) => PbsContentRules.ApiEndpoint(url)?.Host ?? url;
     private static int Port(string url) => PbsContentRules.ApiEndpoint(url)?.Port ?? PbsContentRules.DefaultPort;
 
+    /// <summary>Changes at each opening: an answer asked before does not land in the window opened since.</summary>
+    private int _Opening;
+
     public async Task ShowAsync()
     {
+        var opening = ++_Opening;
         _Busy = false;
         (_Open, _Busy, _Ready, _Error, _Tried, _Advanced, _RemoveVanished) = (true, false, false, null, false, false, false);
         (_SourceNs, _TargetNs, _Schedule, _Direction, _Other, _OtherError) = ("", "", "02:00", PbsSyncDirection.To, null, null);
         var servers = await _Api.GetPbsServersAsync();
+        if (opening != _Opening)
+            return;
         (_Servers, _Error) = (servers.Data ?? [], servers.Error);
         _OtherId = Others.FirstOrDefault()?.Id ?? "";
         StateHasChanged();
@@ -229,6 +237,8 @@
     private async Task LoadOtherAsync()
     {
         (_Other, _OtherError) = (null, null);
+        // The datastores of the PBS chosen before are not those of this one: nothing stays selected while it is read.
+        Defaults();
         if (_OtherId is { Length: > 0 } other)
         {
             var response = await _Api.GetPbsOverviewAsync(other);
@@ -257,10 +267,22 @@
 
         if (Refusal is not null)
             return;
-        var request = Request;
+        var (request, opening) = (Request, _Opening);
         _Busy = true;
         var done = await _Runner.RunInFormAsync(() => _Api.CreatePbsSyncPairAsync(Server.Id, request), T("Synchroniser avec un autre PBS"),
-            T("Synchro {0} en place : {1} → {2}.", request.JobId, SourceName, TargetName), error => _Error = error);
+            T("Synchro {0} en place : {1} → {2}.", request.JobId, SourceName, TargetName), error =>
+            {
+                if (opening == _Opening)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, T("Synchroniser avec un autre PBS"));
+            });
+        if (opening != _Opening)
+        {
+            if (done is not null)
+                await OnDone.InvokeAsync();
+            return;
+        }
         _Busy = false;
         if (done is null)
             return;

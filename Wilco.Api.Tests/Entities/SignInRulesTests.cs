@@ -110,6 +110,14 @@ public sealed class SignInRulesTests
     [TestCase("cn=labo", "labo")]
     public void CommonName_WhenDnGiven_ShouldGiveItsName(string dn, string expected) => Assert.That(SignInRules.CommonName(dn), Is.EqualTo(expected));
 
+    [TestCase("unauthorized_client", null, false, true)]
+    [TestCase("unauthorized_client", "Client not enabled to retrieve service account", true, true)]
+    [TestCase("unauthorized_client", "Invalid client or Invalid client credentials", true, false)]
+    [TestCase("invalid_scope", "Client not enabled to retrieve service account", true, false)]
+    [TestCase("invalid_client", null, false, false)]
+    public void SecretSeenAtSignIn_WhenNoTokenForAnApplication_ShouldNeverAcceptAWrongSecret(string error, string? description, bool isUnauthorized, bool expected) =>
+        Assert.That(SignInRules.SecretSeenAtSignIn(error, description, isUnauthorized), Is.EqualTo(expected));
+
     [Test]
     public void EntraErrorCode_WhenDescriptionHasACode_ShouldExtractIt() =>
         Assert.Multiple(() =>

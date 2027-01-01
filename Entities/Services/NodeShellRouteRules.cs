@@ -18,7 +18,7 @@ public enum NodeShellFallback
 
 /// <summary>State of the maintenance key for a node, read when its shell is opened.</summary>
 /// <param name="HasKey">The maintenance SSH key exists.</param>
-/// <param name="HostPinned">The fingerprint of the node's host key is stored (never a first connection through the shell).</param>
+/// <param name="HostPinned">The fingerprint of the node's host key is stored and a person compared it (never a first connection through the shell).</param>
 /// <param name="ScriptVersion">Script version read at the last contact (null: never read).</param>
 /// <param name="PtyRefused">The node recently refused the pseudo-terminal (authorized_keys line without "pty").</param>
 /// <param name="Remote">Datacenter served by a connector outside the stack (the SSH terminal does not go through the tunnel).</param>

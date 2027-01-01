@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Validation;
@@ -76,6 +78,9 @@ public static partial class CephManageRules
             return Messages.CephPoolEdit_Size;
         if (ProxmoxValidator.CephMinCopies(request.MinSize, request.Size) is { } min)
             return min;
+        // Minimum above the copies there are today: the pool would stop until Ceph has made the others.
+        if (current.Size > 0 && request.MinSize > current.Size)
+            return CephHealthFixRules.MinAboveCopies(current, request.MinSize);
         // Minimum to write raised to the number of copies: the slightest failure would freeze writes (a single copy: warned, allowed).
         if (request.Size >= 2 && request.MinSize >= request.Size && (request.MinSize != current.MinSize || request.Size != current.Size))
             return F(Messages.CephPoolEdit_MinIsSize, request.Size, request.Size - 1);
@@ -155,6 +160,84 @@ public static partial class CephManageRules
             return F(Messages.CephDestroy_FsStorage, name, ObjectList.Block(storages));
         return otherFileSystems > 0 ? F(Messages.CephDestroy_FsShared, name) : null;
     }
+
+    /// <summary>
+    ///     Does this storage of another datacenter (GET /storage) use the pool or the CephFS from outside? Only an external storage can
+    ///     ("monhost": monitors of another cluster). In doubt, yes: monitors written as names, addresses of this Ceph unknown, CephFS not named.
+    /// </summary>
+    public static bool UsesFromOutside(IReadOnlyDictionary<string, string> storage, string name, bool fileSystem, IReadOnlyCollection<string?> monitors)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        ArgumentNullException.ThrowIfNull(monitors);
+        var type = storage.GetValueOrDefault("type");
+        var uses = fileSystem
+            ? type == "cephfs" && (storage.GetValueOrDefault("fs-name") ?? name) == name
+            : type == "rbd" && ((storage.GetValueOrDefault("pool") ?? "rbd") == name || storage.GetValueOrDefault("data-pool") == name);
+        if (!uses || string.IsNullOrWhiteSpace(storage.GetValueOrDefault("monhost")))
+            return false;
+        var known = monitors.OfType<string>().Select(MonitorAddress).OfType<IPAddress>().ToHashSet();
+        var declared = storage["monhost"].Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries).Select(MonitorAddress).ToList();
+        return known.Count == 0 || declared.Any(address => address is null || known.Contains(address));
+    }
+
+    /// <summary>Address of a monitor as Ceph or a storage writes it ("192.0.2.11", "192.0.2.11:6789/0", "[v2:[2001:db8::1]:3300/0"); null for a name.</summary>
+    private static IPAddress? MonitorAddress(string written)
+    {
+        var text = written.Trim().TrimStart('[');
+        if (text.StartsWith("v1:", StringComparison.Ordinal) || text.StartsWith("v2:", StringComparison.Ordinal))
+            text = text[3..].TrimStart('[');
+        text = text.Split('/')[0];
+        var host = text.Contains(']', StringComparison.Ordinal) ? text.Split(']')[0] : text.Count(c => c == ':') == 1 ? text.Split(':')[0] : text;
+        return IPAddress.TryParse(host, out var address) ? address : null;
+    }
+
+    /// <summary>Refusal because of the other datacenters (null: allowed): their storages on this pool or CephFS, or those that cannot be read.</summary>
+    public static string? OutsideRefusal(string name, IReadOnlyList<string> users, IReadOnlyList<string> unread)
+    {
+        ArgumentNullException.ThrowIfNull(users);
+        ArgumentNullException.ThrowIfNull(unread);
+        if (users.Count > 0)
+            return F(Messages.CephDestroy_OtherDatacenter, name, ObjectList.Block(users));
+        return unread.Count > 0 ? F(Messages.CephDestroy_OtherUnread, name, ObjectList.Block(unread)) : null;
+    }
+
+    /// <summary>Would the destruction take more with it than what was confirmed (storage or pool appeared since)?</summary>
+    public static bool Grown(CephDestroyPlanDto confirmed, CephDestroyPlanDto now)
+    {
+        ArgumentNullException.ThrowIfNull(confirmed);
+        ArgumentNullException.ThrowIfNull(now);
+        return now.Storages.Except(confirmed.Storages, StringComparer.Ordinal).Any() || now.Pools.Except(confirmed.Pools, StringComparer.Ordinal).Any();
+    }
+
+    /// <summary>Destruction over without having withdrawn "destruction allowed" (usually cut by an API restart): the step that allows it had started.</summary>
+    public static bool LeftAllowed(JobDto job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return job.Tool is ToolIds.CephPoolDestroy or ToolIds.CephFsDestroy && job.IsFinished
+               && LanguageScope.InAnyLanguage(() => job.Steps.Any(s => s.Label == Messages.CephDestroy_AllowStep && Started(s)))
+               && !LanguageScope.InAnyLanguage(() => job.Steps.Any(s => s.Label == Messages.CephDestroy_DisallowStep && s.State == JobState.Ok));
+    }
+
+    /// <summary>Metadata servers that this finished destruction stopped and did not start again.</summary>
+    public static IReadOnlyList<string> LeftStopped(JobDto job, IEnumerable<string> servers)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(servers);
+        return job.Tool != ToolIds.CephFsDestroy || !job.IsFinished ? [] :
+        [
+            .. servers.Where(mds => LanguageScope.InAnyLanguage(() => job.Steps.Any(s => s.Label == F(Messages.CephDestroy_MdsStep, mds) && Started(s)))
+                                    && !LanguageScope.InAnyLanguage(() => job.Steps.Any(s => s.Label == F(Messages.CephDestroy_MdsBackStep, mds) && s.State == JobState.Ok)))
+        ];
+    }
+
+    /// <summary>Is this job the destruction of this CephFS?</summary>
+    public static bool Destroys(JobDto job, string fileSystem)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return LanguageScope.InAnyLanguage(() => job.Steps.Any(s => s.Label == F(Messages.CephDestroy_FsStep, fileSystem)));
+    }
+
+    private static bool Started(JobStepDto step) => step.State is not (JobState.Pending or JobState.Skipped);
 
     /// <summary>Destruction refused (null: allowed): reason from the plan, name typed wrong, or pool that still has a storage without "remove it too".</summary>
     public static string? Refusal(CephDestroyPlanDto plan, CephDestroyRequest request)

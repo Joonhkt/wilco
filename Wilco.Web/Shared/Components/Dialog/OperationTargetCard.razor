@@ -16,7 +16,8 @@
     Nothing moves on clicking "Arm": the place of the code is reserved from read-only on (otc-end), the name to type is
     shown (greyed) from read-only on.
     Two datacenters (Also, Move: departure and arrival): a single "departure → arrival" line, a single code
-    arms those that are locked, "armed until" gives the time of the first one to lock.
+    arms those that are locked, "armed until" gives the time of the first one to lock. Under passkey each one signs its own scope, one after
+    the other, and the action waits for both. Two PBS: one code each, in the same way. A schedule signs once for all its runs.
 *@
 @if (Target is { } target)
 {
@@ -52,10 +53,14 @@
                     var locked = LockedTargets;
                     var first = locked.FirstOrDefault() ?? target;
                     <span class="otc-end otc-code" title="@PairTitle">
-                        <ArmingCodePrompt @ref="_Prompt" Inline="true" Id="@first.Datacenter.Id" AlsoId="@(locked.Count > 1 ? locked[1].Datacenter.Id : null)"
+                        @if (OneEach)
+                        {
+                            <strong>@first.Datacenter.Name</strong>
+                        }
+                        <ArmingCodePrompt @key="@(_PasskeyPair ? first.Datacenter.Id : null)" @ref="_Prompt" Inline="true" Id="@first.Datacenter.Id" AlsoId="@(locked.Count > 1 && !_PasskeyPair ? locked[1].Datacenter.Id : null)"
                                           AlsoKind="@(locked.Count > 1 ? locked[1].Kind : EndpointKind.Pve)"
                                           Name="@first.Datacenter.Name" Kind="first.Kind" Labo="first.Labo" Client="@first.Client" ShowCancel="false"
-                                          Plan="@first.Passkey" JobKind="@first.PasskeyJob"
+                                          Plan="@first.Passkey" JobKind="@first.PasskeyJob" JobPbs="@_SignedPbs" Challenge="@(_SignsJob ? _ByPasskey : null)"
                                           OnArmed="OnArmedAsync" OnFirstArmed="OnFirstArmedAsync" ReadyChanged="OnPromptReadyAsync"/>
                     </span>
                     break;
@@ -91,6 +96,25 @@
     private bool _PromptReady;
     private DateTimeOffset? _ArmedUntil;
     private bool _AlsoLocked;
+
+    /// <summary>Both locked under "Production arming by passkey": one signature each, no code covers the two.</summary>
+    private bool _PasskeyPair;
+
+    /// <summary>
+    ///     A schedule on a production under passkey: one signature for all its runs, also when the person is already armed. It names the backup server that the
+    ///     schedule acts on (<see cref="_SignedPbs" />), even with a test datacenter.
+    /// </summary>
+    private bool _SignsJob;
+
+    private string? _SignedPbs;
+    private static readonly ArmingChallengeDto _ByPasskey = new() { Passkey = true };
+
+    /// <summary>Every pair waits for its two signatures.</summary>
+    private bool WaitsForBoth => _PasskeyPair && Locked;
+
+    /// <summary>One signature or one code each (two PBS): the card names the one it asks for.</summary>
+    private bool OneEach => _PasskeyPair || (Also is not null && Target?.Kind == EndpointKind.Pbs);
+
     private bool _AlsoArmedByDefault;
     private DateTimeOffset? _AlsoArmedUntil;
     private ArmingCodePrompt? _Prompt;
@@ -151,7 +175,7 @@
     {
         get
         {
-            if (Target is not { } target || Also is not { } also)
+            if (Target is not { } target || Also is not { } also || _SignsJob)
                 return null;
             return Phase switch
             {
@@ -160,7 +184,7 @@
                     T("{0} en lecture seule", Words.List([.. LockedTargets.Select(t => t.Datacenter.Name)])),
                     _Locked ? null : Free(target, false), _AlsoLocked ? null : Free(also, _AlsoArmedByDefault)
                 }.OfType<string>()),
-                ArmingPhase.Code when LockedTargets.Count > 1 => also.Kind == EndpointKind.Pbs ? T("Un seul code arme le datacenter et le serveur PBS")
+                ArmingPhase.Code when LockedTargets.Count > 1 && !OneEach => also.Kind == EndpointKind.Pbs ? T("Un seul code arme le datacenter et le serveur PBS")
                     : T("Un seul code arme le départ et l'arrivée"),
                 ArmingPhase.Armed when _ArmedUntil is not null && _AlsoArmedUntil is not null => T("Les deux datacenters sont armés ; l'heure est celle du premier qui se verrouille"),
                 _ => null
@@ -174,7 +198,7 @@
     /// <summary>Name as typed (sent to the API, which compares it itself).</summary>
     public string Typed => _Input;
 
-    public bool Ready => Target is null || (!_Loading && (!Locked || (_CodeRequested && _PromptReady))
+    public bool Ready => Target is null || (!_Loading && (!Locked || (_CodeRequested && _PromptReady && !WaitsForBoth))
                                             && (HeavyTargetName is null || ConfirmNameRules.Matches(_Input, HeavyTargetName)));
 
     /// <summary>Reads the arming again (when the form opens: it may have expired), clears the retyped name and goes back to read-only.</summary>
@@ -187,11 +211,11 @@
         await ReadAsync();
     }
 
-    /// <summary>Arms now if the code has been requested and typed; true if done or if there was nothing to arm.</summary>
     /// <summary>Passkey proof of the schedule (target with <see cref="OperationTarget.PasskeyJob" />), null otherwise.</summary>
     public PasskeyResponseRequest? SignedJob => _Prompt?.SignedJob;
 
-    public async Task<bool> ArmAsync() => Phase != ArmingPhase.Code || (_Prompt is not null && await _Prompt.ArmAsync());
+    /// <summary>Arms now if the code has been requested and typed; true if done or if there was nothing to arm.</summary>
+    public async Task<bool> ArmAsync() => Phase != ArmingPhase.Code || (_Prompt is not null && await _Prompt.ArmAsync() && !WaitsForBoth);
 
     /// <summary>Back to read-only: the requested code is forgotten.</summary>
     public void CancelArming()
@@ -260,7 +284,7 @@
 
     protected override Task OnParametersSetAsync() => ReadAsync();
 
-    private static string KeyOf(OperationTarget? t) => t is null ? "" : $"{t.Kind}/{t.Datacenter.Id}/{t.Labo}/{t.Client}/{t.ArmingRequired}";
+    private static string KeyOf(OperationTarget? t) => t is null ? "" : $"{t.Kind}/{t.Datacenter.Id}/{t.Labo}/{t.Client}/{t.ArmingRequired}/{t.PasskeyJob}";
 
     private async Task ReadAsync()
     {
@@ -280,7 +304,8 @@
 
         _ReadFor = key;
         (_Locked, _CodeRequested, _PromptReady, _ArmedUntil) = (false, false, false, null);
-        (_AlsoLocked, _AlsoArmedByDefault, _AlsoArmedUntil) = (false, false, null);
+        (_AlsoLocked, _AlsoArmedByDefault, _AlsoArmedUntil, _PasskeyPair) = (false, false, null, false);
+        (_SignsJob, _SignedPbs) = (false, null);
         if (Target is not { } target || (!target.ArmingRequired && Also is not { ArmingRequired: true }))
         {
             _Loading = false;
@@ -300,6 +325,11 @@
         _Locked = ArmingPhases.Locked(target.ArmingRequired, arming);
         _ArmedUntil = arming?.ArmedUntil;
         (_AlsoLocked, _AlsoArmedByDefault, _AlsoArmedUntil) = (ArmingPhases.Locked(Also is { ArmingRequired: true }, also), also?.ArmedByDefault == true, also?.ArmedUntil);
+        _SignedPbs = also?.Passkey == true ? Also!.Datacenter.Id : null;
+        _SignsJob = target.PasskeyJob is not null && (arming?.Passkey == true || _SignedPbs is not null);
+        if (_SignsJob)
+            (_Locked, _ArmedUntil, _AlsoLocked, _AlsoArmedUntil) = (true, null, false, null);
+        _PasskeyPair = _Locked && _AlsoLocked && (arming?.Passkey == true || also?.Passkey == true);
         _Loading = false;
         WatchExpiry();
         StateHasChanged();
@@ -346,6 +376,14 @@
     private async Task OnArmedAsync(ArmingStatusDto status)
     {
         var locked = LockedTargets;
+        if (_PasskeyPair && locked.Count > 1)
+        {
+            // The first one alone is signed: the prompt of the second one takes its place.
+            _PromptReady = false;
+            await OnFirstArmedAsync(status);
+            return;
+        }
+
         if (_Locked || Also is null)
             (_Locked, _ArmedUntil) = (!status.IsArmed, status.ArmedUntil);
         if (_AlsoLocked)

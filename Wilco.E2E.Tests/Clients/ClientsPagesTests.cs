@@ -72,7 +72,8 @@ public sealed class ClientsPagesTests : Support.E2EPageTest
 
         if (Environment.GetEnvironmentVariable("U15_SHOT") is { Length: > 0 } dir)
             await Page.ScreenshotAsync(new PageScreenshotOptions { Path = Path.Combine(dir, "compose-plan.png") });
-        await Expect(Page.GetByText("cl00").First).ToBeVisibleAsync();
+        // Code of the network: "cl" and the first free number, which depends on the clients already there.
+        await Expect(Page.GetByText(new System.Text.RegularExpressions.Regex(@"\bcl\d{2}\b")).First).ToBeVisibleAsync();
         Assert.That(ConsoleErrors, Is.Empty, "erreurs de la console : " + string.Join(" | ", ConsoleErrors));
     }
 }

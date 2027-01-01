@@ -374,6 +374,9 @@ public sealed record ClientDeployRequest
 
     /// <summary>Code typed again ("typed again" confirmation of the deployment operation).</summary>
     public string? ConfirmCode { get; init; }
+
+    /// <summary>Variables of the plan shown (<see cref="ClientDeployPlanDto.VariablesJson" />): refused if it is no longer the one computed; null: not checked.</summary>
+    public string? ShownPlan { get; init; }
 }
 
 /// <summary>Nature of a collision detected before a deployment.</summary>

@@ -156,6 +156,7 @@
     /// <summary>Opens the window, initialized with the current HA state of the VM.</summary>
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _ActionError = null;
         _Sending = false;
         // A stopped VM enters HA in the "stopped" state, so as not to start it by surprise.
@@ -184,12 +185,16 @@
     /// <summary>A send in progress: a second click is ignored.</summary>
     private bool _Sending;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     private async Task ApplyAsync()
     {
         if (_Sending)
             return;
 
         _Sending = true;
+        var opening = _Openings.Current;
         try
         {
             var g = Guest.Summary;
@@ -209,12 +214,13 @@
             _ActionError = null;
             var result = await _Runner.RunInFormAsync(
                 () => _Api.SetHaAsync(Datacenter.Id, g.VmId, request),
-                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = error);
-            await DoneAsync(result, HaConfirmation.ForSet(request, DateTimeOffset.UtcNow));
+                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+            await DoneAsync(result, HaConfirmation.ForSet(request, DateTimeOffset.UtcNow), opening);
         }
         finally
         {
-            _Sending = false;
+            if (_Openings.IsCurrent(opening))
+                _Sending = false;
         }
     }
 
@@ -224,26 +230,28 @@
             return;
 
         _Sending = true;
+        var opening = _Openings.Current;
         try
         {
             var g = Guest.Summary;
             _ActionError = null;
             var result = await _Runner.RunInFormAsync(
                 () => _Api.RemoveHaAsync(Datacenter.Id, g.VmId),
-                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = error);
-            await DoneAsync(result, HaConfirmation.ForRemove(DateTimeOffset.UtcNow));
+                T("Haute disponibilité — {0}", g.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+            await DoneAsync(result, HaConfirmation.ForRemove(DateTimeOffset.UtcNow), opening);
         }
         finally
         {
-            _Sending = false;
+            if (_Openings.IsCurrent(opening))
+                _Sending = false;
         }
     }
 
-    private async Task DoneAsync(OperationResult? result, HaExpectation expected)
+    private async Task DoneAsync(OperationResult? result, HaExpectation expected, long opening)
     {
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnApplied.InvokeAsync(expected);
         await OnChanged.InvokeAsync();

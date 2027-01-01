@@ -184,6 +184,9 @@ public sealed record PbsDatastoreRequest
     public PbsDatastoreSource Source { get; init; }
     public string? Disk { get; init; }
 
+    /// <summary>Serial number shown with the disk: refused if another disk now has this name; null: not compared.</summary>
+    public string? DiskSerial { get; init; }
+
     /// <summary>ext4 (recommended) or xfs.</summary>
     public string Filesystem { get; init; } = "ext4";
 

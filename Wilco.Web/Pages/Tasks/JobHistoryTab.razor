@@ -45,8 +45,8 @@ else if (_Page is not null)
                 @sort.Header("Demandeur", j => j.RequestedBy, ColumnFit.Style(TaskColumns.Jobs, "Demandeur"))
                 @sort.Header("Durée", j => ((j.EndedAt ?? DateTimeOffset.UtcNow) - j.StartedAt).TotalSeconds, ColumnFit.Style(TaskColumns.Jobs, "Durée"),
                     export: j => JobRules.Elapsed(j.StartedAt, j.EndedAt, DateTimeOffset.UtcNow))
-                @sort.Header("Étapes", j => j.StepCount, ColumnFit.Style(TaskColumns.Jobs, "Étapes"), export: j => T("{0}/{1}, {2} en échec", j.DoneCount, j.StepCount, j.FailedCount))
-                @sort.Header("État", j => j.State, ColumnFit.Style(TaskColumns.Jobs, "État"), export: j => JobStateBadge.Text(j.State, j.FailedCount))
+                @sort.Header("Étapes", j => j.StepCount, ColumnFit.Style(TaskColumns.Jobs, "Étapes"), export: j => JobRules.StepsOutcome(j) ?? T("{0}/{1}, {2} en échec", j.DoneCount, j.StepCount, j.FailedCount))
+                @sort.Header("État", j => j.State, ColumnFit.Style(TaskColumns.Jobs, "État"), export: j => JobStateBadge.Text(j))
             </HeaderTemplate>
             <RowTemplate Context="job">
                 <td><OperationNo Number="@job.OperationNumber" Short="true"/></td>
@@ -62,6 +62,11 @@ else if (_Page is not null)
                     {
                         <button type="button" class="btn btn-link btn-sm p-0 ms-1 btn-icon journal-btn" title="@T("Journal de l'opération")" aria-label="@T("Journal de l'opération")"
                                 @onclick="() => _LogDialog!.ShowJournalAsync(job)" @onclick:stopPropagation="true"><i class="bi bi-journal-text" aria-hidden="true"></i></button>
+                    }
+                    @* Phone: the columns are hidden, the result stays under the title. *@
+                    @if (job.IsFinished)
+                    {
+                        <span class="job-phone-only small text-muted fw-normal"><JobStateBadge State="job.State" Failed="job.FailedCount" Passed="job.OnlyPassed"/> @DisplayFormat.DateTime(job.StartedAt) · @JobRules.Elapsed(job.StartedAt, job.EndedAt, DateTimeOffset.UtcNow)</span>
                     }
                     @* Job in progress: the detail of its My tasks row (links, log, waiting, progress bar, remaining time). *@
                     @if (!job.IsFinished)
@@ -90,7 +95,7 @@ else if (_Page is not null)
                         @:@job.DoneCount / @job.StepCount
                     }
                 </td>
-                <td><JobStateBadge State="job.State" Failed="job.FailedCount"/></td>
+                <td><JobStateBadge State="job.State" Failed="job.FailedCount" Passed="job.OnlyPassed"/></td>
             </RowTemplate>
             <EmptyTemplate>
                 @T("Aucune opération ne correspond à ces filtres.")
@@ -342,7 +347,11 @@ else if (_Page is not null)
         // The list stays displayed, with its filters: the period is corrected in place.
         _Invalid = HistoryValidator.Jobs(query);
         if (_Invalid is not null)
+        {
+            // It replaces the reading in progress: "Refresh" stops turning.
+            await LoadingChanged.InvokeAsync(false);
             return;
+        }
 
         await LoadingChanged.InvokeAsync(true);
         StateHasChanged();

@@ -47,6 +47,12 @@ internal sealed class TokenArmingRequestRow
 
     public string? TargetNode { get; set; }
 
+    /// <summary>Exact command, or exact call of an MCP tool: the grant covers it alone, once. None for a request made through the API.</summary>
+    public string? Content { get; set; }
+
+    /// <summary>Moment when the grant given to an MCP tool was used: it covers nothing anymore.</summary>
+    public DateTimeOffset? UsedAt { get; set; }
+
     /// <summary>Duration of the grant, in minutes (as requested, brought down to the maximum of Settings).</summary>
     public int Minutes { get; set; }
 

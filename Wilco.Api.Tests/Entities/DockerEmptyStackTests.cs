@@ -98,4 +98,39 @@ public sealed class DockerEmptyStackTests
             Assert.That(script, Does.Contain("exit 4"));
         });
     }
+
+    [TestCase("exit 1", false)]
+    [TestCase("echo abc123", false)]
+    [TestCase("exit 0", true)]
+    public void RemoveEmptyStack_WhenDockerAnswers_ShouldRemoveTheFolderOnlyOnAnEmptyList(string docker, bool removed)
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Ignore("/bin/sh");
+        var root = Directory.CreateTempSubdirectory("wilco-pile-").FullName;
+        try
+        {
+            var (bin, stack) = (Directory.CreateDirectory(Path.Combine(root, "bin")).FullName, Directory.CreateDirectory(Path.Combine(root, "web")).FullName);
+            var fake = Path.Combine(bin, "docker");
+            File.WriteAllText(fake, $"#!/bin/sh\n{docker}\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var info = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", DockerCommands.RemoveEmptyStack(root, "web").Script])
+            {
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            info.Environment["PATH"] = $"{bin}:/usr/bin:/bin";
+            using var process = System.Diagnostics.Process.Start(info)!;
+            process.WaitForExit();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Directory.Exists(stack), Is.EqualTo(!removed));
+                Assert.That(process.ExitCode == 0, Is.EqualTo(removed));
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
 }

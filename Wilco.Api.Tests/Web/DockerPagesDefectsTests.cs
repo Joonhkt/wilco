@@ -50,6 +50,7 @@ public sealed class DockerPagesDefectsTests
     {
         api.GetMyAccessAsync(Arg.Any<CancellationToken>()).Returns(ApiResponse<EffectiveAccessDto>.Ok(new EffectiveAccessDto { PrincipalId = "user:7", Grants = grants }));
         api.GetDatacentersAsync(Arg.Any<CancellationToken>()).Returns(ApiResponse<IReadOnlyList<DatacenterDto>>.Ok([]));
+        api.GetPlaceAsync(default!, default).ReturnsForAnyArgs(ApiResponse<PlaceOfferDto>.Ok(new PlaceOfferDto()));
         api.GetMyBulkBarAsync(Arg.Any<CancellationToken>()).Returns(ApiResponse<MyBulkBarDto>.Fail("UNAVAILABLE", "Préférence illisible."));
         var access = new AccessState(api, new ViewAsState());
         await access.EnsureLoadedAsync();
@@ -59,7 +60,7 @@ public sealed class DockerPagesDefectsTests
         var runner = new GuestActionRunner(new DialogService(), toasts, hub, access, gate);
         var navigation = new TestNavigation();
         return new ServiceCollection()
-            .AddSingleton(api).AddSingleton(access).AddSingleton(Substitute.For<IJSRuntime>()).AddSingleton<IToastService>(toasts).AddSingleton(toasts)
+            .AddSingleton(api).AddSingleton(access).AddSingleton(Substitute.For<IJSRuntime>()).AddSingleton<IToastService>(toasts).AddSingleton(toasts).AddSingleton<IDialogService>(new DialogService())
             .AddSingleton(gate).AddSingleton(hub).AddSingleton(new PublicSettingsState(api)).AddSingleton(runner).AddSingleton(new UiState())
             .AddSingleton(new DockerReturnState()).AddSingleton(new ContextMenuService()).AddSingleton(new RouteResolver(api, navigation)).AddSingleton(new BulkBarPlacement(api))
             .AddSingleton(new DockerActionRunner(runner, api, toasts, new DialogService()))
@@ -72,7 +73,7 @@ public sealed class DockerPagesDefectsTests
     // ------------------------------------------------------------------ copy window
 
     private static async Task<ComponentHarness<DockerCopyDialog>> CopyAsync(IProxmoxApiClient api, IReadOnlyList<DockerHostDto> hosts,
-        Func<DockerHostDto, DockerHostReadDto?>? readOf = null, Func<DockerHostDto, bool>? canConfigure = null)
+        Func<DockerHostDto, DockerHostReadDto?>? readOf = null, Func<DockerHostDto, bool>? canCommand = null)
     {
         var parameters = new Dictionary<string, object>
         {
@@ -80,8 +81,8 @@ public sealed class DockerPagesDefectsTests
             ["Datacenters"] = (IReadOnlyList<DatacenterRef>)[new("dc1", "dc1", DatacenterProtection.Test), new("dc2", "dc2", DatacenterProtection.Test)],
             ["ReadOf"] = readOf ?? (_ => null)
         };
-        if (canConfigure is not null)
-            parameters["CanConfigureOn"] = canConfigure;
+        if (canCommand is not null)
+            parameters["CanCommandOn"] = canCommand;
         return await ComponentHarness<DockerCopyDialog>.CreateAsync(await ServicesAsync(api), parameters);
     }
 
@@ -166,14 +167,14 @@ public sealed class DockerPagesDefectsTests
     public async Task Hosts_WhenTheUserCannotConfigureOne_ShouldGreyItAndNotProposeIt()
     {
         var (source, allowed, denied) = (Host("dc1", 101, "vm-a"), Host("dc1", 102, "vm-ok"), Host("dc2", 103, "vm-denied"));
-        await using var dialog = await CopyAsync(FilesApi(Compose, ""), [source, denied, allowed], canConfigure: h => h.VmId != 103);
+        await using var dialog = await CopyAsync(FilesApi(Compose, ""), [source, denied, allowed], canCommand: h => h.VmId != 103);
 
         await dialog.InvokeAsync("ShowAsync", source, "web");
 
         Assert.Multiple(() =>
         {
             Assert.That(dialog.Field<DockerHostDto>("_Target")!.VmName, Is.EqualTo("vm-ok"), "la destination proposée est un hôte permis, pas le premier venu");
-            Assert.That(dialog.Html, Does.Match(@"<input[^>]*disabled[^>]*/>\s*<span[^>]*>\s*<strong[^>]*>vm-denied</strong>\s*<small[^>]*>Pas le droit de configurer cet hôte"), "hôte sans droit grisé ");
+            Assert.That(dialog.Html, Does.Match(@"<input[^>]*disabled[^>]*/>\s*<span[^>]*>\s*<strong[^>]*>vm-denied</strong>\s*<small[^>]*>Pas le droit de lancer des commandes sur cet hôte"), "hôte sans droit grisé ");
         });
     }
 

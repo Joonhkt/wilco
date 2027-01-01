@@ -28,10 +28,12 @@ internal sealed partial class MaintenanceService
     /// </summary>
     private async Task ConfirmStopsAsync(MaintenanceRun run, IReadOnlyList<ToolItemDto> items, CancellationToken ct)
     {
-        if (items.Count == 0)
+        // Known since the launch: that identity is the one that counts, never one taken again here.
+        var unknown = items.Where(i => run.Kept?.VmIds.Contains(i.VmId) != true).ToList();
+        if (unknown.Count == 0)
             return;
-        var gate = await guests.ConfirmShownAsync([.. items.Select(i => Shown(run, i.VmId, i.Name))], ct, harmless: true);
-        foreach (var item in items)
+        var gate = await guests.ConfirmShownAsync([.. unknown.Select(i => Shown(run, i.VmId, i.Name))], ct, harmless: true);
+        foreach (var item in unknown)
             run.StopGates[item.VmId] = gate;
     }
 
@@ -71,8 +73,8 @@ internal sealed partial class MaintenanceService
     private async Task<string?> ShutdownGuestAsync(MaintenanceRun run, int vmId, string name, JobStepContext context, CancellationToken ct)
     {
         var dc = run.Datacenter.Id;
-        // Gate taken at the plan; without it (resume, step alone), confirmed now on the name seen at the plan.
-        if (!run.StopGates.TryGetValue(vmId, out var gate))
+        // Gate of the launch (kept with the job) or of the plan; without either, confirmed now on the name seen at the plan.
+        if (GateOf(run, vmId) is not { } gate)
             run.StopGates[vmId] = gate = await guests.ConfirmShownAsync([Shown(run, vmId, name)], ct, harmless: true);
         await RecordShutDownAsync(run, vmId, name, context);
         var attempts = (int)Math.Clamp(settings.GetInteger(MaintenanceSettings.ShutdownAttempts), 2, 10);
@@ -164,9 +166,14 @@ internal sealed partial class MaintenanceService
                 var task = await tracker.WaitAsync(upid, ct);
                 // Shutdown task log in the step "Output", for each try.
                 await context.KeepTaskLogAsync(upid);
-                if (task.State is not (TaskState.Ok or TaskState.Warning))
+                if (!TaskExitRules.ShutdownMayFollow(task))
                     return string.IsNullOrWhiteSpace(task.ExitStatus) ? F(Messages.ClusterPower_GuestStopFailed, name) : task.ExitStatus;
             }
+        }
+        catch (UnknownOutcomeException ex)
+        {
+            // Answer lost: the shutdown may be under way, its state is waited for below before any other try.
+            logger.LogWarning("Maintenance : réponse perdue à l'arrêt de {VmId} ({Message}), attente de son arrêt", vmId, ex.Message);
         }
         catch (ApiException ex) when (ex.StatusCode is not (StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden or StatusCodes.Status423Locked))
         {

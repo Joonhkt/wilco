@@ -91,7 +91,8 @@
     </FigureRow>
 </LiveScope>
 
-@* Row 1: on the left IP and Cloud-init one under the other, on the right the real space seen by the agent (half the width); row 2: QEMU agent, Boot, HA. *@
+@* Row 1: the IP addresses, and the real space seen by the agent; row 2, small cards: QEMU agent, Boot, Cloud-init, HA. *@
+<div class="vm-cards">
 <div class="vm-top">
 <section class="vm-access vm-access-col" aria-label="@T("Accès et protection")">
     @{
@@ -144,7 +145,7 @@
         {
             @if (otherIps.Count > 0)
             {
-                <button type="button" class="vm-ip-more" @onclick="() => _IpOpen = !_IpOpen" aria-expanded="@(_IpOpen ? "true" : "false")"
+                <button type="button" class="vm-ip-more" @onclick="() => (_IpOpen, _CopiedIp) = (!_IpOpen, null)" aria-expanded="@(_IpOpen ? "true" : "false")"
                         title="@T("Voir les autres adresses")">+@otherIps.Count ▾</button>
                 @if (_IpOpen)
                 {
@@ -153,16 +154,22 @@
                         @foreach (var other in otherIps)
                         {
                             var ip = other.Address;
-                            <div class="vm-ip-line">
-                                <span class="vm-ip-address" title="@IpTitle(other)">@ip</span>
+                            @* The whole line copies: coloured under the mouse, then ticked. *@
+                            <button type="button" class="vm-ip-line @(_CopiedIp == ip ? "copied" : "")" title="@IpTitle(other)" aria-label="@T("Copier l'adresse {0}", ip)" @onclick="() => CopyLineAsync(ip)">
+                                <span class="vm-ip-address">@ip</span>
                                 @if (other.Interface is { } nic)
                                 {
                                     <span class="vm-ip-iface">@nic</span>
                                 }
-                                <button type="button" class="btn btn-icon vm-access-copy" @onclick="() => CopyAsync(ip)" title="@T("Copier {0}", ip)" aria-label="@T("Copier l'adresse {0}", ip)">
+                                @if (_CopiedIp == ip)
+                                {
+                                    <span class="vm-ip-copied" role="status"><i class="bi bi-check2" aria-hidden="true"></i> @T("copiée")</span>
+                                }
+                                else
+                                {
                                     <i class="bi bi-clipboard" aria-hidden="true"></i>
-                                </button>
-                            </div>
+                                }
+                            </button>
                         }
                         <button type="button" class="btn btn-link btn-sm vm-ip-all" @onclick="CopyAllAsync">@T("Tout copier")</button>
                     </div>
@@ -184,35 +191,6 @@
             </span>
         }
     </div>
-
-
-    @* Cloud-init: up to date, or changes saved and not yet in the image ("Regenerate"); a click opens the window.
-       Hidden without a cloud-init drive (VM installed by hand). *@
-    @if (g.Type == GuestType.Qemu && Guest.Disks.Any(d => d.IsCloudInit))
-    {
-        var pending = _CloudInit is { State: CloudInitState.Pending };
-        var canEdit = Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs;
-        <div class="vm-access-card" title="@(_CloudInit is null ? "Cloud-init" : pending ? string.Join(" · ", _CloudInit.Pending) : T("L'image correspond aux réglages"))">
-            <span class="vm-access-icon @(pending ? "warn" : "on")" aria-hidden="true"><i class="bi bi-cloud"></i></span>
-            <span class="vm-access-text">
-                <strong class="vm-access-main">@T("Cloud-init")</strong>
-                <span class="vm-access-flag @(pending ? "warn" : "on")">
-                    @(_CloudInit is null ? "…" : pending ? Words.Of(_CloudInit.Pending.Count, T("{0} changement à appliquer", _CloudInit.Pending.Count), T("{0} changements à appliquer", _CloudInit.Pending.Count)) : T("à jour"))
-                </span>
-            </span>
-            @if (canEdit && pending)
-            {
-                <button type="button" class="btn btn-icon vm-access-copy" title="@T("Régénérer l'image (les changements y entrent)")" aria-label="@T("Régénérer l'image cloud-init")"
-                        disabled="@(Why is not null)" @onclick="RegenerateCloudInitAsync">
-                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
-                </button>
-            }
-            <button type="button" class="btn btn-icon vm-access-copy" title="@(canEdit ? T("Modifier le cloud-init") : T("Voir le cloud-init"))" aria-label="@T("Cloud-init")"
-                    disabled="@(Why is not null)" @onclick="() => _CloudInitDialog?.ShowAsync() ?? Task.CompletedTask">
-                <i class="bi @(canEdit ? "bi-pencil" : "bi-eye")" aria-hidden="true"></i>
-            </button>
-        </div>
-    }
 </section>
 <div class="vm-top-fs">
 <GuestFileSystems DatacenterId="@Datacenter.Id" VmId="@g.VmId" Readable="@(g.IsRunning && g.Type == GuestType.Qemu && Guest.Agent == true)"
@@ -248,15 +226,16 @@
             </span>
             @if (Guest.Allows(Capabilities.VmConfig) && !g.IsTemplate)
             {
-                <button type="button" class="vm-switch @(Guest.Agent == true ? "on" : "")" role="switch" aria-checked="@(Guest.Agent == true ? "true" : "false")"
-                        aria-label="@T("Agent QEMU")" @onclick="ToggleAgentAsync" disabled="@(_Access.IsViewingAs || Why is not null)"
-                        title="@(Why ?? T("{0} l'agent : pris en compte au prochain démarrage de la VM", (Guest.Agent == true ? T("Désactiver") : T("Activer"))))"></button>
-                @* Password of a VM account through the agent: greyed out without an agent that answers or with the VM stopped. *@
-                var passwordWhy = Why ?? (!g.IsRunning ? T("VM arrêtée") : Guest.Agent != true || agentSilent ? T("L'agent QEMU doit répondre") : null);
+                @* Password of a VM account through the agent: greyed out without "VM command", without an agent that answers or with the VM stopped. *@
+                var passwordWhy = Why ?? (!Guest.Allows(Capabilities.VmCommand) ? F(Messages.Roles_Error_FunctionMissing, Messages.Function_VmCommand)
+                    : !g.IsRunning ? T("VM arrêtée") : Guest.Agent != true || agentSilent ? T("L'agent QEMU doit répondre") : null);
                 <button type="button" class="btn btn-icon vm-access-copy" aria-label="@T("Mot de passe")" disabled="@(_Access.IsViewingAs || passwordWhy is not null)"
                         title="@(passwordWhy ?? T("Mot de passe d'un compte de la VM"))" @onclick="() => _PasswordDialog?.ShowAsync() ?? Task.CompletedTask">
                     <i class="bi bi-key" aria-hidden="true"></i>
                 </button>
+                <button type="button" class="vm-switch @(Guest.Agent == true ? "on" : "")" role="switch" aria-checked="@(Guest.Agent == true ? "true" : "false")"
+                        aria-label="@T("Agent QEMU")" @onclick="ToggleAgentAsync" disabled="@(_Access.IsViewingAs || Why is not null)"
+                        title="@(Why ?? T("{0} l'agent : pris en compte au prochain démarrage de la VM", (Guest.Agent == true ? T("Désactiver") : T("Activer"))))"></button>
             }
         </div>
     }
@@ -292,6 +271,34 @@
                     title="@(ConfigWhy ?? (Guest.Onboot ? T("Ne plus démarrer avec le nœud") : T("Démarrer avec le nœud")))"></button>
         }
     </div>
+
+    @* Cloud-init: up to date, or changes saved and not yet in the image ("Regenerate"); a click opens the window.
+       Hidden without a cloud-init drive (VM installed by hand). *@
+    @if (g.Type == GuestType.Qemu && Guest.Disks.Any(d => d.IsCloudInit))
+    {
+        var pending = _CloudInit is { State: CloudInitState.Pending };
+        var canEdit = Guest.Allows(Capabilities.VmConfig) && !_Access.IsViewingAs;
+        <div class="vm-access-card" title="@(_CloudInit is null ? "Cloud-init" : pending ? string.Join(" · ", _CloudInit.Pending) : T("L'image correspond aux réglages"))">
+            <span class="vm-access-icon @(pending ? "warn" : "on")" aria-hidden="true"><i class="bi bi-cloud"></i></span>
+            <span class="vm-access-text">
+                <strong class="vm-access-main">@T("Cloud-init")</strong>
+                <span class="vm-access-flag @(pending ? "warn" : "on")">
+                    @(_CloudInit is null ? "…" : pending ? Words.Of(_CloudInit.Pending.Count, T("{0} changement à appliquer", _CloudInit.Pending.Count), T("{0} changements à appliquer", _CloudInit.Pending.Count)) : T("à jour"))
+                </span>
+            </span>
+            @if (canEdit && pending)
+            {
+                <button type="button" class="btn btn-icon vm-access-copy" title="@T("Régénérer l'image (les changements y entrent)")" aria-label="@T("Régénérer l'image cloud-init")"
+                        disabled="@(Why is not null)" @onclick="RegenerateCloudInitAsync">
+                    <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+                </button>
+            }
+            <button type="button" class="btn btn-icon vm-access-copy" title="@(canEdit ? T("Modifier le cloud-init") : T("Voir le cloud-init"))" aria-label="@T("Cloud-init")"
+                    disabled="@(Why is not null)" @onclick="() => _CloudInitDialog?.ShowAsync() ?? Task.CompletedTask">
+                <i class="bi @(canEdit ? "bi-pencil" : "bi-eye")" aria-hidden="true"></i>
+            </button>
+        </div>
+    }
 
     @{
         // HA change written, not yet confirmed by Proxmox: "in progress", never the old state presented as the right one.
@@ -336,13 +343,14 @@
         </button>
     }
 </section>
+</div>
 <Wilco.Pages.Health.HealthReplicateDialog @ref="_Replicate" OnDone="OnChanged"/>
 <CloudInitDialog @ref="_CloudInitDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="ReloadCloudInitAsync"/>
 <GuestStartupDialog @ref="_StartupDialog" Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged"/>
 <GuestPasswordDialog @ref="_PasswordDialog" Guest="Guest" Datacenter="Datacenter"/>
 
 <div class="vm-pair">
-    <GuestConfigCard Guest="Guest" Datacenter="Datacenter" Locked="Locked" BusyReason="@BusyReason" OnChanged="OnChanged" OnAddDisk="OnAddDisk" OnAddNetwork="OnAddNetwork" OnEditNetwork="OnEditNetwork" OnMoveDisks="OnMoveDisks" OnRemoveDisk="OnRemoveDisk" OnEditDisk="OnEditDisk" OnDetachDisk="OnDetachDisk" OnAttachDisk="OnAttachDisk" OnBootOrder="OnBootOrder"
+    <GuestConfigCard Guest="Guest" Datacenter="Datacenter" Locked="Locked" BusyReason="@BusyReason" OnChanged="OnChanged" OnEditDisks="OnEditDisks" OnEditNetworks="OnEditNetworks"
                      OnShowPending="OnShowPending" Services="Services" OnShowServices="OnShowServices"/>
 
     <section class="vm-activity" id="vm-activity" aria-label="@T("Activité")">
@@ -467,36 +475,13 @@
     [Parameter]
     public EventCallback OnShowServices { get; set; }
 
-    /// <summary>"Move the disks" (Disks block of the Resources card): the window of the page; without a delegate, no button.</summary>
+    /// <summary>Pencil of the Disks tile of the Resources card: the Disks window of the page.</summary>
     [Parameter]
-    public EventCallback OnMoveDisks { get; set; }
+    public EventCallback<WindowPanel?> OnEditDisks { get; set; }
 
-    /// <summary>"Add a disk" of the Resources card: the window of the page; without a delegate, no button.</summary>
+    /// <summary>Pencil of the Network tile of the Resources card: the Network window of the page.</summary>
     [Parameter]
-    public EventCallback OnAddDisk { get; set; }
-
-    [Parameter]
-    public EventCallback OnAddNetwork { get; set; }
-
-    /// <summary>"Edit the card": passed to the Resources card.</summary>
-    [Parameter]
-    public EventCallback<GuestNetwork> OnEditNetwork { get; set; }
-
-    /// <summary>Delete a data disk, passed to the configuration card; empty without the right.</summary>
-    [Parameter]
-    public EventCallback<string> OnRemoveDisk { get; set; }
-
-    [Parameter]
-    public EventCallback<GuestDisk> OnEditDisk { get; set; }
-
-    [Parameter]
-    public EventCallback<GuestDisk> OnDetachDisk { get; set; }
-
-    [Parameter]
-    public EventCallback<GuestDisk> OnAttachDisk { get; set; }
-
-    [Parameter]
-    public EventCallback OnBootOrder { get; set; }
+    public EventCallback<WindowPanel?> OnEditNetworks { get; set; }
 
     /// <summary>"N pending config changes ›" of the Resources frame: the Reboot window of the page.</summary>
     [Parameter]
@@ -761,8 +746,13 @@
         return CopyAsync(string.Join(Environment.NewLine, (IpList.Count > 0 ? IpList : Guest.ConfiguredAddresses).Select(a => a.Address)));
     }
 
+    // Address of the open list copied last: its line stays ticked until another one, or until the list closes.
+    private string? _CopiedIp;
+
+    private async Task CopyLineAsync(string ip) => _CopiedIp = await CopyAsync(ip) ? ip : null;
+
     // Like CopyButton: clipboardHelper.copy says whether the copy succeeded (execCommand fallback over HTTP); "Copied" only in that case.
-    private async Task CopyAsync(string text)
+    private async Task<bool> CopyAsync(string text)
     {
         bool copied;
         try
@@ -779,5 +769,6 @@
             _Toasts.ShowSuccess(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_Done, shown));
         else
             _Toasts.ShowWarning(string.Format(CultureInfo.CurrentCulture, Messages.Ui_Copy_AddressFailed, shown));
+        return copied;
     }
 }

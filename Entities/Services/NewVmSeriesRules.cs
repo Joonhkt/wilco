@@ -66,6 +66,17 @@ public static partial class NewVmSeriesRules
         return list;
     }
 
+    /// <summary>Name of the first VM typed again: the rows whose name was only proposed follow it, those typed by hand stay.</summary>
+    public static IReadOnlyList<NewVmSeriesItem> Rename(IReadOnlyList<NewVmSeriesItem> items, string name, IEnumerable<string> used)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (items.Count == 0)
+            return [];
+        var names = used.ToList();
+        var (before, after) = (Propose(items[0].Name, null, items.Count, names), Propose(name, null, items.Count, names));
+        return [.. items.Select((item, i) => i == 0 ? item with { Name = name } : item.Name == before[i].Name ? item with { Name = after[i].Name } : item)];
+    }
+
     /// <summary>Does row <paramref name="index" /> differ from the proposal ("changed")?</summary>
     public static bool Edited(IReadOnlyList<NewVmSeriesItem> items, IReadOnlyList<NewVmSeriesItem> proposed, int index)
     {
@@ -166,9 +177,9 @@ public static partial class NewVmSeriesRules
 
     /// <summary>
     ///     Recheck by the API: from 2 VMs to the cap <paramref name="max" />, each name according to the Proxmox rule, no repeated name or last
-    ///     number; the reason, otherwise null.
+    ///     number (none on a bridge, <paramref name="onBridge" />); the reason, otherwise null.
     /// </summary>
-    public static string? Refusal(IReadOnlyList<NewVmSeriesItem> items, int max)
+    public static string? Refusal(IReadOnlyList<NewVmSeriesItem> items, int max, bool onBridge = false)
     {
         ArgumentNullException.ThrowIfNull(items);
         if (items.Count < 2 || items.Count > max)
@@ -181,7 +192,7 @@ public static partial class NewVmSeriesRules
 
         if (items.GroupBy(i => i.Name.Trim(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } name)
             return string.Format(CultureInfo.CurrentCulture, Messages.NewVmSeries_Refusal_NameRepeated, name.Key);
-        return items.GroupBy(i => i.Octet).FirstOrDefault(g => g.Count() > 1) is { } octet
+        return !onBridge && items.GroupBy(i => i.Octet).FirstOrDefault(g => g.Count() > 1) is { } octet
             ? string.Format(CultureInfo.CurrentCulture, Messages.NewVmSeries_Refusal_IpRepeated, octet.Key)
             : null;
     }

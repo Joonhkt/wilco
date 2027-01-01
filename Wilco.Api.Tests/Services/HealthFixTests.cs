@@ -425,7 +425,27 @@ public sealed class HealthFixTests
 
     private static AccessGrant Grant(string capability, string datacenter) => new(capability, ScopeType.Datacenter, datacenter, datacenter);
 
-    private static (HealthFixService, IHealthFix, IHealthService) BuildApply(params AccessGrant[] grants)
+    /// <summary>The short diagnosis is kept per person: never handed over from the full rights to a "view as", nor kept from it.</summary>
+    [Test]
+    public async Task DiagnoseAsync_WhenTheSamePersonViewsAsSomeoneElse_ShouldReadAgainWithTheirRights()
+    {
+        var access = Substitute.For<IAccessContext>();
+        var (service, fix, _) = BuildApply(access, Grant(Capabilities.Infrastructure, "dcA"));
+        Task<HealthFixDto?> ReadAsync() => service.DiagnoseAsync(AppUser.System, "dcA", "replication-failed", "101", CancellationToken.None, light: true);
+
+        var mine = await ReadAsync();
+        access.Current.Returns(new EffectiveAccessDto { PrincipalId = "group:other", ViewAs = true });
+        access.Scope(Arg.Any<string>()).Returns(AccessScope.Of([], Capabilities.Infrastructure));
+        var viewed = await ReadAsync();
+
+        Assert.That(mine, Is.Not.Null);
+        Assert.That(viewed, Is.Null);
+        await fix.Received(1).DiagnoseAsync(Arg.Any<HealthFixContext>(), Arg.Any<CancellationToken>());
+    }
+
+    private static (HealthFixService, IHealthFix, IHealthService) BuildApply(params AccessGrant[] grants) => BuildApply(Substitute.For<IAccessContext>(), grants);
+
+    private static (HealthFixService, IHealthFix, IHealthService) BuildApply(IAccessContext access, params AccessGrant[] grants)
     {
         var fix = Fix("replication-failed", safe: false, deletion: false);
         var health = Substitute.For<IHealthService>();
@@ -434,7 +454,6 @@ public sealed class HealthFixTests
             Id = id, Name = id, Findings = [new HealthFindingDto { Category = "c", Title = "t", Check = "replication-failed", Subject = "101" }]
         };
         health.GetLastAsync(Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new HealthReportDto { Sections = [Section("dcA"), Section("dcB")] });
-        var access = Substitute.For<IAccessContext>();
         access.Scope(Arg.Any<string>()).Returns(call => AccessScope.Of(grants, call.Arg<string>()));
         var service = new HealthFixService(new HealthFixRegistry([fix]), health, new HealthAfterChange(Substitute.For<IServiceProvider>()),
             Substitute.For<ISettingsService>(), Substitute.For<IAuditService>(), Substitute.For<INotificationService>(), TimeProvider.System, access,
@@ -442,7 +461,7 @@ public sealed class HealthFixTests
         return (service, fix, health);
     }
 
-    private static (HealthFixService, IHealthFix, IHealthFix, IAuditService, INotificationService) Build(bool enabled, bool armed = true)
+    private static (HealthFixService, IHealthFix, IHealthFix, IAuditService, INotificationService) Build(bool enabled, bool armed = true, bool waits = false)
     {
         var safe = Fix("replication-failed", safe: true, deletion: false);
         var deletion = Fix("storage-full", safe: true, deletion: true);
@@ -459,12 +478,23 @@ public sealed class HealthFixTests
         var dc1 = new DatacenterRecord { Id = "dc1", Name = "DC 1", ApiUrl = "https://dc1:8006", TokenId = "t", TokenSecret = "s", Protection = DatacenterProtection.Production };
         var datacenters = Substitute.For<IDatacenterRepository>();
         datacenters.GetAsync("dc1", Arg.Any<CancellationToken>()).Returns(dc1);
+        if (waits)
+            datacenters.GetAutomaticWaitsAsync(Arg.Any<CancellationToken>()).Returns(new Dictionary<string, bool> { ["dc1"] = false });
         var arming = Substitute.For<IArmingService>();
         arming.IsArmed(AppUser.System.Id, dc1).Returns(armed);
         var service = new HealthFixService(new HealthFixRegistry([safe, deletion]), health, new HealthAfterChange(Substitute.For<IServiceProvider>()), settings, audit,
             notifications, TimeProvider.System, Substitute.For<IAccessContext>(), arming, datacenters, Substitute.For<IPbsServerRepository>(),
             NullLogger<HealthFixService>.Instance);
         return (service, safe, deletion, audit, notifications);
+    }
+
+    [Test]
+    public async Task RunSafeFixes_WhenTheAutomaticTasksAreNotAllowedYet_ShouldLeaveTheDatacenterAlone()
+    {
+        var (service, safe, _, _, _) = Build(enabled: true, waits: true);
+
+        Assert.That(await service.RunSafeFixesAsync(CancellationToken.None), Is.Zero);
+        await safe.DidNotReceive().ApplyAsync(Arg.Any<HealthFixContext>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

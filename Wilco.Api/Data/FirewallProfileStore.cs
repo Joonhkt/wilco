@@ -80,12 +80,14 @@ internal sealed class FirewallProfileStore(IDbContextFactory<WilcoDbContext> con
     public async Task<FirewallProfileDto?> UpdateAsync(string key, FirewallProfileRequest request, string by, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var row = await db.FirewallProfiles.FirstOrDefaultAsync(p => p.Key == key, ct);
-        if (row is null)
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        // Counted by the database, which then holds the row: two saves at once never give the same version.
+        if (await db.FirewallProfiles.Where(p => p.Key == key).ExecuteUpdateAsync(s => s.SetProperty(p => p.Version, p => p.Version + 1), ct) == 0)
             return null;
+        var row = await db.FirewallProfiles.FirstAsync(p => p.Key == key, ct);
         Fill(row, request, by, time.GetUtcNow());
-        row.Version++;
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return ToDto(row) with { TargetCount = await db.FirewallProfileApplications.CountAsync(a => a.ProfileKey == key, ct) };
     }
 
@@ -183,6 +185,14 @@ internal sealed class FirewallProfileStore(IDbContextFactory<WilcoDbContext> con
         var rows = (await db.FirewallProfileApplications.Where(a => a.TargetKind == kind && a.DatacenterId == datacenterId).ToListAsync(ct))
             .Where(a => a.VmId is not { } vmId || (GuestLifeRules.IsGuest(vmId) && !alive.Contains(vmId))).ToList();
         await RemoveAsync(db, rows, "VM absente de l'inventaire", ct);
+    }
+
+    public async Task<IReadOnlyCollection<int>> KeptGuestsAsync(string datacenterId, CancellationToken ct)
+    {
+        var kind = nameof(FirewallTargetKind.Guest);
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        return await db.FirewallProfileApplications.Where(a => a.TargetKind == kind && a.DatacenterId == datacenterId && a.VmId != null).Select(a => a.VmId!.Value)
+            .Distinct().ToListAsync(ct);
     }
 
     private async Task RemoveAsync(WilcoDbContext db, List<FirewallProfileApplicationRow> rows, string reason, CancellationToken ct)

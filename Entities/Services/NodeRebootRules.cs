@@ -27,6 +27,12 @@ public static class NodeRebootRules
     /// </summary>
     public static long? OnlineUptime(bool? online, long uptimeSeconds) => online == true ? uptimeSeconds : null;
 
+    /// <summary>
+    ///     Uptime below which a node has started since the request: never more than the time elapsed since then. A reading taken a little
+    ///     earlier (2h57 after 2h58) is thus no longer a reboot. 0 (unknown): stays unknown.
+    /// </summary>
+    public static long Reference(long uptimeBefore, TimeSpan sinceRequest) => Math.Min(uptimeBefore, Math.Max(0, (long)sinceRequest.TotalSeconds));
+
     /// <summary>Rebooted: read online again with a shorter uptime than before the request (unknown, 0: never).</summary>
     public static bool Restarted(long uptimeBefore, long? uptimeRead) => uptimeBefore > 0 && uptimeRead is { } read && read < uptimeBefore;
 
@@ -52,6 +58,12 @@ public static class NodeRebootRules
             return NodeStopVerdict.Restarted;
         return Unreachable(probeReached, consecutiveFailures, failuresToConfirm) ? NodeStopVerdict.Stopped : NodeStopVerdict.Waiting;
     }
+
+    /// <summary>
+    ///     Read online without having restarted: "not stopped yet", unless its stop was seen. The cluster may still give, for a few seconds after the
+    ///     return, the uptime from before the restart.
+    /// </summary>
+    public static bool StillRunning(bool stopSeen, bool? online, bool restarted) => !stopSeen && online == true && !restarted;
 
     /// <summary>The shutdown is established (proof by the probe or by the uptime): waiting for the node to come back can then start.</summary>
     public static bool IsConfirmed(NodeStopVerdict verdict) => verdict != NodeStopVerdict.Waiting;

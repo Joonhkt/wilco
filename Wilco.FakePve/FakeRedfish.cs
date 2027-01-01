@@ -68,6 +68,10 @@ public sealed class FakeBmc
 
     public string SystemId => Hpe ? "1" : "System.Embedded.1";
     public string PowerState { get; set; } = "On";
+
+    /// <summary>Tests: number of Reset actions that the board refuses for a moment (503), without doing anything.</summary>
+    public int RefusedResets { get; set; }
+
     public List<FakeFirmware> Firmwares { get; }
     public List<FakeRedfishTask> Tasks { get; } = [];
 
@@ -429,6 +433,12 @@ public static partial class FakeRedfishApi
     private static IResult Reset(FakeBmc bmc, JsonObject? body)
     {
         var type = body?["ResetType"]?.GetValue<string>();
+        if (bmc.RefusedResets > 0)
+        {
+            bmc.RefusedResets--;
+            return Error(503, "Base.1.12.ServiceTemporarilyUnavailable", "The service is temporarily unavailable. Retry in 30 seconds.");
+        }
+
         bmc.Actions.Add($"Reset {type}");
         switch (type)
         {

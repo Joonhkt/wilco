@@ -44,6 +44,15 @@ public sealed class PinnedSshTests
         void Fingerprint_ShouldUseTheRetainedFormat() => Assert.That(HostKeyRules.Fingerprint("q1w2e3"), Is.EqualTo("SHA256:q1w2e3"));
     }
 
+    /// <summary>The screens say to compare the ed25519 key of the node: it has to be the one that is asked for.</summary>
+    [Test]
+    public void HostKeyAlgorithms_WhenTheServerHasSeveralKeys_ShouldPreferEd25519()
+    {
+        var info = new Renci.SshNet.ConnectionInfo("127.0.0.1", "root", new PasswordAuthenticationMethod("root", "x"));
+
+        Assert.That(info.HostKeyAlgorithms.Keys.First(k => !k.Contains("-cert-", StringComparison.Ordinal)), Is.EqualTo("ssh-ed25519"));
+    }
+
     /// <summary>Free local port: opened then closed, nobody listens on it.</summary>
     private static int ClosedPort()
     {

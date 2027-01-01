@@ -20,6 +20,7 @@ public sealed class FakePveFailureTests
     {
         await Scenarios.RunAsync(
             ("Tick_WhenATaskEffectThrowsAnyException_ShouldFailThatTaskOnlyAndNameTheException", () => { Tick_WhenATaskEffectThrowsAnyException_ShouldFailThatTaskOnlyAndNameTheException(); return Task.CompletedTask; }),
+            ("AnswerOptions_WhenTheServerStarts_ShouldAlreadyBeComplete", () => { AnswerOptions_WhenTheServerStarts_ShouldAlreadyBeComplete(); return Task.CompletedTask; }),
             ("Request_WhenAHandlerThrowsAnyException_ShouldAnswer500NamingTheException", Request_WhenAHandlerThrowsAnyException_ShouldAnswer500NamingTheException));
 
         void Tick_WhenATaskEffectThrowsAnyException_ShouldFailThatTaskOnlyAndNameTheException()
@@ -38,6 +39,14 @@ public sealed class FakePveFailureTests
                 Assert.That((string?)failed["exitstatus"], Does.Contain("InvalidCastException").And.Contain("effet cassé"));
                 Assert.That(ok["exitstatus"], Is.EqualTo("OK"), "les autres tâches ne sont pas touchées");
             });
+        }
+
+        // Completed at the first answer otherwise: two first answers at once, one of them failed (seen once in the full suite).
+        void AnswerOptions_WhenTheServerStarts_ShouldAlreadyBeComplete()
+        {
+            var options = typeof(FakePveApp).Assembly.GetType("Wilco.FakePve.FakeJson")!.GetFields().Select(f => f.GetValue(null)).OfType<JsonSerializerOptions>().ToList();
+
+            Assert.That(options, Has.Count.EqualTo(2).And.All.Property(nameof(JsonSerializerOptions.IsReadOnly)).True);
         }
 
         async Task Request_WhenAHandlerThrowsAnyException_ShouldAnswer500NamingTheException()

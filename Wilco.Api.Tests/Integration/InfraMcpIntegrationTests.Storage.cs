@@ -82,25 +82,36 @@ public sealed partial class InfraMcpIntegrationTests
     {
         await using var mcp = await ConnectAsync(_Token);
         await using var reader = await ConnectAsync(_ReaderToken);
-        // nfs-backup: "keep-last=3" in the fake Proxmox; 5 backups of a separate VM, 2 to remove.
-        _Factory.FakePveState.SeedBackupsForPurge("nfs-backup", 9191, 5);
+        // Both datacenters of the class are the same fake Proxmox: a storage on the node's own disk, the only kind that stays theirs alone.
+        // "keep-last=3"; 5 backups of a separate VM, 2 to remove.
+        _Factory.FakePveState.AddStorage(new Dictionary<string, string>
+        {
+            ["storage"] = "purge-local", ["type"] = "dir", ["path"] = "/var/lib/vz", ["content"] = "backup", ["nodes"] = "pve-node-01", ["prune-backups"] = "keep-last=3"
+        });
+        _Factory.FakePveState.SeedBackupsForPurge("purge-local", 9191, 5);
         Dictionary<string, object?> Purge(DatacenterDto dc, string confirm, string? previewId = null) => previewId is null
-            ? On(dc, ("storage", "nfs-backup"), ("confirmName", confirm))
-            : On(dc, ("storage", "nfs-backup"), ("confirmName", confirm), ("previewId", previewId));
+            ? On(dc, ("storage", "purge-local"), ("confirmName", confirm))
+            : On(dc, ("storage", "purge-local"), ("confirmName", confirm), ("previewId", previewId));
 
-        var wrong = await mcp.CallToolAsync("purge_storage", Purge(_Test, "nfs"));
-        var preview = await TextAsync(mcp, "purge_storage", Purge(_Test, "nfs-backup"));
-        var stale = await TextAsync(mcp, "purge_storage", Purge(_Test, "nfs-backup", "000000000000"));
-        var kept = _Factory.FakePveState.BackupCountForPurge("nfs-backup", 9191);
-        var done = await TextAsync(mcp, "purge_storage", Purge(_Test, "nfs-backup", PreviewId(preview)));
-        var purged = await UntilAsync(() => Task.FromResult(_Factory.FakePveState.BackupCountForPurge("nfs-backup", 9191) == 3));
+        var wrong = await mcp.CallToolAsync("purge_storage", Purge(_Test, "purge"));
+        // The list of storages is kept for a moment: until it shows the new one.
+        var preview = "";
+        await UntilAsync(async () => (preview = Text(await mcp.CallToolAsync("purge_storage", Purge(_Test, "purge-local")))).StartsWith("Rien n'est purgé", StringComparison.Ordinal));
+        var stale = await TextAsync(mcp, "purge_storage", Purge(_Test, "purge-local", "000000000000"));
+        var kept = _Factory.FakePveState.BackupCountForPurge("purge-local", 9191);
+        var done = await TextAsync(mcp, "purge_storage", Purge(_Test, "purge-local", PreviewId(preview)));
+        var purged = await UntilAsync(() => Task.FromResult(_Factory.FakePveState.BackupCountForPurge("purge-local", 9191) == 3));
         // 5 backups again: with nothing to purge, the preview no longer offers a previewId.
-        _Factory.FakePveState.SeedBackupsForPurge("nfs-backup", 9191, 5);
-        var production = PreviewId(await TextAsync(mcp, "purge_storage", Purge(_Production, "nfs-backup")));
-        var asked = await TextAsync(mcp, "purge_storage", Purge(_Production, "nfs-backup", production));
+        _Factory.FakePveState.SeedBackupsForPurge("purge-local", 9191, 5);
+        // Each datacenter keeps its own list of storages: same wait.
+        var offered = "";
+        await UntilAsync(async () => (offered = Text(await mcp.CallToolAsync("purge_storage", Purge(_Production, "purge-local")))).StartsWith("Rien n'est purgé", StringComparison.Ordinal));
+        var production = PreviewId(offered);
+        var asked = await TextAsync(mcp, "purge_storage", Purge(_Production, "purge-local", production));
         var request = await PendingAsync(_Production.Id);
-        var refused = await reader.CallToolAsync("purge_storage", Purge(_Test, "nfs-backup"));
+        var refused = await reader.CallToolAsync("purge_storage", Purge(_Test, "purge-local"));
 
+        _Factory.FakePveState.DeleteStorage("purge-local");
         var audit = await AuditAsync();
         Assert.Multiple(() =>
         {
@@ -112,7 +123,7 @@ public sealed partial class InfraMcpIntegrationTests
             Assert.That(done, Does.Contain("Job :"));
             Assert.That(purged, Is.True, "les 2 sauvegardes retirées par la règle");
             Assert.That(asked, Does.StartWith("Rien n'est fait"));
-            Assert.That(request is { Gestures: "storage-purge", VmNames: "nfs-backup" }, Is.True);
+            Assert.That(request is { Gestures: "storage-purge", VmNames: "purge-local" }, Is.True);
             Assert.That(refused.IsError, Is.True);
         });
     }

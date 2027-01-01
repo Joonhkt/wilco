@@ -47,6 +47,7 @@ public sealed class JobRulesTests
             ("PreviousRun_WhenSeveralEarlierRunsOfTheSameTarget_ShouldTakeTheLatestFinishedOne", PreviousRun_WhenSeveralEarlierRunsOfTheSameTarget_ShouldTakeTheLatestFinishedOne),
             ("StepTask_WhenTheUpidHasNoTarget_ShouldLeaveTheTargetEmpty", StepTask_WhenTheUpidHasNoTarget_ShouldLeaveTheTargetEmpty),
             ("Elapsed_WhenStillRunningOrNotStarted_ShouldUseNowOrDash", Elapsed_WhenStillRunningOrNotStarted_ShouldUseNowOrDash),
+            ("Interrupt_WhenAPhaseWasRunning_ShouldCloseItWithTheJob", Interrupt_WhenAPhaseWasRunning_ShouldCloseItWithTheJob),
             ("Interrupt_WhenTheStepHadNoTaskYet_ShouldSayItWasInterrupted", Interrupt_WhenTheStepHadNoTaskYet_ShouldSayItWasInterrupted),
             ("IsExpired_ShouldPurgeOnlyFinishedJobsStartedBeforeTheCutoff (JobState.Ok, -91, true)", () => IsExpired_ShouldPurgeOnlyFinishedJobsStartedBeforeTheCutoff(JobState.Ok, -91, true)),
             ("IsExpired_ShouldPurgeOnlyFinishedJobsStartedBeforeTheCutoff (JobState.Interrupted, -91, true)", () => IsExpired_ShouldPurgeOnlyFinishedJobsStartedBeforeTheCutoff(JobState.Interrupted, -91, true)),
@@ -129,7 +130,7 @@ public sealed class JobRulesTests
                 Assert.That(interrupted.Steps[1].EndedAt, Is.EqualTo(_Now));
                 Assert.That(interrupted.Steps[1].Upid, Is.Not.Null, "l'UPID reste : sa tâche dit si l'opération a abouti");
                 Assert.That(interrupted.Steps[0].EndedAt, Is.EqualTo(_Now.AddMinutes(-8)), "une étape finie ne change pas");
-                Assert.That(interrupted.Done, Is.EqualTo(3));
+                Assert.That(interrupted.Done, Is.EqualTo(2), "the step never started is not over");
                 Assert.That(interrupted.Failed, Is.EqualTo(1));
             });
         }
@@ -194,7 +195,7 @@ public sealed class JobRulesTests
                 Assert.That(summary.RequestedBy, Is.EqualTo("alice@example.com"));
                 Assert.That(summary.EndedAt, Is.EqualTo(_Now));
                 Assert.That(summary.State, Is.EqualTo(JobState.Warning));
-                Assert.That((summary.StepCount, summary.DoneCount, summary.FailedCount), Is.EqualTo((3, 3, 1)));
+                Assert.That((summary.StepCount, summary.DoneCount, summary.FailedCount), Is.EqualTo((3, 2, 1)));
                 Assert.That(summary.IsFinished, Is.True);
             });
         }
@@ -403,6 +404,28 @@ public sealed class JobRulesTests
                 Assert.That(JobRules.Elapsed(_Now.AddSeconds(-30), null, _Now), Is.EqualTo("30 s"));
                 Assert.That(JobRules.Elapsed(null, null, _Now), Is.EqualTo("—"));
                 Assert.That(JobRules.Elapsed(_Now.AddSeconds(5), null, _Now), Is.EqualTo("0 s"), "horloges décalées : jamais négatif");
+            });
+        }
+
+        void Interrupt_WhenAPhaseWasRunning_ShouldCloseItWithTheJob()
+        {
+            var job = Job(JobState.Running, Step(0, JobState.Ok) with { Phase = 0 }, Step(1, JobState.Running) with { Phase = 1 }) with
+            {
+                Phases =
+                [
+                    new JobPhaseDto { Index = 0, Label = "Vérifications", Planned = true, StartedAt = _Now.AddMinutes(-9), EndedAt = _Now.AddMinutes(-8) },
+                    new JobPhaseDto { Index = 1, Label = "Évacuer", Planned = true, StartedAt = _Now.AddMinutes(-8) },
+                    new JobPhaseDto { Index = 2, Label = "Récupérer" }
+                ]
+            };
+
+            var now = JobRules.Interrupt(job, _Now);
+            var endedBefore = JobRules.Interrupt(job with { EndedAt = _Now.AddMinutes(-2) }, _Now);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(now.Phases.Select(p => p.EndedAt), Is.EqualTo(new DateTimeOffset?[] { _Now.AddMinutes(-8), _Now, null }), "closed one unchanged, running one closed, never started one without an end");
+                Assert.That(endedBefore.Phases[1].EndedAt, Is.EqualTo(_Now.AddMinutes(-2)), "the end of the job, not the time of the restart");
             });
         }
 

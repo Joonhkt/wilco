@@ -120,11 +120,11 @@ public sealed class RightsSignInRulesTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2"], false, true, true, []), Is.Null,
+            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2"], false, true, []), Is.Null,
                 "empreinte du membre pas apprise : pas de porte");
-            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2", "192.0.2.3"], false, true, true, ["192.0.2.3"]),
+            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2", "192.0.2.3"], false, true, ["192.0.2.3"]),
                 Is.EqualTo("https://192.0.2.3:8006"), "seul le membre que le connecteur sait vérifier");
-            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2"], true, false, true, []), Is.EqualTo("https://192.0.2.2:8006"),
+            Assert.That(EntryDoorRules.RerouteDoor("https://192.0.2.1:8006", [], ids, ["192.0.2.2"], true, false, []), Is.EqualTo("https://192.0.2.2:8006"),
                 "CA épinglée : tout membre se vérifie");
         });
     }

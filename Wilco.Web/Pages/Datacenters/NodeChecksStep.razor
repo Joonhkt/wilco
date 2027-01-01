@@ -53,7 +53,14 @@ else if (_Checks is { } checks)
                     <span>@change</span>
                     <span class="nw-change-actions">
                         <button type="button" class="btn btn-link btn-sm" @onclick="() => _Open = null" disabled="@Busy">@T("Laisser")</button>
-                        <button type="button" class="btn btn-primary btn-sm" @onclick="() => FixAsync(check)" disabled="@(Busy || !Ready)"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Corriger")</button>
+                        @if (check.Job)
+                        {
+                            <NodeSignButton Wizard="Wizard" Plan="NodeWizard.UpgradePlan" Ready="Ready" Disabled="Busy" Icon="bi-wrench" OnLaunch="() => FixAsync(check)">@T("Corriger")</NodeSignButton>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="() => FixAsync(check)" disabled="@(Busy || !Ready)"><i class="bi bi-wrench" aria-hidden="true"></i> @T("Corriger")</button>
+                        }
                     </span>
                 </div>
             }

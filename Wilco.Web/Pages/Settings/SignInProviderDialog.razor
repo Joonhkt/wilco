@@ -6,7 +6,7 @@
     another) and the name of its button, its settings (Entra ID: what to do in the Azure portal, step by step, and the Graph
     permission), then a test. Nothing is saved before "Finish", which waits for a successful test. The secret goes to the API, never shown again.
 *@
-<DetailDialog @ref="_Dialog" Title="@(_Id is null ? T("Ajouter un fournisseur") : T("Modifier {0}", _ButtonName))" CssClass="unsaved-guard setup-dialog">
+<DetailDialog @ref="_Dialog" Title="@(_Id is null ? T("Ajouter un fournisseur") : T("Modifier {0}", _ButtonName))" CssClass="unsaved-guard setup-dialog" OnClose="ForgetSecret">
     <TitleExtra><span class="channel-pill channel-pill-beta">@T("Bêta")</span></TitleExtra>
     <ChildContent>
         <SetupWizard Steps="_Steps" Current="_Step" Busy="_Busy" CanNext="CanNext" CanFinish="@(_Test is { Ok: true })" NextLabel="@(_Step == 1 ? T("Tester") : null)"
@@ -266,11 +266,17 @@
     private RenderFragment SecretField => __builder =>
     {
         <input class="form-control" type="password" @bind="_Secret" @bind:after="Changed" autocomplete="new-password"
-               placeholder="@(_HasSecret ? T("Secret enregistré (vide : le garder)") : "")"/>
+               placeholder="@(KeepsSecret ? T("Secret enregistré (vide : le garder)") : "")"/>
     };
+
+    /// <summary>Provider as saved: its secret is kept only for the same destination, as the API checks.</summary>
+    private SignInProviderDto? _Saved;
+
+    private bool KeepsSecret => _HasSecret && (_Saved is not { } saved || SignInRules.SameProviderDestination(saved.Kind, saved.Tenant, saved.Issuer, saved.ClientId, Request()));
 
     public async Task AddAsync()
     {
+        _Saved = null;
         (_Id, _Step, _Error, _Test, _HasSecret, _GraphGranted, _SecretExpiresOn) = (null, 0, null, null, false, false, null);
         (_Kind, _ButtonName, _Tenant, _Issuer, _ClientId, _Secret, _Scopes, _GroupsClaim) =
             (SignInProviderKind.Entra, SignInRules.DefaultButtonName(SignInProviderKind.Entra), "", "", "", "", "", "");
@@ -280,6 +286,7 @@
 
     public async Task EditAsync(SignInProviderDto provider)
     {
+        _Saved = provider;
         (_Id, _Step, _Error, _Test, _HasSecret, _GraphGranted, _SecretExpiresOn) =
             (provider.Id, 1, null, null, provider.HasSecret, provider.GraphGranted, provider.SecretExpiresOn);
         (_Kind, _ButtonName, _Tenant, _Issuer, _ClientId, _Secret, _Scopes, _GroupsClaim) =
@@ -295,6 +302,9 @@
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
     }
+
+    // Any closing, Escape included, forgets the typed secret.
+    private void ForgetSecret() => _Secret = "";
 
     private void ChooseKind(SignInProviderKind kind)
     {
@@ -323,7 +333,7 @@
             return;
         }
 
-        if (SignInValidator.Provider(Request(), _HasSecret) is { } error)
+        if (SignInValidator.Provider(Request(), KeepsSecret) is { } error)
         {
             _Error = error;
             return;
@@ -379,6 +389,8 @@
         SecretExpiresOn = _Kind == SignInProviderKind.Entra ? _SecretExpiresOn : null,
         Scopes = _Scopes,
         GroupsClaim = _GroupsClaim.Trim(),
+        // A provider turned off stays off when it is changed.
+        Enabled = _Saved?.Enabled ?? true,
         EnglishReturnPath = _ReturnPath == SignInRules.ReturnPath
     };
 }

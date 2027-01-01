@@ -53,6 +53,9 @@ internal sealed class ApiTokenRow
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? LastUsedAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
+
+    /// <summary>Key that replaced this one at its renewal: what this one started goes on under it. Null: never renewed.</summary>
+    public long? RenewedAs { get; set; }
 }
 
 internal sealed class ApiTokenRowConfiguration : IEntityTypeConfiguration<ApiTokenRow>

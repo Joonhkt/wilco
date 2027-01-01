@@ -38,7 +38,7 @@
                 {
                     var active = dc.Id == CurrentDc;
                     <span class="dc-tab bp-tab @(active ? "active" : "")" title="@dc.Name" data-fit-item>
-                        @if (CanColor)
+                        @if (CanColor(dc.Id))
                         {
                             <button type="button" class="bp-swatch" style="background:@dc.Color" title="@T("Choisir la couleur")" aria-label="@T("Couleur de {0}", dc.Name)"
                                     aria-expanded="@(_ColorFor == dc.Id ? "true" : "false")" @onclick="() => _ColorFor = _ColorFor == dc.Id ? null : dc.Id"></button>

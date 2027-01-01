@@ -47,7 +47,8 @@ build() { # <name> <dockerfile> [target] [compose variable]
   local name=$1 dockerfile=$2 target=${3:-} variable=${4:-} image e
   image="${registry}${name}:${version}"
   echo "== $name:$version"
-  docker build --pull -f "$dockerfile" ${target:+--target "$target"} -t "$image" .
+  # The base images carry their own version label (24.04): replaced by that of wilco.
+  docker build --pull -f "$dockerfile" ${target:+--target "$target"} --label "org.opencontainers.image.version=${version}" -t "$image" .
   [[ -n "$variable" ]] || return 0
   e=$(local_id "$image")
   [[ -n "$e" ]] || { echo "!! $image: unreadable local ID, stopping (.env unchanged)" >&2; exit 1; }

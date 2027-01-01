@@ -37,6 +37,23 @@ public sealed class ReportHistoryRulesTests
         Assert.That(findings.Single(f => f.Package == "nginx").Version, Is.EqualTo("1.22.1-9"));
     }
 
+    /// <summary>The database keeps 128 characters of the vulnerability and 200 of the package: same names in the comparison.</summary>
+    [Test]
+    public void Diff_WhenTheNamesAreLongerThanTheirColumns_ShouldSeeTheRowAgain()
+    {
+        var guest = new GuestSoftwareDto
+        {
+            DatacenterId = "paris", VmId = 101, Name = "web",
+            Packages = [new PackageDto { Name = new string('p', 250), Version = "1", Vulnerabilities = [Vuln("X-" + new string('1', 200), VulnerabilitySeverity.High)] }]
+        };
+        var current = ReportHistoryRules.Findings(guest);
+        var stored = new ReportHistoryRules.OpenFinding(1, "paris", 101, ("X-" + new string('1', 200))[..128], new string('p', 200));
+
+        var diff = ReportHistoryRules.Diff([stored], current, new HashSet<(string, int)> { ("paris", 101) });
+
+        Assert.That((diff.New.Count, diff.Seen.Count, diff.Fixed.Count), Is.EqualTo((0, 1, 0)));
+    }
+
     [Test]
     public void Diff_WhenAFlawDisappearsFromARereadVm_ShouldFixItButKeepThoseOfUnreadVms()
     {

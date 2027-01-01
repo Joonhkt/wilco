@@ -24,6 +24,8 @@ internal sealed partial class DockerService
     public async Task<DockerAgentProbeDto> ProbeAgentAsync(string datacenterId, int vmId, string? address, CancellationToken ct)
     {
         var context = await inventory.FindFreshGuestAsync(datacenterId, vmId, ct);
+        if (await GivenRefusalAsync(context.Datacenter.Id, vmId, context.Guest.Name, ct) is { } given)
+            return new DockerAgentProbeDto { Reason = given };
         var (refusal, os) = await AgentRefusalAsync(context, ct);
         var reason = DockerAgentRules.Reason(refusal, context.Guest.Name, "");
         if (reason is null && await commandShell.ProblemAsync(context, ct) is { } node)
@@ -37,7 +39,7 @@ internal sealed partial class DockerService
     ///     The command of the manual procedure (wilco key in the account's authorized_keys, account added to the docker group), run as root
     ///     in the VM by the QEMU agent, through the free command path ("guest-run" SSH key: arming, passkey on the exact command,
     ///     audit); Docker, account and sudo checked first in the same command. Also audited under the number of the Docker host (1654), success and
-    ///     failure; a refusal (silent agent, Windows, Docker missing…) returns its reason.
+    ///     failure; a refusal (silent agent, Windows, Docker missing, host given to its module…) returns its reason.
     /// </summary>
     public async Task<DockerTryDto> InstallKeyByAgentAsync(string datacenterId, int vmId, DockerAgentKeyRequest request, AppUser user, CancellationToken ct)
     {
@@ -52,6 +54,8 @@ internal sealed partial class DockerService
             saved = await db.DockerHosts.AsNoTracking().FirstOrDefaultAsync(h => h.DatacenterId == context.Datacenter.Id && h.VmId == vmId, ct);
         // Without a choice (MCP): the level of the saved host, never "Read and written" by default; new host: the level must be chosen.
         var step = DockerAgentRules.AgentStep(request.Step, saved?.Access) ?? throw ApiException.Validation(F(Messages.DockerAgent_LevelRequired, name));
+        if (!string.IsNullOrWhiteSpace(request.StacksDir))
+            EnsureMayChooseFolder(context, saved, request.StacksDir);
         var stacksDir = string.IsNullOrWhiteSpace(request.StacksDir) ? saved?.StacksDir ?? "" : request.StacksDir;
         var what = F(step switch
         {
@@ -61,8 +65,16 @@ internal sealed partial class DockerService
         }, login);
         string? failure = null;
         var done = false;
+        // The key of the core never enters a host that its module keeps.
+        async Task RefuseGivenAsync()
+        {
+            if (await GivenRefusalAsync(context.Datacenter.Id, vmId, name, ct) is { } given)
+                throw ApiException.InvalidState(given);
+        }
+
         try
         {
+            await RefuseGivenAsync();
             var (refusal, _) = await AgentRefusalAsync(context, ct);
             if (DockerAgentRules.Reason(refusal, name, login) is { } before)
             {
@@ -71,7 +83,7 @@ internal sealed partial class DockerService
                 throw ApiException.Validation(before);
             }
 
-            if (step != DockerAccessStep.ReadWrite && DockerValidator.Directory(stacksDir) is { } badDir)
+            if ((step != DockerAccessStep.ReadWrite || stacksDir.Length > 0) && DockerValidator.Directory(stacksDir) is { } badDir)
             {
                 (failure, done) = (badDir, true);
                 throw ApiException.Validation(badDir);
@@ -84,6 +96,7 @@ internal sealed partial class DockerService
             int? exit = null;
             foreach (var part in parts)
             {
+                await RefuseGivenAsync();
                 var result = await guestCommands.RunAsync(datacenterId, vmId, new GuestCommandRequest { Command = part }, user, ct);
                 exit = result.TimedOut ? null : result.ExitCode;
                 if (exit != 0)

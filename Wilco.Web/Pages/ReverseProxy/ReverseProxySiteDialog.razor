@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 @inject NavigationManager _Navigation
 
@@ -288,7 +289,13 @@
         _Options = options.Data ?? new ReverseProxyEditOptionsDto { WhyNot = options.Error?.Message };
         _Guests = [.. (services.Data ?? []).SelectMany(d => d.Guests)];
         var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
-        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("reverse proxy {0} · {1}", proxy.Name, ReverseProxySites.Host(proxy.Address)));
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("reverse proxy {0} · {1}", proxy.Name, ReverseProxySites.Host(proxy.Address)),
+            Passkey: PasskeyPlan.ForAudit(change switch
+            {
+                ReverseProxySiteChange.Add => AuditActions.ReverseProxySiteAdd,
+                ReverseProxySiteChange.Edit => AuditActions.ReverseProxySiteEdit,
+                _ => AuditActions.ReverseProxySiteRemove
+            }));
         Fill(_Options);
         _Loading = false;
         StateHasChanged();
@@ -399,15 +406,28 @@
             return;
         (_Busy, _ApplyError) = (true, null);
         ApiResponse<ReverseProxySiteResultDto>? response = null;
-        var preview = _Preview;
+        var (preview, proxy, title, opened) = (_Preview, _Proxy, Title, _Opens);
         await _Runner.RunInFormAsync(async () =>
         {
-            response = await _Api.ApplyReverseProxySiteAsync(_Proxy.Id, new ReverseProxySiteApplyRequest { PreviewId = preview.PreviewId, ConfirmName = preview.ConfirmName });
+            response = await _Api.ApplyReverseProxySiteAsync(proxy.Id, new ReverseProxySiteApplyRequest { PreviewId = preview.PreviewId, ConfirmName = preview.ConfirmName });
             // The proxy refused and the old file is restored: the window says so, no "done" toast.
             if (response is { Success: true, Data.Applied: false })
                 return ApiResponse<OperationResult>.Fail("NOT_APPLIED", response.Data.Message);
             return response.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(response.Error?.Code ?? "error", response.Error?.Message ?? "");
-        }, Title, error => _ApplyError = error?.Message);
+        }, title, error =>
+        {
+            if (opened == _Opens)
+                _ApplyError = error?.Message;
+            else if (error is not null)
+                _Toasts.ShowError(error, title, title);
+        });
+        // Window opened again on another site meanwhile: the result is said by the toast, the new window stays as it is.
+        if (opened != _Opens)
+        {
+            await OnChanged.InvokeAsync(proxy.Id);
+            return;
+        }
+
         if (response?.Data is { } result)
         {
             _Result = result;

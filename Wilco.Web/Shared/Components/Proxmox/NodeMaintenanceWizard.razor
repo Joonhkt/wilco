@@ -275,12 +275,6 @@
                                           ValueChanged="SetClusterModeAsync"/>
                         </span>
                     }
-                    <span class="mw-chip" title="@OptionsTip(T("Snapshot sur un disque local : Proxmox refuse la migration à chaud"), _SnapshotOptions)">
-                        <i class="bi bi-camera" aria-hidden="true"></i>
-                        <span class="mw-chip-label">@T("Snapshots qui bloquent")</span>
-                        <SingleSelect TValue="bool" Filter="true" AriaLabel="Snapshots qui bloquent une migration" Options="_SnapshotOptions" Value="_DeleteSnapshots"
-                                      ValueChanged="SetClusterSnapshotsAsync"/>
-                    </span>
                     <span class="mw-chip" title="@OptionsTip(T("VM en marche qui ne peuvent pas quitter leur serveur (disque local, périphérique PCI/USB)"), _ClusterNonMigratableOptions)">
                         <i class="bi bi-signpost-split" aria-hidden="true"></i>
                         <span class="mw-chip-label">@T("Si une VM bloque")</span>
@@ -306,18 +300,63 @@
                         </span>
                     }
                 </div>
-                @if (_MigrationPlan is { LocalDiskGuests.Count: > 0 } localPlan)
+                @if (SnapshotRows is { Count: > 0 } held)
+                {
+                    @* Snapshots on a disk that cannot send them: asked VM by VM before the launch, their names said; nothing starts without an answer.
+                       What becomes of the snapshots is written once: under the button of a lone VM, otherwise on "Move all" (and on hover of each button). *@
+                    <div class="mw-local mw-held" role="group" aria-label="@T("Snapshots qui bloquent")">
+                        <div class="mw-local-head">
+                            <strong><i class="bi bi-camera" aria-hidden="true"></i> @T("Snapshots qui bloquent ({0})", held.Count)</strong>
+                            <span class="text-muted small">@T("Sur un disque local, Proxmox ne déplace pas une VM avec ses snapshots.")</span>
+                            @if (held.Count > 1)
+                            {
+                                <span class="mw-local-all">
+                                    <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading" @onclick="() => SetAllSnapshotsAsync(held, delete: true)"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> <span>@T("Tout déplacer")<small class="mw-all-note">@T("supprime les snapshots")</small></span></button>
+                                    <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading" @onclick="() => SetAllSnapshotsAsync(held, delete: false)"><i class="bi @(StaysOn ? "bi-pause-fill" : "bi-stop-fill")" aria-hidden="true"></i> @(StaysOn ? T("Tout laisser sur place") : T("Tout éteindre"))</button>
+                                </span>
+                            }
+                        </div>
+                        @foreach (var (node, guest) in held)
+                        {
+                            <div class="mw-local-row">
+                                <span class="mw-local-name"><GuestPeek @key="guest.VmId" DatacenterId="@_Cluster.Datacenter.Id" VmId="@guest.VmId" Name="@guest.Name">@guest.Name (@guest.VmId)</GuestPeek></span>
+                                <span class="text-muted small">@node</span>
+                                <span class="mw-held-names text-muted small">
+                                    @foreach (var snapshot in guest.Snapshots)
+                                    {
+                                        <span><i class="bi bi-camera" aria-hidden="true"></i> @snapshot</span>
+                                    }
+                                </span>
+                                <span class="mw-choices">
+                                    <ActionChoice Label="@T("Déplacer")" Icon="bi-arrow-left-right" Tone="ActionTone.Violet" Hint="@(held.Count == 1 ? SnapshotsHint(guest) : null)" Title="@(held.Count == 1 ? null : SnapshotsHint(guest))" Disabled="_PlanLoading"
+                                                  On="@guest.DeleteSnapshots" OnClick="() => SetSnapshotsAsync(guest.VmId, delete: true)"/>
+                                    @if (StaysOn)
+                                    {
+                                        <ActionChoice Label="@T("Laisser")" Icon="bi-pause-fill" Tone="ActionTone.Grey" Hint="@(held.Count == 1 ? T("allumée sur le nœud, snapshots gardés") : null)" Title="@(held.Count == 1 ? null : T("allumée sur le nœud, snapshots gardés"))" Disabled="_PlanLoading"
+                                                      On="@KeepsSnapshots(guest)" OnClick="() => SetSnapshotsAsync(guest.VmId, delete: false)"/>
+                                    }
+                                    else
+                                    {
+                                        <ActionChoice Label="@T("Éteindre")" Icon="bi-power" Tone="ActionTone.Red" Hint="@(held.Count == 1 ? T("pendant la maintenance, snapshots gardés") : null)" Title="@(held.Count == 1 ? null : T("pendant la maintenance, snapshots gardés"))" Disabled="_PlanLoading"
+                                                      On="@KeepsSnapshots(guest)" OnClick="() => SetSnapshotsAsync(guest.VmId, delete: false)"/>
+                                    }
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+                @if (_MigrationPlan is { } localPlan && LocalDiskRows(localPlan) is { Count: > 0 } localGuests)
                 {
                     @* VM on a local disk, choice per VM (default according to the threshold in Settings), before launching. *@
                     <div class="mw-local" role="group" aria-label="@T("VM sur disque local")">
                         <div class="mw-local-head">
-                            <button type="button" class="mw-fold" aria-expanded="@(LocalOpen(localPlan.LocalDiskGuests.Count) ? "true" : "false")" @onclick="() => _LocalOpen = !LocalOpen(localPlan.LocalDiskGuests.Count)"><i class="bi @(LocalOpen(localPlan.LocalDiskGuests.Count) ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> <strong>@T("VM sur disque local ({0})", localPlan.LocalDiskGuests.Count)</strong></button>
+                            <button type="button" class="mw-fold" aria-expanded="@(LocalOpen(localGuests.Count) ? "true" : "false")" @onclick="() => _LocalOpen = !LocalOpen(localGuests.Count)"><i class="bi @(LocalOpen(localGuests.Count) ? "bi-chevron-down" : "bi-chevron-right")" aria-hidden="true"></i> <strong>@T("VM sur disque local ({0})", localGuests.Count)</strong></button>
                             <span class="text-muted small">@(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? T("Migrer copie les disques : plus long, sans coupure. Sinon la VM reste sur place, allumée.") : T("Migrer copie les disques : plus long, sans coupure."))</span>
                             <span class="mw-local-all">
                                 <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading"
-                                        @onclick="() => SetAllLocalDisksAsync(localPlan, MaintenanceLocalDisks.Migrate)"><i class="bi bi-arrow-left-right"></i> @T("Tout migrer")</button>
+                                        @onclick="() => SetAllLocalDisksAsync(localGuests, MaintenanceLocalDisks.Migrate)"><i class="bi bi-arrow-left-right"></i> @T("Tout migrer")</button>
                                 <button type="button" class="btn btn-sm btn-secondary" disabled="@_PlanLoading"
-                                        @onclick="() => SetAllLocalDisksAsync(localPlan, MaintenanceLocalDisks.Shutdown)"><i class="bi @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? "bi-pause-fill" : "bi-stop-fill")"></i> @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? T("Tout laisser sur place") : T("Tout éteindre"))</button>
+                                        @onclick="() => SetAllLocalDisksAsync(localGuests, MaintenanceLocalDisks.Shutdown)"><i class="bi @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? "bi-pause-fill" : "bi-stop-fill")"></i> @(_ClusterAction == ClusterMaintenanceAction.MoveOnly ? T("Tout laisser sur place") : T("Tout éteindre"))</button>
                             </span>
                         </div>
                         @if (_Preview is { LocalDiskMaxParallelism: > 1 } parallel)
@@ -336,7 +375,7 @@
                                 </span>
                             </div>
                         }
-                        @foreach (var guest in LocalOpen(localPlan.LocalDiskGuests.Count) ? localPlan.LocalDiskGuests : [])
+                        @foreach (var guest in LocalOpen(localGuests.Count) ? localGuests : [])
                         {
                             <div class="mw-local-row">
                                 <span class="mw-local-name"><GuestPeek @key="guest.VmId" DatacenterId="@_Cluster.Datacenter.Id" VmId="@guest.VmId" Name="@guest.Name">@guest.Name (@guest.VmId)</GuestPeek></span>
@@ -626,12 +665,12 @@
                 {
                     <div class="tool-note"><i class="bi bi-signpost-split"></i> @adjustment</div>
                 }
-                @if (_DeleteSnapshots && notes.Guests.Where(g => g.Snapshots.Count > 0).ToList() is { Count: > 0 } withSnapshots)
+                @if (notes.Guests.Where(g => g.DeleteSnapshots).ToList() is { Count: > 0 } withSnapshots)
                 {
                     @* "Delete the snapshots" is a yes/no choice (the maintenance can be scheduled): the names that will go are stated here;
-                       the launch reads them again and each job step names those it deletes. *@
+                       these names go with the launch, a snapshot taken since is kept, and each job step names those it deletes. *@
                     <div class="tool-note mw-snapshots-deleted"><i class="bi bi-camera" aria-hidden="true"></i>
-                        <ObjectLines Text="@T("Snapshots supprimés au lancement (relus à ce moment) : {0}", ObjectList.Below(withSnapshots.Select(g => $"{g.Name} : {ObjectList.Values(g.Snapshots)}")))"/></div>
+                        <ObjectLines Text="@T("Snapshots supprimés au lancement (un autre pris depuis est gardé) : {0}", ObjectList.Below(withSnapshots.Select(g => $"{g.Name} : {ObjectList.Values(g.Snapshots)}")))"/></div>
                 }
                 @if (Effective.HasFlag(MaintenanceOperations.Update) && notes.Packages.Count > 0)
                 {
@@ -675,7 +714,8 @@
 
             var evacuates = preview.Operations.HasFlag(MaintenanceOperations.Evacuate);
             var shutsAll = _NonMigratable == MaintenanceNonMigratable.Shutdown;
-            var blockedVms = preview.Guests.Where(g => g is { Status: "running", HaMoved: false } && (g.Blocker != MaintenanceBlocker.None || g.EjectCd)).ToList();
+            var blockedVms = preview.Guests.Where(MaintenanceBlockerRules.Asks).ToList();
+            var severalHeld = blockedVms.Count(g => MaintenanceBlockerRules.Subject(g) == MaintenanceBlocker.Snapshots) > 1;
             var localDiskVms = preview.Guests.Where(g => g is { Migratable: true, LocalDiskBytes: > 0 }).ToList();
             var askedAbove = evacuates && (blockedVms.Count > 0 || _MoveAnywayVmIds.Count > 0 || localDiskVms.Count > 0);
             @* "To decide", at the top, as soon as the checks have detected: one line per choice, the current answer
@@ -686,8 +726,8 @@
                 var stoppedVms = preview.Guests.Where(g => g.Status != "running").ToList();
                 // A VM that will stay by default (incomplete evacuation) keeps the card open, never "Nothing to decide";
                 // "Test, then launch" only waits for the choices of PendingDecisions.
-                var asks = blockedVms.Count(g => MaintenanceFateRules.Unanswered(MaintenanceBlockerRules.Outcome(g, shutsAll, _BlockChosenVmIds.Contains(g.VmId), NodeGoesDown),
-                    _BlockChosenVmIds.Contains(g.VmId))) + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0);
+                var asks = blockedVms.Count(g => MaintenanceFateRules.Unanswered(MaintenanceBlockerRules.Outcome(g, shutsAll, NodeGoesDown)))
+                           + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0);
                 var rows = blockedVms.Count + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0) + (haRisk.Count > 0 ? 1 : 0) + (stoppedVms.Count > 0 ? 1 : 0);
                 var infos = preview.Checks.Where(c => c.Status == MaintenanceCheckStatus.Info && c.Code is not ("shutdown-chosen" or "ha-moved")).ToList();
                 <section class="mw-card mw-decide mw-blockers @(asks > 0 ? "mw-decide-pending" : "mw-decide-done")" aria-label="@T("À décider")">
@@ -721,11 +761,17 @@
                         </div>
                         @* Per VM: why it stays, what will happen to it, and the only possible choices. The buttons are those of the
                            VM page, the verb alone, the explanation below. *@
+                        @* Several VMs held by snapshots: what Move does to them is written once, above, then only on hover of each button. *@
+                        @if (severalHeld)
+                        {
+                            <p class="mw-held-note"><i class="bi bi-camera" aria-hidden="true"></i> @T("Déplacer supprime les snapshots")</p>
+                        }
                         @foreach (var guest in blockedVms)
                         {
-                            var outcome = MaintenanceBlockerRules.Outcome(guest, shutsAll, _BlockChosenVmIds.Contains(guest.VmId), NodeGoesDown);
-                            var blocker = guest.EjectCd ? MaintenanceBlocker.LocalCd : guest.Blocker;
-                            var choices = MaintenanceBlockerRules.Choices(blocker, guest.ForceTarget is not null, guest.Tried, guest.ChoiceAsked, NodeGoesDown);
+                            var outcome = MaintenanceBlockerRules.Outcome(guest, shutsAll, NodeGoesDown);
+                            var blocker = MaintenanceBlockerRules.Subject(guest);
+                            var choices = MaintenanceBlockerRules.Choices(blocker, guest.ForceTarget is not null, NodeGoesDown);
+                            var said = severalHeld && blocker == MaintenanceBlocker.Snapshots;
                             <div class="mw-decide-row mw-blocker">
                                 <div class="mw-decide-text">
                                     <div class="mw-blocker-head">
@@ -739,7 +785,7 @@
                                     {
                                         var id = choice;
                                         var (label, hint, icon, tone, on) = BlockerChoice(guest, id, outcome);
-                                        <ActionChoice Label="@label" Icon="@icon" Tone="tone" Hint="@hint" On="on" Disabled="_Loading" OnClick="() => ChooseBlockerAsync(guest.VmId, id)"/>
+                                        <ActionChoice Label="@label" Icon="@icon" Tone="tone" Hint="@(said ? null : hint)" Title="@(said ? hint : null)" On="on" Disabled="_Loading" OnClick="() => ChooseBlockerAsync(guest.VmId, id)"/>
                                     }
                                 </div>
                             </div>
@@ -857,7 +903,7 @@
                     <h2 class="mw-section-title">
                         @(evacuates ? T("Où vont les VM") : T("D'où reviennent les VM"))<span class="title-accent">.</span>
                     </h2>
-                    <MaintenanceFlow Preview="preview" NonMigratable="_NonMigratable" BlockChosen="_BlockChosenVmIds" OnToggleTarget="ToggleExcludedAsync" CanExclude="@(!_Loading)"/>
+                    <MaintenanceFlow Preview="preview" NonMigratable="_NonMigratable" OnToggleTarget="ToggleExcludedAsync" CanExclude="@(!_Loading)"/>
                     @if (_PlanChanges.Count > 0)
                     {
                         @* A VM arrived from another node (or an excluded host) changes the plan: we say so. *@
@@ -1043,7 +1089,7 @@
                         </button>
                         <button class="btn btn-lg btn-cmd btn-danger mw-start" @onclick="StartAsync"
                                 title="@(preview.Blocked ?? ArrivalReason(preview) ?? T("Confirmation avec le datacenter visé ({0}) et l'armement", current.Name))"
-                                disabled="@(_Starting || _Loading || _Error is not null || _Halted || (preview.Blocked is not null && !WhenClear(preview)) || preview.ActiveJobId is not null || preview.Operations == MaintenanceOperations.None
+                                disabled="@(_Starting || _Simulating || _Loading || _Error is not null || _Halted || (preview.Blocked is not null && !WhenClear(preview)) || preview.ActiveJobId is not null || preview.Operations == MaintenanceOperations.None
                                             || ArrivalReason(preview) is not null || _Access.IsViewingAs)">
                             <i class="bi bi-play-fill" aria-hidden="true"></i> @(WhenClear(preview) ? T("Lancer dès la fin") : Steps is null ? T("Lancer") : $"{Heading}")
                         </button>
@@ -1188,15 +1234,15 @@
 @if (Datacenter is { } launchDc && HasNode && !IsCluster)
 {
     @* Run now or schedule: one window, the target and arming at the bottom. *@
-    <MaintenanceLaunchDialog @ref="_Launch" Datacenter="@(new DatacenterRef(launchDc.Id, launchDc.Name, launchDc.Protection))" Node="@(Node ?? "")"
+    <MaintenanceLaunchDialog @ref="_Launch" @key="(launchDc.Id, Node)" Datacenter="@(new DatacenterRef(launchDc.Id, launchDc.Name, launchDc.Protection))" Node="@(Node ?? "")"
                              Title="@LaunchTitle" Plan="@LaunchPlan" Details="@LaunchDetails" TargetName="@MaintenancePlanner.Title(Node!, Effective)"
-                             LaunchLabel="@(Steps is null ? Messages.Ui_Maintenance_StartConfirm : Heading)" Request="Request" Schedule="Schedule" BackupJobs="@(_Preview?.BackupJobs ?? [])"
+                             LaunchLabel="@(Steps is null ? Messages.Ui_Maintenance_StartConfirm : Heading)" Request="LaunchRequest" Schedule="Schedule" BackupJobs="@(_Preview?.BackupJobs ?? [])"
                              OnStarted="OnLaunchedAsync" OnScheduled="OnScheduledAsync"/>
 }
 @if (Datacenter is { } clusterDc && IsCluster)
 {
     @* Cluster update or restart: the same window as for a node (Cancel, target and arming at the bottom), started right away. *@
-    <MaintenanceLaunchDialog @ref="_ClusterLaunch" Datacenter="@(new DatacenterRef(clusterDc.Id, clusterDc.Name, clusterDc.Protection))" Node=""
+    <MaintenanceLaunchDialog @ref="_ClusterLaunch" @key="clusterDc.Id" Datacenter="@(new DatacenterRef(clusterDc.Id, clusterDc.Name, clusterDc.Protection))" Node=""
                              Title="@_ClusterTitle" Plan="@_ClusterPlan" TargetName="@_ClusterTitle" LaunchLabel="@Messages.Ui_Maintenance_StartConfirm"
                              Request="@(() => new MaintenanceRequest())" AllowLater="false" StartCall="ClusterCall" OnStarted="OnLaunchedAsync"/>
 }

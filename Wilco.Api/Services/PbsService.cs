@@ -11,6 +11,7 @@ using Entities.Validation;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
 using static Wilco.Api.Services.TolerantReads;
@@ -43,6 +44,10 @@ public interface IPbsService
     Task<PbsDatastoreContentDto> GetContentAsync(string serverId, string store, bool refresh, CancellationToken ct);
 
     Task<IReadOnlyList<PbsSnapshotDto>> GetSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId,
+        CancellationToken ct);
+
+    /// <summary>The same, when something is concluded from what is not in it: refused when some may be missing.</summary>
+    Task<IReadOnlyList<PbsSnapshotDto>> GetAllSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId,
         CancellationToken ct);
 
     Task<IReadOnlyList<TaskDto>> GetTasksAsync(string serverId, CancellationToken ct);
@@ -172,6 +177,8 @@ internal sealed partial class PbsService(
     TimeProvider time,
     ILogger<PbsService> logger,
     IPbsScope reach,
+    PbsModules modules,
+    IGuestOperationsService guests,
     Proxmox.GuestCreationCache? creations = null,
     EndpointUrlRules? urls = null) : IPbsService
 {
@@ -314,7 +321,9 @@ internal sealed partial class PbsService(
     {
         Validate(PbsValidator.Datastore(store) ?? PbsValidator.Namespace(ns));
         var server = await GetServerAsync(serverId, ct);
-        return await ReadGroupsAsync(clients.CreateReader(server), store, PbsContentRules.Namespace(ns), ct);
+        var (groups, isPartial) = await ReadGroupsAsync(clients.CreateReader(server), store, PbsContentRules.Namespace(ns), ct);
+        // None at all reads as "no backup".
+        return isPartial && groups.Count == 0 ? throw NotWhole() : groups;
     }
 
     /// <summary>
@@ -358,7 +367,13 @@ internal sealed partial class PbsService(
         return content;
     }
 
-    public async Task<IReadOnlyList<PbsSnapshotDto>> GetSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId,
+    public Task<IReadOnlyList<PbsSnapshotDto>> GetSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId,
+        CancellationToken ct) => GetSnapshotsAsync(serverId, store, ns, backupType, backupId, false, ct);
+
+    public Task<IReadOnlyList<PbsSnapshotDto>> GetAllSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId,
+        CancellationToken ct) => GetSnapshotsAsync(serverId, store, ns, backupType, backupId, true, ct);
+
+    private async Task<IReadOnlyList<PbsSnapshotDto>> GetSnapshotsAsync(string serverId, string store, string? ns, string backupType, string backupId, bool isAll,
         CancellationToken ct)
     {
         Validate(PbsValidator.Group(store, ns, backupType, backupId));
@@ -366,8 +381,10 @@ internal sealed partial class PbsService(
         List<PbsSnapshot> snapshots;
         try
         {
-            snapshots = await clients.CreateReader(server).GetAsync<List<PbsSnapshot>>(DatastorePath(store) + "/snapshots",
-                NsQuery(ns, new Dictionary<string, string?> { ["backup-type"] = backupType, ["backup-id"] = backupId }), HeavyTimeout, ct);
+            (snapshots, var isPartial) = await SnapshotsAsync(clients.CreateReader(server), store, GroupQuery(ns, backupType, backupId), ct);
+            // None at all reads as "no backup".
+            if (isPartial && (isAll || snapshots.Count == 0))
+                throw NotWhole();
         }
         catch (ProxmoxApiException ex) when (ex.ProxmoxStatus == StatusCodes.Status400BadRequest)
         {
@@ -380,7 +397,7 @@ internal sealed partial class PbsService(
             {
                 BackupType = s.BackupType,
                 BackupId = s.BackupId,
-                Time = DateTimeOffset.FromUnixTimeSeconds(s.BackupTime),
+                Time = PbsUnixTime.FromSeconds(s.BackupTime),
                 Size = s.Size ?? 0,
                 Protected = s.Protected == true,
                 Comment = s.Comment,
@@ -432,7 +449,7 @@ internal sealed partial class PbsService(
         {
             Store = s.Store,
             Points = [.. (await OptionalAsync(() => reader.GetAsync<List<PbsRrdPoint>>(Path(s), _HistoryMonth, ct)) ?? [])
-                .Select(p => new PbsUsagePointDto(DateTimeOffset.FromUnixTimeSeconds(p.Time), p.Used, p.Total))]
+                .Select(p => new PbsUsagePointDto(PbsUnixTime.FromSeconds(p.Time), p.Used, p.Total))]
         }).ToList();
         var (node, error) = await nodeTask;
         var io = (await Task.WhenAll(dayTasks)).OfType<List<PbsRrdPoint>>().SelectMany(points => points)
@@ -443,7 +460,7 @@ internal sealed partial class PbsService(
             Error = error,
             Points = [.. (node ?? []).Select(p => new PbsLoadPointDto
             {
-                Time = DateTimeOffset.FromUnixTimeSeconds(p.Time), Cpu = p.Cpu, MemUsed = p.MemUsed, MemTotal = p.MemTotal, NetIn = p.Netin, NetOut = p.Netout,
+                Time = PbsUnixTime.FromSeconds(p.Time), Cpu = p.Cpu, MemUsed = p.MemUsed, MemTotal = p.MemTotal, NetIn = p.Netin, NetOut = p.Netout,
                 DiskRead = io.TryGetValue(p.Time, out var d) ? d.Read : null, DiskWrite = io.TryGetValue(p.Time, out var w) ? w.Write : null
             })],
             Stores = [.. (await Task.WhenAll(storeTasks)).OrderBy(s => s.Store, StringComparer.Ordinal)]
@@ -508,8 +525,8 @@ internal sealed partial class PbsService(
         Type = t.WorkerType ?? "",
         TargetId = t.WorkerId,
         ProxmoxUser = t.User ?? "",
-        StartedAt = DateTimeOffset.FromUnixTimeSeconds(t.StartTime ?? 0),
-        EndedAt = t.EndTime is > 0 ? DateTimeOffset.FromUnixTimeSeconds(t.EndTime.Value) : null,
+        StartedAt = PbsUnixTime.FromSeconds(t.StartTime ?? 0),
+        EndedAt = t.EndTime is > 0 ? PbsUnixTime.FromSeconds(t.EndTime.Value) : null,
         State = TaskStateMapper.FromListStatus(t.Status, t.EndTime, t.WorkerType),
         ExitStatus = t.Status
     };
@@ -582,7 +599,8 @@ internal sealed partial class PbsService(
             var dto = new GuestPbsGroupDto
             {
                 Storage = w.Storage, Datastore = w.Datastore, Namespace = w.Namespace, Username = w.Username, Group = $"{type}/{id}",
-                Collisions = await CollisionsAsync(set, source, candidates.FirstOrDefault(), guest, ct)
+                Collisions = await CollisionsAsync(set, source, candidates.FirstOrDefault(), guest, ct),
+                SharedWith = set.SharedWith(source)
             };
             if (candidates.Count == 0)
                 return dto with { Error = F(Messages.Pbs_Guest_ServerUnknown, w.Server, w.Storage) };
@@ -592,8 +610,8 @@ internal sealed partial class PbsService(
             {
                 try
                 {
-                    var snapshots = await clients.CreateReader(server).GetAsync<List<PbsSnapshot>>(DatastorePath(w.Datastore) + "/snapshots",
-                        NsQuery(w.Namespace, new Dictionary<string, string?> { ["backup-type"] = type, ["backup-id"] = id }), HeavyTimeout, ct);
+                    // Their count, the last one and those deleted with the VM are drawn from it.
+                    var snapshots = await AllSnapshotsAsync(clients.CreateReader(server), w.Datastore, GroupQuery(w.Namespace, type, id), ct);
                     var owner = snapshots.Select(s => s.Owner).FirstOrDefault(o => !string.IsNullOrEmpty(o));
                     var (host, port) = RepositoryServer(server, w);
                     var alert = owner is not null && w.Username is { Length: > 0 } user && !w.Disabled && !PbsContentRules.OwnerAccepts(owner, user)
@@ -603,16 +621,24 @@ internal sealed partial class PbsService(
                             ChangeOwnerCommand = PbsContentRules.ChangeOwnerCommand(dto.Group, user, w.Namespace, host, w.Datastore, port)
                         }
                         : null;
+                    // Same number in another datacenter of this space, or group of another one's account: the command is not offered.
+                    if (alert is not null)
+                        alert = alert.WithContested(dto.Collisions.Count > 0
+                            ? F(Messages.Pbs_Owner_Contested, dto.Group, ObjectList.Block(dto.Collisions))
+                            : set.MayWrite(w.DatacenterId, w.Storage) is { Count: > 0 } maybe
+                            ? F(Messages.Pbs_Owner_Contested, dto.Group, ObjectList.Block(maybe))
+                            : PbsContentRules.Contested(type, id, w.Namespace, owner!, w.DatacenterId, new PbsGuestMatchDto { Kind = PbsMatchKind.Matched },
+                                [.. set.For(server).Where(x => x.Datastore == w.Datastore)]));
                     var margin = TimeSpan.FromSeconds(settings.GetInteger(PbsSettings.EarlierGuestMarginSeconds));
-                    var mine = snapshots.Where(s => GuestCreationRules.Ownership(DateTimeOffset.FromUnixTimeSeconds(s.BackupTime), created, margin) != BackupOwnership.Earlier).ToList();
+                    var mine = snapshots.Where(s => GuestCreationRules.Ownership(PbsUnixTime.FromSeconds(s.BackupTime), created, margin) != BackupOwnership.Earlier).ToList();
                     // Deleted with the VM: one by one, only those proven to be its own (never the whole group at once).
-                    var deletable = GuestCreationRules.Deletable(snapshots.Select(s => (DateTimeOffset.FromUnixTimeSeconds(s.BackupTime), s.Protected == true)),
-                        created, margin, dto.Collisions.Count > 0);
+                    var deletable = GuestCreationRules.Deletable(snapshots.Select(s => (PbsUnixTime.FromSeconds(s.BackupTime), s.Protected == true)),
+                        created, margin, dto.Collisions.Count > 0 || dto.SharedWith.Count > 0);
                     return dto with
                     {
                         ServerId = server.Id, ServerName = server.Name, Exists = snapshots.Count > 0, Owner = owner, Count = mine.Count,
                         EarlierCount = snapshots.Count - mine.Count, CreationUnknown = created.Unknown, Deletable = deletable,
-                        LastBackup = mine.Count == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(mine.Max(s => s.BackupTime)),
+                        LastBackup = mine.Count == 0 ? null : PbsUnixTime.FromSeconds(mine.Max(s => s.BackupTime)),
                         OwnerAlert = alert
                     };
                 }
@@ -660,7 +686,12 @@ internal sealed partial class PbsService(
     }
 
     public Task<OperationResult> GarbageCollectAsync(string serverId, string store, AppUser user, CancellationToken ct) =>
-        ExecuteAsync(serverId, store, user, AuditActions.PbsGarbageCollect, Messages.Task_PbsGc, null, async (client, path) =>
+        GarbageCollectAsync(serverId, store, user, CleanOrder(store), ct);
+
+    private static PbsOrder.Asked CleanOrder(string store) => new("datastore.clean", new { store });
+
+    private Task<OperationResult> GarbageCollectAsync(string serverId, string store, AppUser user, PbsOrder? order, CancellationToken ct) =>
+        ExecuteAsync(serverId, store, user, AuditActions.PbsGarbageCollect, Messages.Task_PbsGc, null, order, async (client, path) =>
         {
             try
             {
@@ -681,6 +712,7 @@ internal sealed partial class PbsService(
 
     public Task<OperationResult> VerifyAsync(string serverId, string store, PbsDatastoreActionRequest request, AppUser user, CancellationToken ct) =>
         ExecuteAsync(serverId, store, user, AuditActions.PbsVerify, Messages.Task_PbsVerify, $"ignore-verified={request.IgnoreVerified}",
+            new PbsOrder.Asked("datastore.verify", new Dictionary<string, object?> { ["store"] = store, ["ignore-verified"] = request.IgnoreVerified }),
             (client, path) => client.PostAsync($"{path}/verify",
                 new Dictionary<string, string?> { ["ignore-verified"] = request.IgnoreVerified ? "true" : "false" }, ct), ct);
 
@@ -691,29 +723,45 @@ internal sealed partial class PbsService(
         Validate(PbsValidator.Group(store, ns, backupType, backupId));
         var server = await GetServerAsync(serverId, ct);
         var where = string.IsNullOrEmpty(ns) ? store : $"{store}/{ns}";
+        // Backups that refused to go, each with its reason: the others are deleted all the same, those are named at the end.
+        var left = new List<string>();
+        // Deleted with their VM by its job: each backup is an operation of its own on the PBS, under its own number, never that of the VM.
+        OperationScope.Current = null;
         try
         {
             // Not during a prune of the datastore, which walks through these directories (same rule as for a group).
             await WaitForPruneAsync(server, store, ct);
+            var present = await PresentAsync();
             foreach (var time in times)
             {
+                // Already gone (retry, or deleted elsewhere): nothing to do again.
+                if (present is not null && !present.Contains(time.ToUnixTimeSeconds()))
+                    continue;
                 var label = PbsOperationRules.SnapshotLabel(backupType, backupId, time);
                 var context = new AuditContext { EntityName = $"{server.Name}/{where}", Datacenter = server, Detail = label };
                 var stopwatch = Stopwatch.StartNew();
+                OperationScope.Direct = new DirectNumbers();
                 try
                 {
                     if (await OpenReaderAsync(server.Id, store, ns, backupType, backupId, time.ToUnixTimeSeconds(), label, ct) is { } readerOpen)
                         throw readerOpen;
-                    await clients.CreateWriter(server, user).DeleteAsync(DatastorePath(store) + "/snapshots", NsQuery(ns, new Dictionary<string, string?>
-                    {
-                        ["backup-type"] = backupType, ["backup-id"] = backupId, ["backup-time"] = time.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
-                    }), ct);
+                    var order = new PbsOrder.Asked("backup.delete", new { store, @namespace = ns, kind = backupType, id = backupId, time = time.ToUnixTimeSeconds() });
+                    await modules.WriteAsync(user, server, order, () => clients.CreateWriter(server, user).DeleteAsync(DatastorePath(store) + "/snapshots",
+                        NsQuery(ns, new Dictionary<string, string?>
+                        {
+                            ["backup-type"] = backupType, ["backup-id"] = backupId, ["backup-time"] = time.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                        }), ct), ct);
                     await audit.LogAsync(user, AuditActions.PbsSnapshotDelete, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed });
                 }
                 catch (ApiException ex)
                 {
                     await audit.LogAsync(user, AuditActions.PbsSnapshotDelete, AuditEntityTypes.PbsServer, server.Id, context.Failed(ex.Message, stopwatch.Elapsed));
-                    throw;
+                    // Read again: gone in spite of the refusal (deleted elsewhere, answer lost), or the server no longer answers and the rest is not tried.
+                    present = await PresentAsync();
+                    if (present is null)
+                        throw;
+                    if (present.Contains(time.ToUnixTimeSeconds()))
+                        left.Add($"{label} : {ex.Message}");
                 }
             }
         }
@@ -722,9 +770,33 @@ internal sealed partial class PbsService(
             backupLists.InvalidateAll();
             ForgetContent(server, store);
         }
+
+        if (left.Count > 0)
+            throw ApiException.InvalidState(F(Words.Of(left.Count, Messages.Pbs_SnapshotsLeft_One, Messages.Pbs_SnapshotsLeft_Many), left.Count, where, ObjectList.Block(left)));
+
+        // Backups of the group still on PBS; null: unreadable. Some may be missing: one that is not there may still be, nothing (more) is deleted.
+        async Task<HashSet<long>?> PresentAsync()
+        {
+            List<PbsSnapshot> snapshots;
+            bool isPartial;
+            try
+            {
+                (snapshots, isPartial) = await SnapshotsAsync(clients.CreateReader(server), store, GroupQuery(ns, backupType, backupId), ct);
+            }
+            catch (ApiException)
+            {
+                return null;
+            }
+
+            return isPartial ? throw NotWhole() : snapshots.Select(s => s.BackupTime).ToHashSet();
+        }
     }
 
-    public async Task DeleteGroupAsync(string serverId, string store, string ns, string backupType, string backupId, AppUser user, CancellationToken ct)
+    public Task DeleteGroupAsync(string serverId, string store, string ns, string backupType, string backupId, AppUser user, CancellationToken ct) =>
+        DeleteGroupAsync(serverId, store, ns, backupType, backupId, user, null, ct);
+
+    // order: the same for the module of this PBS, prepared with the backups that were shown.
+    private async Task DeleteGroupAsync(string serverId, string store, string ns, string backupType, string backupId, AppUser user, PbsOrder? order, CancellationToken ct)
     {
         Validate(PbsValidator.Group(store, ns, backupType, backupId));
         var server = await GetServerAsync(serverId, ct);
@@ -734,8 +806,8 @@ internal sealed partial class PbsService(
         var stopwatch = Stopwatch.StartNew();
         try
         {
-            await clients.CreateWriter(server, user).DeleteAsync(DatastorePath(store) + "/groups",
-                NsQuery(ns, new Dictionary<string, string?> { ["backup-type"] = backupType, ["backup-id"] = backupId }), ct);
+            await modules.WriteAsync(user, server, order, () => clients.CreateWriter(server, user).DeleteAsync(DatastorePath(store) + "/groups",
+                NsQuery(ns, new Dictionary<string, string?> { ["backup-type"] = backupType, ["backup-id"] = backupId }), ct), ct);
             await audit.LogAsync(user, AuditActions.PbsGroupDelete, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed });
         }
         catch (ApiException ex)
@@ -753,8 +825,10 @@ internal sealed partial class PbsService(
 
     // ------------------------------------------------------------------------------------------------
 
+    /// <summary>One write on a datastore that exists, under the arming, audited; its task is followed.</summary>
+    // order: the same for the module of this PBS, see PbsModules.WriteAsync.
     private async Task<OperationResult> ExecuteAsync(string serverId, string store, AppUser user, string action, string descriptionFormat,
-        string? details, Func<ProxmoxClient, string, Task<string?>> operation, CancellationToken ct)
+        string? details, PbsOrder? order, Func<ProxmoxClient, string, Task<string?>> operation, CancellationToken ct)
     {
         var server = await GetServerAsync(serverId, ct);
         if (PbsValidator.Datastore(store) is not null || !(await VisibleStoresAsync(clients.CreateReader(server), ct)).Contains(store))
@@ -764,7 +838,7 @@ internal sealed partial class PbsService(
         var context = new AuditContext { EntityName = $"{server.Name}/{store}", Datacenter = server, Details = details };
         try
         {
-            var upid = await operation(clients.CreateWriter(server, user), DatastorePath(store));
+            var upid = await modules.WriteAsync(user, server, order, () => operation(clients.CreateWriter(server, user), DatastorePath(store)), ct);
             // A prune or a garbage collection removes backups that the PBS storages of the datacenters list.
             backupLists.InvalidateAll();
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id, context with { Duration = stopwatch.Elapsed, Upid = upid });
@@ -773,7 +847,7 @@ internal sealed partial class PbsService(
             var description = F(descriptionFormat, store);
             return new OperationResult { Upid = upid, Task = await tracker.TrackAsync(server, upid, description, user) };
         }
-        catch (ApiException ex)
+        catch (ApiException ex) when (!ModuleOrders.IsToSign(ex))
         {
             await audit.LogAsync(user, action, AuditEntityTypes.PbsServer, server.Id,
                 context.Failed(ex.Message, stopwatch.Elapsed));
@@ -792,6 +866,19 @@ internal sealed partial class PbsService(
     private async Task<DatacenterRecord> GetServerAsync(string serverId, CancellationToken ct) =>
         await repository.GetAsync(serverId, ct)
         ?? throw ApiException.NotFound(F(Messages.Error_Pbs_NotFound, serverId));
+
+    /// <summary>Backups of a namespace or of a group, and whether some may be missing: a page shows them, nothing is concluded from the others.</summary>
+    private Task<(List<PbsSnapshot> List, bool IsPartial)> SnapshotsAsync(ProxmoxClient reader, string store, IReadOnlyDictionary<string, string?> query,
+        CancellationToken ct) => reader.GetListAsync<List<PbsSnapshot>>(DatastorePath(store) + "/snapshots", query, HeavyTimeout, ct);
+
+    /// <summary>The same, where something is concluded from them or deleted: refused when some may be missing.</summary>
+    private async Task<List<PbsSnapshot>> AllSnapshotsAsync(ProxmoxClient reader, string store, IReadOnlyDictionary<string, string?> query, CancellationToken ct) =>
+        await SnapshotsAsync(reader, store, query, ct) is { IsPartial: false } all ? all.List : throw NotWhole();
+
+    private static ApiException NotWhole() => ApiException.InvalidState(Messages.PbsOps_GroupNotWhole);
+
+    private static Dictionary<string, string?> GroupQuery(string? ns, string backupType, string backupId) =>
+        NsQuery(ns, new Dictionary<string, string?> { ["backup-type"] = backupType, ["backup-id"] = backupId });
 
     private static string DatastorePath(string store) => $"admin/datastore/{Uri.EscapeDataString(store)}";
 

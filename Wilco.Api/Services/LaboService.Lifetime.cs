@@ -307,8 +307,10 @@ internal sealed partial class LaboService
                 return await fresh.LaboEnvironments.AsNoTracking().AnyAsync(e => e.Id == env.Id && e.State == read.State && e.ExpiresAt == read.ExpiresAt, token);
             }
 
-            await RefreshNotesAsync(env, vms.Where(v => v.EnvironmentId == env.Id).ToList(), datacenter, env.ExpiresAt, settings, SchedulerUser, ct,
-                () => arming.Arm(SchedulerUser.Id, datacenter), env.State == LaboState.Expired, UnchangedAsync);
+            var envVms = vms.Where(v => v.EnvironmentId == env.Id).ToList();
+            using var pass = arming.EnterJob(await OpenPassAsync(env, envVms, datacenter, ct));
+            OperationScope.Direct = new DirectNumbers();
+            await RefreshNotesAsync(env, envVms, datacenter, env.ExpiresAt, settings, SchedulerUser, ct, env.State == LaboState.Expired, UnchangedAsync);
         }
     }
 
@@ -318,7 +320,7 @@ internal sealed partial class LaboService
     ///     refused because the datacenter is not armed (the caller warns the person).
     /// </summary>
     private async Task<bool> RefreshNotesAsync(LaboEnvironmentRow env, IReadOnlyList<LaboVmRow> vms, DatacenterRecord datacenter, DateTimeOffset expires,
-        LaboSettingsDto settings, AppUser user, CancellationToken ct, Action? beforeWrite = null, bool expired = false,
+        LaboSettingsDto settings, AppUser user, CancellationToken ct, bool expired = false,
         Func<CancellationToken, Task<bool>>? unchanged = null)
     {
         var locked = false;
@@ -327,12 +329,14 @@ internal sealed partial class LaboService
             try
             {
                 var context = await inventory.FindGuestAsync(datacenter.Id, vm.VmId, ct);
+                // Number taken by another VM since: its note is not ours.
+                if (!string.Equals(context.Guest.Name, vm.Name, StringComparison.Ordinal))
+                    continue;
                 var raw = PveJson.TextMap(await clients.CreateReader(datacenter).GetAsync<JsonElement>($"{context.Path}/config", ct: ct));
                 if (!raw.TryGetValue("description", out var note) || LaboLifetime.NoteWithDates(note, expires, settings.GraceDays, expired) is not { } updated)
                     continue;
                 if (unchanged is not null && !await unchanged(ct))
                     break;
-                beforeWrite?.Invoke();
                 await guests.ConfigureAsync(datacenter.Id, vm.VmId, new Dictionary<string, string?> { ["description"] = updated }, AuditActions.LaboConfigure,
                     $"labo {env.Name} : note, nouvelle expiration {expires.ToLocalTime():dd/MM/yyyy}", user, ct);
             }
@@ -372,7 +376,8 @@ internal sealed partial class LaboService
     private async Task SendRemindersAsync(DateTimeOffset now, LaboSettingsDto settings, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var envs = await db.LaboEnvironments.AsNoTracking().Where(e => e.State == LaboState.Ready || e.State == LaboState.Expired).ToListAsync(ct);
+        var envs = await db.LaboEnvironments.AsNoTracking().Where(e => e.State == LaboState.Ready || e.State == LaboState.Expired || e.State == LaboState.Failed)
+            .ToListAsync(ct);
         var retry = TimeSpan.FromMinutes(Math.Max(1, appSettings.GetInteger(Entities.Settings.LaboSettings.ReminderRetryMinutes)));
         foreach (var env in envs)
         {
@@ -393,7 +398,7 @@ internal sealed partial class LaboService
                 // Written in the owner's language for the email, in the default language for Teams.
                 NotificationText Compose()
                 {
-                    var (subject, body) = Reminder(due, env, settings);
+                    var (subject, body) = Reminder(due, env, settings, time.GetUtcNow());
                     return new NotificationText(subject, body);
                 }
 
@@ -412,6 +417,9 @@ internal sealed partial class LaboService
                 var at = time.GetUtcNow();
                 await UpdateEnvironmentAsync(env.Id, e =>
                 {
+                    // Extended while the reminder was leaving: those of the new expiry are still to be sent.
+                    if (e.ExpiresAt != env.ExpiresAt)
+                        return;
                     // A more advanced reminder also counts for the previous ones (scheduler stopped for several days, for example).
                     e.ReminderSentAt ??= at;
                     if (due is LaboReminder.Expired or LaboReminder.BeforeDeletion)
@@ -430,9 +438,10 @@ internal sealed partial class LaboService
     /// <summary>Undelivered reminders (channel down), per environment: time of the attempt, to retry only after the configured delay.</summary>
     private readonly ConcurrentDictionary<string, DateTimeOffset> _ReminderRetries = new(StringComparer.Ordinal);
 
-    internal static (string Subject, string Body) Reminder(LaboReminder due, LaboEnvironmentRow env, LaboSettingsDto settings)
+    internal static (string Subject, string Body) Reminder(LaboReminder due, LaboEnvironmentRow env, LaboSettingsDto settings, DateTimeOffset? now = null)
     {
-        var deleteAt = LaboLifetime.DeleteAt(env.ExpiresAt, settings.GraceDays).ToLocalTime();
+        // Once expired, the date given is the one kept: the days of grace start at the notice of expiry, this one if it is the first.
+        var deleteAt = LaboLifetime.DeleteAt(env.ExpiresAt, due == LaboReminder.BeforeExpiry ? null : env.ExpiredNoticeAt ?? now, settings.GraceDays).ToLocalTime();
         var left = LaboLifetime.ExtensionsLeft(env.Extensions, settings.MaxExtensions);
         var hint = left > 0 ? F(Words.Of(left, Messages.Labo_Mail_Hint_Extend_One, Messages.Labo_Mail_Hint_Extend_Many), left, settings.ExtensionDays) : Messages.Labo_Mail_Hint_Request;
         return due switch
@@ -440,7 +449,7 @@ internal sealed partial class LaboService
             LaboReminder.BeforeExpiry => (F(Messages.Labo_Mail_BeforeExpiry_Subject, env.Name, env.ExpiresAt.ToLocalTime()),
                 string.Join("\n\n", F(Messages.Labo_Mail_BeforeExpiry_Body, env.Name, env.ModelName, env.ExpiresAt.ToLocalTime(), deleteAt), hint)),
             LaboReminder.Expired => (F(Messages.Labo_Mail_Expired_Subject, env.Name),
-                string.Join("\n\n", F(Messages.Labo_Mail_Expired_Body, env.Name, env.ModelName, deleteAt), hint)),
+                string.Join("\n\n", F(env.State == LaboState.Failed ? Messages.Labo_Mail_Expired_FailedBody : Messages.Labo_Mail_Expired_Body, env.Name, env.ModelName, deleteAt), hint)),
             _ => (F(Messages.Labo_Mail_BeforeDeletion_Subject, env.Name),
                 string.Join("\n\n", F(Messages.Labo_Mail_BeforeDeletion_Body, env.Name, env.ModelName, deleteAt), hint))
         };

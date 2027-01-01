@@ -50,7 +50,8 @@ public sealed class NodeBootIntegrationTests
         var diagnosis = (await read.Content.ReadFromJsonAsync<ApiResponse<HealthFixDto>>(ApiFactory.Json))!.Data!;
         var locked = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
         await _Client.ArmAsync(dc.Id);
-        var done = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var unseen = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var done = await _Client.PostAsJsonAsync(url, new HealthFixRequest { Shown = diagnosis.Shown }, ApiFactory.Json);
         var audit = (await _Client.GetFromJsonAsync<ApiResponse<AuditPage>>($"/api/audit?datacenterId={dc.Id}&action={AuditActions.NodeDiskClean}&pageSize=50",
             ApiFactory.Json))!.Data!;
         var after = await HealthAsync();
@@ -63,6 +64,7 @@ public sealed class NodeBootIntegrationTests
             Assert.That(point?.Items.Count, Is.GreaterThan(0), "un noyau à purger par ligne");
             Assert.That((diagnosis.Gesture, diagnosis.Blocker), Is.EqualTo((Messages.Sante_Fix_Kernels_Gesture, (string?)null)), diagnosis.Cause);
             Assert.That(locked.IsSuccessStatusCode, Is.False, "non armé : veto");
+            Assert.That(unseen.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "noyaux pas montrés : rien n'est purgé");
             Assert.That(done.StatusCode, Is.EqualTo(HttpStatusCode.OK), done.Content.ReadAsStringAsync().Result);
             Assert.That(audit.Items.Select(e => e.Success), Is.EqualTo(new[] { true }), "purge auditée 2360, une fois");
             Assert.That(after.Findings.Where(f => f.Check == HealthCheckIds.NodeBootSpace), Is.Empty, "point parti à la lecture suivante");

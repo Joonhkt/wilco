@@ -3,7 +3,10 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading.Channels;
+using Entities.Services;
 using Wilco.Api.Hubs;
+using Wilco.Api.Proxmox;
+using Wilco.Connecteur.Flux;
 using Wilco.Connecteur.Ssh;
 
 namespace Wilco.Api.Tests.Proxmox;
@@ -44,6 +47,49 @@ public sealed class NodeShellRelayPtyTests
             var (reason, _) = await NodeShellRelay.RunPtyAsync(server, new FakePty(), 1024, TimeSpan.FromSeconds(1), "inactif",
                 NeverAsync, TimeProvider.System, CancellationToken.None);
             Assert.That(reason, Is.EqualTo("inactif"));
+        }
+    }
+
+    // Terminal of a guest opened under a signature: at its end, the browser is closed with the reason.
+    [Test]
+    public async Task RunAsync_WhenTheSignatureEnds_ShouldCloseWithItsReason()
+    {
+        var (server, client, sockets) = await PairAsync();
+        var (proxmox, far, farSockets) = await PairAsync();
+        using (sockets)
+        using (farSockets)
+        {
+            var clock = new FiredTimer();
+            using var signed = new SocketSigne(proxmox, DateTimeOffset.UtcNow.AddHours(1), clock);
+            var run = NodeShellRelay.RunAsync(server, signed, "root@pam", "ticket", "refusé", null, NodeShellStartDetector.Started(), 1024, NeverAsync,
+                TimeProvider.System, CancellationToken.None);
+            await far.SendAsync("OK$ "u8.ToArray(), WebSocketMessageType.Binary, true, CancellationToken.None);
+            var buffer = new byte[256];
+            var shown = await client.ReceiveAsync(buffer, CancellationToken.None);
+            clock.Fire();
+            var closed = await client.ReceiveAsync(buffer, CancellationToken.None);
+            var (reason, success) = await run;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(shown.MessageType, Is.Not.EqualTo(WebSocketMessageType.Close));
+                Assert.That(closed.CloseStatusDescription, Is.EqualTo(WebSocketRelay.SignatureEndedReason));
+                Assert.That((reason, success), Is.EqualTo((WebSocketRelay.SignatureEndedReason, true)));
+            });
+        }
+    }
+
+    /// <summary>Clock whose only timer goes off when the test says so.</summary>
+    private sealed class FiredTimer : TimeProvider
+    {
+        private Action _Callback = () => { };
+
+        public void Fire() => _Callback();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _Callback = () => callback(state);
+            return Substitute.For<ITimer>();
         }
     }
 

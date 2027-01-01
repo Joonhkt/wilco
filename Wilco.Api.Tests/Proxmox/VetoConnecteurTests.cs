@@ -8,9 +8,11 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using Wilco.Api.Proxmox;
 using Wilco.Api.Services;
 using Wilco.Api.Tests.Support;
+using Wilco.Connecteur;
 using Wilco.Connecteur.Proxmox;
 using Wilco.Connecteur.Zone;
 using Wilco.Contrats;
@@ -66,7 +68,9 @@ public sealed class VetoConnecteurTests
             .ToList();
 
         // TransportDistant: reads of a production outside the stack as signed orders through the tunnel, without an HTTP client.
-        Assert.That(transports, Is.EquivalentTo(new[] { typeof(ConnecteurTransport), typeof(TransportDistant) }));
+        // PbsByModule: a PBS given to a module, asked through its tunnel; without a module, the transport that it was given.
+        Assert.That(transports, Is.EquivalentTo(new[] { typeof(ConnecteurTransport), typeof(TransportDistant), typeof(PbsByModule) }));
+        Assert.That(transports.Where(t => t.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).Any(f => IsHttp(f.FieldType))), Is.Empty);
     }
 
     // Invariant 2: a ProxmoxClient has no HttpClient.
@@ -163,6 +167,78 @@ public sealed class VetoConnecteurTests
         });
     }
 
+    // The exemption judges the form: a streamed body, sent in its place, is never exempt.
+    [Test]
+    public async Task ConnecteurLocal_WhenAnExemptWriteCarriesAStreamedBody_ShouldRequireArming()
+    {
+        using var zone = new Zone(this);
+        var datacenter = Known(zone, DatacenterProtection.Production);
+        using var scope = zone.Armement.Ouvrir(_User, datacenter);
+        EnveloppeSignee Backup() => zone.Sign(Zone.Order(datacenter, _User, scope.Id) with
+        {
+            Corps = new Ecriture(CibleEcriture.Pve, "POST", "nodes/n1/vzdump", [new("vmid", "100"), new("mode", "snapshot"), new("remove", "0")], 20)
+        });
+        HttpContent Body() => new FormUrlEncodedContent([new("all", "1"), new("mode", "stop")]);
+
+        var form = await zone.Connector.ExecuterAsync(Backup(), null, CancellationToken.None);
+        var streamed = await zone.Connector.ExecuterAsync(Backup(), Body, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(form.Statut, Is.EqualTo(StatutResultat.Ok), "sauvegarde d'une VM : sans armement");
+            Assert.That(streamed.Code, Is.EqualTo(CodesVeto.NonArme));
+            Assert.That(_Handler.Requests, Is.EqualTo(1));
+        });
+    }
+
+    // Host-level access: refused whatever the arming (accepted here for everything); the usual volumes keep passing.
+    [TestCase("POST", "nodes/n1/execute", "commands", "[]", false)]
+    [TestCase("POST", "nodes/n1/%65xecute/", null, null, false)]
+    [TestCase("POST", "nodes/n1/EXECUTE", null, null, false)]
+    [TestCase("POST", "nodes/n1/spiceshell", null, null, false)]
+    [TestCase("POST", "nodes/n1/qemu/100/spiceproxy", null, null, false)]
+    [TestCase("POST", "nodes/n1/lxc/100/spiceproxy", null, null, false)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config", "mp0", "/etc,mp=/mnt/etc", false)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config", "MP12", "mp=/mnt/etc,volume=/etc", false)]
+    [TestCase("POST", "nodes/n1/lxc", "rootfs", " /srv/ct", false)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config?mp0=%2Fetc%2Cmp%3D%2Fx", null, null, false)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config?a=1;%6Dp0=%2Fetc", null, null, false)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "ide2", "cdrom,media=cdrom", false)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "cdrom", "CDROM", false)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "scsi1", "media=cdrom,file=/dev/sr0", false)]
+    [TestCase("POST", "nodes/n1/qemu", "sata0", "/dev/sda", false)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config", "mp0", "local-lvm:vm-100-disk-1,mp=/data,backup=1", true)]
+    [TestCase("PUT", "nodes/n1/lxc/100/config", "rootfs", "volume=local-lvm:vm-100-disk-0,size=8G", true)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "ide2", "local:iso/debian.iso,media=cdrom", true)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "ide2", "none,media=cdrom", true)]
+    [TestCase("PUT", "nodes/n1/qemu/100/config", "description", "/dev/sr0, cdrom", true)]
+    [TestCase("DELETE", "pools/execute", null, null, true)]
+    public async Task EcritureAsync_WhenWriteReachesTheHost_ShouldRefuseEvenArmed(string method, string path, string? key, string? value, bool accepted)
+    {
+        KeyValuePair<string, string?>[] form = key is null ? [] : [new(key, "local-lvm:1"), new(key, value)];
+
+        var refusal = await ArmedVeto().EcritureAsync(AnyOrder(), new ProxmoxWrite(new HttpMethod(method), path, form), CancellationToken.None);
+
+        Assert.That(refusal?.Code, Is.EqualTo(accepted ? null : CodesVeto.HorsCatalogue));
+    }
+
+    // A streamed body (form, JSON) cannot be judged field by field: never to a guest; a file upload to a storage keeps passing.
+    [TestCase("nodes/n1/lxc/100/config", CodesVeto.HorsCatalogue)]
+    [TestCase("nodes/n1/qemu", CodesVeto.HorsCatalogue)]
+    [TestCase("nodes/n1/storage/local/upload", null)]
+    public async Task ExecuterAsync_WhenAStreamedBodyTargetsAGuest_ShouldRefuseEvenArmed(string path, string? expected)
+    {
+        using var zone = new Zone(this);
+        var datacenter = Known(zone, DatacenterProtection.Production);
+        _Arming.Arm(_User.Id, datacenter);
+        using var scope = zone.Armement.Ouvrir(_User, datacenter);
+
+        var result = await zone.Connector.ExecuterAsync(zone.Sign(Zone.Order(datacenter, _User, scope.Id, path)),
+            () => new StringContent("{\"mp0\":\"/etc,mp=/x\"}", System.Text.Encoding.UTF8, "application/json"), CancellationToken.None);
+
+        Assert.That(result.Code, Is.EqualTo(expected));
+    }
+
     // Invariant 4 (and 3): an order signed by another key, or replayed, does not go out.
     [Test]
     public async Task ConnecteurLocal_WhenTheOrderIsForgedOrReplayed_ShouldRefuseIt()
@@ -188,11 +264,12 @@ public sealed class VetoConnecteurTests
         });
     }
 
-    // "Console in production: daily passkey" enabled, the console of a production VM is no longer exempt.
+    // Production armed by passkey, consoles included: the console of a production VM is no longer exempt.
     [Test]
-    public async Task CreateWriter_WhenConsoleDailyPasskeyIsOn_ShouldRequireArmingForAProductionConsole()
+    public async Task CreateWriter_WhenConsolesAreSigned_ShouldRequireArmingForAProductionConsole()
     {
-        _Settings.GetBoolean(ZoneSettings.ConsoleDailyPasskey).Returns(true);
+        _Settings.GetBoolean(ZoneSettings.ProductionPasskey).Returns(true);
+        _Settings.GetBoolean(ZoneSettings.ConsolePasskey).Returns(true);
         using var factory = Factory();
         var datacenter = TestData.Datacenter(protection: DatacenterProtection.Production);
         _Datacenters.GetAsync(datacenter.Id, Arg.Any<CancellationToken>()).Returns(datacenter);
@@ -200,7 +277,7 @@ public sealed class VetoConnecteurTests
 
         var error = await Assert.ThrowsAsync<ApiException>(async () =>
             await writer.PostAsync("nodes/n1/qemu/100/vncproxy", new Dictionary<string, string?> { ["websocket"] = "1" }));
-        await writer.PostAsync("nodes/n1/vzdump", new Dictionary<string, string?> { ["vmid"] = "100", ["storage"] = "pbs", ["mode"] = "snapshot" });
+        await writer.PostAsync("nodes/n1/vzdump", new Dictionary<string, string?> { ["vmid"] = "100", ["storage"] = "pbs", ["mode"] = "snapshot", ["remove"] = "0" });
 
         Assert.Multiple(() =>
         {
@@ -217,7 +294,7 @@ public sealed class VetoConnecteurTests
         var datacenter = TestData.Datacenter(protection: DatacenterProtection.Production);
         _Datacenters.GetAsync(datacenter.Id, Arg.Any<CancellationToken>()).Returns(datacenter);
 
-        var error = await Assert.ThrowsAsync<ApiException>(async () => await factory.EnsureArmedAsync(datacenter, _User, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<ApiException>(async () => await factory.EnsureArmedAsync(datacenter, _User, null, CancellationToken.None));
         var ssh = await Assert.ThrowsAsync<ApiException>(async () =>
             await factory.EnsureNodeCommandArmedAsync(datacenter, _User, NodeSshCommand.PkgUpdate, CancellationToken.None));
 
@@ -264,6 +341,7 @@ public sealed class VetoConnecteurTests
     [TestCase("access/acl?exact=1")]
     [TestCase("access/acl/x")]
     [TestCase("access/users?full=1&enabled=0")]
+    [TestCase("access/users?full=1;enabled=0")]
     [TestCase("access/permissions?path=/vms&userid=x@pve&autre=1")]
     [TestCase("access/tfa?userid=x@pve")]
     [TestCase("access/roles")]
@@ -337,6 +415,16 @@ public sealed class VetoConnecteurTests
         _Datacenters.GetAsync(datacenter.Id, Arg.Any<CancellationToken>()).Returns(datacenter);
         zone.Connector.Ouvrir(ProxmoxConnection.From(datacenter));
         return datacenter;
+    }
+
+    private static Ordre AnyOrder() => Zone.Order(TestData.Datacenter(), _User, "scope");
+
+    /// <summary>Veto whose arming accepts everything.</summary>
+    private static Veto ArmedVeto()
+    {
+        var arming = Substitute.For<IArmementZone>();
+        arming.VerifierAsync(Arg.Any<Ordre>(), Arg.Any<ProxmoxWrite?>(), Arg.Any<CancellationToken>()).Returns((RefusArmement?)null);
+        return new Veto(null!, arming, Substitute.For<IConnecteurSettings>(), NullLogger.Instance);
     }
 
     private static bool IsHttp(Type type) => typeof(HttpClient).IsAssignableFrom(type) || typeof(HttpMessageHandler).IsAssignableFrom(type);

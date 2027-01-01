@@ -8,7 +8,7 @@ namespace Entities.Services;
 ///     Command suggested by the AI, pure core: where it runs (<see cref="Where" />), whether it can be typed into a terminal
 ///     without being run (<see cref="CanType" />: no control character, so never an Enter), and whether it is a read that "Run"
 ///     accepts (<see cref="ReadOnlyTokens" />: strict allowlist, every word checked, no shell operator). The node script
-///     ("run-readonly", <see cref="NodeSshRules.AiReadOnlyCommands" />) repeats exactly the same checks before running anything.
+///     ("run-readonly") repeats exactly the same checks before running anything.
 /// </summary>
 public static partial class AiCommandRules
 {

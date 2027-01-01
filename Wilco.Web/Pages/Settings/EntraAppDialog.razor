@@ -329,7 +329,8 @@
         _SignInSeen = _State?.SignIn is not null;
         var all = (await _Api.GetDatacentersAsync()).Data ?? [];
         var dc = ProductionArmingRules.ToArm(all, d => d.Protection).FirstOrDefault();
-        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("application « {0} », une fois", _State?.ExpectedName ?? AppIdentity.Name));
+        _Target = dc is null ? null : new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), T("application « {0} », une fois", _State?.ExpectedName ?? AppIdentity.Name),
+            Passkey: PasskeyPlan.ForAudit(AuditActions.SignInMethod));
         StateHasChanged();
         await _Dialog.ShowAsync();
         if (_TargetCard is not null)

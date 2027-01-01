@@ -229,9 +229,12 @@ internal sealed class GuestServicesService(
                         reads.TryRemove(gone, out _);
                 }
 
-                // Between two full readings: the VMs that appeared, and those still unreadable after the retry delay.
+                // Between two full readings: the VMs that appeared, those whose address changed since (their web links would lead
+                // nowhere until the next full reading), and those still unreadable after the retry delay.
+                var (addresses, addressesAt) = (Addresses(datacenter.Id), network.LatestStart(datacenter.Id));
                 var retryBefore = retryNow ? DateTimeOffset.MaxValue : time.GetUtcNow() - TimeSpan.FromMinutes(Math.Max(5, settings.GetInteger(ServicesSettings.RetryMinutes)));
-                plans.AddRange(running.Where(g => !onlyNew || Raw(datacenter.Id, g.VmId) is not { } read || (read.Error is not null && read.ReadAt < retryBefore))
+                plans.AddRange(running.Where(g => !onlyNew || Raw(datacenter.Id, g.VmId) is not { } read || (read.Error is not null && read.ReadAt < retryBefore)
+                                                || (read.Error is null && GuestServiceRules.AddressChanged(read.Address, read.ReadAt, addresses.GetValueOrDefault(g.VmId) ?? [], addressesAt)))
                     .GroupBy(g => g.Node, StringComparer.Ordinal)
                     .Select(n => (datacenter, n.Key, n.OrderBy(g => g.VmId).ToList())));
 
@@ -315,6 +318,20 @@ internal sealed class GuestServicesService(
     private Dictionary<int, IReadOnlyList<string>> Addresses(string datacenterId) =>
         network.LatestGuestIps(datacenterId).GroupBy(g => g.VmId).ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.SelectMany(x => x.Ips)]);
 
+    /// <summary>Addresses of a VM asked to itself; none if it does not give them: its services are kept, without links.</summary>
+    private async Task<IReadOnlyList<string>> OwnAddressesAsync(string datacenterId, int vmId, CancellationToken ct)
+    {
+        try
+        {
+            return [.. (await guests.GetAddressesAsync(datacenterId, vmId, ct)).Select(a => a.Address)];
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException)
+        {
+            logger.LogDebug("Adresses de la VM {VmId} non lues : {Message}", vmId, ex.Message);
+            return [];
+        }
+    }
+
     /// <summary>Uptime Kuma probes (name, address); none if Uptime Kuma is not configured or unreadable.</summary>
     private async Task<IReadOnlyList<(string Name, string? Url)>> MonitorsAsync(CancellationToken ct)
     {
@@ -326,6 +343,34 @@ internal sealed class GuestServicesService(
         {
             logger.LogDebug("Services : sondes Uptime Kuma illisibles ({Message})", ex.Message);
             return [];
+        }
+    }
+
+    /// <summary>One "listen" on a node: what was read, the reason of a failure, and whether the output went past the limit.</summary>
+    private async Task<(IReadOnlyList<GuestListenRead> Reads, LocalText? Error, bool TooLarge)> ListenAsync(DatacenterRecord datacenter, string node,
+        IReadOnlyList<GuestSummary> guests, CancellationToken ct)
+    {
+        if (NodeSshRules.ListenArgument([.. guests.Select(g => g.VmId)]) is not { } argument)
+            return ([], null, false);
+        var lines = new List<string>();
+        Task Keep(IReadOnlyList<string> received)
+        {
+            lock (lines)
+                lines.AddRange(received);
+            return Task.CompletedTask;
+        }
+
+        try
+        {
+            var run = await ssh.RunAsync(datacenter, node, NodeSshCommand.Listen, AppUser.System, Keep, ct, argument);
+            if (!run.Success)
+                return ([], run.ErrorText ?? (run.Error is { } error ? error : new LocalText(() => Messages.Services_Unreadable)), run.OutputTooLarge);
+            lock (lines)
+                return (GuestListenParser.Parse(string.Join('\n', lines)), null, false);
+        }
+        catch (ApiException ex)
+        {
+            return ([], ex.Message, false);
         }
     }
 
@@ -343,42 +388,48 @@ internal sealed class GuestServicesService(
                 : !joined.ContainsKey(node) ? LocalText.Format(() => Messages.NodeSsh_NotJoined, node)
                 : null;
             IReadOnlyList<GuestListenRead> reads = [];
-            if (error is null && NodeSshRules.ListenArgument([.. chunk.Select(g => g.VmId)]) is { } argument)
+            var alone = new Dictionary<int, LocalText>();
+            if (error is null)
             {
-                var lines = new List<string>();
-                Task Keep(IReadOnlyList<string> received)
+                (reads, error, var tooLarge) = await ListenAsync(datacenter, node, chunk, ct);
+                // One VM that writes without end must not hide the others of its group: each one is read alone.
+                if (tooLarge && chunk.Length > 1)
                 {
-                    lock (lines)
-                        lines.AddRange(received);
-                    return Task.CompletedTask;
-                }
+                    error = null;
+                    var each = new List<GuestListenRead>();
+                    foreach (var guest in chunk)
+                    {
+                        var (read, failure, _) = await ListenAsync(datacenter, node, [guest], ct);
+                        each.AddRange(read);
+                        if (failure is not null)
+                            alone[guest.VmId] = failure;
+                    }
 
-                try
-                {
-                    var run = await ssh.RunAsync(datacenter, node, NodeSshCommand.Listen, AppUser.System, Keep, ct, argument);
-                    lock (lines)
-                        reads = run.Success ? GuestListenParser.Parse(string.Join('\n', lines)) : [];
-                    error = run.Success ? null : run.ErrorText ?? (run.Error is { } runError ? runError : new LocalText(() => Messages.Services_Unreadable));
-                }
-                catch (ApiException ex)
-                {
-                    error = ex.Message;
+                    reads = each;
                 }
             }
 
             foreach (var guest in chunk)
             {
+                var unread = error ?? alone.GetValueOrDefault(guest.VmId);
                 var ips = addresses.GetValueOrDefault(guest.VmId) ?? [];
                 var address = GuestServiceRules.ServiceAddress(ips);
                 var read = reads.FirstOrDefault(r => r.VmId == guest.VmId);
                 if (read?.Failure == GuestListenFailure.Absent)
                     continue;
-                if (error is not null || read is null || read.Failure != GuestListenFailure.None)
+                if (unread is not null || read is null || read.Failure != GuestListenFailure.None)
                 {
-                    var reason = error ?? new LocalText(() => Failure(read?.Failure));
+                    var reason = unread ?? new LocalText(() => Failure(read?.Failure));
                     Store(datacenter.Id, guest, address ?? "", error: reason.ToString(), errorTexts: reason.InEachLanguage());
                     software.Record(new GuestSoftwareRecord(datacenter.Id, guest.VmId, guest.Name, null, null, [], new HashSet<int>(), time.GetUtcNow(), reason.ToString(), Type: guest.Type));
                     continue;
+                }
+
+                // Not in the Network report yet (datacenter just added, new VM): its address is asked now, with its services.
+                if (!addresses.ContainsKey(guest.VmId))
+                {
+                    ips = await OwnAddressesAsync(datacenter.Id, guest.VmId, ct);
+                    address = GuestServiceRules.ServiceAddress(ips);
                 }
 
                 var described = GuestServiceRules.Describe(address, read.Listeners, GuestServiceRules.PublicAddress(ips));
@@ -585,7 +636,8 @@ internal sealed class GuestServicesService(
 
 /// <summary>
 ///     Services reading in the background: all VMs one minute after startup (Network report read), then at the Settings interval
-///     (24 h by default); in between, every minute, only the VMs that appeared are read, and the unreadable ones after the retry delay.
+///     (24 h by default); in between, every minute, only the VMs that appeared or whose address changed are read, and the unreadable ones after
+///     the retry delay.
 /// </summary>
 internal sealed class GuestServicesScheduler(IGuestServicesService services, IJobRunner jobs, ISettingsService settings, TimeProvider time,
     ILogger<GuestServicesScheduler> logger) : BackgroundService

@@ -5,6 +5,7 @@ using Entities.Resources;
 using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -15,6 +16,8 @@ internal sealed partial class DockerService
     public async Task<DockerDiskDto> DiskAsync(string datacenterId, int vmId, CancellationToken ct)
     {
         var (_, row, vm) = await HostAsync(datacenterId, vmId, ct);
+        if (await FromModuleAsync(row, null, module => module.DiskAsync(ct), ct) is var (read, error))
+            return read ?? new DockerDiskDto { Error = error };
         var run = await ExecuteAsync(row, vm, DockerCommands.DiskUsage(), null, null, ct);
         if (run.Error is not null)
             return new DockerDiskDto { Error = run.Error };
@@ -26,7 +29,7 @@ internal sealed partial class DockerService
         var (datacenter, row, vm) = await HostAsync(datacenterId, vmId, ct);
         EnsureWritable(row, vm);
         var title = F(Messages.Docker_Job_Clean, vm);
-        await EnsureArmedAsync(datacenter, row, vm, title, AuditActions.DockerClean, user, ct);
+        var ready = await ReadyAsync(datacenter, row, vm, title, AuditActions.DockerClean, RecordUse.Change, user, module => [module.Clean()], ct);
         var command = DockerCommands.Prune();
         var repair = await RepairForAsync(datacenter, row, user, ct);
         var step = new JobStep(title, async (context, token) =>
@@ -35,7 +38,7 @@ internal sealed partial class DockerService
             long? freed = null;
             try
             {
-                var (run, bounded) = await BoundedAsync(row, vm, command, title, context.AppendOutputAsync, token, repair);
+                var (run, bounded) = await BoundedAsync(datacenter, row, vm, command, ready?.Orders[0], title, user, context, token, repair);
                 failure = bounded;
                 freed = run is null ? null : DockerOutput.Reclaimed(run.Output);
             }
@@ -54,6 +57,6 @@ internal sealed partial class DockerService
             await context.ReportAsync(freed is { } done ? F(Messages.Docker_Step_CleanFreed, DisplayFormat.DecimalBytes(done)) : Messages.Docker_Step_Clean);
             return null;
         });
-        return await jobs.StartAsync(ToolIds.DockerClean, title, datacenter, user, [step], 1, DockerRules.HostUrl(datacenter.Id, vmId));
+        return await StartJobAsync(ToolIds.DockerClean, title, datacenter, vmId, user, [step], ready?.IsSigned == true);
     }
 }

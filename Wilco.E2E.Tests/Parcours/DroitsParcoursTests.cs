@@ -7,7 +7,7 @@ using static Microsoft.Playwright.Assertions;
 namespace Wilco.E2E.Tests.Parcours;
 
 /// <summary>
-///     Journey 5: an account limited to one datacenter. The admin creates an object group (qprod1 only), a role that only reads the infrastructure
+///     Journey 5: an account limited to one datacenter. The admin creates an object group (main datacenter only), a role that only reads the infrastructure
 ///     and a permission group that receives this role on the object group; the stack is restarted with this single group as development
 ///     identity (variable <c>WILCO_E2E_PILE</c>: the stack script, which accepts <c>restart-e2e [rôles]</c> and keeps the database).
 ///     Without this variable, the test is skipped. At the end, the stack starts again as admin and everything the test created is deleted.
@@ -24,8 +24,7 @@ public sealed class DroitsParcoursTests : ParcoursTest
         var pile = Environment.GetEnvironmentVariable("WILCO_E2E_PILE");
         if (string.IsNullOrEmpty(pile) || !File.Exists(pile))
             Assert.Ignore("WILCO_E2E_PILE (script de la pile avec « restart-e2e ») absent : relance en compte limité impossible.");
-        var dc1 = await DatacenterIdAsync("qprod1");
-        var dc2 = await DatacenterIdAsync("qprod2");
+        var (first, second) = (await Support.StackApi.MainAsync(), await Support.StackApi.SecondAsync());
         var me = (await Http.GetFromJsonAsync<JsonElement>("me/access")).GetProperty("data");
         if (!me.GetProperty("profiles").EnumerateArray().Any(p => p.GetString() == "AdminInfra"))
             Assert.Ignore("pile lancée sans les droits d'admin : relancer par « pile.sh restart-e2e ».");
@@ -38,11 +37,11 @@ public sealed class DroitsParcoursTests : ParcoursTest
         {
             // The admin sees both datacenters: in the Inventory and among the tasks.
             await GotoAsync("/inventory");
-            await Expect(Page.GetByText("qprod2", new() { Exact = true }).First).ToBeAttachedAsync(new() { Timeout = 30_000 });
-            Assert.That(await TaskDatacentersAsync(), Does.Contain("qprod2").And.Contain("qprod1"), "l'admin voit les tâches des deux datacenters");
+            await Expect(Page.GetByText(second.Name, new() { Exact = true }).First).ToBeAttachedAsync(new() { Timeout = 30_000 });
+            Assert.That(await TaskDatacentersAsync(), Does.Contain(second.Name).And.Contain(first.Name), "l'admin voit les tâches des deux datacenters");
 
-            // Rights (through the API): object group of qprod1 only, "See the infrastructure" role, linked group, assignment.
-            objectGroup = await CreateAsync("rights/objects/groups", new { name = "e2e-p5-" + suffix, members = new[] { new { type = 1, id = dc1 } } });
+            // Rights (through the API): object group of main datacenter only, "See the infrastructure" role, linked group, assignment.
+            objectGroup = await CreateAsync("rights/objects/groups", new { name = "e2e-p5-" + suffix, members = new[] { new { type = 1, id = first.Id } } });
             role = await CreateAsync("rights/roles", new { name = "e2e-p5-" + suffix, description = "", functions = ReadInfrastructure });
             rightsGroup = await CreateAsync("rights/groups", new { name = "e2e-p5-" + suffix, description = "", entraGroupId = entra });
             using var granted = await Http.PostAsJsonAsync("rights/assignments", new { principalType = 1, principalId = rightsGroup, profile = role, scopeType = 6, scopeId = objectGroup });
@@ -54,27 +53,27 @@ public sealed class DroitsParcoursTests : ParcoursTest
             var ignored = ConsoleErrors.Count;
             await RestartAsync(pile, entra);
 
-            // Page 1: Inventory, only the VMs of qprod1.
+            // Page 1: Inventory, only the VMs of the main datacenter.
             await GotoAsync("/inventory");
             var main = Page.Locator("main");
             await Expect(Page.GetByText("dev-web-01").First).ToBeVisibleAsync(new() { Timeout = 30_000 });
-            await Expect(main).ToContainTextAsync("qprod1");
-            await Expect(main).Not.ToContainTextAsync("qprod2");
+            await Expect(main).ToContainTextAsync(first.Name);
+            await Expect(main).Not.ToContainTextAsync(second.Name);
 
-            // Page 2: page of a VM of qprod2, not found (no refusal that says more).
-            await GotoAsync($"/datacenters/{dc2}/vms/101");
+            // Page 2: page of a VM of the other datacenter, not found (no refusal that says more).
+            await GotoAsync($"/datacenters/{second.Id}/vms/101");
             await Expect(Page.GetByText("Page introuvable.")).ToBeVisibleAsync();
             await Expect(Page.GetByRole(AriaRole.Heading, new() { Name = "dev-web-01" })).ToHaveCountAsync(0);
 
-            // Page 3: Tasks, those of qprod1 only (page and API).
+            // Page 3: Tasks, those of main datacenter only (page and API).
             await GotoAsync("/tasks?tab=proxmox");
             await Expect(main.GetByRole(AriaRole.Row).Nth(1)).ToBeVisibleAsync(new() { Timeout = 30_000 });
-            await Expect(main).Not.ToContainTextAsync("qprod2");
+            await Expect(main).Not.ToContainTextAsync(second.Name);
             var seen = await TaskDatacentersAsync();
             Assert.Multiple(() =>
             {
-                Assert.That(seen, Does.Contain("qprod1"));
-                Assert.That(seen, Does.Not.Contain("qprod2"), "aucune tâche de qprod2");
+                Assert.That(seen, Does.Contain(first.Name));
+                Assert.That(seen, Does.Not.Contain(second.Name), "aucune tâche de l'autre datacenter");
                 Assert.That(ConsoleErrors.Skip(ignored), Is.Empty, "erreurs de la console : " + string.Join(" | ", ConsoleErrors.Skip(ignored)));
             });
         }

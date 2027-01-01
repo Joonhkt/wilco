@@ -1,15 +1,13 @@
-@inject IProxmoxApiClient _Api
-@inject GuestActionRunner _Runner
-@inject AccessState _Access
+@inherits GuestPanelForm
 
 @*
     "Boot order" window (VM page › Resources): the disks, drives and network cards of the VM as a list,
     dragged by their handle or moved up and down with the arrows; unticking removes the item from the order (it is no longer tried). Without a
     cloud-init drive, the window says so and offers to add one (no. 98, its own window). Target and arming at the bottom, a single window.
 *@
-<DetailDialog @ref="_Dialog" Title="@(T("Périphériques de démarrage · {0}", Guest.Summary.Name))" CssClass="vm-dialog" CloseLabel="@T("Annuler")">
+<DetailDialog @ref="_Dialog" Title="@(T("Périphériques de démarrage · {0}", Guest.Summary.Name))" CssClass="vm-dialog" OnClose="OnClosed" CloseLabel="@T("Annuler")">
     <ChildContent>
-        <ul class="bod-list" aria-label="@T("Ordre de démarrage")" ondragstart="event.dataTransfer && event.dataTransfer.setData('text/plain', '')">
+        <ul class="bod-list" aria-label="@T("Ordre de démarrage")" data-drag-items>
             @for (var i = 0; i < _Rows.Count; i++)
             {
                 var index = i;
@@ -48,7 +46,7 @@
         }
 
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.BootOrder))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.BootOrder))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
         <span class="vm-dialog-hint">@(Guest.Summary.IsRunning ? T("VM en marche : l'ordre sera appliqué au prochain démarrage.") : T("VM arrêtée"))</span>
@@ -63,35 +61,19 @@
 @code {
     private sealed record Row(BootItem Item, bool Enabled);
 
-    private DetailDialog? _Dialog;
-    private ErrorDetail? _ActionError;
-    private OperationTargetCard? _TargetCard;
     private List<Row> _Rows = [];
     private IReadOnlyList<string> _Initial = [];
+    private string? _ShownConfig;
     private int? _Drag;
     private int? _DragOver;
-    private bool _Busy;
-    private bool _Ready;
 
-    [Parameter, EditorRequired]
-    public GuestDetailDto Guest { get; set; } = null!;
-
-    [Parameter, EditorRequired]
-    public DatacenterRef Datacenter { get; set; } = null!;
-
-    [Parameter]
-    public bool Locked { get; set; }
-
-    [Parameter]
-    public EventCallback OnChanged { get; set; }
-
-    /// <summary>"Add a drive": the cloud-init drive window (no. 98), opened by the page; without a delegate, no button.</summary>
+    /// <summary>"Add a drive": the cloud-init drive form (no. 98), unfolded instead of this one; without a delegate, no button.</summary>
     [Parameter]
     public EventCallback OnAddCloudInit { get; set; }
 
     private IReadOnlyList<string> Order => [.. _Rows.Where(r => r.Enabled).Select(r => r.Item.Key)];
 
-    private bool CanSave => Order.Count > 0 && !Order.SequenceEqual(_Initial, StringComparer.Ordinal) && !_Busy && !Locked && !_Access.IsViewingAs && _Ready;
+    private bool CanSave => CanAct && Order.Count > 0 && !Order.SequenceEqual(_Initial, StringComparer.Ordinal);
 
     private int RankOf(int index) => _Rows.Take(index + 1).Count(r => r.Enabled);
 
@@ -111,17 +93,10 @@
         _ => item.Disk is { } disk ? string.Join(" · ", new[] { disk.Storage, disk.SizeBytes is { } size ? DisplayFormat.Bytes(size) : disk.Size }.Where(p => !string.IsNullOrEmpty(p))) : ""
     };
 
-    public async Task ShowAsync()
+    protected override void OnInitialized()
     {
-        _Busy = false;
         _Rows = [.. BootOrderRules.Items(Guest.BootOrder, Guest.Disks, Guest.Networks).Select(i => new Row(i, i.Enabled))];
-        _Initial = Order;
-        (_Drag, _DragOver, _Busy, _ActionError) = (null, null, false, null);
-        StateHasChanged();
-        if (_Dialog is not null)
-            await _Dialog.ShowAsync();
-        if (_TargetCard is not null)
-            await _TargetCard.ResetAsync();
+        (_Initial, _ShownConfig) = (Order, Guest.ConfigVersion);
     }
 
     private void Toggle(int index, bool on) => _Rows[index] = _Rows[index] with { Enabled = on };
@@ -151,21 +126,10 @@
 
     private async Task SaveAsync()
     {
-        if (_Busy)
-            return;
-
         if (!CanSave)
             return;
         var g = Guest.Summary;
-        _Busy = true;
-        _ActionError = null;
-        var request = new BootOrderRequest { Order = Order };
-        var result = await _Runner.RunInFormAsync(() => _Api.SetBootOrderAsync(Datacenter.Id, g.VmId, request), T("Ordre de démarrage — {0}", g.Name), onError: error => _ActionError = error);
-        _Busy = false;
-        if (result is null)
-            return;
-        if (_Dialog is not null)
-            await _Dialog.CloseAsync();
-        await OnChanged.InvokeAsync();
+        var request = new BootOrderRequest { Order = Order, ShownConfig = _ShownConfig };
+        await SendAsync(() => _Runner.RunInFormAsync(() => _Api.SetBootOrderAsync(Datacenter.Id, g.VmId, request), T("Ordre de démarrage — {0}", g.Name), onError: Refused));
     }
 }

@@ -194,6 +194,8 @@ internal sealed class CorosyncLinkFix(IInventoryService inventory, IProxmoxClien
             throw ApiException.InvalidState(blocker);
         if (plan is not { Datacenter: { } datacenter, Proposal: { } proposal, Edit: { } edit, Writer: { } writer })
             throw ApiException.InvalidState(Messages.Sante_Fix_Corosync_EditRefused);
+        // No choice sent back (or an unreadable one) gives the first network: never written without having been shown.
+        HealthFixShown.Ensure(context, plan.Diagnosis);
 
         var details = F(Messages.Sante_Fix_Corosync_Audit, plan.Link, proposal.Network, string.Join(", ", proposal.Addresses.Select(a => $"{a.Key} {a.Value}")),
             edit.OldVersion, edit.NewVersion);

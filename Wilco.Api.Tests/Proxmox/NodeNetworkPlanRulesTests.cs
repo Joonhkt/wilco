@@ -144,4 +144,45 @@ public sealed class NodeNetworkPlanRulesTests
             Assert.That(NodeSshRules.NetPlanInput(plan.Lines), Is.Not.Null, "toutes les lignes passent le contrôle du script");
         });
     }
+
+    [Test]
+    public void Plan_WhenABridgeToChangeHasAFixedIpv6Address_ShouldSendItAgain()
+    {
+        var host = Read("""
+            [{"iface":"eno1","type":"eth"},{"iface":"eno2","type":"eth"},{"iface":"eno3","type":"eth"},
+             {"iface":"vmbr0","type":"bridge","bridge_ports":"eno1","cidr":"10.0.100.14/24","cidr6":"fd00::14/64","gateway6":"fd00::1"}]
+            """);
+
+        var plan = Plan(host);
+
+        Assert.That(plan.Blocked, Is.Null);
+        Assert.That(plan.Lines.Select(Line).Where(l => l.StartsWith("update vmbr0 ", StringComparison.Ordinal)), Is.Not.Empty.And.All.EndsWith("cidr=10.0.100.14/24 cidr6=fd00::14/64"));
+        Assert.That(NodeSshRules.NetPlanInput(plan.Lines), Does.Contain("cidr6=fd00::14/64"));
+    }
+
+    [TestCase(""" "method6":"auto" """)]
+    [TestCase(""" "method6":"dhcp" """)]
+    public void Plan_WhenABridgeToChangeHasAnAutomaticIpv6Address_ShouldSendNothingAndNameIt(string address)
+    {
+        var host = Read($$"""
+            [{"iface":"eno1","type":"eth"},{"iface":"eno2","type":"eth"},{"iface":"eno3","type":"eth"},
+             {"iface":"vmbr0","type":"bridge","bridge_ports":"eno1","cidr":"10.0.100.14/24",{{address}}}]
+            """);
+
+        var plan = Plan(host);
+
+        Assert.That(plan.Lines, Is.Empty);
+        Assert.That(plan.Blocked, Does.Contain("vmbr0").And.Contain("IPv6").And.Contain("pve4"));
+    }
+
+    [Test]
+    public void Plan_WhenTheIpv6AddressIsOnAnUntouchedInterface_ShouldNotBlock()
+    {
+        var host = Read("""
+            [{"iface":"eno1","type":"eth"},{"iface":"eno2","type":"eth"},{"iface":"eno3","type":"eth"},
+             {"iface":"vmbr0","type":"bridge","bridge_ports":"eno1","cidr":"10.0.100.14/24"},{"iface":"vmbr9","type":"bridge","cidr6":"fd00::14/64"}]
+            """);
+
+        Assert.That(Plan(host).Blocked, Is.Null);
+    }
 }

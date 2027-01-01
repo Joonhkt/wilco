@@ -46,8 +46,8 @@ public static partial class TokenArmingRules
     private static string? SDockerCapability(string gesture) => gesture switch
     {
         DockerBulkPower => Capabilities.VmPower,
-        DockerUpdate or DockerRemove or DockerBulkChange or DockerRevert or DockerClean or DockerStackCopy => Capabilities.VmConfig,
-        DockerStackCreate or DockerFiles or DockerApply => Capabilities.VmCommand,
+        DockerUpdate or DockerRemove or DockerBulkChange or DockerRevert or DockerClean => Capabilities.VmConfig,
+        DockerStackCreate or DockerFiles or DockerApply or DockerStackCopy => Capabilities.VmCommand,
         DatacenterEdit => Capabilities.Datacenters,
         _ => null
     };

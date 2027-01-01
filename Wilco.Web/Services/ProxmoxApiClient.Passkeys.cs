@@ -26,6 +26,9 @@ public sealed partial class ProxmoxApiClient
     public Task<ApiResponse<PasskeyDto>> PasskeyCountersignAsync(PasskeyResponseRequest request, CancellationToken ct = default) =>
         PostAsync<PasskeyDto>("/me/passkeys/countersign", request, ct);
 
+    public Task<ApiResponse<PasskeyChallengeDto>> PasskeyProtectionChallengeAsync(string datacenterId, CancellationToken ct = default) =>
+        PostAsync<PasskeyChallengeDto>($"/datacenters/{E(datacenterId)}/protection/challenge", new { }, ct);
+
     public Task<ApiResponse<PasskeyChallengeDto>> PasskeyArmChallengeAsync(string datacenterId, PasskeyScopeRequest scope, CancellationToken ct = default) =>
         PostAsync<PasskeyChallengeDto>($"/datacenters/{E(datacenterId)}/arming/passkey/challenge", scope, ct);
 
@@ -34,4 +37,22 @@ public sealed partial class ProxmoxApiClient
 
     public Task<ApiResponse<ArmingStatusDto>> PasskeyArmAsync(string datacenterId, PasskeyResponseRequest request, CancellationToken ct = default) =>
         PostAsync<ArmingStatusDto>($"/datacenters/{E(datacenterId)}/arming/passkey", request, ct);
+
+    public Task<ApiResponse<PasskeyChallengeDto>> PasskeyConsoleChallengeAsync(string datacenterId, int vmId, ConsolePasskeyRequest request, CancellationToken ct = default) =>
+        PostAsync<PasskeyChallengeDto>($"/datacenters/{E(datacenterId)}/guests/{vmId}/console/passkey/challenge", request, ct);
+
+    public Task<ApiResponse<PasskeyOpeningDto>> PasskeyConsoleAsync(string datacenterId, int vmId, PasskeyResponseRequest request, CancellationToken ct = default) =>
+        PostAsync<PasskeyOpeningDto>($"/datacenters/{E(datacenterId)}/guests/{vmId}/console/passkey", request, ct);
+
+    public Task<ApiResponse<PasskeyChallengeDto>> PasskeyClientConsoleChallengeAsync(string code, int vmId, CancellationToken ct = default) =>
+        PostAsync<PasskeyChallengeDto>($"/clients/{E(code)}/vms/{vmId}/console/passkey/challenge", new { }, ct);
+
+    public Task<ApiResponse<PasskeyOpeningDto>> PasskeyClientConsoleAsync(string code, int vmId, PasskeyResponseRequest request, CancellationToken ct = default) =>
+        PostAsync<PasskeyOpeningDto>($"/clients/{E(code)}/vms/{vmId}/console/passkey", request, ct);
+
+    public Task<ApiResponse<PasskeyChallengeDto>> PasskeyBackupFilesChallengeAsync(string datacenterId, int vmId, BackupFilesPasskeyRequest request, CancellationToken ct = default) =>
+        PostAsync<PasskeyChallengeDto>($"/datacenters/{E(datacenterId)}/guests/{vmId}/backup-files/passkey/challenge", request, ct);
+
+    public Task<ApiResponse<PasskeyOpeningDto>> PasskeyBackupFilesAsync(string datacenterId, int vmId, PasskeyResponseRequest request, CancellationToken ct = default) =>
+        PostAsync<PasskeyOpeningDto>($"/datacenters/{E(datacenterId)}/guests/{vmId}/backup-files/passkey", request, ct);
 }

@@ -224,7 +224,8 @@ public sealed class AuditDatacenterIntegrationTests
 
     private static PveResource Guest(int vmId, string name, string pool) => new() { Type = "qemu", VmId = vmId, Name = name, Pool = pool };
 
-    private static string Tag() => Guid.NewGuid().ToString("N")[..8];
+    /// <summary>Never read as an operation number: eight random characters like "26a12345" would be searched as operation 26A-12345.</summary>
+    private static string Tag() => "t" + Guid.NewGuid().ToString("N")[..8];
 
     private async Task<string> GroupAsync(string prefix, string poolScopeId)
     {

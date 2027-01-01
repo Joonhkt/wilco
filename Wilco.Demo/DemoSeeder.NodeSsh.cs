@@ -1,4 +1,6 @@
+using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 
 
@@ -25,6 +27,10 @@ internal sealed partial class DemoSeeder
                 foreach (var node in (await inventory.GetNodesAsync(datacenter, ct)).Where(n => n.Online && !joined.ContainsKey(n.Name)))
                     await nodeSsh.TestAsync(datacenter.Id, node.Name, AppUser.System, ct);
             }
+
+            // As if the administrator had compared the fingerprints of the fake nodes.
+            await using var db = await contexts.CreateDbContextAsync(ct);
+            await db.AppSettings.Where(s => s.Key.StartsWith(HostKeys.Nodes)).ExecuteDeleteAsync(ct);
 
             logger.LogInformation("Démo : nœuds joints par la clé SSH (services des VM lus)");
             return true;

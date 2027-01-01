@@ -13,7 +13,8 @@ public sealed class ActionParcoursTests : ParcoursTest
     [Test]
     public async Task Reboot_WhenDoneFromTheVmSheet_ShouldShowInMyActionsThenInTheAudit()
     {
-        var dc = await DatacenterIdAsync("qprod1");
+        var main = await Support.StackApi.MainAsync();
+        var dc = main.Id;
         await ArmAsync(dc);
         using var guest = JsonDocument.Parse(await Http.GetStringAsync($"datacenters/{dc}/guests/{VmId}"));
         var vmName = guest.RootElement.GetProperty("data").GetProperty("summary").GetProperty("name").GetString()!;
@@ -26,7 +27,8 @@ public sealed class ActionParcoursTests : ParcoursTest
 
         // Page 1: VM page, a single action.
         await GotoAsync($"/datacenters/{dc}/vms/{VmId}");
-        var reboot = Page.GetByRole(AriaRole.Button, new() { Name = "Redémarrer", Exact = true });
+        // The power button of the header: a VM with a waiting configuration has a second "Redémarrer" in its banner.
+        var reboot = Page.Locator("button.pw-reboot.pw-main");
         await Expect(reboot).ToBeEnabledAsync();
         var dialog = Page.Locator("dialog[open]");
         await ClickUntilVisibleAsync(reboot, dialog);
@@ -52,9 +54,9 @@ public sealed class ActionParcoursTests : ParcoursTest
 
         // Page 3: Audit, the line names the person, the datacenter and the VM.
         await GotoAsync("/audit");
-        var audit = Page.Locator("tr.audit-row").Filter(new() { HasText = vmName }).Filter(new() { HasText = "qprod1" }).First;
+        var audit = Page.Locator("tr.audit-row").Filter(new() { HasText = vmName }).Filter(new() { HasText = main.Name }).First;
         await Expect(audit).ToBeVisibleAsync(new() { Timeout = 30_000 });
-        await Expect(audit).ToContainTextAsync("dev@local");
+        await Expect(audit).ToContainTextAsync(await Support.StackApi.PersonAsync());
         await Assert.MultipleAsync(async () =>
         {
             Assert.That(await AuditCountAsync(dc, "Reboot"), Is.GreaterThan(auditBefore), "une entrée d'audit « Reboot » de plus");

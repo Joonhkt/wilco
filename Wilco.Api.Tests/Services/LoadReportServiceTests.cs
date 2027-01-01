@@ -103,6 +103,17 @@ public sealed class LoadReportServiceTests
         AccessScope.Of(datacenterIds.Select(d => new AccessGrant(Capabilities.Infrastructure, ScopeType.Datacenter, d, null)), Capabilities.Infrastructure);
 
     [Test]
+    public async Task GetAsync_WhenTheNodeIsUnknown_ShouldRefuseWithoutReadingTheDatacenter()
+    {
+        var (service, analysis) = Create(AccessScope.Everything, Dc("a", "Alpha"));
+        analysis.Dashboard = new DashboardDto { Nodes = [new NodeSummary { Name = "pve1", DatacenterId = "a", DatacenterName = "Alpha" }] };
+
+        await Assert.ThatAsync(() => service.GetAsync("a", "inconnu", "week", "AVERAGE", false, CancellationToken.None), Throws.InstanceOf<ApiException>());
+
+        Assert.That(analysis.Calls, Is.Empty);
+    }
+
+    [Test]
     public async Task AllRules()
     {
         await Scenarios.RunAsync(

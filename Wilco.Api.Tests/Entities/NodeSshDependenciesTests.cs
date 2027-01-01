@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Entities.Services;
 
 namespace Wilco.Api.Tests.Entities;
@@ -26,7 +27,7 @@ public sealed class NodeSshDependenciesTests
             ("Check_ShouldInstallDependenciesBeforeAnsweringAndSelfUpdateShouldRearmThem", Check_ShouldInstallDependenciesBeforeAnsweringAndSelfUpdateShouldRearmThem),
             ("Functions_ShouldInstallOnceWithoutRecommendsJournalThemAndNoteTheFailure", Functions_ShouldInstallOnceWithoutRecommendsJournalThemAndNoteTheFailure),
             ("ParseDependencies_ShouldReadWhatWasInstalledWhatIsRunningAndWhyItFailed", ParseDependencies_ShouldReadWhatWasInstalledWhatIsRunningAndWhyItFailed),
-            ("Checks_ShouldBeGeneratedFromTheDependencyListAndOnlyForThePackagesPlacedWithTheScript", Checks_ShouldBeGeneratedFromTheDependencyListAndOnlyForThePackagesPlacedWithTheScript),
+            ("Checks_ShouldBeTheDependencyListAndOnlyForThePackagesPlacedWithTheScript", Checks_ShouldBeTheDependencyListAndOnlyForThePackagesPlacedWithTheScript),
             ("Facts_ShouldSayWhetherToolsAreBeingInstalledOrWhyTheyFailed", Facts_ShouldSayWhetherToolsAreBeingInstalledOrWhyTheyFailed),
             ("Parse_WhenIostatFailedToInstall_ShouldGiveItsReasonInsteadOfAMissingTool", Parse_WhenIostatFailedToInstall_ShouldGiveItsReasonInsteadOfAMissingTool),
             ("DiskIo_ShouldSayWhyIostatIsMissingWhenTheInstallationFailed", DiskIo_ShouldSayWhyIostatIsMissingWhenTheInstallationFailed),
@@ -44,13 +45,13 @@ public sealed class NodeSshDependenciesTests
                 Assert.That(text, Does.Contain("systemd-run --unit=\"$deps_unit\" --collect").And.Contain("deps_unit=wilco-deps.service"), "unité détachée");
                 Assert.That(text, Does.Not.Contain("--wait"), "la main est rendue tout de suite");
                 Assert.That(text, Does.Contain("echo \"deps=started$missing\"").And.Contain("echo \"deps=running$missing\""), "lancée, ou déjà en cours");
-                Assert.That(text, Does.Contain("--property=RuntimeMaxSec=" + NodeSshRules.DependenciesUnitSeconds), "durée bornée par l'unité");
+                Assert.That(text, Does.Contain("--property=RuntimeMaxSec=390"), "durée bornée par l'unité");
                 Assert.That(text, Does.Contain("--setenv=WILCO_MAINT_DEPS_UNIT=1").And.Contain("[ -z \"${WILCO_MAINT_DEPS_UNIT:-}\" ] || return 1"), "dans l'unité : installée sur place");
                 Assert.That(text, Does.Contain("[ ! -d /run/systemd/system ]"), "sans systemd : comme avant");
                 Assert.That(text, Does.Contain("mandb_flag=/var/lib/man-db/auto-update").And.Contain("mv -f \"$mandb_flag\" \"$mandb_flag.wilco\""), "index des manuels suspendu");
                 Assert.That(install, Does.Contain("trap 'mandb_back' EXIT").And.Contain("trap 'mandb_back; exit 143' TERM"), "remis quoi qu'il arrive");
-                Assert.That(install, Does.Contain("timeout --kill-after=10 " + NodeSshRules.DependenciesInstallSeconds + " apt-get"), "délai de l'étape, groupe tué");
-                Assert.That(install, Does.Contain("timeout --kill-after=5 " + NodeSshRules.DependenciesConfigureSeconds + " dpkg --configure -a"), "aucun paquet à moitié configuré");
+                Assert.That(install, Does.Contain("timeout --kill-after=10 240 apt-get"), "délai de l'étape, groupe tué");
+                Assert.That(install, Does.Contain("timeout --kill-after=5 30 dpkg --configure -a"), "aucun paquet à moitié configuré");
                 Assert.That(install.IndexOf("dpkg --configure -a", StringComparison.Ordinal), Is.LessThan(install.LastIndexOf("mandb_back", StringComparison.Ordinal)));
                 var run = text[text.IndexOf("deps_run() {", StringComparison.Ordinal)..];
                 Assert.That(run.IndexOf("if deps_detach; then return 0; fi", StringComparison.Ordinal), Is.LessThan(run.LastIndexOf(": > \"$conf/deps-$version\"", StringComparison.Ordinal)),
@@ -117,7 +118,7 @@ public sealed class NodeSshDependenciesTests
             });
         }
 
-        void Checks_ShouldBeGeneratedFromTheDependencyListAndOnlyForThePackagesPlacedWithTheScript()
+        void Checks_ShouldBeTheDependencyListAndOnlyForThePackagesPlacedWithTheScript()
         {
             var text = Functions();
             var withScript = NodeSshRules.Dependencies.Where(d => d.Install == NodeSshInstall.WithScript).ToList();
@@ -131,7 +132,8 @@ public sealed class NodeSshDependenciesTests
                 Assert.That(withScript.Select(d => d.Package), Is.EqualTo(new[] { "sysstat", "traceroute", "curl", "iputils-ping" }));
                 Assert.That(text, Does.Not.Contain("any_tool iperf3").And.Not.Contain("prometheus-node-exporter"), "iperf3 et l'exporteur sont posés par leur commande, à la demande");
                 Assert.That(NodeSshRules.Dependencies.SelectMany(d => d.UsedBy), Does.Contain(NodeSshCommand.DiskIo), "sysstat sert à disk-io");
-                Assert.That(NodeSshRules.DependencyChecks().Split('\n'), Has.Length.EqualTo(withScript.Count));
+                Assert.That(Regex.Matches(text, "(?m)^  any_tool (?<tools>.*) \\|\\| missing=\"\\$missing (?<package>.*)\"$").Select(m => m.Groups["package"].Value),
+                    Is.EqualTo(withScript.Select(d => d.Package)), "la liste montrée par wilco est celle du script");
             });
         }
 

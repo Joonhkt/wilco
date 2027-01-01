@@ -267,8 +267,8 @@ internal sealed class PbsRestoreService(
         var found = all.Where(w => w.DatacenterId == datacenter.Id).ToList();
         var writer = (found.Count > 0 ? found[0] : null)
                      ?? throw ApiException.InvalidState(F(Messages.PbsRestore_NoWriter, datacenter.Name, store));
-        // Shared datastore: another datacenter writes to it, a backup may come from it.
-        return (datacenter, writer, all.Any(w => w.DatacenterId != datacenter.Id), server);
+        // Shared datastore: another datacenter writes to it (or may, when it was never read), a backup may come from it.
+        return (datacenter, writer, all.Any(w => w.DatacenterId != datacenter.Id) || set.PbsSharing(datacenter.Id, writer.Storage) is not { Alone: true }, server);
     }
 
     /// <summary>
@@ -292,8 +292,10 @@ internal sealed class PbsRestoreService(
         if (PbsRestoreRules.GuestTypeOf(backupType) is null)
             throw ApiException.Validation(Messages.Pbs_Validation_BackupType);
         var label = PbsOperationRules.Label(backupType, backupId);
-        return (await pbs.GetSnapshotsAsync(serverId, store, ns, backupType, backupId, ct))
-               .FirstOrDefault(s => s.Time.ToUnixTimeSeconds() == time.ToUnixTimeSeconds())
+        PbsSnapshotDto? At(IReadOnlyList<PbsSnapshotDto> all) => all.FirstOrDefault(s => s.Time.ToUnixTimeSeconds() == time.ToUnixTimeSeconds());
+        return At(await pbs.GetSnapshotsAsync(serverId, store, ns, backupType, backupId, ct))
+               // Only gone from a list where nothing is missing.
+               ?? At(await pbs.GetAllSnapshotsAsync(serverId, store, ns, backupType, backupId, ct))
                ?? throw ApiException.NotFound(F(Messages.PbsRestore_NotFound, store, label));
     }
 

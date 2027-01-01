@@ -30,6 +30,8 @@ public sealed class ClusterPowerRulesTests
             ("BlocksPower_WhenAJobMovesGuests_ShouldBlockTheClusterShutdown", BlocksPower_WhenAJobMovesGuests_ShouldBlockTheClusterShutdown),
             ("ShutdownBlocked_ShouldRefuseWhenAlreadyStoppedUnreachableOrBusy", ShutdownBlocked_ShouldRefuseWhenAlreadyStoppedUnreachableOrBusy),
             ("Interrupted_ShouldBeTrueOnlyWhenTheLastShutdownEndedBeforeItsLastStep", Interrupted_ShouldBeTrueOnlyWhenTheLastShutdownEndedBeforeItsLastStep),
+            ("Remaining_ShouldBeTrueOnlyWhenTheLastPowerUpReachedItsLastStep", Remaining_ShouldBeTrueOnlyWhenTheLastPowerUpReachedItsLastStep),
+            ("AfterStart_ShouldKeepOnlyTheSameVmsThatDoNotRun", AfterStart_ShouldKeepOnlyTheSameVmsThatDoNotRun),
             ("HaIdle_ShouldWaitUntilNoNodeHasAnActiveHaAgent", HaIdle_ShouldWaitUntilNoNodeHasAnActiveHaAgent),
             ("WilcoGuest_WhenTheWilcoAddressIsARunningVmAddress_ShouldNameThatVm", WilcoGuest_WhenTheWilcoAddressIsARunningVmAddress_ShouldNameThatVm),
             ("ShutdownGroups_ShouldReverseTheStartOrder", ShutdownGroups_ShouldReverseTheStartOrder),
@@ -124,6 +126,38 @@ public sealed class ClusterPowerRulesTests
                 Assert.That(ClusterPowerRules.Interrupted(true, true, false, JobState.Pending), Is.False, "arrêt encore en cours");
                 Assert.That(ClusterPowerRules.Interrupted(true, false, true, JobState.Error), Is.False, "dernier job : la remise en route");
                 Assert.That(ClusterPowerRules.Interrupted(false, true, true, JobState.Error), Is.False, "rien de gardé");
+            });
+        }
+
+        void Remaining_ShouldBeTrueOnlyWhenTheLastPowerUpReachedItsLastStep()
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(ClusterPowerRules.Remaining(true, false, true, JobState.Warning), Is.True);
+                Assert.That(ClusterPowerRules.Remaining(true, false, true, JobState.Pending), Is.False, "remise en route coupée");
+                Assert.That(ClusterPowerRules.Remaining(true, false, false, JobState.Pending), Is.False, "remise en route en cours");
+                Assert.That(ClusterPowerRules.Remaining(true, true, true, JobState.Ok), Is.False, "dernier job : l'arrêt");
+                Assert.That(ClusterPowerRules.Remaining(false, false, true, JobState.Ok), Is.False, "rien de gardé");
+            });
+        }
+
+        void AfterStart_ShouldKeepOnlyTheSameVmsThatDoNotRun()
+        {
+            ClusterPowerGuestDto Kept(int id, string name) => new() { VmId = id, Name = name, Type = GuestType.Qemu, Node = "pve1" };
+            GuestSummary Now(int id, string name, string status, GuestType type = GuestType.Qemu) =>
+                new() { DatacenterId = "dc", DatacenterName = "dc", VmId = id, Name = name, Type = type, Node = "pve1", Status = status };
+
+            var (left, running) = ClusterPowerRules.AfterStart(
+                [Kept(100, "a"), Kept(101, "b"), Kept(102, "c"), Kept(103, "d"), Kept(104, "e"), Kept(105, "f")],
+                [
+                    Now(100, "a", "running"), Now(101, "b", "stopped"), Now(102, "other", "stopped"), Now(104, "qemu-104", "unknown"),
+                    Now(105, "f", "running", GuestType.Lxc)
+                ]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(left.Select(g => g.VmId), Is.EqualTo(new[] { 101, 104 }), "arrêtée, ou nom pas encore publié ; ni la remplacée ni l'absente");
+                Assert.That(running, Is.EqualTo(1));
             });
         }
 

@@ -7,7 +7,7 @@ namespace Wilco.Services;
 ///     "/api/…" requested from the interface (the API has its own port, docs/compte.md): <see cref="ApiResponse{T}" /> response as JSON, never
 ///     the redirect to /login that the default page gave (a script was reading HTML). Without a session or with an Authorization
 ///     header (token, even a valid one: the interface does not judge it): 401; with a session: 404. The relays declared more
-///     precisely (/api/enrolement/…) keep control.
+///     precisely (/api/enrolement/…, /api/modules/enrolment…) keep control.
 /// </summary>
 internal static class ApiPathGuardEndpoint
 {

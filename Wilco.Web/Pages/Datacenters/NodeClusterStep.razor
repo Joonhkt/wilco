@@ -41,7 +41,7 @@ else
                     <input type="password" class="form-control form-control-sm nw-password" @bind="_Password" @bind:event="oninput" autocomplete="new-password"
                            placeholder="@T("Mot de passe root de {0}", state.Member ?? T("un nœud du cluster"))" aria-label="@T("Mot de passe root du cluster")"/>
                 </span>
-                <button type="button" class="btn btn-primary btn-sm" @onclick="JoinAsync" disabled="@(_Sending || Busy || !Ready || string.IsNullOrEmpty(_Password))"><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @T("Rejoindre")</button>
+                <NodeSignButton Wizard="Wizard" Plan="NodeWizard.JoinPlan" Ready="Ready" Disabled="_Sending || Busy || string.IsNullOrEmpty(_Password)" Icon="bi-box-arrow-in-right" OnLaunch="JoinAsync">@T("Rejoindre")</NodeSignButton>
             }
         </div>
 
@@ -148,11 +148,18 @@ else
             @if (totp is not null)
             {
                 <span class="nw-msg">@T("TOTP posé, code scanné")</span>
-                <NodeUndoButton Wizard="Wizard" Code="@Totp" Busy="Busy || !Ready" OnUndo="UndoTotpAsync"/>
+                @if (state.TotpAllowed)
+                {
+                    <NodeUndoButton Wizard="Wizard" Code="@Totp" Busy="Busy || !Ready" OnUndo="UndoTotpAsync"/>
+                }
             }
             else if (state.RootTotp == true)
             {
                 <span class="nw-msg">@T("TOTP déjà en place sur le cluster")</span>
+            }
+            else if (!state.TotpAllowed)
+            {
+                <span class="nw-msg">@T("réservé à l'admin infra")</span>
             }
             else if (_Secret is null)
             {
@@ -198,7 +205,7 @@ else
                     <SingleSelect TValue="int" Icon="bi-pc-display" CssClass="nw-select" AriaLabel="@T("VM du test HA")" Disabled="@(!joined)" @bind-Value="_HaVm"
                                   Options="HaOptions(state)"/>
                 </span>
-                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="HaTestAsync" disabled="@(_Sending || Busy || !Ready || !joined)"><i class="bi bi-send-check" aria-hidden="true"></i> @T("Lancer le test")</button>
+                <NodeSignButton Wizard="Wizard" Plan="NodeWizard.HaTestPlan" Ready="Ready" Disabled="_Sending || Busy || !joined" CssClass="btn-outline-secondary" Icon="bi-send-check" OnLaunch="HaTestAsync">@T("Lancer le test")</NodeSignButton>
             }
         </div>
 
@@ -385,7 +392,7 @@ else
         {
             if (_State is not { } state)
                 return;
-            var disks = state.Disks.Select(d => new CephDiskRef { Node = state.Node, DevPath = d.DevPath }).ToList();
+            var disks = state.Disks.Select(d => new CephDiskRef { Node = state.Node, DevPath = d.DevPath, Serial = d.Serial }).ToList();
             var ok = await RunJobAsync(Osd, () => state.CephInstall
                     ? _Api.StartCephSetupAsync(Wizard.Datacenter.Id, new CephSetupRequest { Install = [state.Node], Disks = disks })
                     : _Api.AddCephOsdsAsync(Wizard.Datacenter.Id, new CephOsdBatchRequest { Disks = disks }),
@@ -507,7 +514,10 @@ else
     {
         if (Wizard.Find(Firewall) is not { Firewall: { } firewall } done)
             return;
-        var request = new NodeFirewallUndoRequest { Name = Wizard.Name.Trim(), Rules = firewall.Rules, WasEnabled = firewall.WasEnabled, Previous = firewall.Previous };
+        var request = new NodeFirewallUndoRequest
+        {
+            Name = Wizard.Name.Trim(), Rules = firewall.Rules, Copied = firewall.Copied, WasEnabled = firewall.WasEnabled, Previous = firewall.Previous
+        };
         if (await ActAsync(async () => NodeNetworkStep.Boxed(await _Api.UndoNodeFirewallAsync(Wizard.Datacenter.Id, request)), T("Annuler le pare-feu"),
                 T("Pare-feu de {0} remis", Wizard.Name.Trim())) is not null)
             Wizard.Done.Remove(done);

@@ -38,6 +38,15 @@ public sealed class LaboAccessMatrixTests
     }
 
     [Test]
+    public void Build_WhenAGroupOrAPersonIsListedTwice_ShouldKeepTheFirst()
+    {
+        var page = Page();
+        page = page with { Groups = [.. page.Groups, new LaboPrincipalOption { Id = "dev", Label = "Doublon" }], People = [.. page.People, .. page.People] };
+
+        Assert.That(LaboAccessMatrix.Build(page, "Tout le monde").Columns.Select(c => c.Label), Is.EqualTo(new[] { "Tout le monde", "Équipe dev", "Sophie Laurent" }));
+    }
+
+    [Test]
     public void Build_ShouldListRetainedTemplatesFirstByVmId()
     {
         var matrix = LaboAccessMatrix.Build(Page(), "Tout le monde");

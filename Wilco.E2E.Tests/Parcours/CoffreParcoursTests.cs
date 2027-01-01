@@ -11,8 +11,9 @@ public sealed class CoffreParcoursTests : ParcoursTest
     [Test]
     public async Task RescueCode_WhenCreatedInTheState_ShouldClearTheHealthWarningAndNeverShowAgain()
     {
-        var dc = await DatacenterIdAsync("qprod1");
-        await ArmAsync(dc);
+        // The vault asks for the arming of one production datacenter, the one the window names.
+        foreach (var production in (await Support.StackApi.DatacentersAsync()).Where(d => d.Production))
+            await ArmAsync(production.Id);
         var warning = Page.GetByText("Aucun code de secours du coffre", new() { Exact = true });
 
         // Page 1: Health before. The warning is there as long as no code exists (the database of a previous journey may have one).

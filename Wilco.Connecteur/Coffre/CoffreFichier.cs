@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Wilco.Connecteur.Zone.Passkeys;
 
 namespace Wilco.Connecteur.Coffre;
 
@@ -13,6 +14,15 @@ public interface ICoffreSecrets
 
     /// <summary>Removes the secret; false if it was not there.</summary>
     bool Effacer(CleSecret cle);
+
+    /// <summary>
+    ///     Everything kept for an access point (its token, the provisioning token, the tokens and links of the people, its management cards): what
+    ///     goes away with it.
+    /// </summary>
+    IReadOnlyList<CleSecret> DuPoint(string pointAcces) => [];
+
+    /// <summary>The integration secrets kept under a column (<see cref="CleSecret.DeLIntegration" />): what expires is looked for there.</summary>
+    IReadOnlyList<CleSecret> OfIntegration(string column) => [];
 }
 
 /// <summary>
@@ -89,6 +99,22 @@ public sealed class CoffreFichier : ICoffreSecrets
         }
     }
 
+    public IReadOnlyList<CleSecret> DuPoint(string pointAcces)
+    {
+        lock (_Verrou)
+            return
+            [
+                .. Charger().Keys.Select(CleSecret.DuTexte).OfType<CleSecret>().Where(cle => cle.PointAcces == pointAcces
+                    && cle.Sorte is SorteSecret.PointAcces or SorteSecret.Provisionnement or SorteSecret.Personne or SorteSecret.Identite or SorteSecret.Carte)
+            ];
+    }
+
+    public IReadOnlyList<CleSecret> OfIntegration(string column)
+    {
+        lock (_Verrou)
+            return [.. Charger().Keys.Select(CleSecret.DuTexte).OfType<CleSecret>().Where(cle => cle.Sorte == SorteSecret.Integration && cle.PointAcces == column)];
+    }
+
     /// <summary>Never the value of a secret: the folder and the number of secrets only.</summary>
     public override string ToString() => $"{nameof(CoffreFichier)} {{ Dossier = {Dossier}, Secrets = {_Secrets?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"} }}";
 
@@ -96,8 +122,8 @@ public sealed class CoffreFichier : ICoffreSecrets
     {
         if (_Secrets is not null)
             return _Secrets;
-        var cle = Cle(creer: !File.Exists(_Fichier));
-        _Secrets = File.Exists(_Fichier)
+        var cle = Cle(creer: !FichierDonnees.Existe(_Fichier));
+        _Secrets = FichierDonnees.Existe(_Fichier)
             ? new Dictionary<string, string>(CoffreFormat.Dechiffrer(File.ReadAllBytes(_Fichier), cle), StringComparer.Ordinal)
             : new Dictionary<string, string>(StringComparer.Ordinal);
         return _Secrets;
@@ -107,7 +133,7 @@ public sealed class CoffreFichier : ICoffreSecrets
     {
         if (_Cle is not null)
             return _Cle;
-        if (File.Exists(_CheminCle))
+        if (FichierDonnees.Existe(_CheminCle))
         {
             _Cle = File.ReadAllBytes(_CheminCle);
             if (_Cle.Length != CoffreFormat.TailleCle)
@@ -132,14 +158,19 @@ public sealed class CoffreFichier : ICoffreSecrets
 
     private void Enregistrer(Dictionary<string, string> secrets)
     {
-        var cle = Cle(creer: !File.Exists(_Fichier));
+        var cle = Cle(creer: !FichierDonnees.Existe(_Fichier));
         var temporaire = _Fichier + ".tmp";
         File.Delete(temporaire);
         EcrireFichier(temporaire, CoffreFormat.Chiffrer(secrets, cle));
+        // Read again from the disk before it takes the place of the previous vault: a copy damaged on the way never replaces a good one.
+        var relu = CoffreFormat.Dechiffrer(File.ReadAllBytes(temporaire), cle);
+        if (relu.Count != secrets.Count || relu.Any(s => secrets.GetValueOrDefault(s.Key) != s.Value))
+            throw new IOException($"Coffre {temporaire} relu différent de ce qui a été écrit : le précédent est gardé.");
         File.Move(temporaire, _Fichier, overwrite: true);
     }
 
-    private static void EcrireFichier(string chemin, byte[] contenu)
+    /// <summary>New file in 0600, on disk before returning; an existing one is never overwritten.</summary>
+    internal static void EcrireFichier(string chemin, byte[] contenu)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.WriteThrough };
         if (!OperatingSystem.IsWindows())

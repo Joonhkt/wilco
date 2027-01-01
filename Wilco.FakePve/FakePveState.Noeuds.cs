@@ -32,7 +32,7 @@ public sealed partial class FakePveState
         var (model, mhz, flags) = Processor(index, spec.Model, spec.Mhz);
         status["cpuinfo"] = new Dictionary<string, object?>
         {
-            ["model"] = model, ["sockets"] = spec.Sockets, ["cores"] = spec.CoresPerSocket, ["cpus"] = n.Cores, ["mhz"] = mhz,
+            ["model"] = model, ["sockets"] = spec.Sockets, ["cores"] = spec.Sockets * spec.CoresPerSocket, ["cpus"] = n.Cores, ["mhz"] = mhz,
             ["hvm"] = Options.NoKvmNodes.Contains(node) ? "0" : "1", ["user_hz"] = 100, ["flags"] = flags
         };
         status["loadavg"] = new[] { load, load * 0.9, load * 0.8 }.Select(l => l.ToString("0.00", CultureInfo.InvariantCulture)).ToArray();

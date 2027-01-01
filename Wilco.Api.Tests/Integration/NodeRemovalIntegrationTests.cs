@@ -81,7 +81,7 @@ public sealed class NodeRemovalIntegrationTests
         var before = _Factory.FakePveState.GuestsOn(node);
 
         var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
-        var job = await PostAsync<JobDto>(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node });
+        var job = await PostAsync<JobDto>(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node, PoweredOff = plan.OffUnproven });
         var done = await WaitAsync(job.Id);
         var everywhere = _Factory.FakePveState.GuestsOn("pve-node-01").Concat(_Factory.FakePveState.GuestsOn("pve-node-02")).ToList();
         var nodes = _Factory.FakePveState.ClusterStatus().Where(s => (string?)s["type"] == "node").Select(s => (string?)s["name"]).ToList();
@@ -101,6 +101,162 @@ public sealed class NodeRemovalIntegrationTests
             Assert.That(nodes, Is.EquivalentTo(new[] { "pve-node-01", "pve-node-02" }));
             Assert.That(before.Where(id => id != 111), Is.SubsetOf(everywhere), "VM sur stockage partagé reprises");
             Assert.That(everywhere, Does.Not.Contain(111), "VM sur disque local : configuration supprimée");
+        });
+    }
+
+    /// <summary>
+    ///     Dead node, disks replicated to a node that is still there: wilco does not take the VM over (the script refuses a disk that is not shared), and it
+    ///     says so before anything is launched: where the copy is, that what was written since is lost, what to type. Its configuration is never erased.
+    /// </summary>
+    [TestCase("qemu", TestName = "Remove_WhenTheDeadNodeHasAReplicatedVm_ShouldSayWhereItsCopyIsAndChangeNothing")]
+    [TestCase("lxc", TestName = "Remove_WhenTheDeadNodeHasAReplicatedContainer_ShouldSayWhereItsCopyIsAndChangeNothing")]
+    public async Task Remove_WhenTheDeadNodeHasAReplicatedGuest_ShouldSayWhereItsCopyIsAndChangeNothing(string type)
+    {
+        const string node = "pve-node-03";
+        var dc = await SetUpAsync(2, null, "pve-node-01", "pve-node-02");
+        var guest = Replicated(type, node, "pve-node-02", new FakeReplicationRun(DateTimeOffset.UtcNow.AddMinutes(-10), DateTimeOffset.UtcNow.AddMinutes(-10)));
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+        var before = _Factory.FakePveState.GuestsOn(node);
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+        var refused = await _Client.PostAsJsonAsync(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node, PoweredOff = true });
+        var folder = type == "lxc" ? "lxc" : "qemu-server";
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Steps.SelectMany(s => new[] { s.Detail, s.Warning }).OfType<string>(), Has.None.Contains(guest.Name), "ni reprise, ni perdue");
+            Assert.That(plan.Refusals, Has.One.StartsWith($"{guest.Name} ({guest.VmId}) : ses disques ont une copie sur pve-node-02"), string.Join(" ; ", plan.Refusals));
+            Assert.That(plan.Refusals, Has.One.Contains($"mv /etc/pve/nodes/{node}/{folder}/{guest.VmId}.conf /etc/pve/nodes/pve-node-02/{folder}/")
+                .And.Contains("est perdu").And.Matches($"(?s){node} est éteint et ne redémarrera pas.*zfs list.*mv /etc/pve").And.Contains($"zfs list -t snapshot -o name,creation | grep -- -{guest.VmId}-"));
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(_Factory.FakePveState.GuestsOn(node), Is.EqualTo(before), "aucune configuration touchée");
+        });
+    }
+
+    /// <summary>The person has taken the VM over as wilco said: the removal goes to its end, the VM keeps its disks.</summary>
+    [Test]
+    public async Task Remove_WhenTheReplicatedVmWasTakenOverByHand_ShouldGoToTheEnd()
+    {
+        const string node = "pve-node-03";
+        var dc = await SetUpAsync(2, null, "pve-node-01", "pve-node-02");
+        var guest = Replicated("qemu", node, "pve-node-02", new FakeReplicationRun(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+        _Factory.FakePveState.TakeOverByHand(guest.VmId, "pve-node-02");
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+        var job = await PostAsync<JobDto>(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node, PoweredOff = plan.OffUnproven });
+        var done = await WaitAsync(job.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Refusals, Is.Empty, string.Join(" ; ", plan.Refusals));
+            Assert.That(done.State, Is.EqualTo(JobState.Ok), Summary(done));
+            Assert.That(_Factory.FakePveState.GuestsOn("pve-node-02"), Does.Contain(guest.VmId));
+            Assert.That(_Factory.FakePveState.VolumesOf(guest.VmId), Is.Not.Empty.And.All.StartsWith("pve-node-02/tank:"));
+        });
+    }
+
+    /// <summary>A copy that wilco cannot vouch for (a disk left out, storage or replications unreadable) is not "no copy": never erased as lost.</summary>
+    [TestCase("partial")]
+    [TestCase("storage")]
+    [TestCase("jobs")]
+    public async Task Remove_WhenTheCopyIsDoubtful_ShouldRefuseInsteadOfErasingTheVm(string doubt)
+    {
+        const string node = "pve-node-03";
+        var dc = await SetUpAsync(2, null, "pve-node-01", "pve-node-02");
+        var guest = Replicated("qemu", node, "pve-node-02", new FakeReplicationRun(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        if (doubt == "partial")
+            guest.Config["scsi9"] = $"tank:vm-{guest.VmId}-disk-9,replicate=0,size=4G";
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+        _Factory.FakePveState.UnreadablePath = doubt switch { "storage" => "/storage/tank/content", "jobs" => "/cluster/replication", _ => null };
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+        _Factory.FakePveState.UnreadablePath = null;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Steps.Where(s => s.Kind == NodeRemovalStepKind.DropLost).Select(s => s.Warning), Has.None.Contains(guest.Name), "pas « perdue »");
+            Assert.That(plan.Refusals, Has.Some.Contains(doubt == "jobs" ? "réplications illisibles" : $"{guest.Name} ({guest.VmId}) : la copie de ses disques sur pve-node-02"),
+                string.Join(" ; ", plan.Refusals));
+        });
+    }
+
+    /// <summary>The only copy is on a node that is off too, and the cluster keeps its quorum: nothing else would stop the removal.</summary>
+    [TestCase("qemu")]
+    [TestCase("lxc")]
+    public async Task Remove_WhenTheNodeOfTheCopyIsOffToo_ShouldWaitInsteadOfErasingTheVm(string type)
+    {
+        const string node = "pve-node-05";
+        const string copy = "pve-node-04";
+        var dc = await SetUpAsync(2, o => o with { NodeCount = 5 }, "pve-node-01", "pve-node-02", "pve-node-03");
+        var guest = Replicated(type, node, copy, new FakeReplicationRun(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+        _Factory.FakePveState.NodeCommand(copy, "shutdown");
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+        var answer = await _Client.PostAsJsonAsync(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node, PoweredOff = true });
+        if (answer.IsSuccessStatusCode)
+            await WaitAsync((await answer.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!.Data!.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Quorum, Does.Contain("gardé"), "nothing else refuses");
+            Assert.That(plan.Steps.Where(s => s.Kind == NodeRemovalStepKind.DropLost).Select(s => s.Warning), Has.None.Contains(guest.Name));
+            Assert.That(plan.Refusals, Has.Some.Contains($"{guest.Name} ({guest.VmId}) : la copie de ses disques sur {copy}"), string.Join(" ; ", plan.Refusals));
+            Assert.That(_Factory.FakePveState.GuestsOn(node), Does.Contain(guest.VmId), "its configuration is still there");
+        });
+    }
+
+    /// <summary>A replication that never ran leaves nothing on the target: the VM is lost, and named.</summary>
+    [Test]
+    public async Task Remove_WhenTheReplicationNeverRan_ShouldNameTheVmAsLost()
+    {
+        const string node = "pve-node-03";
+        var dc = await SetUpAsync(2, null, "pve-node-01", "pve-node-02");
+        var guest = Replicated("qemu", node, "pve-node-02", new FakeReplicationRun(null, null));
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+
+        Assert.That(plan.Steps.Single(s => s.Kind == NodeRemovalStepKind.DropLost).Warning, Does.Contain($"{guest.Name} (tank)"));
+    }
+
+    /// <summary>A VM or container of the node on ZFS, replicated to <paramref name="target" />.</summary>
+    private FakeGuest Replicated(string type, string node, string target, FakeReplicationRun run)
+    {
+        var state = _Factory.FakePveState;
+        state.AddZfsStorage("tank");
+        var row = state.Resources().First(r => (string?)r.GetValueOrDefault("type") == type && r.GetValueOrDefault("template") is not 1);
+        var guest = state.Guest((string)row["node"]!, type, (int)row["vmid"]!);
+        guest.Node = node;
+        state.PutDisksOn(guest.VmId, "tank");
+        state.SetReplication(guest.VmId, target, run);
+        return guest;
+    }
+
+    /// <summary>HA not readable at the time of removing a lost VM: the step is refused, otherwise HA would keep looking for a VM without configuration.</summary>
+    [Test]
+    public async Task Remove_WhenTheHaResourcesAreUnreadable_ShouldKeepTheConfigurationOfTheLostVm()
+    {
+        const string node = "pve-node-03";
+        var dc = await SetUpAsync(2, null, "pve-node-01", "pve-node-02");
+        _Factory.FakePveState.NodeCommand(node, "shutdown");
+
+        var plan = (await GetAsync<NodeRemovalPageDto>($"/api/datacenters/{dc.Id}/node-removal?node={node}")).Plan!;
+        _Factory.FakePveState.UnreadablePath = "/cluster/ha/resources";
+        var job = await PostAsync<JobDto>(Url(dc.Id, node), new NodeRemovalRequest { Confirm = node, PoweredOff = plan.OffUnproven });
+        var stopped = await WaitAsync(job.Id);
+        var guests = _Factory.FakePveState.GuestsOn(node);
+        var nodes = _Factory.FakePveState.ClusterStatus().Where(s => (string?)s["type"] == "node").Select(s => (string?)s["name"]).ToList();
+        _Factory.FakePveState.UnreadablePath = null;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan.Refusals, Is.Empty, string.Join(" ; ", plan.Refusals));
+            Assert.That(stopped.State, Is.Not.EqualTo(JobState.Ok), Summary(stopped));
+            Assert.That(guests, Does.Contain(111), "configuration de la VM perdue gardée : " + Summary(stopped));
+            Assert.That(nodes, Does.Contain(node), "le nœud n'est pas retiré");
+            Assert.That(stopped.Steps.Where(s => s.State == JobState.Error).Select(s => $"{s.Label} : {s.Message}"), Has.Some.Contains("(111)").And.Some.Contains("HA illisible"), Summary(stopped));
         });
     }
 

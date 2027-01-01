@@ -25,10 +25,41 @@ public sealed class SdnRulesTests
         Nodes = nodes ?? [Node("pve-1", "vmbr0", "vmbr1"), Node("pve-2", "vmbr0", "vmbr1")]
     };
 
+    private static void NodeNetworkRefusals_WhenANodeIsBeingChanged_ShouldRefuseApplyAndNewVnetAndNameIt()
+    {
+        var pending = Page(nodes: [Node("pve-1", "vmbr0") with { NetworkPending = true }, Node("pve-2", "vmbr0")]);
+        var guarded = Page(nodes: [Node("pve-1", "vmbr0"), Node("pve-2", "vmbr0") with { NetworkGuarded = true }]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SdnRules.NodeNetworkRefusals(Page()), Is.Empty);
+            Assert.That(SdnRules.ApplyRefusals(pending), Has.Some.Contains("pve-1"));
+            Assert.That(SdnRules.NewVnetRefusals(pending, new SdnNewVnetRequest()), Has.Some.Contains("pve-1"));
+            Assert.That(SdnRules.NodeNetworkRefusals(guarded).Single(), Does.Contain("pve-2").And.Not.Contain("pve-1"));
+            Assert.That(SdnRules.NodeNetworkRefusals(Page() with { NetworkJobTitle = "Maintenance de pve-1" }).Single(), Does.Contain("Maintenance de pve-1"));
+        });
+    }
+
+    private static void PendingFingerprint_WhenAPendingChangeDiffers_ShouldDiffer()
+    {
+        static SdnPageDto With(int tag, string? alias = null) => Page(vnets:
+        [
+            new SdnVnetDto { Name = "vnet20", Zone = "vlans", Tag = 20, Alias = alias }, new SdnVnetDto { Name = "vnet30", Zone = "vlans", Tag = tag, Change = SdnChange.New }
+        ]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SdnRules.PendingFingerprint(With(30)), Is.EqualTo(SdnRules.PendingFingerprint(With(30, "déjà appliqué"))), "seuls les changements en attente comptent");
+            Assert.That(SdnRules.PendingFingerprint(With(31)), Is.Not.EqualTo(SdnRules.PendingFingerprint(With(30))));
+        });
+    }
+
     [Test]
     public void AllRules()
     {
         Scenarios.Run(
+            ("NodeNetworkRefusals_WhenANodeIsBeingChanged_ShouldRefuseApplyAndNewVnetAndNameIt", NodeNetworkRefusals_WhenANodeIsBeingChanged_ShouldRefuseApplyAndNewVnetAndNameIt),
+            ("PendingFingerprint_WhenAPendingChangeDiffers_ShouldDiffer", PendingFingerprint_WhenAPendingChangeDiffers_ShouldDiffer),
             ("Proposals_ShouldFollowTheNeighbours", Proposals_ShouldFollowTheNeighbours),
             ("TagOwner_WhenAQinqZoneSharesTheBridge_ShouldOnlyCompareInsideTheSameZone", TagOwner_WhenAQinqZoneSharesTheBridge_ShouldOnlyCompareInsideTheSameZone),
             ("SubnetRefusal_WhenOverlappingOrDhcpOutsideASimpleZone_ShouldRefuse", SubnetRefusal_WhenOverlappingOrDhcpOutsideASimpleZone_ShouldRefuse),

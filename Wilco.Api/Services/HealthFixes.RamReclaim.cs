@@ -76,6 +76,8 @@ internal sealed class RamReclaimInflatedFix(IRamReclaimInflationStore store, IIn
     private static string Names(IEnumerable<(RamReclaimInflation Note, GuestSummary Guest)> pending) =>
         ObjectList.Lines(pending.Select(p => $"{p.Guest.Name} ({p.Guest.VmId})"));
 
+    private static string Shown(IEnumerable<(RamReclaimInflation Note, GuestSummary Guest)> pending) => HealthFixShown.Guests(pending.Select(p => p.Guest.VmId));
+
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -83,7 +85,7 @@ internal sealed class RamReclaimInflatedFix(IRamReclaimInflationStore store, IIn
         if (pending.Count == 0)
             return new HealthFixDiagnosis(HealthFixService.CauseOf(context.Finding), Blocker: Messages.Sante_Fix_RamReclaimInflated_None);
         return new HealthFixDiagnosis(string.Format(CultureInfo.CurrentCulture, Messages.Sante_Fix_RamReclaimInflated_Cause, ObjectList.Block(Names(pending))),
-            Messages.Sante_Fix_RamReclaimInflated_Gesture, "bi-arrow-counterclockwise", Names(pending));
+            Messages.Sante_Fix_RamReclaimInflated_Gesture, "bi-arrow-counterclockwise", Names(pending), Shown: Shown(pending));
     }
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
@@ -92,6 +94,7 @@ internal sealed class RamReclaimInflatedFix(IRamReclaimInflationStore store, IIn
         var pending = await RamReclaimInflations.PendingAsync(store, inventory, jobs, context.TargetId, ct);
         if (pending.Count == 0)
             throw ApiException.InvalidState(Messages.Sante_Fix_RamReclaimInflated_None);
+        HealthFixShown.Ensure(context, new HealthFixDiagnosis(Messages.Sante_Fix_RamReclaimInflated_Gesture, Shown: Shown(pending)));
         return await HealthFixRuns.EachAsync(pending, p => p.Guest.Name, async p =>
         {
             var result = await guests.RamReclaimBalloonAsync(context.TargetId, p.Guest.VmId, 0, true, context.User, ct);

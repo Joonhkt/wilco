@@ -130,8 +130,19 @@ public static partial class AiExplainRules
         result = PveNodeRegex().Replace(result, m => _PveServices.Contains(m.Value) ? m.Value : NameMask);
         foreach (var name in (names ?? []).Select(n => n?.Trim()).Where(n => n is { Length: >= 2 } && result.Contains(n, StringComparison.OrdinalIgnoreCase))
                      .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(n => n!.Length))
-            result = Regex.Replace(result, $@"(?<![\w-]){Regex.Escape(name!)}(?![\w-])", NameMask, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                TimeSpan.FromSeconds(1));
+        {
+            try
+            {
+                result = Regex.Replace(result, $@"(?<![\w-]){Regex.Escape(name!)}(?![\w-])", NameMask, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                    TimeSpan.FromSeconds(1));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Name not searched to the end: nothing of the text is sent.
+                return NameMask;
+            }
+        }
+
         return result;
     }
 
@@ -209,17 +220,21 @@ public static partial class AiExplainRules
     }
 
     /// <summary>
-    ///     Secrets an error message may quote: Proxmox token ("PVEAPIToken=…"), "Bearer …" header, value of a "password=",
-    ///     "secret:", "token="…, UUID (secret of a Proxmox token), Claude key ("sk-ant-…"), personal token ("wlc_…").
+    ///     Secrets a text may quote: private key (PEM), Proxmox token ("PVEAPIToken=…") and ticket ("PVE:…"), "Bearer …" header, value of a
+    ///     "password=", "secret:", "token="… (line, JSON, Perl, option of a command), UUID (secret of a Proxmox token), Claude key ("sk-ant-…"),
+    ///     personal token ("wlc_…"), Ceph key, password hash ("$6$…"), account of an address ("https://user:…@host"). The only list of the
+    ///     application: <see cref="ErrorText" /> uses it too.
     /// </summary>
     public static string RedactSecrets(string text)
     {
-        var result = ProxmoxAuthRegex().Replace(text, m => $"{m.Groups[1].Value}={SecretMask}");
+        var result = PrivateKeyRegex().Replace(text, SecretMask);
+        result = ProxmoxAuthRegex().Replace(result, m => $"{m.Groups[1].Value}={SecretMask}");
+        result = TicketRegex().Replace(result, SecretMask);
         result = BearerRegex().Replace(result, $"Bearer {SecretMask}");
-        result = SecretValueRegex().Replace(result, m => m.Groups[3].Success
-            ? m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value + SecretMask + m.Groups[3].Value
-            : m.Groups[1].Value + m.Groups[2].Value + SecretMask);
+        result = SecretLineRegex().Replace(result, m => m.Groups[1].Value + SecretMask);
+        result = SecretValueRegex().Replace(result, m => m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value + SecretMask + m.Groups[3].Value);
         result = SecretOptionRegex().Replace(result, m => m.Groups[1].Value + m.Groups[2].Value + SecretMask);
+        result = AddressAccountRegex().Replace(result, m => $"{m.Groups[1].Value}{SecretMask}@");
         return SecretTokenRegex().Replace(result, SecretMask);
     }
 
@@ -262,33 +277,58 @@ public static partial class AiExplainRules
         return labels.Length >= 3 || _Tlds.Contains(labels[^1]);
     }
 
-    [GeneratedRegex(@"\b(PVEAPIToken|PBSAPIToken|PVEAuthCookie|PBSAuthCookie)=\S+", RegexOptions.CultureInvariant)]
+    // Name of a secret, prefix included ("cipassword", "DB_PASSWORD", "client_secret", "CSRFPreventionToken").
+    private const string SecretName =
+        @"[\w-]*(?:password|passwd|pwd|secret|token|ticket|api[_-]?key|private[_-]?key|preshared[_-]?key|psk|ssh[_-]?(?:public[_-]?)?keys?|mot de passe)";
+
+    // What Proxmox says of a refused field ("password: value must be…") is the cause, not its value.
+    private const string NotAReason =
+        @"(?!<secret>|(?<=:\s*)(?:property is missing|type check|value|invalid|missing|required|expired|unknown|wrong|incorrect|unable|cannot|can't|must|not|no|is|too|failed|denied)(?![^\s.,;)]))";
+
+    [GeneratedRegex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex PrivateKeyRegex();
+
+    [GeneratedRegex(@"\b(PVEAPIToken|PBSAPIToken|PVEAuthCookie|PBSAuthCookie)=[^\s'"",;]+", RegexOptions.CultureInvariant)]
     private static partial Regex ProxmoxAuthRegex();
 
     [GeneratedRegex(@"\bBearer\s+\S+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BearerRegex();
 
-    // Name preceded by a prefix ("DB_PASSWORD", "client_secret"), separator possibly in quotes (JSON), value in quotes or not.
-    [GeneratedRegex(@"(?<![A-Za-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key|psk|mot de passe)([""']?\s*[=:]\s*)(?:([""'])(?:\\.|(?!\3)[^\\\r\n])*\3|(?!<secret>)[^\s,;]+)",
+    // Ticket of a session or of a console ("PVE:root@pam:65A1B2C3::…"), as is or encoded for an address.
+    [GeneratedRegex(@"\bP(?:VE|BS)\w*(?::|%3A)[^\s'"",;]{0,200}?[0-9A-F]{8}(?:::|%3A%3A)[\w+/=%]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex TicketRegex();
+
+    // Line of a configuration ("cipassword: a value, spaces included"), its line breaks real or written "\n".
+    [GeneratedRegex(@"((?:(?<=^|\n)|(?<text>(?<=\\n)))" + SecretName + @":[ \t]+)" + NotAReason + @"(?:(?!\\+n)(?(text)[^\r\n""]|[^\r\n]))+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SecretLineRegex();
+
+    // Separator possibly in quotes (JSON, Perl "=>") or encoded, value in quotes (escaped or not) or not.
+    [GeneratedRegex(@"(?<![\w-])(" + SecretName + @")(\\*[""']?\s*(?:=>|[=:]|%3[AD])\s*)(?:(\\""|[""'])(?:(?!\3)(?:\\.|[^\\\r\n]))*\3|[""'][^\r\n]*|" + NotAReason + @"(?:(?!&[\w-]+=)[^\s,;])+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretValueRegex();
 
     // Command option with its value separated by a space ("--password value").
-    [GeneratedRegex(@"(?<![\w-])(--[\w-]*(?:password|passwd|pwd|secret|token|api-?key|private-?key|psk))([ \t]+)(?!-|<secret>)[^\s,;]+",
+    [GeneratedRegex(@"(?<![\w-])(--" + SecretName + @"|-(?:ci)?password|-sshkeys)([""']?[ \t]+)(?!-|<secret>)(?:'[^'\r\n]*'|""[^""\r\n]*""|[^\s,;]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretOptionRegex();
 
-    [GeneratedRegex(@"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|sk-ant-[\w-]+|wlc_[\w-]{20,})(?![\w-])",
+    [GeneratedRegex(@"(://[^\s/:@'""]*:)[^\s/'""]+@", RegexOptions.CultureInvariant)]
+    private static partial Regex AddressAccountRegex();
+
+    // UUID, personal keys, Ceph key, password hash.
+    [GeneratedRegex(@"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|sk-ant-[\w-]+|wlc_[\w-]{20,}|AQ[\w+/]{36}==)(?![\w-])|(?:\$|%24)(?:1|2[abxy]?|5|6|7|g?y|argon2\w*)(?:\$|%24)[\w./$=+,%-]+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretTokenRegex();
 
     [GeneratedRegex(@"</?\s*alerte\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AlertTag();
 
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]*://[^\s'""<>]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Starts only at the beginning of a word (or right after the last one hidden): a long text without any address is read once.
+    [GeneratedRegex(@"(?<![a-z0-9+.-])[a-z0-9+.-]+://(?:[^\s'""<>]|<secret>)+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlRegex();
 
-    [GeneratedRegex(@"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:(?<![\w.+-])|\G)[\w.+-]+@[\w-]+(?:\.[\w-]+)+", RegexOptions.CultureInvariant)]
     private static partial Regex MailRegex();
 
     // Trailing dot after the address (end of sentence): redacted anyway; "1.2.3.4.5" (version) is not.

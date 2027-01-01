@@ -243,6 +243,7 @@ public sealed class ResourceScopeRulesTests
         var options = new NewVmOptionsDto
         {
             Vnets = [new NewVmVnetDto { Name = "v200" }, new NewVmVnetDto { Name = "v201" }],
+            Bridges = [new NewVmBridgeDto("n1", "vmbr0")],
             Storages = [new NewVmStorageDto { Storage = "ceph-vm", Node = "n1" }, new NewVmStorageDto { Storage = "ceph-vm", Node = "n3" }, new NewVmStorageDto { Storage = "local-lvm", Node = "n1" }],
             Isos = [new NewVmIsoDto { VolId = "local:iso/a.iso", Node = "n1" }, new NewVmIsoDto { VolId = "local:iso/b.iso", Node = "n1" }],
             Cpu = new CpuChoiceDto { Hosts = 3, Unread = "n3", NodeModels = new Dictionary<string, string?> { ["n1"] = "EPYC", ["n3"] = "Xeon" } },
@@ -267,6 +268,7 @@ public sealed class ResourceScopeRulesTests
         Assert.Multiple(() =>
         {
             Assert.That(reduced.Vnets.Select(v => v.Name), Is.EqualTo(new[] { "v200" }));
+            Assert.That(reduced.Bridges, Is.Empty, "pont hors de ses réseaux");
             // The only departure node (the freest), under "(auto)"; no node name nor host count.
             Assert.That(reduced.Storages.Select(s => $"{s.Storage}@{s.Node}"), Is.EqualTo(new[] { "ceph-vm@(auto)" }));
             Assert.That(reduced.Isos.Select(i => i.VolId), Is.EqualTo(new[] { "local:iso/a.iso" }));

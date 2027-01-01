@@ -365,6 +365,24 @@ public sealed record ActionScheduleDto
     /// <summary>Job of the last run (Tasks).</summary>
     public string? LastJobId { get; init; }
 
+    /// <summary>List only: current state of that job, null without one (never run, or its job purged or not found). "Started" alone does not say how it ended.</summary>
+    public JobState? LastJobState { get; init; }
+
+    /// <summary>List only: that job ended without a failure, but a person skipped everything it had to do: "Skipped", never "Done".</summary>
+    public bool LastJobOnlyPassed { get; init; }
+
+    /// <summary>
+    ///     One schedule read (never the list): not approved as it is on production, or its servers are no longer protected as when it was approved. Any
+    ///     save asks for the arming, a new name included.
+    /// </summary>
+    public bool IsToSave { get; init; }
+
+    /// <summary>
+    ///     Paused by wilco (it waits for an approval, was refused its only time, or lost its author or its target), not by a person: saved with
+    ///     <see cref="ActionScheduleRequest.Active" />, it goes on at its next time. The window sends it so.
+    /// </summary>
+    public bool StoppedByWilco { get; init; }
+
     /// <summary>Row carried over: page where it is managed; null for an action schedule.</summary>
     public string? Link { get; init; }
 

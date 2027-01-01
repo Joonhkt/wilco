@@ -2,6 +2,7 @@ using Entities.Constants;
 using Entities.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
@@ -43,7 +44,10 @@ public sealed class TokenArmingController(ITokenArmingService requests, ICurrent
     public async Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> GetAsync(string id, long requestId, CancellationToken ct) =>
         Ok(ApiResponse<TokenArmingRequestDto>.Ok(await requests.GetAsync(id, requestId, users.Current, TokenArmingTarget.Datacenter, ct)));
 
-    /// <summary>Grants the request: this token, these actions, these VMs, for the duration of the grant.</summary>
+    /// <summary>
+    ///     Grants the request: this token, these actions, these VMs, for the duration of the grant. On a production armed by passkey, the first call
+    ///     returns a challenge and grants nothing; the passkey of the person signs it in the second one.
+    /// </summary>
     /// <response code="200">Request granted.</response>
     /// <response code="409">Request already handled or expired.</response>
     [HttpPost("{requestId:long}/grant")]
@@ -53,10 +57,10 @@ public sealed class TokenArmingController(ITokenArmingService requests, ICurrent
     [Function(Capabilities.Arming, Check = FunctionCheck.InDatacenter, DatacenterRoute = "id")]
     [ProducesResponseType(typeof(ApiResponse<TokenArmingRequestDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<TokenArmingRequestDto>>> GrantAsync(string id, long requestId, [FromQuery(Name = "lien")] string? link,
-        CancellationToken ct) =>
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PasskeyResponseRequest? signature, CancellationToken ct) =>
         Ok(ApiResponse<TokenArmingRequestDto>.Ok(link is null
-            ? await requests.DecideAsync(id, requestId, true, users.Current, TokenArmingTarget.Datacenter, ct)
-            : await requests.DecideByLinkAsync(id, requestId, true, link, users.Current, TokenArmingTarget.Datacenter, ct)));
+            ? await requests.DecideAsync(id, requestId, true, users.Current, TokenArmingTarget.Datacenter, ct, signature)
+            : await requests.DecideByLinkAsync(id, requestId, true, link, users.Current, TokenArmingTarget.Datacenter, ct, signature)));
 
     /// <summary>Rejects the request.</summary>
     /// <response code="200">Request rejected.</response>

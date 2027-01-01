@@ -37,4 +37,27 @@ internal static class HaFencingRules
 
     public static bool Offered(JsonElement status) => ArmedState(status) == Armed && HasResources(status);
 
+    /// <summary>
+    ///     HA resources ("vm:101") of a node whose watchdog is held (GET cluster/ha/status/manager_status); null: not held, a node that loses the
+    ///     cluster is not restarted. As pve-ha-manager does: held while the local agent is "active" or "lost_agent_lock", whatever its resources
+    ///     (stopped ones too, for about ten minutes after the last one left); at rest or in maintenance, as long as a resource runs there or comes.
+    /// </summary>
+    public static IReadOnlyList<string>? Watched(JsonElement status, string node)
+    {
+        var agent = Child(Child(status, "lrm_status"), node);
+        var services = Child(Child(status, "manager_status"), "service_status");
+        var here = services.ValueKind != JsonValueKind.Object
+            ? []
+            : services.EnumerateObject().Where(s => NodeParsers.Text(s.Value, "node") == node || NodeParsers.Text(s.Value, "target") == node).ToList();
+        var held = NodeParsers.Text(agent, "state") switch
+        {
+            "active" or "lost_agent_lock" => true,
+            "wait_for_agent_lock" when NodeParsers.Text(agent, "mode") == "disarm" => false,
+            _ => here.Any(s => NodeParsers.Text(s.Value, "state") is not ("stopped" or "freeze" or "error" or "request_start"))
+        };
+        return held ? [.. here.Select(s => s.Name).Order(StringComparer.Ordinal)] : null;
+    }
+
+    private static JsonElement Child(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var child) ? child : default;
 }

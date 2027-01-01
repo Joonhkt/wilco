@@ -47,7 +47,19 @@ public static class WebhookValidator
         return request.Format == WebhookFormat.GitLabTrigger && !(HasParameter(uri, "token") && HasParameter(uri, "ref")) ? Messages.Validation_Webhook_GitLab : null;
     }
 
-    /// <summary>Parameter present and not empty in the query of the address ("?token=abc&amp;ref=main").</summary>
+    /// <summary>
+    ///     The kept signing secret only goes to the saved address: another one (or a saved one that is not readable) asks to type the secret
+    ///     again, or to remove it; null: nothing to ask. <paramref name="savedUrl" />: known by the API only.
+    /// </summary>
+    public static string? StoredSecretDestination(WebhookRequest request, string? savedUrl, bool hasSecret)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return hasSecret && !string.IsNullOrWhiteSpace(request.Url) && string.IsNullOrEmpty(request.Secret) && !request.ClearSecret
+               && !string.Equals(request.Url.Trim(), savedUrl, StringComparison.Ordinal)
+            ? Messages.Validation_Network_SecretNewDestination
+            : null;
+    }
+
     /// <summary>True if a webhook other than <paramref name="id" /> already has this name (case ignored): two identical badges in the notification rules.</summary>
     public static bool NameTaken(IEnumerable<WebhookDto> others, string? id, string name)
     {
@@ -56,6 +68,7 @@ public static class WebhookValidator
         return others.Any(w => !string.Equals(w.Id, id, StringComparison.Ordinal) && string.Equals(w.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>Parameter present and not empty in the query of the address ("?token=abc&amp;ref=main").</summary>
     public static bool HasParameter(Uri uri, string name)
     {
         ArgumentNullException.ThrowIfNull(uri);

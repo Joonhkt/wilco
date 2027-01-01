@@ -53,6 +53,7 @@ public sealed class IdentifiantsOpaques(byte[] cle)
 /// <remarks>
 ///     <see cref="Creations" />: creation date of each VM; <see cref="Partagees" />: PBS snapshots
 ///     (<see cref="SauvegardesServeur.Cle" />) also seen in another datacenter (datastore without a namespace); never offered.
+///     <see cref="NonProuvees" />: volumes of a storage that other datacenters write to, not proven to be of the server; never offered either.
 /// </remarks>
 public sealed record ClientPortail(ClientDto Client, IReadOnlyList<GuestSummary> Invites, IReadOnlyList<BackupCopyDto>? Copies = null,
     IReadOnlyDictionary<int, Services.ServerClass>? Classes = null, Func<int, ServerCapacity?>? Capacite = null, string? Partenaire = null,
@@ -61,6 +62,8 @@ public sealed record ClientPortail(ClientDto Client, IReadOnlyList<GuestSummary>
     public IReadOnlyDictionary<int, GuestCreation>? Creations { get; init; }
 
     public IReadOnlySet<string>? Partagees { get; init; }
+
+    public IReadOnlySet<string>? NonProuvees { get; init; }
 
     /// <summary>Datacenter unreachable: the server list is the last one read, at this time (null: read just now).</summary>
     public DateTimeOffset? LueLe { get; init; }
@@ -85,22 +88,24 @@ public static class SauvegardesServeur
             .GroupBy(c => c.Cle!, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
 
     public static IEnumerable<BackupCopyDto> De(IEnumerable<BackupCopyDto> copies, GuestSummary vm, GuestCreation? creation, TimeSpan marge,
-        IReadOnlySet<string>? partagees) =>
-        Siennes(copies, vm).Where(c => Montree(c, GuestCreationRules.Ownership(c.At, creation, marge), partagees));
+        IReadOnlySet<string>? partagees, IReadOnlySet<string>? nonProuvees = null) =>
+        Siennes(copies, vm).Where(c => Montree(c, GuestCreationRules.Ownership(c.At, creation, marge), partagees, nonProuvees));
 
     /// <summary>
     ///     Backups of THIS server that the rule does not show for lack of proof: unknown owner (unreadable
-    ///     creation date) or PBS snapshot seen in another datacenter. Those of an earlier VM with the same number do not count (they are not
-    ///     its own): the portal says "not shown" for the former, "none" only when there are none.
+    ///     creation date), PBS snapshot seen in another datacenter or origin not proven on a shared storage. Those of an earlier VM with the same
+    ///     number do not count (they are not its own): the portal says "not shown" for the former, "none" only when there are none.
     /// </summary>
-    public static int Masquees(IEnumerable<BackupCopyDto> copies, GuestSummary vm, GuestCreation? creation, TimeSpan marge, IReadOnlySet<string>? partagees) =>
-        Siennes(copies, vm).Count(c => GuestCreationRules.Ownership(c.At, creation, marge) is var propre and not BackupOwnership.Earlier && !Montree(c, propre, partagees));
+    public static int Masquees(IEnumerable<BackupCopyDto> copies, GuestSummary vm, GuestCreation? creation, TimeSpan marge, IReadOnlySet<string>? partagees,
+        IReadOnlySet<string>? nonProuvees = null) =>
+        Siennes(copies, vm).Count(c => GuestCreationRules.Ownership(c.At, creation, marge) is var propre and not BackupOwnership.Earlier
+                                       && !Montree(c, propre, partagees, nonProuvees));
 
     private static IEnumerable<BackupCopyDto> Siennes(IEnumerable<BackupCopyDto> copies, GuestSummary vm) =>
         copies.Where(c => c.DatacenterId == vm.DatacenterId && c.VmId == vm.VmId && c.VolId is not null && CatalogueVm.VmDeSauvegarde(c.VolId) == vm.VmId);
 
-    private static bool Montree(BackupCopyDto c, BackupOwnership propre, IReadOnlySet<string>? partagees) =>
-        propre == BackupOwnership.Own && (partagees is null || Cle(c.VolId) is not { } cle || !partagees.Contains(cle));
+    private static bool Montree(BackupCopyDto c, BackupOwnership propre, IReadOnlySet<string>? partagees, IReadOnlySet<string>? nonProuvees) =>
+        propre == BackupOwnership.Own && nonProuvees?.Contains(c.VolId!) != true && (partagees is null || Cle(c.VolId) is not { } cle || !partagees.Contains(cle));
 }
 
 /// <summary>
@@ -128,11 +133,11 @@ public static class VuesPortail
                 // Backups of THIS VM only (datacenter, number of the volume, made since its creation: SauvegardesServeur), the most recent ones.
                 var creation = portail.Creations?.GetValueOrDefault(vm.VmId);
                 var margeSauvegardes = marge ?? TimeSpan.FromSeconds(60);
-                var sauvegardes = SauvegardesServeur.De(copies ?? [], vm, creation, margeSauvegardes, portail.Partagees)
+                var sauvegardes = SauvegardesServeur.De(copies ?? [], vm, creation, margeSauvegardes, portail.Partagees, portail.NonProuvees)
                     .OrderByDescending(c => c.At).Take(Math.Max(0, sauvegardesMax))
                     .Select(c => (Copie: c, Id: ids.PourSauvegarde(vm.DatacenterId, vm.VmId, c.VolId!))).ToList();
                 // "None" or "not shown": backups hidden by the ownership rule are not reported as "none".
-                var masquees = copies is null ? 0 : SauvegardesServeur.Masquees(copies, vm, creation, margeSauvegardes, portail.Partagees);
+                var masquees = copies is null ? 0 : SauvegardesServeur.Masquees(copies, vm, creation, margeSauvegardes, portail.Partagees, portail.NonProuvees);
                 carte[id] = new CibleClient(client.Code, vm.DatacenterId, vm.VmId, vm.Name, client.Pool,
                     sauvegardes.ToDictionary(c => c.Id, c => c.Copie.VolId!, StringComparer.Ordinal))
                 {
@@ -214,6 +219,9 @@ public static class JugeDemandes
                 return Refus(CodesDemande.SauvegardeInconnue);
             if (r.Mode == ModeRestauration.SurPlace && (cible.Nom is null || !string.Equals(r.Confirmation, cible.Nom, StringComparison.Ordinal)))
                 return Refus(CodesDemande.Confirmation);
+            // The server is there, it was just found: its copy has the same addresses, on the same network.
+            if (r is { Mode: ModeRestauration.ACote, Demarrer: true })
+                return Refus(CodesDemande.CopieDemarree);
         }
 
         if (demande.Emise > maintenant + TimeSpan.FromMinutes(1) || maintenant - demande.Emise > validite)
@@ -264,7 +272,7 @@ public static class JugeDemandes
             new(GestesVm.Force, surPlace ? "1" : "0"),
             new(GestesVm.Nom, surPlace ? "" : (nom.Length > 49 ? nom[..49] : nom).TrimEnd('-', '.') + SuffixeCopie),
             new(GestesVm.Pool, surPlace ? "" : cible.Pool ?? ""),
-            new(GestesVm.DemarrerApres, !surPlace && r.Demarrer ? "1" : "0"),
+            new(GestesVm.DemarrerApres, "0"),
         ]);
     }
 

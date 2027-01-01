@@ -17,6 +17,25 @@ public sealed class ProxmoxWishBuilderTests
     private static string? ProfileOf(ProxmoxPerson person, string datacenter, params AssignmentDto[] assignments) =>
         ProxmoxWishBuilder.Build([person], assignments, datacenter).Single().Profile;
 
+    /// <summary>The rights of a local account are saved under its bare identifier: Blocked takes its Proxmox and PBS accounts away as through a group.</summary>
+    [Test]
+    public void Build_WhenALocalAccountIsBlockedItself_ShouldTakeItsRightsAway()
+    {
+        var person = new ProxmoxPerson(ProxmoxPersonKind.Local, "7", "bob", true, ["g1"], "user:7");
+        AssignmentDto Own(string id, string profile) => new() { PrincipalType = PrincipalType.User, PrincipalId = id, Profile = profile, ScopeType = ScopeType.All };
+        string? OnPbs(params AssignmentDto[] rights) => PbsWishBuilder.Build([person], rights, AccessRules.Grants, "s1", []).Single(w => w.ExternalId == "7").Profile;
+        var admin = Group("g1", Profiles.AdminInfra);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ProfileOf(person, "dc1", admin, Own("7", Profiles.Bloque)), Is.EqualTo(Profiles.Bloque));
+            Assert.That(ProfileOf(person, "dc1", admin, Own("17", Profiles.Bloque)), Is.EqualTo(Profiles.AdminInfra), "somebody else");
+            Assert.That(OnPbs(admin), Is.Not.Null);
+            Assert.That(OnPbs(admin, Own("7", Profiles.Bloque)), Is.Null);
+            Assert.That(ProfileOf(person with { GroupIds = [] }, "dc1", Own("7", Profiles.AdminInfra)), Is.Null, "a group gives the Proxmox account");
+        });
+    }
+
     [Test]
     public void Build_WhenGroupHasAllScope_ShouldWishItsProfileOnEveryDatacenter() =>
         Assert.That(ProfileOf(Person("g1"), "dc1", Group("g1", Profiles.OperateurInfra)), Is.EqualTo(Profiles.OperateurInfra));

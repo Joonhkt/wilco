@@ -417,6 +417,9 @@ public static partial class AppTemplateRules
         var probe = PlaceholderRegex().Replace(url, "x");
         if (!Uri.TryCreate(probe, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
             return Messages.AppTemplate_UrlInvalid;
+        // It would be shown to whoever reads the template, its installations and the audit.
+        if (uri.UserInfo.Length > 0)
+            return Messages.AppTemplate_UrlAccount;
         if (uri.Scheme == Uri.UriSchemeHttp ? !httpAllowed : uri.Scheme != Uri.UriSchemeHttps)
             return Messages.AppTemplate_UrlHttps;
         if (uri.Scheme == Uri.UriSchemeHttp && !IsSha256(sha256))
@@ -655,14 +658,57 @@ public static partial class AppTemplateRules
     ///     Source downloaded by the VM: curl (https only unless <paramref name="httpAllowed" />), otherwise wget; then checked with
     ///     <c>sha256sum -c</c> when the hash is known.
     /// </summary>
-    public static string DownloadScript(string id, string url, string fileName, string? sha256, bool httpAllowed)
+    public static string DownloadScript(string id, string url, string fileName, string? sha256, bool httpAllowed) =>
+        Download(id, ("", Quote(url)), ("", Quote(url)), fileName, sha256, httpAllowed);
+
+    /// <summary>
+    ///     <see cref="DownloadScript" /> of an address that holds a secret: read by curl or wget on its standard input, never an argument ("ps"
+    ///     in the VM). The wget of BusyBox cannot: it fails, and the address stays out of the command line.
+    /// </summary>
+    public static string DownloadScriptOfSecret(string id, string url, string fileName, string? sha256, bool httpAllowed)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        var line = $"url = \"{url.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"";
+        return Download(id, (Given(line), "-K -"), (Given(url), "-i -"), fileName, sha256, httpAllowed);
+
+        // printf is a word of the shell: no process shows it.
+        static string Given(string text) => $"printf '%s\\n' {Quote(text)} | ";
+    }
+
+    /// <summary>For curl then for wget: what comes before the command, and how the address is given to it.</summary>
+    private static string Download(string id, (string Before, string Url) curl, (string Before, string Url) wget, string fileName, string? sha256, bool httpAllowed)
     {
         var file = Quote(fileName);
         var proto = httpAllowed ? "=https,http" : "=https";
-        var wget = httpAllowed ? "" : " --https-only";
-        var fetch = $"cd {Quote(WorkDirectory(id))} && {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --proto {proto} --proto-redir {proto} -o {file} {Quote(url)}; " +
-                    $"else wget -q{wget} -O {file} {Quote(url)} || exit $(({WgetExitOffset} + $?)); fi; }}";
+        var httpsOnly = httpAllowed ? "" : " --https-only";
+        var fetch = $"cd {Quote(WorkDirectory(id))} && {{ if command -v curl >/dev/null 2>&1; then {curl.Before}curl -fsSL --proto {proto} --proto-redir {proto} -o {file} {curl.Url}; " +
+                    $"else {wget.Before}wget -q{httpsOnly} -O {file} {wget.Url} || exit $(({WgetExitOffset} + $?)); fi; }}";
         return IsSha256(sha256) ? $"{fetch} && echo {Quote($"{sha256}  {fileName}")} | sha256sum -c -" : fetch;
+    }
+
+    /// <summary>Does the address hold a secret, once rendered?</summary>
+    public static bool UrlHasSecret(string url, IReadOnlyDictionary<string, string> values, IEnumerable<string> secretNames) =>
+        RenderUrl(url, values) != RenderUrl(url, Without(values, secretNames));
+
+    private static Dictionary<string, string> Without(IReadOnlyDictionary<string, string> values, IEnumerable<string> secretNames)
+    {
+        var without = new Dictionary<string, string>(values, StringComparer.Ordinal);
+        foreach (var secret in secretNames)
+            without[secret] = "";
+        return without;
+    }
+
+    /// <summary>
+    ///     Are the secrets kept by a template still given to what they were typed for? No once its source or one of its command lines changed:
+    ///     whoever changes it would otherwise receive them without knowing them.
+    /// </summary>
+    public static bool KeepsSecrets(AppSourceKind source, string? url, string? sourceCommand, string? installCommand, AppTemplateSaveRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return source == request.Source
+               && (source != AppSourceKind.Url || string.Equals(url ?? "", request.Url ?? "", StringComparison.Ordinal))
+               && (source != AppSourceKind.Command || string.Equals(sourceCommand ?? "", request.SourceCommand ?? "", StringComparison.Ordinal))
+               && string.Equals(installCommand ?? "", request.InstallCommand ?? "", StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -754,10 +800,7 @@ public static partial class AppTemplateRules
     {
         ArgumentNullException.ThrowIfNull(values);
         var name = SafeFileName(RenderUrl(url, values));
-        var withoutSecrets = new Dictionary<string, string>(values, StringComparer.Ordinal);
-        foreach (var secret in secretNames)
-            withoutSecrets[secret] = "";
-        return name == SafeFileName(RenderUrl(url, withoutSecrets)) ? name : "app.bin";
+        return name == SafeFileName(RenderUrl(url, Without(values, secretNames))) ? name : "app.bin";
     }
 
     /// <summary>Offset added to the wget exit code in the download script: its codes are not confused with those of curl.</summary>
@@ -785,8 +828,8 @@ public static partial class AppTemplateRules
         values.TryGetValue("version", out var v) ? v : F(Messages.AppTemplate_Revision, revision);
 
     /// <summary>Is the template open to this person (Everyone, them, or one of their groups)?</summary>
-    public static bool OpenTo(bool everyone, IReadOnlyCollection<string> users, IReadOnlyCollection<string> groups, string userId, IReadOnlyCollection<string> userGroups) =>
-        everyone || users.Contains(userId, StringComparer.OrdinalIgnoreCase) || groups.Any(g => userGroups.Contains(g, StringComparer.Ordinal));
+    public static bool OpenTo(bool everyone, IReadOnlyCollection<string> users, IReadOnlyCollection<string> groups, IReadOnlyCollection<string> userNames, IReadOnlyCollection<string> userGroups) =>
+        everyone || users.Any(u => userNames.Contains(u, StringComparer.OrdinalIgnoreCase)) || groups.Any(g => userGroups.Contains(g, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Can the template be run on this VM: Lab (VM of a Lab environment), Test (Lab or test datacenter), All?</summary>
     public static bool AllowsPlace(AppTemplateWhere where, bool laboVm, DatacenterProtection protection) => where switch

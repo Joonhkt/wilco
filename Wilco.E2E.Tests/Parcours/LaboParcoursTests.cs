@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Playwright;
@@ -25,11 +24,11 @@ public sealed class LaboParcoursTests : ParcoursTest
         var psql = Environment.GetEnvironmentVariable("WILCO_E2E_PSQL");
         if (string.IsNullOrWhiteSpace(psql))
             Assert.Ignore("WILCO_E2E_PSQL (client psql de la base de la pile) absent : environnement du Labo impossible à poser.");
-        var dc = await DatacenterIdAsync("qprod1");
+        var dc = (await Support.StackApi.MainAsync()).Id;
         var me = (await Http.GetFromJsonAsync<JsonElement>("me/access")).GetProperty("data").GetProperty("principalId").GetString()!;
         await Http.DeleteAsync("settings/" + SettingKey);
         var name = "e2e-p6-" + Guid.NewGuid().ToString("N")[..5];
-        await SqlAsync(psql, $"delete from labo_extension_requests where environment_id = '{EnvId}'; delete from labo_environments where id = '{EnvId}'; " +
+        await Support.StackApi.SqlAsync(psql, $"delete from labo_extension_requests where environment_id = '{EnvId}'; delete from labo_environments where id = '{EnvId}'; " +
             "insert into labo_environments (id, name, owner_id, owner_name, datacenter_id, model_name, state, created_at, expires_at, auto_shutdown, nightly_reset, memory_mb, extensions) " +
             $"values ('{EnvId}', '{name}', '{me}', 'dev', '{dc}', 'modele', 'Ready', now(), now() + interval '3 days', false, false, 1024, 2)");
         try
@@ -82,7 +81,7 @@ public sealed class LaboParcoursTests : ParcoursTest
         finally
         {
             await Http.DeleteAsync("settings/" + SettingKey);
-            await SqlAsync(psql, $"delete from labo_extension_requests where environment_id = '{EnvId}'; delete from labo_environments where id = '{EnvId}'");
+            await Support.StackApi.SqlAsync(psql, $"delete from labo_extension_requests where environment_id = '{EnvId}'; delete from labo_environments where id = '{EnvId}'");
         }
     }
 
@@ -106,18 +105,5 @@ public sealed class LaboParcoursTests : ParcoursTest
         var confirm = Page.Locator("dialog[open]");
         await ClickUntilVisibleAsync(card.GetByRole(AriaRole.Button, new() { Name = "Accorder" }), confirm);
         await confirm.GetByRole(AriaRole.Button, new() { Name = "Accorder" }).ClickAsync();
-    }
-
-    private static async Task SqlAsync(string psql, string sql)
-    {
-        var start = new ProcessStartInfo("bash") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add("-c");
-        start.ArgumentList.Add(psql);
-        using var process = Process.Start(start)!;
-        await process.StandardInput.WriteAsync(sql);
-        process.StandardInput.Close();
-        var error = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.That(process.ExitCode, Is.Zero, await error);
     }
 }

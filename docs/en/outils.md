@@ -90,7 +90,7 @@ Use this tool to update or reboot a node without interrupting its VMs. It emptie
 | Card | What it does |
 |---|---|
 | **All** (“Update, then reboot” when packages are waiting) | The whole cycle: evacuate, update, reboot, bring the VMs back. |
-| **Update only** | Updates in place, without evacuating or rebooting. The VMs stay. |
+| **Update only** | Updates in place, without evacuating or rebooting. The VMs stay. For a single package: [Vulnerabilities](rapports.md#failles-hote). |
 | **Reboot** | Evacuates, reboots and brings the VMs back, without an update. |
 | **Evacuate** | Empties the node and checks that it is empty, without updating it. |
 | **Node already empty** | Does the maintenance without evacuating. |
@@ -106,8 +106,8 @@ All the steps are ticked, except **Stop**. {app} also ticks those another step d
 2. **Prepare**: {app} sets `noout` on Ceph and pauses, until **Check**, the backups of this node planned within 12 hours (`maintenance.sauvegardes.*`). If Ceph is unreadable, you choose **Retry**, **Continue without the Ceph guards** or **Stop the maintenance**.
 3. **Evacuate**: every VM that can migrate leaves, HA included. If the target of the plan no longer has the room, the VM goes to the freest node. A migration is tried 3 times. **A node that is not empty is never rebooted, nor updated**, except with **Update only**.
 4. **Put in maintenance**: the node goes into HA maintenance through the [SSH key](integrations.md#cle-ssh-de-maintenance), or through a guided action. This never happens while a VM under HA is still running on it.
-5. **Update**: through the SSH key, **Semaphore**, the Proxmox console or **by hand**. A failure becomes a manual action. Through the SSH key, old kernels are purged if /boot lacks room, never the running one, the newest or the pinned one (`maintenance.noyaux.purger`).
-6. **Reboot** or **Stop**: the operation waits for the node to be back in the cluster. After a stop, it is up to you to power it on again. With an iDRAC card, the output shows the screen of the server.
+5. **Update**: through the SSH key, **Semaphore**, the Proxmox console or **by hand**. A failure becomes a manual action. Past the time limit, “Done” is refused while apt is still running. Through the SSH key, old kernels are purged if /boot lacks room, never the running one, the newest or the pinned one (`maintenance.noyaux.purger`).
+6. **Reboot** or **Stop**: refused while packages are being installed on the node, even started by hand or by another tool (seen through the SSH key, with an up-to-date script). The operation waits for the node to be back in the cluster. After a stop, it is up to you to power it on again. With an iDRAC card, the output shows the screen of the server.
 7. **Check**: the node must be online and Ceph in `HEALTH_OK`, with its PGs `active+clean`. {app} then removes its `noout` and turns the backups on again.
 8. **Leave maintenance**: the node leaves HA maintenance.
 9. **Bring back**: the evacuated VMs return, those shut down start again, and a local disk that went elsewhere returns to its storage. If the RAM reserve refuses a VM, you choose **Bring back anyway** or **Leave it where it is**.
@@ -119,6 +119,7 @@ All the steps are ticked, except **Stop**. {app} also ticks those another step d
 - Ceph has an OSD out of service, PGs that are not `active+clean`, or it is in `HEALTH_ERR`.
 - The other nodes do not have enough RAM.
 - The token lacks `Sys.PowerMgmt` on the node (reboot, stop) or `Sys.Modify` on `/` (`noout`).
+- A network change is prepared and not applied on a node to reboot or stop, or its network cannot be read ([Node network](datacenters.md#reseau-du-noeud)).
 
 If the obstacle is temporary, such as a backup, **Run** turns on by itself as soon as it ends. A scheduled maintenance is retried for an adjustable time.
 
@@ -133,9 +134,10 @@ If the obstacle is temporary, such as a backup, **Run** turns on by itself as so
 
 **The VMs that raise a question**
 
-- **VMs that cannot migrate** (local disk, PCI or USB device, mounted CD): choose **Move**, **Shut down** (the VM is powered on again at the return) or **Leave**. If you leave one, the maintenance does not start when the node has to reboot or stop.
+- **VMs that cannot migrate** (local disk, PCI or USB device, mounted CD): choose **Move** or **Shut down** (the VM is powered on again at the return). The maintenance does not start without an answer when the node has to reboot or stop. If it stays on, you can also **Leave** the VM on it.
 - **VMs on local disk**: **Migrate** takes longer but has no downtime, and it is the default up to 100 GB (Settings). Otherwise, choose **Shut down**. A stopped VM may ask for a shared **arrival storage**, if no node has the same type of storage.
 - **Stopped VMs**: choose **Migrate** (default) or **Leave on the node**.
+- **Snapshots in the way**: for each VM or container, the analysis asks what to do: **Move** (deletes the snapshots), or **Shut down** (snapshots kept). Without an answer, the operation asks again. Only those named by the window are deleted. If another one was taken since, all are kept and the VM stays in place, with the reason.
 - **Running VMs** (partial maintenance): choose **Migrate**, **Shut down** or **Leave it running**. If a VM gets stuck along the way, you can also ignore it: it stays on and the maintenance continues.
 
 **The RAM**
@@ -146,14 +148,14 @@ If the obstacle is temporary, such as a backup, **Run** turns on by itself as so
 **Shutting down VMs**
 
 - If a VM is still on just before the update, choose **Migrate the VMs (retry)**, **Force the stop**, **Leave this node alone, go to the next one** or **Stop the maintenance**. **Force the stop** stops only the VM shown, if it is still on that node.
-- {app} shuts down a VM only if its number still refers to the machine seen in the plan. Another machine under that number is neither shut down nor powered on, and its disk does not move. A container without a network card is checked by its name, its type and the task history.
+- {app} shuts down, moves and powers on a VM only if its number still refers to the machine seen at launch, even after **Resume**. Another machine under that number, even with the same name, is left alone and the step names it. A VM that was only renamed stays the same. A container without a network card is checked by its name, its type and the task history.
 
 **After a failure or a stop**
 
 - If a blocking step fails, the rest is suspended and the requester is warned. Choose **Fixed, try again**, **Continue anyway** or **Stop**. A reboot that is tried again first goes through the quorum and Ceph guard.
 - **Skip** leaves a VM or a disk where it is, without a failure.
 - **Resume**, on the page of the operation, restarts a maintenance that stopped before the end. The completed subtasks stay.
-- If you do not resume, do the **Cleanup to do by hand** (`ceph osd unset noout`, end of HA maintenance), or run the **Bring back** action, which takes care of it.
+- If you do not resume, do the **Cleanup to do by hand** (`ceph osd unset noout`, end of HA maintenance), or run the **Bring back** action, which takes care of it. {app} removes only the `noout` it set, even if the maintenance was cut while setting it. Someone else's stays.
 
 ### Migration plan (The whole cluster) {#plan-migration}
 
@@ -184,9 +186,10 @@ With **The whole cluster**, **Zone by zone** reboots together the servers of one
 
 2. Click the button, which says for example “Schedule on 18/10 at 01:00”.
 
-- The arming given when scheduling holds for the planned time. Your rights and your roles are read again at that time.
+- The arming given when scheduling holds for this schedule, until it is started or cancelled. Your rights and your roles are read again at that time. With Entra ID, your groups are too, if {app} has the permission to read them ([Permissions](droits.md#membres-d-un-groupe-relie)).
 - The checks are done again at the due time. If one fails, nothing is started and the reason stays in [Tasks](taches-audit.md#programmees).
 - Nothing is started either if it is more than 30 minutes late because {app} was stopped, or if the datacenter has gone from test to production in the meantime. You then have to schedule it again.
+- Nothing is started either if another VM has taken the number of a chosen VM (to shut down, to leave, to move anyway…). The reason names it.
 - **Evacuate** and **Bring a node back** are scheduled in the same way.
 
 ### By hand (fallback) {#a-la-main}
@@ -312,6 +315,8 @@ A profile is a set of rules that you apply in one action to a VM, an LXC, a node
 - A profile can ask for **variables** when you apply it (`{ports}`, `{source}`).
 - **Only the rules of the profile are replaced**. They carry the `[wilco-profil:key]` mark in their note. Rules written by hand are never touched. **Remove from this VM** deletes only the rules of that profile.
 - Editing a profile that is already applied updates all its targets, which the window lists.
+- The new rules are added before the old ones are removed: an interrupted write never leaves a VM without rules. Apply the profile again to finish.
+- If someone else changed the profile since the window was opened, applying and saving are refused: open it again.
 - A rule that would cut the access of {app} to the nodes (8006, 22) is refused. SSH open to everyone gives a warning. A card without “Proxmox firewall” is flagged, and the window offers to tick it.
 - The profiles are part of the configuration export.
 
@@ -420,8 +425,15 @@ A schedule chains actions on a target of a datacenter, once or repeatedly: shutt
 
 **At the due time**
 
-- The **arming** given at creation is checked again. If it no longer holds, nothing starts and the refusal is noted.
+- The **arming** is given once, when saving. It is checked again at each run and opens that run only: neither you nor your other tasks are armed. **Disarm** does not stop it.
+- Changing the target, the actions or the time asks for the arming again. Changing only the name, disabling or deleting does not.
+- If the approval no longer holds (schedule taken over by someone else, imported, or changed outside {app}), nothing starts. The schedule is paused and the bell says so: open it and save it with your approval. It goes on at its next time, never for a time already passed.
+- A schedule that you **paused** yourself stays paused when you save it: **Resume** starts it again.
+- With **production arming by passkey**, the signature also holds for every run. It stops if the passkey is removed, if your account is disabled or if one of your rights is removed.
+- Behind a **remote connector**, the signature has an end: 365 days and 100 runs at most. The bell warns 7 days or 10 runs before.
 - A run is an operation, with 4 VMs at a time by default (setting “Scheduled actions: VMs run at the same time”). A failed action only stops the VM concerned.
+- A schedule never runs twice at once. If the previous run is not finished, the new one is refused, at the due time or by hand. The run of the due time is also refused if another one ended since that time.
+- **Go back to the last snapshot** targets the last one of each VM at the start. A snapshot taken during the run is never chosen.
 - A VM deleted or replaced since then is ignored. A schedule left with no VM is disabled, never deleted.
 - A schedule made by an **API or MCP key** depends on that key. If it is revoked, or no longer opens the action or the target, nothing is started and its author is told in the bell.
 
@@ -489,7 +501,7 @@ The node leaves the cluster for good. To come back, it must be reinstalled. For 
 | Take the node out of HA | The node first leaves the HA groups and the affinity rules, otherwise HA would bring its VMs back to it. |
 | Move the VMs (online node) | Each VM and container, templates included, migrates to another node. Local disks go to a shared storage. The node must then be empty. |
 | Take over the VMs (dead node) | A VM whose disks are all on a shared storage moves, stopped, to the freest online node. |
-| Lost VMs (dead node) | VMs on a local disk are named **before** the launch. They leave HA and their configuration is deleted. |
+| Lost VMs (dead node) | VMs on a local disk without a replicated copy are named **before** the launch. They leave HA and their configuration is deleted. |
 | Empty Ceph | The OSDs go out, the rebalancing is waited for, then they are stopped and purged. The monitor, the manager and the MDS are removed. This is refused if fewer than half of the monitors would stay in quorum, or if the online node holds the only manager or the only running MDS of a CephFS. |
 | Clean the config | The node is removed from `storage.cfg`, with the storages limited to it alone. Its replications are deleted. |
 | Shut down (online node) | The shutdown is requested, then waited for. |
@@ -498,4 +510,6 @@ The node leaves the cluster for good. To come back, it must be reinstalled. For 
 
 - The operation **stops at the first error**. Everything is read again at the click, then at the start of each step.
 - The removal is refused if the quorum would be lost, if Ceph would be too small without its OSDs, or if Ceph or the VMs of the dead node are unreadable.
+- A dead node that **still answers** (ping, port 8006 or 22, or a management card that does not say it is off) is not removed: its VMs may still run there, and starting them elsewhere would damage their disks. Checked before the launch, before taking over the VMs and before `pvecm delnode`. If no management card says it is off, the plan says so and asks you to confirm that you checked it: a node cut from the network is as silent as a node that is off.
+- A VM that arrives on the online node during the removal stops it before Ceph is emptied and before the node is shut down; it is named.
 - It is also refused if the SSH key reaches no node, if the name typed is wrong, if the datacenter is not armed, or if another operation is in progress.

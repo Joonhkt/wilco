@@ -48,6 +48,7 @@ public sealed class AppLinksTests
                 Assert.That(AppLinks.ServicesReading("dc-1"), Is.EqualTo("/reports/services?view=reading&dc=dc-1"));
                 Assert.That(AppLinks.ArmingRequest("dc-1", 12), Is.EqualTo("/arming/dc-1/12"));
                 Assert.That(AppLinks.Guest("dc-1", 104, "backups"), Is.EqualTo("/datacenters/dc-1/vms/104?tab=backups"));
+                Assert.That(AppLinks.GuestFlaw("dc-1", 104, "pkg:libc++"), Is.EqualTo("/datacenters/dc-1/vms/104?tab=software&flaw=pkg%3Alibc%2B%2B"));
                 Assert.That(AppLinks.BackupPlanner("dc-1"), Is.EqualTo("/tools/backup-planner?dc=dc-1"));
             });
 

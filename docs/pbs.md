@@ -208,6 +208,8 @@ C'est ici que vous retrouvez les sauvegardes d'une VM, pour les protéger, les s
 ### Supprimer et purger {#supprimer-et-purger}
 
 - Un groupe qui garde des sauvegardes protégées ne peut pas être supprimé. **Déprotéger** s'ouvre dans la même fenêtre, puis cliquez de nouveau **Supprimer**.
+- Si votre droit vient seulement d'un datacenter, et qu'un autre datacenter écrit aussi dans ce namespace, vous ne supprimez, purgez et déprotégez que les sauvegardes prouvées être celles de vos VM (même uuid).
+- La suppression d'un groupe est refusée si son contenu a changé depuis l'affichage. Rouvrez la fenêtre pour voir ce qu'il contient.
 - **Purger** ne traite que les groupes couverts par un job de purge actif. Les autres sont écartés, avec la raison au survol.
 - La fenêtre de purge peut déplier la liste de ce qui sera retiré, avec une recherche et un export CSV.
 
@@ -238,7 +240,7 @@ Quelques points sur l'emplacement et le déroulement :
 
 Proxmox refuse de restaurer une sauvegarde non chiffrée par un stockage PBS qui a une clé. La fenêtre le dit avant, et rien n'est arrêté.
 
-- **Restaurer par un stockage temporaire sans clé** contourne ce refus, vers une nouvelle VM seulement. {app} ajoute le stockage `wilco-tmp-<n°>` sur ce nœud, restaure par lui, puis le retire toujours, même en échec.
+- **Restaurer par un stockage temporaire sans clé** contourne ce refus, vers une nouvelle VM seulement. {app} ajoute le stockage `wilco-tmp-<n°>` sur ce nœud, restaure par lui, puis le retire, même en échec. Si {app} redémarre au milieu, il le retire ensuite hors production ; en production, [Santé](sante.md) le montre avec **Retirer**.
 - Le jeton PBS de {app} doit pouvoir lire le datastore. Sinon, le choix est grisé : ajoutez vous-même dans Proxmox un second stockage PBS sans clé vers ce datastore, restaurez depuis lui, puis retirez-le.
 
 ### Tester une restauration {#tester-la-restauration}
@@ -262,11 +264,13 @@ proxmox-backup-client change-owner ct/103049 'bkp@pbs' --ns pve-cobalt --reposit
 
 Vous pouvez aussi le faire dans PBS : *Datastore › Contenu › clic droit › Changer le propriétaire*.
 
+Le changement est refusé, et la commande n'est pas donnée, quand le groupe peut appartenir à un autre datacenter : même VMID dans le même espace, datacenter illisible, ou groupe tenu par son compte. La rétention effacerait alors les sauvegardes de l'autre VM. Donnez d'abord un namespace à chaque datacenter.
+
 ## Sauvegardes d'une VM vues du PBS {#sauvegardes-dune-vm-vues-du-pbs}
 
 L'onglet **Sauvegardes** de la [fiche VM](fiche-vm.md#sauvegardes) montre le groupe de la VM sur chaque PBS, avec son namespace, sa dernière sauvegarde et son propriétaire.
 
-Vous pouvez supprimer une VM avec ses sauvegardes. C'est refusé seulement si un datacenter illisible écrivait sur le même PBS, d'après sa dernière lecture.
+Vous pouvez supprimer une VM avec ses sauvegardes. C'est refusé si un autre datacenter écrit dans le même datastore et le même namespace, ou si un datacenter illisible y écrivait d'après sa dernière lecture.
 
 ## Paramètres {#parametres}
 

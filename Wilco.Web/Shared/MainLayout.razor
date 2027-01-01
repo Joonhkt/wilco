@@ -74,7 +74,7 @@
                 </form>
             </div>
         }
-        else if (_Access.Current is { MailToVerify: true, MustChangePassword: false } && !_MailBannerHidden && !_Navigation.Uri.Contains("/account", StringComparison.Ordinal))
+        else if (_Access.Current is { MailToVerify: true, MustChangePassword: false } && !_MailBannerHidden && new Uri(_Navigation.Uri).AbsolutePath.TrimEnd('/') != "/account")
         {
             @* E-mail address not verified yet (local account, never the break-glass account): a one-line invitation, can be hidden for the session. *@
             <div class="view-as-banner mail-banner" role="status">
@@ -101,8 +101,9 @@
                         <details class="mt-2">
                             <summary>@T("Détails techniques")</summary>
                             <div class="copy-block">
-                                <pre class="detail-content">@exception.ToString()</pre>
-                                <CopyButton Text="@exception.ToString()" Compact Title="@T("Copier les détails techniques, pour un ticket")"/>
+                                @* The message only: the stack stays in the logs of the server. *@
+                                <pre class="detail-content">@exception.Message</pre>
+                                <CopyButton Text="@exception.Message" Compact Title="@T("Copier les détails techniques, pour un ticket")"/>
                             </div>
                         </details>
                         <button class="btn btn-sm btn-secondary mt-2" @onclick="() => _ErrorBoundary?.Recover()"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Réessayer")</button>

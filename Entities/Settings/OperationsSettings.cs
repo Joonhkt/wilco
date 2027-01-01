@@ -30,7 +30,7 @@ public static class OperationsSettings
 
     public static readonly SettingDefinition ShutdownTimeoutSeconds = new(
         "operations.arret.delai", SettingGroups.Operations, "Arrêt propre d'une VM : délai",
-        "Temps laissé à une VM pour s'éteindre proprement ; au-delà, la tâche échoue et la VM reste allumée.",
+        "Temps laissé à une VM pour s'éteindre proprement ; au-delà, la tâche échoue et la VM reste allumée. Même délai pour la revoir en marche après un redémarrage.",
         SettingType.Integer, "180", Min: 10, Max: 3600, Unit: "s", Public: true, Order: 60);
 
     public static readonly SettingDefinition DeleteGracefulWaitSeconds = new(

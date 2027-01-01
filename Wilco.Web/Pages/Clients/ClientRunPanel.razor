@@ -18,7 +18,10 @@
             <span class="text-muted small" title="@T("Lancée le {0}", DisplayFormat.DateTime(run.StartedAt))"><i class="bi bi-clock"></i> @run.StartedAt.ToLocalTime().ToString("dd/MM HH:mm:ss", CultureInfo.CurrentCulture)</span>
             <span class="text-muted small" title="@T("Durée")"><i class="bi bi-hourglass-split"></i> @JobRules.Elapsed(run.StartedAt, run.EndedAt, DateTimeOffset.UtcNow)</span>
             <span class="text-muted small" title="@T("Lancée par")"><i class="bi bi-person"></i> @run.User</span>
-            <span class="text-muted small" title="@T("Tâche Semaphore")">@T("n° {0}", run.TaskId)</span>
+            @if (run.TaskId > 0)
+            {
+                <span class="text-muted small" title="@T("Tâche Semaphore")">@T("n° {0}", run.TaskId)</span>
+            }
             <span class="client-run-actions">
                 @if (run.CanStop && !run.IsFinished)
                 {
@@ -102,12 +105,12 @@
     // Follow-up (read, reread, end notified once): that of ClientRunFollower, another task displayed during a read included.
     private async Task StopAsync()
     {
-        if (Detail?.Run is not { } run)
+        if (_Stopping || Detail?.Run is not { } run)
             return;
         _Stopping = true;
         var confirm = new ConfirmDialogRequest(T("Arrêter « {0} »", run.Label), T("Demander à Semaphore d'arrêter la tâche n° {0} de {1}, lancée par {2}. Ce qui est déjà fait n'est pas défait.", run.TaskId, run.ClientName, run.User), T("Arrêter"), Danger: true,
             Target: new OperationTarget(Datacenter, $"{run.ClientName} ({run.ClientCode})", Client: run.ClientCode,
-                ArmingRequired: ClientOperationRules.StopRequiresArming(run.Kind)),
+                ArmingRequired: ClientOperationRules.StopRequiresArming(run.Kind), Passkey: PasskeyPlan.ForAudit(AuditActions.ClientRunStop)),
             Icon: CommandIcons.Shutdown);
         await _Runner.RunClientAsync(confirm, () => ApiClient.StopClientRunAsync(Code, run.Id), T("Arrêt de {0}", run.Label));
         _Stopping = false;

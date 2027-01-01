@@ -59,6 +59,11 @@ internal static class SdnParsers
                 .Where(i => NodeParsers.Text(i, "type") is "bridge" or "OVSBridge" && NodeParsers.Text(i, "iface") is not null)
                 .Select(i => NodeParsers.Text(i, "iface")!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
 
+    /// <summary>GET /nodes/{n}/network: addresses of the node itself (the bridges of the VNets are not its own).</summary>
+    public static IReadOnlyList<SdnNodeNetwork> Networks(JsonElement network) =>
+        [.. NodeParsers.Network(network).Where(i => i.Type != "vnet")
+            .SelectMany(i => new[] { i.Cidr, i.Cidr6 }.OfType<string>().Select(c => new SdnNodeNetwork(i.Name, c)))];
+
     /// <summary>
     ///     GET /nodes/{n}/network: "vnet" type interfaces (SDN VNets applied on the node), which give away an SDN even when the token,
     ///     without SDN.Audit, sees none in /cluster/sdn (Health).

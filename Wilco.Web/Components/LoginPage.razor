@@ -12,17 +12,11 @@
     <link href="/css/proxmox.css" rel="stylesheet"/>
     <link href="/css/skin.css" rel="stylesheet"/>
     <ThemeStyle UseDefault="true"/>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css" integrity="sha384-CK2SzKma4jA5H/MXDUU7i1TqZlCFaD4T01vtyDFvPlD97JQyS+IsSh1nI2EFbpyk" crossorigin="anonymous">
-    <script>
-        try {
-            var chosenTheme = localStorage.getItem('theme');
-            if (chosenTheme) document.documentElement.setAttribute('data-theme', chosenTheme);
-        } catch (e) { }
-    </script>
+    <link href="/lib/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet"/>
+    <script src="/js/theme-first.js"></script>
 </head>
 <body class="login-body login-split-body">
-@* Split slide: the form on a white panel in both themes, for contrast,
-   and the navy panel with round shapes that presents the three spaces. *@
+@* Split slide: the form on the left, the navy on the right with the three spaces above the drawing of the clusters. *@
 <div class="login-split">
     <main class="login-side">
         <div class="login-brand">
@@ -38,32 +32,32 @@
             @switch (Error)
             {
                 case "invalid":
-                    <div class="alert alert-danger login-alert" role="alert">
+                    <div class="alert alert-danger login-alert" role="alert" id="login-error">
                         <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><span>@T("Identifiant ou mot de passe incorrect.")</span>
                     </div>
                     break;
                 case "unavailable":
-                    <div class="alert alert-warning login-alert" role="alert">
+                    <div class="alert alert-warning login-alert" role="alert" id="login-error">
                         <i class="bi bi-hourglass-split" aria-hidden="true"></i><span>@T("Service indisponible : réessayez dans un instant.")</span>
                     </div>
                     break;
                 case "sso":
-                    <div class="alert alert-danger login-alert" role="alert">
+                    <div class="alert alert-danger login-alert" role="alert" id="login-error">
                         <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i><span>@T("Connexion refusée ou périmée : recommencez.")</span>
                     </div>
                     break;
                 case "expired":
-                    <div class="alert alert-warning login-alert" role="alert">
+                    <div class="alert alert-warning login-alert" role="alert" id="login-error">
                         <i class="bi bi-clock-history" aria-hidden="true"></i><span>@T("Session trop ancienne : reconnectez-vous.")</span>
                     </div>
                     break;
                 case "locked":
-                    <div class="alert alert-warning login-alert" role="alert">
+                    <div class="alert alert-warning login-alert" role="alert" id="login-error">
                         <i class="bi bi-lock-fill" aria-hidden="true"></i><span>@T("Trop d'échecs : connexion bloquée pendant {0}.", Words.N(LockMinutes, T("minute"), T("minutes")))</span>
                     </div>
                     break;
                 case "locked-ip":
-                    <div class="alert alert-warning login-alert" role="alert">
+                    <div class="alert alert-warning login-alert" role="alert" id="login-error">
                         <i class="bi bi-lock-fill" aria-hidden="true"></i><span>@T("Trop d'échecs depuis votre adresse : connexion bloquée pendant {0}.", Words.N(LockMinutes, T("minute"), T("minutes")))</span>
                     </div>
                     break;
@@ -99,24 +93,19 @@
             @if (Entities.Services.BrandRules.SupportUrlLabel(SupportUrl) is { } support)
             {
                 <span class="login-mode">
-                    <i class="bi bi-life-preserver" aria-hidden="true"></i>
                     @T("Besoin d'aide :") <a href="@SupportUrl!.Trim()" target="_blank" rel="noopener noreferrer">@support</a>
                 </span>
             }
         </div>
     </main>
 
-    <aside class="login-hero" aria-label="@T("Les espaces de {app}")">
-        <span class="login-shape login-shape-1" aria-hidden="true"></span>
-        <span class="login-shape login-shape-2" aria-hidden="true"></span>
-        <span class="login-shape login-shape-3" aria-hidden="true"></span>
-        <span class="login-shape login-shape-4" aria-hidden="true"></span>
-        <img src="/logo-grand.svg" alt="" class="login-hero-logo"/>
-        <ul class="login-spaces">
-            <li><i class="bi bi-hdd-rack-fill login-space-infra" aria-hidden="true"></i><span><strong class="login-space-infra">@T("Infrastructure")</strong>@T("Datacenters Proxmox")</span></li>
-            <li><i class="bi bi-eyedropper login-space-labo" aria-hidden="true"></i><span><strong class="login-space-labo">@T("Labo")</strong>@T("Environnements de test")</span></li>
-            <li><i class="bi bi-buildings-fill login-space-clients" aria-hidden="true"></i><span><strong class="login-space-clients">@T("Clients")</strong>@T("Suivi des clients")</span></li>
+    <aside class="login-hero login-hero-art" aria-label="@T("Les espaces de {app}")">
+        <ul class="login-over login-spaces">
+            <li><i class="bi bi-hdd-rack login-space-infra" aria-hidden="true"></i><strong>@T("Infrastructure")</strong><small>@T("Datacenters Proxmox")</small></li>
+            <li><i class="bi bi-shield-check login-space-updates" aria-hidden="true"></i><strong>@T("Mises à jour")</strong><small>@T("Failles et correctifs")</small></li>
+            <li><i class="bi bi-flask login-space-labo" aria-hidden="true"></i><strong>@T("Labo")</strong><small>@T("Environnements de test")</small></li>
         </ul>
+        <LoginArt/>
     </aside>
 </div>
 <script src="/js/login.js" defer></script>
@@ -165,31 +154,35 @@
             <div class="login-field">
                 <label for="username">@T("Identifiant")</label>
                 <div class="login-input">
-                    <i class="bi bi-person-fill" aria-hidden="true"></i>
-                    <input id="username" name="username" autocomplete="username" value="@Username" required autofocus="@(FormOpen && string.IsNullOrEmpty(Username))"/>
+                    <i class="bi bi-person" aria-hidden="true"></i>
+                    <input id="username" name="username" autocomplete="username" value="@Username" required aria-invalid="@Refused" aria-describedby="@ErrorId" autofocus="@(FormOpen && string.IsNullOrEmpty(Username))"/>
                 </div>
             </div>
             <div class="login-field">
                 <label for="password">@T("Mot de passe")</label>
                 <div class="login-input">
-                    <i class="bi bi-lock-fill" aria-hidden="true"></i>
-                    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus="@(FormOpen && !string.IsNullOrEmpty(Username))"/>
+                    <i class="bi bi-lock" aria-hidden="true"></i>
+                    <input id="password" name="password" type="password" autocomplete="current-password" required aria-invalid="@Refused" aria-describedby="@ErrorId" autofocus="@(FormOpen && !string.IsNullOrEmpty(Username))"/>
                     <button type="button" class="login-reveal" data-reveal="password" aria-pressed="false" aria-label="@T("Afficher le mot de passe")" title="@T("Afficher")" data-label-show="@T("Afficher le mot de passe")" data-label-hide="@T("Masquer le mot de passe")" data-title-show="@T("Afficher")" data-title-hide="@T("Masquer")">
-                        <i class="bi bi-eye-fill" aria-hidden="true"></i>
+                        <i class="bi bi-eye" aria-hidden="true"></i>
                     </button>
                 </div>
             </div>
-            <button type="submit" class="btn @(Buttons.Count > 0 ? "btn-secondary" : "btn-primary") btn-lg w-100 login-submit"><i class="bi bi-box-arrow-in-right" aria-hidden="true"></i> @T("Se connecter")</button>
+            <button type="submit" class="btn @(Buttons.Count > 0 ? "btn-secondary" : "btn-primary") btn-lg w-100 login-submit"><i class="bi bi-arrow-right" aria-hidden="true"></i> @T("Se connecter")</button>
         </form>
 
         <span class="login-mode">
-            <i class="bi bi-person-badge-fill" aria-hidden="true"></i>
             @(DirectoryDomain is { Length: > 0 } domain ? T("Compte local, ou compte de l'annuaire {0}.", domain) : T("Compte local"))
         </span>
     };
 
     /// <summary>Form open by default: without a provider, or coming back from a form refusal (wrong login, lockout, API absent).</summary>
     private bool FormOpen => LocalLoginRules.FormOpen(Buttons.Count, Error);
+
+    // The field that takes the focus says why the last attempt failed.
+    private string? ErrorId => Error is "invalid" or "unavailable" or "sso" or "expired" or "locked" or "locked-ip" ? "login-error" : null;
+
+    private string? Refused => Error == "invalid" ? "true" : null;
 
     /// <summary>Button label: "Sign in with your Entra ID account" for Entra, "Sign in with {0}" otherwise.</summary>
     private static string ProviderLabel(SignInButtonDto button) =>

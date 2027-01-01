@@ -202,29 +202,31 @@ public sealed class SdnController(ISdnService sdn, ICurrentUserAccessor users) :
 
     /// <summary>"Apply": a job that checks the nodes and bridges, applies (PUT /cluster/sdn) then waits for each node to be up to date.</summary>
     /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="request">Fingerprint of the changes shown (optional).</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Job started.</response>
-    /// <response code="409">Bridge missing on a node, node unreachable, nothing to apply, or SDN job running.</response>
+    /// <response code="409">Bridge missing on a node, node unreachable or with network changes pending, changes other than those shown, nothing to apply, or job running.</response>
     [HttpPost("apply")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ManageSdn)]
     [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Datacenter)]
     [ProducesResponseType(typeof(ApiResponse<JobDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<JobDto>>> ApplyAsync(string datacenterId, CancellationToken ct) =>
-        Ok(ApiResponse<JobDto>.Ok(await sdn.ApplyAsync(datacenterId, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<JobDto>>> ApplyAsync(string datacenterId, [FromBody] SdnApplyRequest? request, CancellationToken ct) =>
+        Ok(ApiResponse<JobDto>.Ok(await sdn.ApplyAsync(datacenterId, users.Current, ct, request?.Shown)));
 
     /// <summary>"Discard the changes": the pending configuration set back to the one in place (POST /cluster/sdn/rollback, PVE 8.4+).</summary>
     /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="request">Fingerprint of the changes shown (optional).</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Changes discarded.</response>
-    /// <response code="409">Nothing pending, or SDN job running.</response>
+    /// <response code="409">Nothing pending, changes other than those shown, or SDN job running.</response>
     [HttpPost("rollback")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ManageSdn)]
     [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Datacenter)]
     [ProducesResponseType(typeof(ApiResponse<OperationResult>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<OperationResult>>> RollbackAsync(string datacenterId, CancellationToken ct) =>
-        Ok(ApiResponse<OperationResult>.Ok(await sdn.RollbackAsync(datacenterId, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<OperationResult>>> RollbackAsync(string datacenterId, [FromBody] SdnApplyRequest? request, CancellationToken ct) =>
+        Ok(ApiResponse<OperationResult>.Ok(await sdn.RollbackAsync(datacenterId, users.Current, ct, request?.Shown)));
 
     /// <summary>
     ///     "New VNet": existing or newly created zone (on a bridge present on every node), VNet and subnet, then applied to every

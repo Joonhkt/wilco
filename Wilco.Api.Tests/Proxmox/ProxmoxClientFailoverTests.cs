@@ -311,6 +311,11 @@ public sealed class ProxmoxClientFailoverTests
     [TestCase("nodes/n1/storage/local/content/local%3Aiso%2F..%2F..%2Fqemu", false)]
     [TestCase("nodes/n1/storage/local/content/local%3Aiso%2Fa.iso", true)]
     [TestCase("nodes/n1/qemu/100/agent/file-read?file=%2Fetc%2Fhosts", true)]
+    // The volume only in its place: a node, a VM or a storage named "content" opens nothing.
+    [TestCase("nodes/content/qemu%2F100%2Fagent%2Fexec", false)]
+    [TestCase("nodes/n1/storage/content/qemu%2F100", false)]
+    [TestCase("cluster/content/a%2Fb", false)]
+    [TestCase("nodes/n1/storage/content/content/content%3Aiso%2Fa.iso", true)]
     // Closed list: the address of an IPSet (CIDR) and the UPID of a PBS task ("\" of its escaping) keep their place, nothing else.
     [TestCase("cluster/firewall/ipset/lyon/172.22.0.0%2F24", true)]
     [TestCase("nodes/n1/qemu/100/firewall/ipset/lyon/fd00%3A%3A%2F64", true)]
@@ -322,6 +327,18 @@ public sealed class ProxmoxClientFailoverTests
     [TestCase("nodes/localhost/tasks/x%5Cy", false)]
     [TestCase("nodes/n1/storage/local/content/local%3Aiso%5Ca.iso", false)]
     public void IsSafePath_WhenEncodedSlash_ShouldRefuse(string path, bool safe) =>
+        Assert.That(ProxmoxPaths.IsSafePath(path), Is.EqualTo(safe));
+
+    // What .NET strips or cuts from an address after the judgment: the path sent would not be the judged one.
+    [TestCase("nodes/n1/qemu/100/agent/exec ", false)]
+    [TestCase("nodes/n1/qemu/100/status/stop?skiplock=1 ", false)]
+    [TestCase("/ nodes/n1/qemu", false)]
+    [TestCase("nodes/n1/qemu/100/config?mp0=1#", false)]
+    [TestCase("nodes/n1/qemu/100/config?a=1\t", false)]
+    [TestCase("nodes/n1/qemu/100/config?a=1\nb", false)]
+    [TestCase("nodes/n1/tasks?userfilter=jean dupont&errors=1", true)]
+    [TestCase("nodes/n1/tasks?userfilter=%23%20%0A", true)]
+    public void IsSafePath_WhenTheAddressSentWouldDiffer_ShouldRefuse(string path, bool safe) =>
         Assert.That(ProxmoxPaths.IsSafePath(path), Is.EqualTo(safe));
 
     // Scoped alias referenced by an IPSet entry (created on the Proxmox side): removing the entry and the list is possible; nothing else passes.

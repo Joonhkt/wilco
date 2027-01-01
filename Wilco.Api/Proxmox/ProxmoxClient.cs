@@ -45,8 +45,17 @@ public sealed class ProxmoxClient
     /// <summary>Called after any change sent (successful or not): the datacenter's prefetched reads are forgotten.</summary>
     internal Action? Written { get; init; }
 
+    /// <summary>A change sent by this client was done, or may have been (answer lost); false: nothing sent, or all of it refused.</summary>
+    internal bool HasWritten { get; private set; }
+
     /// <summary>Entry URL currently serving the requests (the primary one as long as it answers).</summary>
     public string ActiveUrl => _Entries.ActiveUrl;
+
+    /// <summary>
+    ///     Place of the module that reads and changes this PBS, with a token of its own; null: this client does it itself, with the token of
+    ///     <see cref="Connection" />.
+    /// </summary>
+    internal Task<string?> PlaceAsync(CancellationToken ct) => _Transport is LinkedModules.PbsByModule module ? module.PlaceAsync(ct) : Task.FromResult<string?>(null);
 
     /// <summary>API root on the active entry node: the console opens its WebSocket there, where the requests go.</summary>
     public Uri ActiveBaseAddress => ProxmoxConnection.BaseAddressOf(ActiveUrl);
@@ -60,17 +69,28 @@ public sealed class ProxmoxClient
     {
         var full = WithQuery(path, query);
         var data = Prefetched?.Invoke(full) is { } warm ? await FromWarmAsync(warm, full, timeout, ct) : await SendAsync(HttpMethod.Get, full, null, ct, timeout);
-        return data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
-            ? throw ProxmoxApiErrors.Error(Connection, ApiErrorCodes.ProxmoxError, LocalText.Format(() => Messages.Error_Proxmox_EmptyResponse,
-                Connection.DatacenterName, path), 502, null, null)
-            : Deserialize<T>(data, path);
+        return Filled<T>(data, path);
     }
+
+    private T Filled<T>(JsonElement data, string path) => data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+        ? throw ProxmoxApiErrors.Error(Connection, ApiErrorCodes.ProxmoxError, LocalText.Format(() => Messages.Error_Proxmox_EmptyResponse,
+            Connection.DatacenterName, path), 502, null, null)
+        : Deserialize<T>(data, path);
 
     /// <summary>
     ///     GET that returns the whole response ("data" and the attributes next to it, like "changes" of a node's network: pending changes).
     /// </summary>
     public async Task<JsonElement> GetEnvelopeAsync(string path, CancellationToken ct = default) =>
         await SendAsync(HttpMethod.Get, path, null, ct, envelope: true);
+
+    /// <summary>GET of a list that may not be whole: a module says so, a Proxmox never does (it gives what the token sees).</summary>
+    public async Task<(T Data, bool IsPartial)> GetListAsync<T>(string path, IReadOnlyDictionary<string, string?>? query, TimeSpan? timeout, CancellationToken ct)
+    {
+        var full = WithQuery(path, query);
+        var answer = await SendAsync(HttpMethod.Get, full, null, ct, timeout, envelope: true);
+        return (Filled<T>(HttpProxmoxTransport.DataOf(answer), path),
+            answer.ValueKind == JsonValueKind.Object && answer.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True);
+    }
 
     /// <summary>POST (form), returns the text data (UPID of a task) or null.</summary>
     public async Task<string?> PostAsync(string path, IEnumerable<KeyValuePair<string, string?>>? form = null, CancellationToken ct = default) =>
@@ -205,6 +225,8 @@ public sealed class ProxmoxClient
         if (!IsSafePath(path))
             throw ApiException.Validation(Messages.Error_Validation_Data);
         JsonElement response;
+        var before = HasWritten;
+        HasWritten |= method != HttpMethod.Get;
         try
         {
             try
@@ -219,6 +241,8 @@ public sealed class ProxmoxClient
         }
         catch (ProxmoxTransportException ex)
         {
+            if (ex.PathRefused || ex.Tls || ex.ProxmoxStatus < 596)
+                HasWritten = before;
             // Only place where a connector error becomes an API error (same code, message, details and status).
             throw ProxmoxApiErrors.From(ex);
         }

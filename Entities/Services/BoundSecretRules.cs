@@ -7,10 +7,11 @@ namespace Entities.Services;
 public static class BoundSecretRules
 {
     /// <summary>Same origin (scheme, host ignoring case, port); two unreadable values: same text (spaces and trailing slash ignored).</summary>
-    public static bool SameOrigin(string? before, string? after)
-    {
-        if (Uri.TryCreate(before?.Trim(), UriKind.Absolute, out var a) && Uri.TryCreate(after?.Trim(), UriKind.Absolute, out var b))
-            return string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase) && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
-        return string.Equals((before ?? "").Trim().TrimEnd('/'), (after ?? "").Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool SameOrigin(string? before, string? after) => string.Equals(Origin(before), Origin(after), StringComparison.Ordinal);
+
+    /// <summary>Origin of an address, to compare it as text; an unreadable value: its text (spaces, trailing slash and case ignored).</summary>
+    public static string Origin(string? address) =>
+        (Uri.TryCreate(address?.Trim(), UriKind.Absolute, out var uri)
+            ? $"{uri.Scheme}://{uri.Host}:{uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+            : (address ?? "").Trim().TrimEnd('/')).ToLowerInvariant();
 }

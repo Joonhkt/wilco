@@ -5,6 +5,7 @@
 @inject IProxmoxApiClient _Api
 @inject NavigationManager _Nav
 @inject PublicSettingsState _Settings
+@inject AccessState _Access
 @inject IJSRuntime _Js
 @implements IDisposable
 
@@ -48,6 +49,11 @@
                 <button type="button" class="svr-pill @(!_List ? "active" : "")" aria-pressed="@(!_List ? "true" : "false")" @onclick="() => ShowDisplayAsync(false)">@T("Cartes")</button>
                 <button type="button" class="svr-pill @(_List ? "active" : "")" aria-pressed="@(_List ? "true" : "false")" @onclick="() => ShowDisplayAsync(true)">@T("Liste")</button>
             </div>
+        }
+        @* Badges with the severity, or only "Vulnerability"; the cards by VM have none. *@
+        @if (_View == View.ByService || (_View == View.ByVm && _List))
+        {
+            <button type="button" class="svr-pill @(_Severity ? "active" : "")" aria-pressed="@(_Severity ? "true" : "false")" @onclick="() => ShowSeverityAsync(!_Severity)">@T("Gravité des failles")</button>
         }
     </div>
 
@@ -97,14 +103,30 @@
         }
     }
 </div>
+@if (_Access.Has(Capabilities.VmConfig))
+{
+    <GuestPackagesDialog @ref="_PackagesDialog"/>
+}
 
 @code {
-    /// <summary>Severity badge (towards the Vulnerabilities report filtered on the VM); nothing without risk.</summary>
-    private static RenderFragment RiskBadge(string datacenterId, int vmId, SoftwareRisk risk) => __builder =>
+    /// <summary>
+    ///     Vulnerability badge: a button that opens the window updating this software; nothing to update here, a link to its sheet on the VM
+    ///     page. Nothing without risk.
+    /// </summary>
+    private RenderFragment RiskBadge(string datacenterId, GuestServicesDto guest, PortSoftwareDto? software) => __builder =>
     {
-        @if (VulnerabilityDisplay.Shown(risk))
+        if (software is not { Key: { } key })
+            return;
+        // An end of support is not a severity: its words stay.
+        var label = _Severity || software.Risk == SoftwareRisk.EndOfLife ? VulnerabilityDisplay.FullLabel(software.Risk) : T("Faille");
+        var css = VulnerabilityDisplay.Css(_Severity ? software.Risk : SoftwareRisk.Low);
+        @if (software.Fix is { Package: { } package } fix && _Access.CanOnGuest(Capabilities.VmConfig, datacenterId, guest.VmId, guest.Pool))
         {
-            <a class="@VulnerabilityDisplay.Css(risk)" href="@VulnerabilityDisplay.ReportFor(datacenterId, vmId)" title="@T("Failles de la VM")">@VulnerabilityDisplay.Label(risk)</a>
+            <button type="button" class="@css" title="@T("Mettre à jour {0}", package)" @onclick="() => OpenUpdateAsync(datacenterId, guest.VmId, package, fix)">@label</button>
+        }
+        else
+        {
+            <a class="@css" href="@AppLinks.GuestFlaw(datacenterId, guest.VmId, key)" title="@T("Voir le détail")">@label</a>
         }
     };
 
@@ -162,7 +184,7 @@
                 @{
                     var software = square.Uses.Select(u => PortSoftware(u.Guest, u.Service.Port)).OfType<PortSoftwareDto>().ToList();
                 }
-                <span class="svr-sq-risk">@RiskBadge(square.DatacenterId, square.Guest.VmId, software.Select(p => p.Risk).DefaultIfEmpty().Max())</span>
+                <span class="svr-sq-risk">@RiskBadge(square.DatacenterId, square.Guest, software.MaxBy(p => (p.Risk, p.Fix is not null)))</span>
             </span>
             @if (category is ServiceCategory.DomainController or ServiceCategory.Docker)
             {
@@ -430,9 +452,9 @@
                                     }
                                 </td>
                                 <td>
-                                    @if (portSoftware is { Risk: var risk } && VulnerabilityDisplay.Shown(risk))
+                                    @if (portSoftware is { Key: not null })
                                     {
-                                        @RiskBadge(row.DatacenterId, row.Guest.VmId, risk)
+                                        @RiskBadge(row.DatacenterId, row.Guest, portSoftware)
                                     }
                                     else if (portSoftware?.Engine is not null)
                                     {

@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @inject GuestActionRunner _Runner
 @inject HubService _Hub
 @implements IDisposable
@@ -60,7 +61,7 @@
         <ApiErrorAlert Error="_Error" OnRetry="@(_Analysis is null ? EventCallback.Factory.Create(this, () => AnalyseAsync(false)) : default)"/>
         @if (Datacenter is { } dc)
         {
-            <OperationTargetCard @ref="_TargetCard" @key="dc.Id" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), Words.N(TargetCount, T("VM"), T("VM@@pluriel")), Passkey: PasskeyPlan.ForTool(ToolIds.RamReclaim, TargetIds.Select(id => PasskeyPlan.GuestTarget(GuestType.Qemu, id)))))"
+            <OperationTargetCard @ref="_TargetCard" @key="dc.Id" Target="@(new OperationTarget(new DatacenterRef(dc.Id, dc.Name, dc.Protection), Words.N(TargetCount, T("VM"), T("VM@@pluriel")), Passkey: PasskeyPlan.ForRamReclaim(Placed)))"
                                  ReadyChanged="@(ready => _Ready = ready)"/>
         }
 
@@ -130,6 +131,12 @@
     private IReadOnlyCollection<int> TargetIds => _Job is null ? _Chosen : _Launched;
 
     private int TargetCount => TargetIds.Count;
+
+    /// <summary>The same VMs, each with its node.</summary>
+    private IEnumerable<(int VmId, string Node)> Placed =>
+        from vm in _Progress?.Guests.Select(g => (g.VmId, g.Node)) ?? _Analysis?.Guests.Select(g => (g.VmId, g.Node)) ?? []
+        where TargetIds.Contains(vm.VmId)
+        select vm;
 
     /// <summary>
     ///     Starts on the requested datacenter (otherwise the only one), on the requested nodes (a single one if a node's RAM tile asked for it; none: all)
@@ -347,8 +354,17 @@
             return;
         _Busy = true;
         var job = await _Runner.RunClientInFormAsync(() => _Api.ApplyRamReclaimAsync(dc, new RamReclaimRequest { VmIds = vmIds, DatacenterId = dc }), T("Libérer la RAM"), null,
-            error => _Error = error);
+            error =>
+            {
+                if (_DcId == dc)
+                    _Error = error;
+                else
+                    _Toasts.ShowError(error, T("Libérer la RAM"));
+            });
         _Busy = false;
+        // Another datacenter chosen meanwhile: the job goes on (tracking banner), this page does not look for it in the wrong one.
+        if (_DcId != dc)
+            return;
         if (job is null)
         {
             // "Nothing to free" refusal (a VM gone silent since the analysis): the list is re-read to show the ignored VM with the same
@@ -382,11 +398,11 @@
     /// <summary>Follow-up re-read at each news from the job (the last requested wins).</summary>
     private async Task RefreshProgressAsync()
     {
-        if (_DcId is null || _Job is not { } job)
+        if (_DcId is not { } dc || _Job is not { } job)
             return;
         var version = ++_ProgressVersion;
-        var response = await _Api.GetRamReclaimProgressAsync(_DcId, job.Id);
-        if (version != _ProgressVersion)
+        var response = await _Api.GetRamReclaimProgressAsync(dc, job.Id);
+        if (version != _ProgressVersion || dc != _DcId)
             return;
         _Error = response.Error;
         if (response.Data is { } data)

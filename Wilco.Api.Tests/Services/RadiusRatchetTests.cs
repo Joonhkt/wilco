@@ -50,7 +50,7 @@ public sealed partial class RadiusRatchetTests
         }
     }
 
-    // Switches: they follow the theme's rounding (square in the wilco skin, which has no roundness).
+    // Switches, back and expand buttons: they follow the theme's rounding (square in the wilco skin, which has no roundness).
     private static void Css_WhenASwitchTrackOrKnob_ShouldFollowTheThemeRadius()
     {
         var offenders = new List<string>();
@@ -67,7 +67,7 @@ public sealed partial class RadiusRatchetTests
             }
         }
 
-        Assert.That(offenders, Is.Empty, "interrupteur rond en dur : piste et pastille prennent var(--radius-pill) (carrés avec l'arrondi 0 d'un thème)");
+        Assert.That(offenders, Is.Empty, "interrupteur ou bouton retour rond en dur : prendre une variable --radius-* (carrés avec l'arrondi 0 d'un thème)");
     }
 
     private static IEnumerable<string> StyleSheets()
@@ -90,7 +90,7 @@ public sealed partial class RadiusRatchetTests
     [GeneratedRegex(@"([^{}]+)\{([^{}]*)\}")]
     private static partial Regex RuleRegex();
 
-    [GeneratedRegex(@"-switch(?:-knob|-thumb|-track)?(?![\w-])|\.(?:pac|itile)-knob|\.form-switch")]
+    [GeneratedRegex(@"-switch(?:-knob|-thumb|-track)?(?![\w-])|\.(?:pac|itile)-knob|\.form-switch|\.sheet-back(?![\w-])|\.vm-embed-expand(?![\w-])")]
     private static partial Regex SwitchSelectorRegex();
 
     [GeneratedRegex(@"(?:^|\s)(?:50%|9{3,}px|100px)")]

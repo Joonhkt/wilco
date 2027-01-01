@@ -3,6 +3,7 @@ using Entities.Models;
 using Entities.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Wilco.Api.Data;
 using Wilco.Connecteur.Coffre;
 
@@ -78,6 +79,36 @@ public sealed class CoffreIntegrationTests
             Assert.That(Coffre.Lire(CleSecret.DuPointAcces(dc.Id)), Is.EqualTo(Ancien));
             Assert.That(remplies, Is.Zero, "aucune colonne de jeton remplie");
         });
+    }
+
+    /// <summary>A filled column wins over the vault, but not without a word: the log names the secret it replaces, never its value.</summary>
+    [TestCase("bbbbbbbb-0000-0000-0000-000000000020", 1)]
+    [TestCase(ApiFactory.FakeSecret, 0)]
+    public async Task Transferer_WhenTheVaultHoldsAnotherSecret_ShouldNameItInTheLog(string column, int said)
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client);
+        var encryption = _Factory.Services.GetRequiredService<IEncryptionService>();
+        await EcrireColonneAsync(dc.Id, encryption.Encrypt(column)!);
+        var lines = new List<string>();
+
+        await new CoffreTransfert(_Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>(), encryption, Coffre, new Lines(lines)).TransfererAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lines.Count(l => l.Contains(CleSecret.DuPointAcces(dc.Id).ToString()!, StringComparison.Ordinal)), Is.EqualTo(said), string.Join('\n', lines));
+            Assert.That(lines, Has.None.Contains(column).And.None.Contains(ApiFactory.FakeSecret));
+            Assert.That(Coffre.Lire(CleSecret.DuPointAcces(dc.Id)), Is.EqualTo(column));
+        });
+    }
+
+    private sealed class Lines(List<string> lines) : ILogger<CoffreTransfert>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            lines.Add(formatter(state, exception));
     }
 
     [Test]

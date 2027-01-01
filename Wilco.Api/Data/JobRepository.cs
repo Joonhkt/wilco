@@ -124,7 +124,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
 
     public async Task SaveStepOutputAsync(string jobId, int index, IReadOnlyList<string> lines, CancellationToken ct)
     {
-        var text = string.Join('\n', lines);
+        var text = TextRules.Storable(string.Join('\n', lines));
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await db.JobStepOutputs.FirstOrDefaultAsync(o => o.JobId == jobId && o.Index == index, ct);
         if (row is null)
@@ -146,7 +146,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
         await using var db = await contexts.CreateDbContextAsync(ct);
         db.JobStepEvents.Add(new JobStepEventRow
         {
-            JobId = jobId, Index = entry.Step, At = entry.At.ToUniversalTime(), Kind = entry.Kind,
+            JobId = jobId, Index = entry.Step, At = AuditChain.StoredTime(entry.At), Kind = entry.Kind,
             Text = JobRows.Truncate(entry.Text, JobRows.MessageMaxLength), Upid = JobRows.Truncate(entry.Upid, JobRows.UpidMaxLength)
         });
         await db.SaveChangesAsync(ct);
@@ -180,6 +180,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
     public async Task<IReadOnlyList<JobDto>> GetRecentAsync(int count, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
+        await using var view = await OneViewAsync(db, ct);
         var rows = await db.Jobs.AsNoTracking().OrderByDescending(j => j.StartedAt).ThenByDescending(j => j.Id).Take(count)
             .Include(j => j.Steps).AsSplitQuery().ToListAsync(ct);
         return await WithPhasesAsync(db, rows, ct);
@@ -189,6 +190,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
     {
         var before = startedBefore.ToUniversalTime();
         await using var db = await contexts.CreateDbContextAsync(ct);
+        await using var view = await OneViewAsync(db, ct);
         var rows = await db.Jobs.AsNoTracking().Include(j => j.Steps)
             .Where(j => (j.State == JobState.Running || j.State == JobState.Pending || j.State == JobState.Waiting) && j.StartedAt < before)
             .AsSplitQuery().ToListAsync(ct);
@@ -200,6 +202,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
         var pageSize = Math.Clamp(query.PageSize, 1, JobQuery.MaxPageSize);
         var page = Math.Clamp(query.Page, 1, MaxPage);
         await using var db = await contexts.CreateDbContextAsync(ct);
+        await using var view = await OneViewAsync(db, ct);
         var rows = db.Jobs.AsNoTracking();
 
         // Multiple-choice filters: the old single-value parameter and the list add up; a job passes if it carries one of the values.
@@ -329,6 +332,13 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
             .ExecuteDeleteAsync(ct);
     }
 
+    /// <summary>
+    ///     Jobs, then steps, then subtasks: queries of the same view of the database. Otherwise a job that starts between two of them moves the page
+    ///     under the second, and the others lose their steps. Read only: left without a commit.
+    /// </summary>
+    private static Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> OneViewAsync(WilcoDbContext db, CancellationToken ct) =>
+        db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+
     /// <summary>Subtasks of the read jobs (one query for all), then DTOs.</summary>
     private static async Task<IReadOnlyList<JobDto>> WithPhasesAsync(WilcoDbContext db, IReadOnlyList<JobRow> rows, CancellationToken ct)
     {
@@ -343,7 +353,7 @@ internal sealed class JobRepository(IDbContextFactory<WilcoDbContext> contexts, 
 
 /// <summary>
 ///     Rows ↔ DTOs of the jobs (pure core, tested). Dates brought back to UTC (timestamptz); texts longer than their column truncated,
-///     so that a write is never refused.
+///     without U+0000, so that a write is never refused.
 /// </summary>
 internal static class JobRows
 {
@@ -356,13 +366,13 @@ internal static class JobRows
     public const int CorrelationMaxLength = 100;
     public const int OriginMaxLength = JobRules.MaxOriginLength;
 
-    /// <summary>Resume data of a job (maintenance request in JSON): beyond that, the job is not resumed.</summary>
-    public const int ResumeDataMaxLength = 8000;
+    /// <summary>Resume data of a job (maintenance request and its machines, in JSON; unlimited column): beyond that, the job is not resumed.</summary>
+    public const int ResumeDataMaxLength = 2_000_000;
 
     /// <summary>Context of a manual action kept (end of the output that caused it).</summary>
     public const int ManualContextMaxLength = 8000;
 
-    private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web) { Converters = { new StorableTextConverter() } };
 
     public static JobRow ToRow(JobDto job)
     {
@@ -381,16 +391,17 @@ internal static class JobRows
         row.RequestedBy = Truncate(job.RequestedBy, UserMaxLength);
         row.RequestedById = Truncate(job.RequestedById, UserMaxLength);
         row.CorrelationId = Truncate(job.CorrelationId, CorrelationMaxLength);
-        row.StartedAt = job.StartedAt.ToUniversalTime();
-        row.EndedAt = job.EndedAt?.ToUniversalTime();
+        row.StartedAt = AuditChain.StoredTime(job.StartedAt);
+        row.EndedAt = Stored(job.EndedAt);
         row.State = job.State;
         row.Parallelism = job.Parallelism;
         row.Origin = JobRules.SafeOrigin(job.Origin);
         // Given at start, never changed or erased.
         row.OperationNumber ??= job.OperationNumber;
         row.ResumedBy = Truncate(job.ResumedBy, UserMaxLength);
-        row.ResumedAt = job.ResumedAt?.ToUniversalTime();
-        row.ResumeData = job.ResumeData is { Length: <= ResumeDataMaxLength } data ? data : null;
+        row.ResumedAt = Stored(job.ResumedAt);
+        row.ArmedUntil = Stored(job.ArmedUntil);
+        row.ResumeData = job.ResumeData is { Length: <= ResumeDataMaxLength } data ? TextRules.Storable(data) : null;
         row.Texts = TextsJson(("title", job.TitleTexts));
 
         foreach (var step in job.Steps.Select(Clean))
@@ -453,6 +464,7 @@ internal static class JobRows
         OperationNumber = row.OperationNumber,
         ResumedBy = row.ResumedBy,
         ResumedAt = row.ResumedAt,
+        ArmedUntil = row.ArmedUntil,
         ResumeData = row.ResumeData,
         TitleTexts = Texts(row.Texts, "title"),
         Steps = row.Steps.OrderBy(s => s.Index).Select(s =>
@@ -478,20 +490,23 @@ internal static class JobRows
         }).ToList()
     };
 
+    /// <summary>The last <paramref name="length" /> characters, without the second half of a character cut in two.</summary>
+    private static string End(string text, int length) => char.IsLowSurrogate(text[^length]) ? text[^(length - 1)..] : text[^length..];
+
     /// <summary>Step ready to write: texts at the size of their column, dates in UTC.</summary>
     public static JobStepDto Clean(JobStepDto step) => step with
     {
         Label = Truncate(step.Label, LabelMaxLength),
         Upid = Truncate(step.Upid, UpidMaxLength),
         Message = Truncate(step.Message, MessageMaxLength),
-        StartedAt = step.StartedAt?.ToUniversalTime(),
-        EndedAt = step.EndedAt?.ToUniversalTime(),
+        StartedAt = Stored(step.StartedAt),
+        EndedAt = Stored(step.EndedAt),
         Manual = step.Manual is null ? null : step.Manual with
         {
             Instruction = Truncate(step.Manual.Instruction, MessageMaxLength),
             Command = Truncate(step.Manual.Command, MessageMaxLength),
             // The end of the output is the useful part: the question asked.
-            Context = step.Manual.Context is { Length: > ManualContextMaxLength } context ? "…" + context[^(ManualContextMaxLength - 1)..] : step.Manual.Context,
+            Context = step.Manual.Context is { Length: > ManualContextMaxLength } context ? "…" + End(context, ManualContextMaxLength - 1) : step.Manual.Context,
             ResolvedBy = Truncate(step.Manual.ResolvedBy, UserMaxLength),
             RequestedAt = step.Manual.RequestedAt?.ToUniversalTime(),
             ResolvedAt = step.Manual.ResolvedAt?.ToUniversalTime()
@@ -506,8 +521,8 @@ internal static class JobRows
         Group = Truncate(phase.Group, LabelMaxLength),
         ContinuedBy = Truncate(phase.ContinuedBy, UserMaxLength),
         Message = Truncate(phase.Message, MessageMaxLength),
-        StartedAt = phase.StartedAt?.ToUniversalTime(),
-        EndedAt = phase.EndedAt?.ToUniversalTime()
+        StartedAt = Stored(phase.StartedAt),
+        EndedAt = Stored(phase.EndedAt)
     };
 
     /// <summary>Label and message of a step in each language ("Texts" column), null if they have none.</summary>
@@ -567,8 +582,11 @@ internal static class JobRows
         }
     }
 
-    /// <summary>Text cut at <paramref name="max" /> characters, final "…" included.</summary>
+    /// <summary>Text the database accepts, cut at <paramref name="max" /> characters, final "…" included.</summary>
     [return: NotNullIfNotNull(nameof(value))]
     public static string? Truncate(string? value, int max) =>
-        value is null || value.Length <= max ? value : string.Concat(value.AsSpan(0, TextRules.SafeCut(value, max - 1)), "…");
+        value is null || value.Length <= max ? TextRules.Storable(value) : string.Concat(TextRules.Storable(value).AsSpan(0, TextRules.SafeCut(value, max - 1)), "…");
+
+    /// <summary>Date as the database keeps it: a finer one would count as a change at each save.</summary>
+    private static DateTimeOffset? Stored(DateTimeOffset? value) => value is { } date ? AuditChain.StoredTime(date) : null;
 }

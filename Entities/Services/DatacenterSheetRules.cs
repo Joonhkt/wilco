@@ -26,7 +26,7 @@ public sealed record DatacenterSpecs
 {
     public int Nodes { get; init; }
 
-    /// <summary>Physical cores of all nodes (sockets × cores per socket), 0 as long as a status is missing; threads of all (inventory while waiting for the status).</summary>
+    /// <summary>Physical cores of all nodes, 0 as long as a status is missing; threads of all (inventory while waiting for the status).</summary>
     public int Cores { get; init; }
 
     public int Threads { get; init; }
@@ -99,8 +99,8 @@ public static partial class DatacenterSheetRules
         return new DatacenterSpecs
         {
             Nodes = list.Count,
-            // Proxmox cpuinfo.cores: cores PER socket; 0 as long as a node is not read (a partial total would be wrong next to the threads).
-            Cores = statuses.Count == list.Count ? statuses.Sum(s => s.Cores * Math.Max(1, s.Sockets)) : 0,
+            // Proxmox cpuinfo.cores: already all the sockets of the node; 0 as long as a node is not read (a partial total would be wrong next to the threads).
+            Cores = statuses.Count == list.Count ? statuses.Sum(s => s.Cores) : 0,
             Threads = list.Sum(n => n.Status is { Threads: > 0 } status ? status.Threads : n.Threads),
             MemTotal = list.Sum(n => n.MemTotal),
             PveVersions = Newest(list.Select(n => n.Status?.PveVersion ?? n.PveVersion)),

@@ -63,8 +63,8 @@ public static class PbsConfigRules
 
     /// <summary>
     ///     Invalid job (null: valid): name, existing or not according to <see cref="PbsJobRequest.Existing" />, datastore and namespace, schedule,
-    ///     then depending on the type: known remote and "remove vanished" confirmed by the job name (if it has just been ticked), at least one
-    ///     "keep" rule, reverification delay.
+    ///     then depending on the type: known remote and "remove vanished" confirmed by the job name (<see cref="VanishedToConfirm" />), at least
+    ///     one "keep" rule, reverification delay.
     /// </summary>
     public static string? JobRefusal(PbsJobRequest request, IReadOnlyCollection<string> stores, IReadOnlyCollection<string> remotes,
         IReadOnlyCollection<PbsJobConfigDto> jobs)
@@ -106,10 +106,21 @@ public static class PbsConfigRules
             return invalid;
         if (request.RateIn is < 0 or > MaxRateMib)
             return Messages.PbsConfig_Rate;
-        // Dangerous checkbox: only when it has just been ticked (a job that already had it is not asked again at each edit).
-        if (request.RemoveVanished && existing?.RemoveVanished != true && !ConfirmNameRules.Matches(request.Confirm, request.Id))
+        if (VanishedToConfirm(request, existing) && !ConfirmNameRules.Matches(request.Confirm, request.Id))
             return F(Messages.PbsConfig_VanishedConfirm, request.Id);
         return null;
+    }
+
+    /// <summary>
+    ///     A sync that removes what has disappeared, whose name must be typed: the box was just ticked, or the source or the target changed since (another
+    ///     source: every backup it does not have would go). The same job with the same ends is not asked again at each edit.
+    /// </summary>
+    public static bool VanishedToConfirm(PbsJobRequest request, PbsJobConfigDto? existing)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request is { Kind: PbsJobKind.Sync, RemoveVanished: true }
+               && !(existing is { RemoveVanished: true } && existing.MaxDepth == request.MaxDepth && existing.Store == request.Store && existing.Ns == request.Ns
+                    && existing.Remote == request.Remote && existing.RemoteStore == request.RemoteStore && existing.RemoteNs == request.RemoteNs);
     }
 
     private static IEnumerable<int?> Keeps(PbsJobRequest r) => [r.KeepLast, r.KeepHourly, r.KeepDaily, r.KeepWeekly, r.KeepMonthly, r.KeepYearly];
@@ -286,7 +297,11 @@ public static class PbsConfigRules
                     return Messages.PbsConfig_Filesystem;
                 if (datastores.Any(d => d.Path == MountPoint(request.Name)))
                     return F(Messages.PbsConfig_PathUsed, MountPoint(request.Name), datastores.First(d => d.Path == MountPoint(request.Name)).Name);
-                return DiskRefusal(disks.FirstOrDefault(d => d.Name == request.Disk), request.Disk ?? "", request.Confirm);
+                var disk = disks.FirstOrDefault(d => d.Name == request.Disk);
+                // The name shown is now that of another disk (server restarted, disk replaced).
+                if (disk is not null && !string.IsNullOrEmpty(request.DiskSerial) && !string.Equals(disk.Serial, request.DiskSerial, StringComparison.Ordinal))
+                    return F(Messages.PbsConfig_DiskChanged, disk.Name);
+                return DiskRefusal(disk, request.Disk ?? "", request.Confirm);
             case PbsDatastoreSource.Directory:
                 if (PathRefusal(request.Path) is { } path)
                     return path;

@@ -72,3 +72,16 @@
     white-space: pre-wrap;
     word-wrap: break-word;
 }
+
+/* The same bands unfolded inside another window (Inline): a panel under the line concerned, without its own scrolling. */
+.dialog-inline {
+    margin: 0 0 0.75rem;
+    border: 1px solid var(--primary);
+    border-radius: var(--radius-8);
+    background: var(--bg-card);
+}
+
+.dialog-inline > .dialog-header { padding: 0.625rem 0.875rem; }
+.dialog-inline > .dialog-header h3 { font-size: 0.9375rem; }
+.dialog-inline > .dialog-content { padding: 0.875rem; overflow-y: visible; background: none; }
+.dialog-inline > .dialog-footer { min-height: 0; padding: 0.625rem 0.875rem; }

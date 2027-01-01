@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Entities.Models;
@@ -24,6 +25,13 @@ public static partial class BackupFileRules
 
     /// <summary>"Instead": the current one is first copied under this suffix.</summary>
     public const string BeforeSuffix = ".avant";
+
+    /// <summary>Copies of the replaced file kept side by side, at most (each one is looked for through the guest agent).</summary>
+    public const int MaxKeptCopies = 20;
+
+    /// <summary>Name of the nth copy of the replaced file: ".avant", then ".avant-2"…</summary>
+    public static string KeptName(string target, int copy) =>
+        copy <= 1 ? target + BeforeSuffix : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{target}{BeforeSuffix}-{copy}");
 
     /// <summary>Maximum length of a path (backup or VM).</summary>
     public const int MaxPathLength = 1024;
@@ -59,6 +67,12 @@ public static partial class BackupFileRules
 
     /// <summary>Path as Proxmox expects it (file-restore: "filepath" in base64).</summary>
     public static string Encode(string path) => Convert.ToBase64String(Encoding.UTF8.GetBytes(path));
+
+    /// <summary>Target that a passkey signs for a file or a folder of a backup, its path as sent to Proxmox (<see cref="Encode" />).</summary>
+    public static string SignedTarget(string volume, string encodedPath) =>
+        SignedTargetPrefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(volume + "\n" + encodedPath)));
+
+    public const string SignedTargetPrefix = "file/";
 
     /// <summary>"filepath" of a Proxmox answer turned back into a path; null if it is not base64.</summary>
     public static string? Decode(string? encoded)

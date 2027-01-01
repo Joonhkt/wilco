@@ -5,8 +5,10 @@ using Entities.Settings;
 using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Proxmox;
 using Wilco.Connecteur.Coffre;
 using Wilco.Connecteur.Identite;
+using Wilco.Connecteur.Proxmox;
 
 namespace Wilco.Api.Services.Connexion;
 
@@ -187,7 +189,8 @@ internal sealed partial class ProxmoxIdentityService(
         var enabled = new List<(DatacenterRecord Datacenter, string Secret)>();
         // Datacenter served by a connector outside the stack: its provisioning token is in the vault of its VM, the pass is done there.
         var remote = new List<DatacenterRecord>();
-        foreach (var datacenter in PassDatacenters(await datacenters.GetAllAsync(ct), only))
+        // Asked for one datacenter: a person is there. Otherwise only where the automatic tasks are allowed, or where a person has asked once.
+        foreach (var datacenter in PassDatacenters(only is null ? await datacenters.GetWithAccountsAsync(ct) : await datacenters.GetAllAsync(ct), only))
             if (access.IsRemote(datacenter))
                 remote.Add(datacenter);
             else if (coffre.Lire(CleSecret.DuProvisionnement(datacenter.Id)) is { Length: > 0 } secret)
@@ -200,6 +203,8 @@ internal sealed partial class ProxmoxIdentityService(
             return reports;
         }
 
+        if (only is not null)
+            await datacenters.KeepAccountsAsync(only, ct);
         var (people, assignments, reach) = await LoadAsync(ct);
         var clientAccounts = await ClientsAsync(ct);
         var infos = ProxmoxWishBuilder.People(people, assignments);
@@ -207,7 +212,7 @@ internal sealed partial class ProxmoxIdentityService(
         var timeout = TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(ProxmoxSettings.CallTimeoutSeconds)));
         foreach (var (datacenter, secret) in enabled)
         {
-            var provisioner = new ProxmoxIdentityProvisioner(coffre, new AuditSink(audit, author, datacenter), time, _Logger,
+            var provisioner = new ProxmoxIdentityProvisioner(new CoffreLie(coffre, ProxmoxConnection.From(datacenter).EnteredUrls), new AuditSink(audit, author, datacenter), time, _Logger,
                 departed is null ? null : new DepartureSink(departed, audit, author, datacenter));
             // Assumed accounts (processes with no person behind them) are always wanted, along with the people.
             var wishes = Wishes(people, assignments, reach, clientAccounts, datacenter.Id);
@@ -281,7 +286,7 @@ internal sealed partial class ProxmoxIdentityService(
 
     /// <summary>
     ///     People, rights and object groups. Entra: members of the linked groups read through Graph (all pages); a failed read
-    ///     stops everything.
+    ///     stops everything, and so does a sign-in in use whose secret cannot be read: its people are not known, they have not left.
     /// </summary>
     private async Task<(List<ProxmoxPerson> People, List<AssignmentDto> Assignments, ProxmoxReach Reach)> LoadAsync(CancellationToken ct)
     {
@@ -294,6 +299,10 @@ internal sealed partial class ProxmoxIdentityService(
             ScopeLabel = a.ScopeLabel
         }).ToList();
         var providers = (await signIn.ProvidersAsync(ct)).Where(p => p.Kind == SignInProviderKind.Entra).ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var unusable = (await db.SignInProviders.AsNoTracking().Where(p => p.Enabled && p.Kind == SignInProviderKind.Entra).ToListAsync(ct))
+            .Where(p => !providers.ContainsKey(p.Id)).Select(p => p.ButtonName).ToList();
+        if (unusable.Count > 0)
+            throw new InvalidOperationException($"secret of the sign-in {string.Join(", ", unusable)} unreadable, enter it again");
         var people = new Dictionary<string, ProxmoxPerson>(StringComparer.Ordinal);
 
         // Entra: the truth is Graph (not the groups of the person's last token).
@@ -324,8 +333,8 @@ internal sealed partial class ProxmoxIdentityService(
                 continue;
             if (!entra && person.Source != SignInRules.DirectorySource)
                 continue;
-            // Still there? Re-read from their source (no. 24: a departure without a new sign-in was never seen); source unreachable: kept.
-            var present = presence is null || await presence.StillPresentAsync(person.Id, ct);
+            // Still there? Re-read from their source (no. 24: a departure without a new sign-in was never seen); source unreachable or disabled: kept.
+            var present = presence is null || await presence.FoundAtSourceAsync(person.Id, ct);
             if (SeenPerson(person, entra, present, linked) is var (key, seenPerson))
                 people[key] = seenPerson;
         }

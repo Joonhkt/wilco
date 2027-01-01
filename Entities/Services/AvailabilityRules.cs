@@ -50,7 +50,7 @@ public static class AvailabilityRules
 {
     /// <summary>
     ///     Readings of a pass. Nothing is recorded (the gap is filled by the tolerance, or left without measurement) when the failure comes from
-    ///     the application (token, certificate), on an isolated failure, or when the cluster state could not be read. Cluster unreachable: down,
+    ///     the application (token, certificate, module), on an isolated failure, or when the cluster state could not be read. Cluster unreachable: down,
     ///     its nodes without measurement (nothing is known about them).
     /// </summary>
     public static IReadOnlyList<AvailabilityObservation> Observe(AvailabilityProbe probe)
@@ -60,7 +60,7 @@ public static class AvailabilityRules
         var top = probe.Kind == EndpointKind.Pbs ? AvailabilityKind.Pbs : AvailabilityKind.Cluster;
         if (!probe.Reachable)
         {
-            if (probe.Failure is ProbeFailure.Token or ProbeFailure.Certificate || probe.Failures < Math.Max(1, probe.FailuresBeforeDown))
+            if (probe.Failure is ProbeFailure.Token or ProbeFailure.Certificate or ProbeFailure.Module || probe.Failures < Math.Max(1, probe.FailuresBeforeDown))
                 return [];
             return [new AvailabilityObservation(top, "", top == AvailabilityKind.Cluster && maintenance ? AvailabilityState.Maintenance : AvailabilityState.Down)];
         }

@@ -19,8 +19,9 @@ internal sealed partial class GuestOperationsService
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         await EnsureBackupShownAsync(datacenterId, vmId, volId, ct);
         // Only a backup of this VM, as the tab lists it: no reading another VM through its volume.
-        _ = (await GetBackupsAsync(datacenterId, vmId, ct)).Backups.FirstOrDefault(b => b.VolId == volId)
-            ?? throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Restore_BackupNotFound, volId, context.Guest.Name));
+        var backup = (await GetBackupsAsync(datacenterId, vmId, ct)).Backups.FirstOrDefault(b => b.VolId == volId)
+                     ?? throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Restore_BackupNotFound, volId, context.Guest.Name));
+        await EnsureBackupOwnedAsync(datacenterId, vmId, backup.Storage, volId, AuditActions.AccessDenied, ct);
         try
         {
             var text = await clients.CreateReader(context.Datacenter).GetAsync<JsonElement>($"nodes/{Uri.EscapeDataString(context.Guest.Node)}/vzdump/extractconfig",
@@ -41,6 +42,7 @@ internal sealed partial class GuestOperationsService
         if (BackupVolumeRules.EditRefusal(backup, request) is { } refusal)
             throw await RefusedAsync(context, user, AuditActions.BackupVolumeEdit, ApiException.Validation(refusal));
         var storage = backup!.Storage;
+        await EnsureBackupOwnedAsync(context, storage, request.VolId, AuditActions.BackupVolumeEdit, user, ct);
         var title = string.Format(CultureInfo.CurrentCulture, Messages.Task_BackupVolumeEdit, DisplayFormatText(backup.Created), context.Guest.Name);
         var result = await ExecuteAsync(context, user, AuditActions.BackupVolumeEdit, title, BackupVolumeRules.Detail(request),
             client => client.PutAsync($"nodes/{Uri.EscapeDataString(context.Guest.Node)}/storage/{Uri.EscapeDataString(storage)}/content/{Uri.EscapeDataString(request.VolId)}",
@@ -56,6 +58,7 @@ internal sealed partial class GuestOperationsService
         if (BackupVolumeRules.DeleteRefusal(backup, confirmName, context.Guest.Name, vmId) is { } refusal)
             throw await RefusedAsync(context, user, AuditActions.BackupDelete, ApiException.Validation(refusal));
         var storage = backup!.Storage;
+        await EnsureBackupOwnedAsync(context, storage, volId, AuditActions.BackupDelete, user, ct);
         var title = string.Format(CultureInfo.CurrentCulture, Messages.Task_BackupVolumeDelete, DisplayFormatText(backup.Created), context.Guest.Name);
         var result = await ExecuteAsync(context, user, AuditActions.BackupDelete, title, $"volume={volId}; stockage={storage}; taille={backup.Size}",
             client => client.DeleteAsync($"nodes/{Uri.EscapeDataString(context.Guest.Node)}/storage/{Uri.EscapeDataString(storage)}/content/{Uri.EscapeDataString(volId)}",
@@ -63,6 +66,27 @@ internal sealed partial class GuestOperationsService
         backupLists.Invalidate(context.Datacenter.Id);
         return result;
     }
+
+    public async Task EnsureBackupOwnedAsync(string datacenterId, int vmId, string storage, string volId, string action, CancellationToken ct) =>
+        await EnsureBackupOwnedAsync(await inventory.FindGuestAsync(datacenterId, vmId, ct), storage, volId, action,
+            services.GetRequiredService<ICurrentUserAccessor>().Current, ct);
+
+    private async Task EnsureBackupOwnedAsync(GuestContext context, string storage, string volId, string action, AppUser user, CancellationToken ct)
+    {
+        var sharing = await services.GetRequiredService<IPbsWriterService>().BackupStorageSharingAsync(context.Datacenter, storage, ct);
+        if (sharing.Alone || await IsBackupProvenAsync(context, volId, ct))
+            return;
+        logger.LogWarning("Sauvegarde {Volume} non prouvée pour {Vm} ({Datacenter}) : stockage partagé {Shared}, datacenters illisibles {Unread}", volId,
+            context.DisplayName, context.Datacenter.Name, sharing.Shared, string.Join(", ", sharing.Unread));
+        throw await RefusedAsync(context, user, action,
+            ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Error_Backup_NotProvenOwn, storage, context.Guest.Name) + Unread(sharing)));
+    }
+
+    public async Task<bool> IsBackupProvenAsync(string datacenterId, int vmId, string volId, CancellationToken ct) =>
+        await IsBackupProvenAsync(await inventory.FindGuestAsync(datacenterId, vmId, ct), volId, ct);
+
+    private async Task<bool> IsBackupProvenAsync(GuestContext context, string volId, CancellationToken ct) =>
+        BackupOriginRules.ProvenOwn(await BackupConfigTextAsync(context.Datacenter, context.Guest.Node, volId, ct), await clients.RawConfigAsync(context, ct));
 
     /// <summary>The backup re-read (fresh list) among those of the VM; null if it is no longer there.</summary>
     private async Task<BackupDto?> FileBackupAsync(GuestContext context, string volId, CancellationToken ct)

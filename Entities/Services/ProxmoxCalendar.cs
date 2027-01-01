@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Entities.Services;
 
@@ -8,7 +9,7 @@ namespace Entities.Services;
 ///     "8..17", "0/15", "*/5", lists "12,14:5"; hours omitted: all; time omitted: 00:00; aliases "daily", "weekly",
 ///     "monthly"… Seconds are ignored. An unreadable schedule has no occurrence.
 /// </summary>
-public static class ProxmoxCalendar
+public static partial class ProxmoxCalendar
 {
     private static readonly string[] _Days = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
@@ -24,6 +25,13 @@ public static class ProxmoxCalendar
         ["quarterly"] = "*-01,04,07,10-01 00:00",
         ["semiannually"] = "*-01,07-01 00:00"
     };
+
+    /// <summary>Same schedule in the short words read here: Proxmox also accepts "monday 02:00" and "semi-annually".</summary>
+    public static string Short(string? schedule) =>
+        LongDay().Replace((schedule ?? "").Trim().ToLowerInvariant(), m => m.Value[..3]).Replace("semi-annually", "semiannually", StringComparison.Ordinal);
+
+    [GeneratedRegex(@"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", RegexOptions.CultureInvariant)]
+    private static partial Regex LongDay();
 
     /// <summary>
     ///     First occurrence strictly after <paramref name="after" />, in the local time of <paramref name="zone" />, searched over
@@ -71,7 +79,7 @@ public static class ProxmoxCalendar
     {
         if (string.IsNullOrWhiteSpace(schedule))
             return null;
-        var text = schedule.Trim().ToLowerInvariant();
+        var text = Short(schedule);
         if (_Aliases.TryGetValue(text, out var alias))
             text = alias;
         var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);

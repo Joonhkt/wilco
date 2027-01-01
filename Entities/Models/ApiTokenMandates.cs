@@ -26,10 +26,13 @@ public enum ApiTokenMandateFall
     GiverLost = 3,
 
     /// <summary>The object group no longer exists.</summary>
-    GroupGone = 4
+    GroupGone = 4,
+
+    /// <summary>Given without knowing that it touches a production: never set here, read as is when another version wrote it.</summary>
+    Unsigned = 5
 }
 
-/// <summary>A mandate of a key: what the key can do on its own, without asking for the code again, on an object group until a given date.</summary>
+/// <summary>A mandate of a key: what the key can do on its own, without asking for approval again, on an object group until a given date.</summary>
 public sealed record ApiTokenMandateDto
 {
     public long Id { get; init; }

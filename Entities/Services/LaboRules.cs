@@ -22,7 +22,10 @@ public enum LaboScheduledAction
     Expire = 4,
 
     /// <summary>Grace period elapsed after expiry: delete.</summary>
-    Delete = 8
+    Delete = 8,
+
+    /// <summary>Nightly return whose hour is too long past: noted as passed, never done during the day.</summary>
+    MissNightlyReset = 16
 }
 
 /// <summary>State of an environment as seen by the planner.</summary>
@@ -33,7 +36,8 @@ public sealed record LaboScheduleState(
     DateTimeOffset ExpiresAt,
     DateTimeOffset? LastAutoShutdownAt,
     DateTimeOffset? LastNightlyResetAt,
-    bool AnyRunning);
+    bool AnyRunning,
+    DateTimeOffset? ExpiredNoticeAt = null);
 
 /// <summary>Pure cores of the lab: quotas, machine names, planner decisions.</summary>
 public static class LaboRules
@@ -312,29 +316,51 @@ public static class LaboRules
 
     /// <summary>
     ///     Decisions of the planner. Each daily event only triggers once (an environment powered on again at 21:00 is not
-    ///     powered off again before the next evening). <paramref name="now" /> is the local time of the lab.
+    ///     powered off again before the next evening). <paramref name="now" /> is the local time of the lab, in <paramref name="zone" /> (that of the
+    ///     server by default).
     /// </summary>
-    public static LaboScheduledAction Decide(DateTimeOffset now, LaboSettingsDto settings, LaboScheduleState env)
+    public static LaboScheduledAction Decide(DateTimeOffset now, LaboSettingsDto settings, LaboScheduleState env, TimeZoneInfo? zone = null)
     {
         if (env.State is LaboState.Creating or LaboState.Deleting)
             return LaboScheduledAction.None;
 
         // A failed environment is never powered off nor reset, but does not keep its VM, its RAM and its quota beyond its date + grace period.
+        // The days of grace are promised by the notice of expiry, failed or not: as long as it has not left, nothing is deleted.
         if (env.State is LaboState.Expired or LaboState.Failed)
-            return now >= env.ExpiresAt.AddDays(settings.GraceDays) ? LaboScheduledAction.Delete : LaboScheduledAction.None;
+            return env.ExpiredNoticeAt is { } notice && now >= LaboLifetime.DeleteAt(env.ExpiresAt, notice, settings.GraceDays)
+                ? LaboScheduledAction.Delete
+                : LaboScheduledAction.None;
         if (now >= env.ExpiresAt)
             return LaboScheduledAction.Expire;
 
         var actions = LaboScheduledAction.None;
-        var shutdownToday = Today(now, settings.ShutdownHour);
-        if (env.AutoShutdown && env.AnyRunning && now >= shutdownToday && (env.LastAutoShutdownAt is null || env.LastAutoShutdownAt < shutdownToday))
+        if (env.AutoShutdown && env.AnyRunning && Lateness(now, settings.ShutdownHour, env.LastAutoShutdownAt, zone) is not null)
             actions |= LaboScheduledAction.Shutdown;
 
-        var resetToday = Today(now, settings.NightlyResetHour);
-        if (env.NightlyReset && now >= resetToday && (env.LastNightlyResetAt is null || env.LastNightlyResetAt < resetToday))
-            actions |= LaboScheduledAction.NightlyReset;
+        // wilco stopped at that hour, hour changed, environment extended: the return would erase the work of the day.
+        if (env.NightlyReset && Lateness(now, settings.NightlyResetHour, env.LastNightlyResetAt, zone) is { } late)
+            actions |= late <= _MaxResetLateness ? LaboScheduledAction.NightlyReset : LaboScheduledAction.MissNightlyReset;
 
         return actions;
+    }
+
+    /// <summary>Beyond this delay, the return of the night is noted as passed instead of being done.</summary>
+    private static readonly TimeSpan _MaxResetLateness = TimeSpan.FromHours(1);
+
+    /// <summary>
+    ///     Time since today's <paramref name="hour" />, null if it has not come or if <paramref name="last" /> is already of today. Read on the clock of
+    ///     the wall: an hour that exists twice (change to winter time) counts once, one that does not exist is the next one.
+    /// </summary>
+    private static TimeSpan? Lateness(DateTimeOffset now, int hour, DateTimeOffset? last, TimeZoneInfo? zone)
+    {
+        zone ??= TimeZoneInfo.Local;
+        var sameZone = zone.GetUtcOffset(now) == now.Offset;
+        var due = now.Date.AddHours(hour);
+        if (sameZone && zone.IsInvalidTime(due))
+            due = due.AddHours(1);
+        if (now.DateTime < due)
+            return null;
+        return last is { } done && (sameZone ? TimeZoneInfo.ConvertTime(done, zone) : done.ToOffset(now.Offset)).DateTime >= due ? null : now.DateTime - due;
     }
 
     /// <summary>

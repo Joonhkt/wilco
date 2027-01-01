@@ -1,6 +1,7 @@
 ﻿using Entities.Constants;
 using Entities.Resources;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -42,7 +43,8 @@ public sealed class NodesController(INodeService nodes, INodeShellService shells
     [Function(Capabilities.Infrastructure)]
     [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<DatacenterNodesDto>>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<DatacenterNodesDto>>>> GetAllAsync([FromQuery] bool refresh = false, CancellationToken ct = default) =>
-        Ok(ApiResponse<IReadOnlyList<DatacenterNodesDto>>.Ok([.. await Task.WhenAll((await nodes.GetAllAsync(users.Current, refresh, ct)).Select(d => WithCardsAsync(d, ct)))]));
+        Ok(ApiResponse<IReadOnlyList<DatacenterNodesDto>>.Ok(
+            await BoundedParallel.MapAsync(await nodes.GetAllAsync(users.Current, refresh, ct), 16, d => WithCardsAsync(d, ct), ct)));
 
     /// <summary>A datacenter and its hosts (node table of the datacenter page).</summary>
     /// <param name="datacenterId">Datacenter.</param>

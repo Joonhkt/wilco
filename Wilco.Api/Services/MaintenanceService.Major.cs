@@ -114,8 +114,8 @@ internal sealed partial class MaintenanceService
         // Ceph: Squid required (Reef blocking), its upgrade stays outside wilco; unreadable while it is there: blocking.
         var ceph = await CephReader.ReadAsync(clients.CreateReader(datacenter), await inventory.GetNodesAsync(datacenter, ct), CephParts.Status, ct);
         var release = ceph.Installed ? CephStatusParser.Release(ceph.Status) : null;
-        prerequisites.Add(ceph.Unreachable
-            ? Bad(Messages.Dist_Node_Ceph, Messages.Dist_Check_Unread)
+        prerequisites.Add(ceph.Unreachable || CephPresenceRules.Of(ceph.Installed, ceph.Error, seenPresent: false) == CephPresence.Unreadable
+            ? Bad(Messages.Dist_Node_Ceph, ceph.Error is null ? Messages.Dist_Check_Unread : CephPresenceRules.Line(ceph.Error))
             : DistUpgradeRules.CephReady(ceph.Installed, release, rule)
                 ? Ok(Messages.Dist_Node_Ceph, ceph.Installed ? release : Messages.Dist_Node_CephAbsent)
                 : Bad(Messages.Dist_Node_Ceph, string.Format(CultureInfo.CurrentCulture, Messages.Dist_Node_CephOld, release ?? "?", DistUpgradeRules.CephMajorRequired(rule))));
@@ -206,6 +206,7 @@ internal sealed partial class MaintenanceService
     private async Task<string?> MajorUpgradeAsync(MaintenanceRun run, MajorLaunch major, JobStepContext context, CancellationToken ct)
     {
         var argument = DistUpgradeRules.ReposArgument(major.Rule, []) ?? throw ApiException.Validation(Messages.Dist_Invalid_Repos);
+        await EnsureCanStopAsync(run, ct);
         var forward = 1;
         var upgrade = ssh.RunAsync(run.Datacenter, run.Node, NodeSshCommand.PveUpgrade, run.User,
             lines => Volatile.Read(ref forward) == 1 ? context.AppendOutputAsync(lines) : Task.CompletedTask, CancellationToken.None, argument,
@@ -214,8 +215,12 @@ internal sealed partial class MaintenanceService
         if (!await BoundedWait.FinishedWithinAsync(upgrade, TimeSpan.FromMinutes(minutes), time, ct))
         {
             Interlocked.Exchange(ref forward, 0);
+            _ = NoteLateUpgradeAsync(run, context, upgrade);
             throw new JobManualActionRequiredException(new JobManualAction(
-                string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Ssh_UpgradeTimeout, run.Node, minutes), $"journalctl -u {NodeSshRules.MajorUpgradeUnit}", CanSkip: false));
+                string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Ssh_UpgradeTimeout, run.Node, minutes), $"journalctl -u {NodeSshRules.MajorUpgradeUnit}", CanSkip: false)
+            {
+                NotYet = () => AptStillRuns(upgrade, run.Node)
+            });
         }
 
         var result = await upgrade;
@@ -229,9 +234,17 @@ internal sealed partial class MaintenanceService
         throw result.ExitCode switch
         {
             3 => MajorStop(NodeUpgradeStep.Pve8to9, detail),
+            4 when await ReposPendingAsync(run) => new InvalidOperationException($"{detail} {Messages.Dist_NodeNext_ReposPending}".Trim()),
             4 => MajorStop(NodeUpgradeStep.Repos, detail),
             _ => MajorStop(NodeUpgradeStep.DistUpgrade, detail)
         };
+    }
+
+    /// <summary>The node still has the repositories of the upgrade; not said (older script): they are back.</summary>
+    private async Task<bool> ReposPendingAsync(MaintenanceRun run)
+    {
+        var facts = await ssh.RunAsync(run.Datacenter, run.Node, NodeSshCommand.Facts, run.User, _ => Task.CompletedTask, CancellationToken.None);
+        return facts.Success && NodeTuningRules.ParseFacts(facts.Output) is { ReposPending: true };
     }
 
     /// <summary>After the node is back: version re-read (the target, otherwise stop), then accepted third-party repositories restored (an apt

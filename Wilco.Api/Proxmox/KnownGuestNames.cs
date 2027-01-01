@@ -20,6 +20,7 @@ internal sealed class KnownGuestNames(TimeProvider? time = null, Func<TimeSpan>?
     private static TimeSpan DefaultGrace() => TimeSpan.FromMinutes(double.Parse(InventaireSettings.TemplatedGraceMinutes.Default, CultureInfo.InvariantCulture));
 
     private readonly ConcurrentDictionary<(string DatacenterId, int VmId), string> _Names = new();
+    private readonly ConcurrentDictionary<(string DatacenterId, int VmId), GuestType> _Types = new();
     private readonly ConcurrentDictionary<(string DatacenterId, int VmId), DateTimeOffset> _Templated = new();
     private readonly ConcurrentDictionary<(string DatacenterId, int VmId), (string Status, DateTimeOffset At)> _Power = new();
 
@@ -76,6 +77,9 @@ internal sealed class KnownGuestNames(TimeProvider? time = null, Func<TimeSpan>?
     /// <summary>Last name read of a VM, even if deleted since (failed task of a vanished VM); null if wilco has never seen it.</summary>
     public string? Known(string datacenterId, int vmId) => _Names.TryGetValue((datacenterId, vmId), out var name) ? name : null;
 
+    /// <summary>VM or container, read along with this name; null if never seen.</summary>
+    public GuestType? KnownType(string datacenterId, int vmId) => _Types.TryGetValue((datacenterId, vmId), out var type) ? type : null;
+
     /// <summary>
     ///     Remembers the names read and gives VMs without a name the one we knew for them, as long as they have not left the list in between
     ///     (<paramref name="guests" />: whole list of the datacenters it contains).
@@ -96,6 +100,7 @@ internal sealed class KnownGuestNames(TimeProvider? time = null, Func<TimeSpan>?
             if (!IsFallbackName(guest))
             {
                 _Names[key] = guest.Name;
+                _Types[key] = guest.Type;
                 _Past[(guest.DatacenterId, guest.Name)] = guest.VmId;
                 _Gone.TryRemove(key, out _);
                 result.Add(current);

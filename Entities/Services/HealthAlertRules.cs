@@ -72,6 +72,16 @@ public static class HealthAlertRules
     /// </summary>
     public static bool EndsWithItsCause(string check) => check == RamAssignedRules.HealthCheck;
 
+    /// <summary>
+    ///     Decision as its reader may see it: an "everywhere" one keeps the title of the alert where it was taken, which may name a node or a VM of a
+    ///     datacenter that a restricted account does not see; it then reads the family instead, as the page shows it.
+    /// </summary>
+    public static HealthDecisionDto SeenBy(HealthDecisionDto decision, bool everything)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return everything || decision.Scope != HealthIgnoreScope.Check ? decision : decision with { Title = decision.Category };
+    }
+
     /// <summary>Deadline of a decision made at <paramref name="now" />: null for "until further notice".</summary>
     public static DateTimeOffset? ExpiresAt(DateTimeOffset now, int? days) => days is { } d ? now.AddDays(d) : null;
 

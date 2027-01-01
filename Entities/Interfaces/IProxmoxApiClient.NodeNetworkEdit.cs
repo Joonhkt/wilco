@@ -16,10 +16,10 @@ public partial interface IProxmoxApiClient
     Task<ApiResponse<NodeNetworkStateDto>> DeleteNodeInterfaceAsync(string datacenterId, string node, string iface, CancellationToken ct = default);
 
     /// <summary>Pending changes discarded.</summary>
-    Task<ApiResponse<NodeNetworkStateDto>> CancelNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default);
+    Task<ApiResponse<NodeNetworkStateDto>> CancelNodeNetworkAsync(string datacenterId, string node, string? shown, CancellationToken ct = default);
 
     /// <summary>Applied with automatic rollback.</summary>
-    Task<ApiResponse<NodeNetworkStateDto>> ApplyNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default);
+    Task<ApiResponse<NodeNetworkStateDto>> ApplyNodeNetworkAsync(string datacenterId, string node, string? shown, CancellationToken ct = default);
 
     /// <summary>Applied network kept.</summary>
     Task<ApiResponse<NodeNetworkStateDto>> KeepNodeNetworkAsync(string datacenterId, string node, CancellationToken ct = default);

@@ -15,6 +15,25 @@ public sealed class ServiceOrdresTests
 
     private static Ecriture Clone() => new(CibleEcriture.Pve, "POST", "nodes/pve1/qemu/100/clone", [], 30);
 
+    // A silent network is a cut like another one: the connector connects again, it does not stop.
+    [Test]
+    public async Task RecevoirAsync_WhenThePeerStaysSilent_ShouldBeACutNotACancellation()
+    {
+        await using var paire = await TunnelPaire.OuvrirAsync(TimeSpan.FromMilliseconds(200));
+
+        Assert.That(() => paire.Connecteur.RecevoirAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20)),
+            Throws.InstanceOf<System.Net.WebSockets.WebSocketException>());
+    }
+
+    [Test]
+    public async Task RecevoirAsync_WhenCancelledByItsCaller_ShouldStayACancellation()
+    {
+        await using var paire = await TunnelPaire.OuvrirAsync();
+        using var fin = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        Assert.That(() => paire.Connecteur.RecevoirAsync(fin.Token), Throws.InstanceOf<OperationCanceledException>());
+    }
+
     [Test]
     public async Task ServirAsync_WhenResultOver1Mio_ShouldReturnResultatTropGros()
     {
@@ -88,6 +107,65 @@ public sealed class ServiceOrdresTests
         });
         await connecteur.Received(1).ExecuterAsync(Arg.Any<EnveloppeSignee>(), Arg.Any<Func<HttpContent>?>(), Arg.Any<CancellationToken>());
         await AttendreFinAsync(sertB);
+    }
+
+    // The order ends between the two readings, whichever comes first: its outcome is known, never "unknown order".
+    [Test]
+    public void IssueConnue_WhenTheOrderEndsBetweenTheTwoReadings_ShouldFindItsOutcome()
+    {
+        var fini = false;
+        var issue = new Resultat("o1", StatutResultat.Ok, null, null, null, null, "UPID:x", 1);
+
+        var (enCours, connue) = ServiceOrdres.IssueConnue(() => Lire(!fini), () => Lire(fini ? issue : null));
+
+        Assert.That(connue ?? (enCours ? issue : null), Is.EqualTo(issue));
+
+        T Lire<T>(T valeur)
+        {
+            fini = true;
+            return valeur;
+        }
+    }
+
+    // Same number received twice: the end of the refused copy does not make the original look unknown.
+    [Test]
+    public async Task ServirAsync_WhenADuplicateIsRefusedDuringTheOriginal_ShouldStillSeeTheOriginalRunning()
+    {
+        await using var paire = await TunnelPaire.OuvrirAsync();
+        var libere = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var appels = 0;
+        var connecteur = Substitute.For<IConnecteurZone>();
+        connecteur.ExecuterAsync(Arg.Any<EnveloppeSignee>(), Arg.Any<Func<HttpContent>?>(), Arg.Any<CancellationToken>())
+            .Returns(async c =>
+            {
+                if (Interlocked.Increment(ref appels) > 1)
+                    return new Resultat("", StatutResultat.Refuse, nameof(CodeRefus.NumeroDejaVu), null, null, null, null, 0);
+                await libere.Task;
+                return new Resultat(Correlation.LireNonVerifie(c.Arg<EnveloppeSignee>())!.Id, StatutResultat.Ok, null, null, null, null, "UPID:x", 1);
+            });
+        var service = new ServiceOrdres(connecteur, new JournalOrdres(TimeProvider.System), NullLogger.Instance);
+        using var fin = new CancellationTokenSource();
+        var sert = service.ServirAsync(paire.Connecteur, fin.Token);
+        var enveloppe = TunnelPaire.Signer(Clone(), TimeSpan.FromSeconds(60));
+        var id = Correlation.LireNonVerifie(enveloppe)!.Id;
+        using var attente = new CancellationTokenSource(_Limite);
+
+        await paire.Coeur.EnvoyerAsync(TunnelPaire.TrameOrdre(enveloppe), CancellationToken.None);
+        await paire.Coeur.EnvoyerAsync(TunnelPaire.TrameOrdre(enveloppe), CancellationToken.None);
+        var copie = await paire.Coeur.RecevoirAsync(attente.Token);
+        await Task.Delay(200);
+        await paire.Coeur.EnvoyerAsync(new Trame(Trame.CanalOrdres, TypeTrame.DemandeIssue, Encoding.UTF8.GetBytes(id)), CancellationToken.None);
+        await Task.Delay(200);
+        libere.SetResult();
+        var suite = await paire.Coeur.RecevoirAsync(attente.Token);
+        await fin.CancelAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SerialisationContrat.LireResultat(copie!.Value.Charge.Span)?.Code, Is.EqualTo(nameof(CodeRefus.NumeroDejaVu)));
+            Assert.That(SerialisationContrat.LireResultat(suite!.Value.Charge.Span)?.Upid, Is.EqualTo("UPID:x"), "aucune réponse « ordre inconnu » entre les deux");
+        });
+        await AttendreFinAsync(sert);
     }
 
     private static async Task AttendreFinAsync(Task service)

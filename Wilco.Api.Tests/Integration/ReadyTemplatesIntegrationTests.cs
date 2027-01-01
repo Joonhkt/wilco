@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Entities.Models;
 using Entities.Services;
+using Entities.Settings;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.Api.Services;
@@ -88,6 +89,89 @@ public sealed class ReadyTemplatesIntegrationTests
         Assert.That((hidden.StatusCode, control.StatusCode), Is.EqualTo((System.Net.HttpStatusCode.BadRequest, System.Net.HttpStatusCode.BadRequest)));
     }
 
+    /// <summary>
+    ///     The manual step can wait for days: another VM that took the number in the meantime is neither seen as "done" nor converted, which
+    ///     cannot be undone.
+    /// </summary>
+    [Test]
+    public async Task Start_WhenAnotherVmTookTheNumberDuringTheManualStep_ShouldNeverConvertIt()
+    {
+        (await _Api.Client.PutAsJsonAsync($"/api/settings/{MaintenanceSettings.PollSeconds.Key}", new SettingUpdateRequest { Value = "1" })).EnsureSuccessStatusCode();
+        var options = (await _Api.Client.GetFromJsonAsync<ApiResponse<ReadyTemplateOptionsDto>>($"{Root}/options", ApiFactory.Json))!.Data!;
+        // The list knows the system of a VM only once it was read in the background: the configuration says it at once.
+        var source = options.Vms.Where(v => _Factory.FakePveState.Guest(v.Node, "qemu", v.VmId).Config.GetValueOrDefault("ostype")?.StartsWith("win", StringComparison.Ordinal) == true)
+            .OrderByDescending(v => v.Running).First();
+        using var pve = _Factory.CreateFakePveClient();
+        if (!source.Running)
+        {
+            await UntilAsync(async () => (await pve.PostAsync($"api2/json/nodes/{source.Node}/qemu/{source.VmId}/status/start", null)).IsSuccessStatusCode);
+            await Task.Delay(2000);
+        }
+
+        var storage = options.Storages.First(s => s.Node == source.Node).Storage;
+        var started = await PostAsync<JobDto>(Root, new ReadyTemplateRequest
+        {
+            Source = ReadyTemplateSource.Vm, SourceVmId = source.VmId, Copy = false, Node = source.Node, Storage = storage, ConfirmName = source.Name
+        });
+        var waiting = await _Api.Client.WaitJobAsync(started.Id, 60, j => j.IsFinished || j.Steps.Any(s => s.Manual is not null && s.State == JobState.Waiting));
+        var manual = waiting.Steps.FirstOrDefault(s => s.Manual is not null);
+        Assert.That(manual, Is.Not.Null, string.Join(" | ", waiting.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+
+        // Deleted in Proxmox, then another VM created stopped under the same number.
+        var qemu = $"api2/json/nodes/{source.Node}/qemu";
+        await pve.PostAsync($"{qemu}/{source.VmId}/status/stop", null);
+        // The detection must not see the original stopped: the deletion follows at once.
+        await UntilAsync(async () => (await pve.DeleteAsync($"{qemu}/{source.VmId}")).IsSuccessStatusCode);
+        await UntilAsync(async () => (await pve.PostAsync(qemu, new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["vmid"] = source.VmId.ToString(System.Globalization.CultureInfo.InvariantCulture), ["name"] = "autre-machine", ["ostype"] = "l26", ["net0"] = "virtio,bridge=vmbr0"
+        }))).IsSuccessStatusCode);
+        await Task.Delay(3000);
+        await _Api.Client.PostAsJsonAsync($"/api/jobs/{started.Id}/steps/{manual!.Index}/manual", new JobManualRequest { Resolution = JobManualResolution.Done }, ApiFactory.Json);
+        var done = await RunAsync(started);
+        var config = await ReadConfigAsync(source.Node, source.VmId);
+        _Factory.FakePveState.RemoveVmForTest(source.VmId);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(config["name"], Is.EqualTo("autre-machine"));
+            Assert.That(config.GetValueOrDefault("template"), Is.Not.EqualTo("1"), "jamais convertie");
+            Assert.That(done.Steps.Select(s => s.State), Has.Some.EqualTo(JobState.Error), string.Join(" | ", done.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+        });
+    }
+
+    /// <summary>What the creation of a VM writes in the audit never carries the password nor the keys of its account.</summary>
+    [Test]
+    public async Task CreateVm_WhenTheValuesCarryAPasswordOrKeys_ShouldKeepThemOutOfTheAudit()
+    {
+        var options = (await _Api.Client.GetFromJsonAsync<ApiResponse<ReadyTemplateOptionsDto>>($"{Root}/options", ApiFactory.Json))!.Data!;
+        using var scope = _Factory.Services.CreateScope();
+
+        await scope.ServiceProvider.GetRequiredService<Wilco.Api.Services.IGuestOperationsService>().CreateVmAsync(_Datacenter.Id, options.Nodes.First(n => n.Online).Name,
+            new Dictionary<string, string?> { ["vmid"] = "9067", ["name"] = "avec-secret", ["memory"] = "2048", ["cipassword"] = "S3cret-1", ["sshkeys"] = "ssh-ed25519%20AAAA" },
+            Wilco.Api.Auth.AppUser.System, CancellationToken.None);
+        var audit = await _Api.Client.GetStringAsync($"/api/audit?action={AuditActions.VmCreate}&datacenterId={_Datacenter.Id}&pageSize=200");
+        _Factory.FakePveState.RemoveVmForTest(9067);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(audit, Does.Contain("memory=2048"));
+            Assert.That(audit, Does.Not.Contain("S3cret-1").And.Not.Contain("ssh-ed25519%20AAAA"));
+        });
+    }
+
+    private static async Task UntilAsync(Func<Task<bool>> done)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            if (await done())
+                return;
+            await Task.Delay(50);
+        }
+
+        Assert.Fail("jamais accepté par le faux Proxmox");
+    }
+
     [Test]
     public async Task Undo_WhenNotACopyOrWrongName_ShouldRefuseAndDeleteOnlyTheAssistantsCopy()
     {
@@ -157,6 +241,41 @@ public sealed class ReadyTemplatesIntegrationTests
             Assert.That(job.IsFinished, Is.True, "« Interrompre » arrête l'attente de l'installation aussitôt");
             Assert.That(left, Does.Not.Contain("local:iso/wilco-answer-9071.iso"), "mot de passe administrateur jamais laissé sur le stockage");
             Assert.That(job.Steps[^1].State, Is.EqualTo(JobState.Ok), string.Join(" | ", job.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
+        });
+    }
+
+    /// <summary>Storage unreadable at the last step: the answer ISO (administrator password) is not said to be gone, the step fails.</summary>
+    [Test]
+    public async Task Start_WhenTheStorageCannotBeReadAtTheCleanup_ShouldSayTheAnswerIsoMayRemain()
+    {
+        var options = (await _Api.Client.GetFromJsonAsync<ApiResponse<ReadyTemplateOptionsDto>>($"{Root}/options", ApiFactory.Json))!.Data!;
+        var node = options.Nodes.First(n => n.Online).Name;
+        var storage = options.Storages.First(s => s.Node == node && s.Shared).Storage;
+        var started = await PostAsync<JobDto>(Root, new ReadyTemplateRequest
+        {
+            Source = ReadyTemplateSource.WindowsIso, WindowsIso = "local:iso/fr-fr_windows_server_2022.iso", Node = node, Storage = storage, VmId = 9074,
+            AdminPassword = "S3cret-Pass1", WindowsEdition = 2, ProductKey = "VDYBN-27WPP-V4HQT-9VMD4-VMK7H"
+        });
+        var install = started.Steps.Single(s => s.ExpectedSeconds is not null);
+        await _Api.Client.WaitJobAsync(started.Id, 180, j => j.IsFinished || j.Steps[install.Index].State == JobState.Running);
+        JobDto job;
+        try
+        {
+            _Factory.FakePveState.UnreadablePath = "/storage/local/content";
+            (await _Api.Client.PostAsync($"/api/jobs/{started.Id}/cancel", null)).EnsureSuccessStatusCode();
+            job = await RunAsync(started);
+        }
+        finally
+        {
+            _Factory.FakePveState.UnreadablePath = null;
+        }
+
+        var left = await IsosAsync(node);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(left, Does.Contain("local:iso/wilco-answer-9074.iso"), "toujours là");
+            Assert.That(job.Steps[^1].State, Is.EqualTo(JobState.Error), string.Join(" | ", job.Steps.Select(s => $"{s.Label} : {s.State} {s.Message}")));
         });
     }
 

@@ -107,6 +107,24 @@ public sealed class NodeSshIntegrationTests
     }
 
     [Test]
+    public async Task Test_WhenTheKeyIsNotInstalledOnTheMachine_ShouldSayWhatToDo()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        _Shell.FailingCommand = NodeSshRules.Wire(NodeSshCommand.Check);
+        _Shell.Failure = new NodeShellUnreachableException("Permission denied (publickey).");
+
+        var test = await (await _Client.PostAsync($"/api/node-ssh/test/{dc.Id}/pve-node-01", null))
+            .Content.ReadFromJsonAsync<ApiResponse<NodeSshTestDto>>(ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(test!.Data!.Reason, Is.EqualTo(NodeSshVerifyReason.KeyMissing));
+            Assert.That(test.Data.Message, Does.Contain("refuse la clé SSH").And.Contain("Collez la commande d'installation"), "the way out, not the raw answer of ssh");
+        });
+    }
+
+    [Test]
     public async Task UpdateScript_WhenTheNodeScriptIsNewer_ShouldRefuseAndAuditWithoutRollingBack()
     {
         var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
@@ -125,6 +143,21 @@ public sealed class NodeSshIntegrationTests
             Assert.That(_Shell.Commands, Has.None.EqualTo(NodeSshRules.Wire(NodeSshCommand.SelfUpdate)), "le script n'est pas remplacé");
             Assert.That(audit!.Data!.Items.Select(i => i.Success), Is.EqualTo(new[] { false }), "refus audité");
         });
+    }
+
+    [Test]
+    public async Task PackagesBusy_WhenARemoteConnectorDoesNotKnowTheCommand_ShouldNotStopTheAction()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That((await _Client.PostAsync($"/api/node-ssh/test/{dc.Id}/pve-node-01", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var record = await _Factory.Services.GetRequiredService<IInventoryService>().GetDatacenterAsync(dc.Id, CancellationToken.None);
+        _Shell.FailingCommand = NodeSshRules.Wire(NodeSshCommand.PackagesBusy);
+        _Shell.Failure = Wilco.Api.Exceptions.ApiException.Forbidden("Ordre refusé par le connecteur (HorsCatalogue)");
+
+        var busy = await _Factory.Services.GetRequiredService<NodeSshService>().PackagesBusyAsync(record, "pve-node-01", CancellationToken.None);
+
+        Assert.That((busy, _Shell.Commands[^1]), Is.EqualTo((false, _Shell.FailingCommand)));
     }
 
     /// <summary>Answer of the script to "check" in the name of a chosen node, with a host key of its own.</summary>

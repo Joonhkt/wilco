@@ -48,7 +48,8 @@ internal sealed partial class MaintenanceService
 
     /// <summary>Everything the preview and the job checks read on the cluster, in one go.</summary>
     private async Task<MaintenanceSurvey> SurveyAsync(DatacenterRecord datacenter, string node, MaintenanceRequest request, CancellationToken ct,
-        bool reuseReads = false, bool firmware = false, bool ownJob = false, NodeMaintenanceLimit? limit = null, IReadOnlyCollection<string>? ownGroup = null)
+        bool reuseReads = false, bool firmware = false, bool ownJob = false, NodeMaintenanceLimit? limit = null, IReadOnlyCollection<string>? ownGroup = null,
+        bool pinning = false)
     {
         inventory.Invalidate(datacenter.Id);
         var nodes = await inventory.GetNodesAsync(datacenter, ct);
@@ -67,7 +68,7 @@ internal sealed partial class MaintenanceService
         var returnDisks = new Dictionary<int, IReadOnlyList<EvacuatedDiskPlan>>();
         foreach (var record in pending.Values.Where(r => r.Disks.Count > 0 && returning.Items.Any(i => i.VmId == r.VmId)))
             returnDisks[record.VmId] = await moves.ReturnDisksAsync(datacenter, node, record, ct);
-        var quorum = await ClusterFacts.ReadQuorumAsync(reader, nodes, ct);
+        var quorum = await ClusterFacts.ReadQuorumAsync(reader, maintenances.ForQuorum(datacenter.Id, nodes, node), ct);
         var ceph = await CephReader.ReadAsync(reader, nodes, CephParts.Flags, ct);
         var (backups, staleLocks) = await RunningTasksAsync(datacenter, reader, node, onNode, ct);
         var (planned, touching) = await PlannedBackupsAsync(datacenter, onNode, node, ct);
@@ -92,7 +93,7 @@ internal sealed partial class MaintenanceService
         var noKvm = await maintenances.NoKvmNodesAsync(datacenter, ct);
         var unavailable = MaintenancePlanner.WithExcluded(
             NodeKvmRules.Merge(MaintenancePlanner.UnavailableTargets(node, maintenances.TitlesIn(datacenter.Id), haNodes), noKvm, node), request.ExcludedNodes, node);
-        var nodeEmpty = onNode.All(g => !g.IsRunning);
+        var nodeEmpty = onNode.All(g => g.IsStopped);
         // VMs left off by a maintenance of this node (interrupted before its return): "Bring back" starts them again, the plan says so.
         var alreadyShutDown = MaintenancePlanner.AlreadyShutDown((await shutdowns.PendingAsync(datacenter.Id, node, ct)).Select(r => (r.VmId, r.Name)),
             all.Where(g => !g.IsRunning).Select(g => g.VmId).ToHashSet());
@@ -112,10 +113,15 @@ internal sealed partial class MaintenanceService
             MaxParallelism);
         // "Ceph: safe to stop": asked to Ceph when the node is going to restart or shut down; the wizard preview keeps the answer for a while.
         var stops = target.Online && ceph.Installed && (operations & (MaintenanceOperations.Reboot | MaintenanceOperations.Shutdown)) != 0;
+        // Network change waiting on the node: applied by its restart. "Pin and restart" (<paramref name="pinning" />) prepares one itself.
+        var networkRead = target.Online && !pinning && (operations.HasFlag(MaintenanceOperations.Shutdown)
+                                                        || (operations.HasFlag(MaintenanceOperations.Reboot) && request.Reboot != MaintenanceRebootMode.Never));
         return new MaintenanceSurvey(datacenter, target, nodes, onNode, evacuation, returning, pending, quorum, ceph, backups, updates, modes, operations,
             adjustments, request, parallelism, maintenances.TitlesIn(datacenter.Id), unavailable, all, haNodes.Contains(node))
         {
             SshReady = await ssh.IsReadyAsync(ct),
+            PackagesBlocked = modes.First(m => m.Mode == MaintenanceUpdateMode.Ssh) is { Available: false } noKey ? noKey.Description
+                : await ssh.OldScriptAsync(datacenter, node, NodeSshCommand.UpgradeOnly, ct),
             NoKvm = noKvm,
             HostBackup = hostBackup,
             CephStop = stops ? await CephStopAsync(datacenter, [node], ct, reuse: reuseReads) : null,
@@ -130,6 +136,7 @@ internal sealed partial class MaintenanceService
             StaleLocks = staleLocks,
             Rights = rights,
             RightsError = rightsError,
+            PendingNetwork = networkRead ? await PendingNetwork.RefusalAsync(reader, node, ct) : null,
             // Hardware console entered on the node page: the only recourse if it does not come back from the restart or the shutdown.
             ConsoleSet = await consoles.GetAsync(datacenter.Id, node, ct) is not null,
             WindowsUpdating = await WindowsUpdatingAsync(datacenter, onNode, ct),
@@ -168,7 +175,7 @@ internal sealed partial class MaintenanceService
 
     private static MaintenanceBlocker NoRoomBlocker(MaintenanceSurvey survey, ToolItemDto item) =>
         MaintenanceBlockerRules.Classify(false, item.LocalResources, item.LocalCds, survey.Request.EjectCdVmIds.Contains(item.VmId), item.Snapshots,
-            survey.Request.DeleteSnapshots, item.Locked, item.ForceTarget is not null);
+            DeletesSnapshots(item, survey.Request), item.Locked, item.ForceTarget is not null);
 
     private MaintenancePreviewDto Preview(DatacenterRecord datacenter, MaintenanceSurvey survey)
     {
@@ -187,7 +194,7 @@ internal sealed partial class MaintenanceService
                 VmId = g.VmId, Name = g.Name, Type = g.Type, Status = g.Status, Ha = g.HaState is not null, Migratable = leaves,
                 // Snapshot on a local disk: no migration possible, not even by HA.
                 HaMoved = MaintenancePlanner.HaMoves(g.HaState, leaves, survey.Operations, survey.HaMaintenanceAlready, blocked: HaBlocked(item, survey.Request)),
-                Target = leaves ? item!.Argument : null, Snapshots = item?.Snapshots ?? [], MemTotal = g.MemTotal,
+                Target = leaves ? item!.Argument : null, Snapshots = item?.Snapshots ?? [], DeleteSnapshots = leaves && !item!.Applicable, MemTotal = g.MemTotal,
                 StayChosen = stays, ForceTarget = g.IsRunning && !leaves && !stays ? item?.ForceTarget : null, MoveAnyway = g.IsRunning && leaves && survey.Request.MoveAnywayVmIds.Contains(g.VmId),
                 ShutdownChosen = g.IsRunning && !stays && (survey.Request.ShutdownVmIds.Contains(g.VmId) || (item is not null && ChosenToStop(item, survey.Request))),
                 Reason = leaves && !item!.Applicable
@@ -199,11 +206,11 @@ internal sealed partial class MaintenanceService
                 // Why it stays and what will happen to it: the classified reason, its detail, local disks and CD.
                 Blocker = item is null || !g.IsRunning ? MaintenanceBlocker.None
                     : MaintenanceBlockerRules.Classify(leaves, item.LocalResources, item.LocalCds, survey.Request.EjectCdVmIds.Contains(g.VmId), item.Snapshots,
-                        survey.Request.DeleteSnapshots, item.Locked, item.ForceTarget is not null),
+                        leaves && DeletesSnapshots(item, survey.Request), item.Locked, item.ForceTarget is not null),
                 BlockerDetail = item is null || leaves ? null
                     : item.LocalResources.Count > 0 ? MaintenancePlanner.LocalResourceLabels(item.LocalResources)
                     : CdBlocks(item, survey.Request) ? string.Join(", ", item.LocalCds)
-                    : item.Snapshots.Count > 0 && !survey.Request.DeleteSnapshots ? string.Join(", ", item.Snapshots)
+                    : item.Snapshots.Count > 0 ? string.Join(", ", item.Snapshots)
                     : StuckReason(item, survey.Request, survey.Limit is not null),
                 LocalDiskBytes = item?.LocalDiskBytes ?? 0, LocalStorages = item?.LocalStorages ?? [], LocalCds = item?.LocalCds ?? [],
                 EjectCd = item is { LocalCds.Count: > 0 } && survey.Request.EjectCdVmIds.Contains(g.VmId),
@@ -227,9 +234,11 @@ internal sealed partial class MaintenanceService
             survey.Parallelism, survey.HaMaintenanceAlready, survey.SshReady, guestsOnNode.Count(g => g.HaMoved), noout && survey.NooutLeftByUs,
             survey.Request.UpdateInPlace && !survey.Firmware, [.. guestsOnNode.Where(g => g is { EjectCd: true, Migratable: true }).Select(g => g.Name)],
             survey.HostBackup, survey.AlreadyShutDown.Count, (int)settings.GetInteger(MaintenanceSettings.AskCeilingPercent), guestsOnNode.Count(g => g.RetriedAtTurn),
-            survey.NoKvm.Contains(survey.Node.Name));
+            survey.NoKvm.Contains(survey.Node.Name),
+            [.. guestsOnNode.Where(g => g is { Type: GuestType.Lxc, Migratable: true } && GuestStatuses.IsRunning(g.Status)).Select(g => g.Name)], survey.Request.Packages);
         var busy = Busy(datacenter.Id);
         var blocked = busy
+                      ?? (survey.Request.Packages.Count > 0 ? survey.PackagesBlocked : null)
                       // Node up to date, with update as the goal: nothing to do, the node is not emptied for nothing.
                       // "Node already empty" on a node that holds VMs: "not empty" is said first.
                       ?? MaintenanceFrictionRules.NotEmptyFirst(survey.Node.Name, survey.Request.Operations, survey.Request.UpdateInPlace,
@@ -277,6 +286,7 @@ internal sealed partial class MaintenanceService
             RunningKernel = survey.Updates?.RunningKernel,
             InstalledKernel = survey.Updates?.InstalledKernel,
             UpdateModes = survey.Modes,
+            PackagesBlocked = survey.PackagesBlocked,
             UpdateMode = mode,
             CephPresent = CephAnnounced(survey.Ceph),
             CephNooutAlready = noout,
@@ -306,7 +316,10 @@ internal sealed partial class MaintenanceService
         if (!survey.Operations.HasFlag(MaintenanceOperations.Evacuate) || survey.Evacuation is null)
             return [];
         var (loads, moving, reserve) = LoadPicture(survey);
-        return MaintenancePlanner.SuggestShutdown(loads, survey.Node.Name, moving.Select(g => (g.VmId, MaintenancePlanner.ArrivalMemory(g.MemUsed, g.MemTotal, g.Type == GuestType.Lxc))), reserve);
+        // Shut down, a paused VM would lose its memory.
+        var paused = moving.Where(g => g.IsPaused).Select(g => g.VmId).ToHashSet();
+        return [.. MaintenancePlanner.SuggestShutdown(loads, survey.Node.Name, moving.Select(g => (g.VmId, MaintenancePlanner.ArrivalMemory(g.MemUsed, g.MemTotal, g.Type == GuestType.Lxc))), reserve)
+            .Where(id => !paused.Contains(id))];
     }
 
     /// <summary>
@@ -320,7 +333,7 @@ internal sealed partial class MaintenanceService
             || survey.Node.MemTotal <= 0)
             return null;
         var memory = survey.All.ToDictionary(g => g.VmId, g => MaintenancePlanner.ArrivalMemory(g.MemUsed, g.MemTotal, g.Type == GuestType.Lxc));
-        var (arriving, added) = MaintenancePlanner.ReturnLoad(survey.Returning.Items.Select(i => (memory.GetValueOrDefault(i.VmId), GuestStatuses.IsRunning(i.Status),
+        var (arriving, added) = MaintenancePlanner.ReturnLoad(survey.Returning.Items.Select(i => (memory.GetValueOrDefault(i.VmId), GuestStatuses.HoldsMemory(i.Status),
             survey.Request.ReturnStayVmIds.Contains(i.VmId))));
         if (arriving == 0)
             return null;
@@ -347,7 +360,7 @@ internal sealed partial class MaintenanceService
         var idle = survey.Nodes.Where(n => n.Online).Select(n => n.Name);
         return MaintenancePlanner.Targets(survey.Node.Name, survey.Nodes.Select(n => new MaintenanceNodeLoad(n.Name, n.Online, n.MemUsed, n.MemTotal)),
             survey.All, guests.Where(g => g is { Migratable: true, Target: not null })
-                .Select(g => (g.Target!, memory.GetValueOrDefault(g.VmId), GuestStatuses.IsRunning(g.Status))), survey.Request.ExcludedNodes, idle,
+                .Select(g => (g.Target!, memory.GetValueOrDefault(g.VmId), GuestStatuses.HoldsMemory(g.Status))), survey.Request.ExcludedNodes, idle,
             MaintenancePlanner.IdleReasons(survey.Evacuation?.TargetRefusals, stuck));
     }
 
@@ -400,6 +413,9 @@ internal sealed partial class MaintenanceService
             else
                 Add("rights", Messages.Maintenance_Check_Rights, MaintenanceCheckStatus.Ok, Messages.Maintenance_Check_RightsOk);
         }
+
+        if (survey.PendingNetwork is { } pendingNetwork)
+            Add("network", Messages.Maintenance_Check_Network, MaintenanceCheckStatus.Blocking, pendingNetwork);
 
         // Windows VM installing its updates through wilco: said at the plan, the person waits for it to end or launches anyway.
         if (survey.WindowsUpdating.Count > 0 && (operations & (MaintenanceOperations.Evacuate | MaintenanceOperations.Reboot | MaintenanceOperations.Shutdown)) != 0)
@@ -466,7 +482,7 @@ internal sealed partial class MaintenanceService
             {
                 Add("load", Messages.Maintenance_Check_Load, fits ? MaintenanceCheckStatus.Ok : MaintenanceCheckStatus.Blocking,
                     LoadSentence(moving.Count, StoppedLeaving(survey), fits, DisplayFormat.Bytes(needed), DisplayFormat.Bytes(available), RamThresholdRules.ReservePercent(reserve),
-                        survey.OnNode.Count(g => survey.Request.MoveAnywayVmIds.Contains(g.VmId) && g.IsRunning))
+                        survey.OnNode.Count(g => survey.Request.MoveAnywayVmIds.Contains(g.VmId) && g.HoldsMemory))
                     + (fits ? MaintenancePlanner.LoadMargin(needed, available) : "")
                     // The running VMs that do not leave (the table shows them too): the "to move" count does not contain them, it is said.
                     + (survey.OnNode.Count(g => StaysRunning(survey, g, items)) is > 0 and var staying

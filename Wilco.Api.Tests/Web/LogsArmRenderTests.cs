@@ -200,7 +200,7 @@ public sealed class LogsArmRenderTests
         await Task.Delay(300);
         var html = prompt.Html;
 
-        Assert.That(html, Does.Contain("Tu n'as pas encore de passkey.").And.Contain("Ouvrir Mon compte"));
+        Assert.That(html, Does.Contain("Vous n'avez pas encore de passkey.").And.Contain("Ouvrir Mon compte"));
     }
 
     [Test]
@@ -228,8 +228,8 @@ public sealed class LogsArmRenderTests
         Assert.Multiple(() =>
         {
             Assert.That(failed, Does.Contain("base de données muette").And.Contain("Réessayer"), "l'erreur de lecture, avec Réessayer");
-            Assert.That(failed, Does.Not.Contain("Tu n'as pas encore de passkey."), "une lecture échouée n'est pas « aucune passkey »");
-            Assert.That(retried, Does.Contain("Tu n'as pas encore de passkey.").And.Not.Contain("base de données muette"), "Réessayer relit et efface l'erreur");
+            Assert.That(failed, Does.Not.Contain("Vous n'avez pas encore de passkey."), "une lecture échouée n'est pas « aucune passkey »");
+            Assert.That(retried, Does.Contain("Vous n'avez pas encore de passkey.").And.Not.Contain("base de données muette"), "Réessayer relit et efface l'erreur");
         });
     }
 

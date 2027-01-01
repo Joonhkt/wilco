@@ -87,7 +87,14 @@ public sealed partial class NewVmDialog
     /// <summary>Target recalled at the bottom: the datacenter, and what will be created.</summary>
     private OperationTarget Target => new(Datacenter, _Kind == CreateKind.Stack ? _StackForm?.Summary ?? T("Nouvelle pile Docker")
         : Series ? SeriesScope
-        : NewVmFormRules.Scope(_Name, CheckedVmId, NodeShown, GuestKindLabel.Of(_Kind == CreateKind.Lxc)));
+        : NewVmFormRules.Scope(_Name, CheckedVmId, NodeShown, GuestKindLabel.Of(_Kind == CreateKind.Lxc)),
+        // No target: the guest does not exist yet, and the question of the core names none.
+        Passkey: PasskeyPlan.ForTool(_Kind switch
+        {
+            CreateKind.Stack => ToolIds.NewStack,
+            CreateKind.Lxc => _FromScript ? ToolIds.HelperScript : ToolIds.NewLxc,
+            _ => ToolIds.NewVm
+        }));
 
     // VMs in series: "Count" (1 by default), one line per VM (name, last number of the IP), each IP checked
     // by the API (results kept for the current VNet and node), the first line bound to the name and IP at the top.
@@ -120,9 +127,10 @@ public sealed partial class NewVmDialog
 
     private string? RowNameRefusal(int index) => NewVmSeriesRules.NameRefusal(_Series, index, UsedNames);
 
-    /// <summary>Line's IP: to be entered, out of range, repeated, or refused by the API (who holds it); null if free or not checked yet.</summary>
+    /// <summary>Line's IP: to be entered, out of range, repeated, or refused by the API (who holds it); null if free, not checked yet, or on a bridge.</summary>
     private string? RowIpRefusal(int index) =>
-        _Series[index].Octet <= 0 ? Messages.Clone_Ip_Missing
+        _Bridge is not null ? null
+        : _Series[index].Octet <= 0 ? Messages.Clone_Ip_Missing
         : IpRange.Refusal(_Series[index].Octet) ?? NewVmSeriesRules.OctetRepeated(_Series, index) ?? RowCheck(index)?.Refusal;
 
     /// <summary>Last numbers refused by the API: never offered in one click.</summary>
@@ -138,7 +146,7 @@ public sealed partial class NewVmDialog
             var problems = _Series.Select((item, i) => new NewVmSeriesProblem(i, item.Name.Trim(), RowNameRefusal(i) is not null, RowIpRefusal(i) is not null))
                 .Where(p => p.NameBad || p.IpBad).ToList();
             return NewVmSeriesRules.Blocker(problems)
-                   ?? (_Series.Select((_, i) => i).Any(i => RowCheck(i) is null) ? Messages.NewVm_Block_IpPending : null);
+                   ?? (_Bridge is null && _Series.Select((_, i) => i).Any(i => RowCheck(i) is null) ? Messages.NewVm_Block_IpPending : null);
         }
     }
 
@@ -171,21 +179,22 @@ public sealed partial class NewVmDialog
         await CheckRowsAsync();
     }
 
-    /// <summary>Name at the top changed: the first line follows.</summary>
-    private void SyncFirstRow()
-    {
-        if (_Series.Count > 0)
-            _Series[0] = _Series[0] with { Name = _Name };
-    }
+    /// <summary>Name at the top changed: the first line follows, and the next ones with it unless typed by hand.</summary>
+    private void SyncFirstRow() => _Series = [.. NewVmSeriesRules.Rename(_Series, _Name, UsedNames)];
 
     private void SetRowName(int index, object? value)
     {
         if (index >= _Series.Count)
             return;
         var name = value?.ToString() ?? "";
-        _Series[index] = _Series[index] with { Name = name };
-        if (index == 0)
-            _Name = name;
+        if (index > 0)
+        {
+            _Series[index] = _Series[index] with { Name = name };
+            return;
+        }
+
+        _Name = name;
+        SyncFirstRow();
     }
 
     private async Task SetRowOctetAsync(int index, object? value)
@@ -284,7 +293,8 @@ public sealed partial class NewVmDialog
         _ActiveDisk = 0;
         ResetDiskOptions();
         _MountPaths.Clear();
-        if (kind == CreateKind.Lxc && _Team.Count == 0)
+        // Once per opening: read again, the keys unticked by the person would be ticked again.
+        if (kind == CreateKind.Lxc && !_KeysRead)
         {
             await LoadKeysAsync();
         }
@@ -341,6 +351,7 @@ public sealed partial class NewVmDialog
     private bool _CiOpen;
     private int? _Template;
     private IReadOnlyList<CloudInitTeamKeyDto> _Team = [];
+    private bool _KeysRead;
     private List<string> _CiKeys = [];
     private IReadOnlyList<LaboSshKeyDto> _Mine = [];
     private string _CiUser = "";
@@ -453,7 +464,8 @@ public sealed partial class NewVmDialog
             await DatacenterChanged.InvokeAsync(datacenterId);
     }
 
-    private void OnClosed() => (_ShownFor, _DcMenuOpen) = (null, false);
+    // Closed: the root password and the key being pasted do not stay in the memory of the page.
+    private void OnClosed() => (_ShownFor, _DcMenuOpen, _LxcPassword, _Pasted, _Pasting) = (null, false, "", "", false);
 
     /// <summary>
     ///     Datacenter changed, window open: what depends on it (node, storage, network, source, extra disks) is started over;
@@ -466,6 +478,7 @@ public sealed partial class NewVmDialog
         _CheckPending.Cancel();
         _RowCheckPending.Cancel();
         (_Options, _Error, _VnetOptions, _IsoGroups, _Vnet, _Check, _Octet) = (null, null, [], [], null, null, null);
+        ResetBridge();
         (_Count, _Series) = (1, []);
         _RowChecks.Clear();
         _RowCheckFailed.Clear();
@@ -537,8 +550,8 @@ public sealed partial class NewVmDialog
             {
                 Name = _Name, NameRefusal = Series ? null : NameError,
                 SourceRefusal = NewVmFormRules.SourceRefusal(_System, _IsoGroups.Any(g => g.Isos.Any(i => i.VolId == _Iso)), SelectedTemplate, _Node, CloudInitError),
-                HasVnet = _Vnet is not null, IpChecked = Series || CheckedVmId is not null,
-                IpRefusal = Series ? null : _Octet is null ? Messages.Clone_Ip_Missing : IpRange.Refusal(_Octet) ?? OctetRefusal,
+                HasVnet = _Vnet is not null || _Bridge is not null, IpChecked = Series || _Bridge is not null || CheckedVmId is not null,
+                IpRefusal = Series || _Bridge is not null ? null : _Octet is null ? Messages.Clone_Ip_Missing : IpRange.Refusal(_Octet) ?? OctetRefusal,
                 HasNode = node is not null, NodeRefusal = node is null ? null : NewVmRules.NodeRefusal(node, _Kind == CreateKind.Lxc),
                 DiskRefusal = DiskRefusal,
                 // In series: the room for all the VMs.
@@ -547,7 +560,7 @@ public sealed partial class NewVmDialog
                     ? CloneStorageRefusal(storage) ?? NewVmRules.StorageRefusal(storage, disk * Copies)
                     : CloneNoSharedRefusal,
                 CoresRefusal = CoresRefusal, MemoryRefusal = MemoryRefusal
-            }) ?? ExtraDisksRefusal ?? NodeMemoryRefusal(node) ?? SeriesBlocker;
+            }) ?? ExtraDisksRefusal ?? NodeMemoryRefusal(node) ?? SeriesBlocker ?? BridgeRefusal;
         }
     }
 
@@ -599,13 +612,15 @@ public sealed partial class NewVmDialog
         return NameError
                ?? (_FromScript ? (_Script is null ? T("Script à choisir") : null) : _LxcTemplate is null ? T("Modèle à choisir") : null)
                ?? (!_FromScript && NewLxcRules.ApplianceFile(_LxcTemplate) is not null && LxcDownload is null ? Messages.NewVm_Error_StorageUnavailable : null)
-               ?? (_Vnet is null ? T("Réseau à choisir") : null)
-               ?? (_Octet is null ? string.Format(CultureInfo.CurrentCulture, Messages.NewVm_Block_Ip, Messages.Clone_Ip_Missing) : IpRange.Refusal(_Octet) ?? OctetRefusal)
-               ?? (CheckedVmId is null ? T("IP en cours de vérification") : null)
+               ?? (_Vnet is null && _Bridge is null ? T("Réseau à choisir") : null)
+               ?? BridgeRefusal
+               ?? (_Bridge is not null ? null : _Octet is null ? string.Format(CultureInfo.CurrentCulture, Messages.NewVm_Block_Ip, Messages.Clone_Ip_Missing) : IpRange.Refusal(_Octet) ?? OctetRefusal)
+               ?? (_Bridge is null && CheckedVmId is null ? T("IP en cours de vérification") : null)
                ?? (node is null ? T("Nœud à choisir") : NewVmRules.NodeRefusal(node, container: true))
                ?? (_DiskGb is not { } disk || disk < NewLxcRules.MinRootGb ? string.Format(CultureInfo.CurrentCulture, Messages.NewVm_Refusal_Disk, NewLxcRules.MinRootGb, options.Defaults.DiskGbMax) : null)
                ?? (_Storage is null ? T("Stockage à choisir") : null)
                ?? ExtraDisksRefusal
+               ?? (NodeStorages.FirstOrDefault(s => s.Storage == _Storage) is { } storage && _DiskGb is { } root ? NewVmRules.StorageRefusal(storage, root) : null)
                ?? NewLxcRules.MountsRefusal(Mounts)
                ?? CoresRefusal
                ?? NodeMemoryRefusal(node)
@@ -650,6 +665,7 @@ public sealed partial class NewVmDialog
         _VnetOptions = [];
         _IsoGroups = [];
         _Vnet = null;
+        ResetBridge();
         _VnetOrigin = null;
         _Check = null;
         _Octet = _DiskGb = _Cores = _MemoryGb = _DiskBase = null;
@@ -672,6 +688,7 @@ public sealed partial class NewVmDialog
         _WantedNode = node;
         (_Template, _TemplateOptions, _CiKeys, _Pasting, _Pasted, _CiOpen) = (null, [], [], false, "", false);
         (_DockerReady, _DockerError) = (false, null);
+        (_Dhcp, _OsFamily, _DownloadDrivers, _ActionError, _KeysRead) = (false, null, false, null, false);
         (_ShownFor, _DcMenuOpen) = (Datacenter.Id, false);
         StateHasChanged();
         if (_Dialog is not null)
@@ -723,14 +740,6 @@ public sealed partial class NewVmDialog
             _CiUpgrade = SettingRules.AsBoolean(await _Settings.GetTextAsync(NouvelleVmSettings.CloudInitUpgrade));
         }
 
-        _VnetOptions =
-        [
-            .. options.Vnets.Select(v => new SelectOption<string>(v.Name, NewVmLabelRules.VnetLabel(v))
-            {
-                Disabled = v.SuggestedOctet is null, Hint = v.SuggestedOctet is null ? T("plein") : null
-            }),
-            .. options.UnusableVnets.Select(v => new SelectOption<string>(v.Name, NewVmLabelRules.VnetLabel(v.Name, v.Alias, v.Tag, null)) { Disabled = true, Hint = v.Reason })
-        ];
         // Last choices of this datacenter taken up when they still fit (bounds, node, room, VNet not full), otherwise the proposed values.
         var defaults = options.Defaults;
         var last = await ReadChoicesAsync();
@@ -746,11 +755,14 @@ public sealed partial class NewVmDialog
             SelectNode(ResourceScopeRules.AutomaticStartNode(options), keepSource: false);
         else
             SelectNode(AllowedNode(_WantedNode) ?? AllowedNode(last?.Node) ?? NewVmRules.RecommendNode(options.Nodes, AddedMemoryBytes, options.Defaults.RamCeilingPercent, _Kind == CreateKind.Lxc) ?? (options.Nodes.Count > 0 ? options.Nodes[0].Name : null), keepSource: false);
-        var (proposed, mine) = NewVmRules.ProposedVnet(options.Vnets, await ReadPrefAsync(NewVmFormRules.VnetKey(Datacenter.Id)) ?? last?.Vnet);
-        if (proposed is not null)
+        var kept = await ReadPrefAsync(NewVmFormRules.VnetKey(Datacenter.Id)) ?? last?.Vnet;
+        var (proposed, mine) = NewVmRules.ProposedVnet(options.Vnets, kept);
+        if (NodeBridges.Any(b => b.Name == kept))
+            (proposed, mine) = (null, true);
+        if ((mine ? kept : proposed?.Name) is { } network)
         {
-            SelectVnet(proposed.Name);
-            _VnetOrigin = mine ? T("votre dernier VNet") : T("le plus utilisé");
+            SelectVnet(network);
+            _VnetOrigin = mine ? T("votre dernier réseau") : T("le plus utilisé");
         }
         if ((last is { DockerReady: true } || _WantDocker) && options.Templates.Count > 0)
         {
@@ -785,7 +797,7 @@ public sealed partial class NewVmDialog
     {
         var choices = new NewVmChoices
         {
-            Vnet = _Vnet?.Name, Node = AutoNode ? null : _Node, Storage = _Storage,
+            Vnet = _Vnet?.Name ?? _Bridge?.Name, Node = AutoNode ? null : _Node, Storage = _Storage,
             DiskGb = _DiskGb, Cores = _Cores, MemoryGb = _MemoryGb, DockerReady = _DockerReady, Name = _Name.Trim()
         };
         try
@@ -834,7 +846,7 @@ public sealed partial class NewVmDialog
     {
         try
         {
-            if (_Options is { Vnets.Count: > 0 })
+            if (HasNetworks)
                 await _NameInput.FocusAsync();
         }
         catch (InvalidOperationException)
@@ -863,10 +875,10 @@ public sealed partial class NewVmDialog
     private string? AllowedNode(string? name) =>
         name is not null && _Options?.Nodes.FirstOrDefault(n => n.Name == name) is { } node && NewVmRules.NodeRefusal(node, _Kind == CreateKind.Lxc) is null ? node.Name : null;
 
-    /// <summary>Where the proposed VNet comes from ("your last VNet", "the most used"); null as soon as the person chooses one.</summary>
+    /// <summary>Where the proposed network comes from ("your last network", "the most used", bridge replaced); null as soon as the person chooses one.</summary>
     private string? _VnetOrigin;
 
-    /// <summary>VNet chosen in the list: kept right away for the next opening, without waiting for a successful creation.</summary>
+    /// <summary>VNet or bridge chosen in the list: kept right away for the next opening, without waiting for a successful creation.</summary>
     private async Task ChooseVnetAsync(string name)
     {
         SelectVnet(name);
@@ -908,10 +920,12 @@ public sealed partial class NewVmDialog
 
     private void SelectVnet(string name)
     {
-        if (_Options?.Vnets.FirstOrDefault(v => v.Name == name) is not { } vnet)
+        var vnet = _Options?.Vnets.FirstOrDefault(v => v.Name == name);
+        var bridge = vnet is null ? NodeBridges.FirstOrDefault(b => b.Name == name) : null;
+        if (vnet is null && bridge is null)
             return;
         _CheckPending.Cancel();
-        _Vnet = vnet;
+        (_Vnet, _Bridge) = (vnet, bridge);
         // The IP is typed by hand: never prefilled; in series, the lines keep their numbers, checked again on this VNet.
         (_Octet, _Check) = (Series && _Series[0].Octet > 0 ? _Series[0].Octet : null, null);
         RecheckRows();
@@ -927,6 +941,7 @@ public sealed partial class NewVmDialog
             return;
         _Node = node;
         RecheckRows();
+        FollowNode(_Options);
         _Storage = NewVmRules.DefaultStorage(_Kind == CreateKind.Lxc ? _Options.ContainerStorages : _Options.Storages, node,
             _Kind == CreateKind.Lxc ? Math.Min(8, _DiskGb ?? 8) : _DiskGb ?? _Options.Defaults.DiskGb);
         ApplyKeptStorage();
@@ -1044,7 +1059,7 @@ public sealed partial class NewVmDialog
             ? T("Compte {0}, {1}.", _CiUser.Trim(), IpSummary)
             : T("Compte {0}, {1}, {2}.", _CiUser.Trim(), CiKeys.Count == 0 ? T("sans clé SSH") : Words.N(CiKeys.Count, T("clé SSH"), T("clés SSH")), IpSummary);
 
-    private string IpSummary => _Dhcp ? T("IP par DHCP") : T("IP fixe du VNet");
+    private string IpSummary => _Bridge is not null && FixedAddress ? T("IP fixe") : _Bridge is not null || _Dhcp ? T("IP par DHCP") : T("IP fixe du VNet");
 
     /// <summary>
     ///     Team keys (Settings) and mine (My account › My SSH keys), ticked by default: the team ones marked by
@@ -1054,6 +1069,7 @@ public sealed partial class NewVmDialog
     {
         _Team = (await _Api.GetCloudInitKeysAsync()).Data ?? [];
         _Mine = (await _Api.GetMySshKeysAsync()).Data ?? [];
+        _KeysRead = true;
         _CiKeys = [.. _Team.Where(t => t.Default).Select(t => t.Line), .. _Mine.Select(m => m.Line).Where(l => _Team.All(t => t.Line != l))];
     }
 
@@ -1242,8 +1258,10 @@ public sealed partial class NewVmDialog
             _AccessAsked = true;
             return;
         }
-        if (!CanCreate || (!Series && CheckedVmId is null))
+        if (!CanCreate || (!Series && _Bridge is null && CheckedVmId is null))
             return;
+        // On a bridge: neither VNet nor last number, the API takes the next free VM number.
+        var (vnet, octet) = (_Vnet?.Name ?? "", _Bridge is null ? _Octet!.Value : 0);
         var name = _Name.Trim();
         _ActionError = null;
         _RevealedError = null;
@@ -1251,7 +1269,8 @@ public sealed partial class NewVmDialog
         {
             var launch = new HelperScriptRequest
             {
-                Slug = script.Slug, Name = name, Vnet = _Vnet!.Name, Octet = _Octet!.Value, Node = _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value,
+                Slug = script.Slug, Name = name, Vnet = vnet, Octet = octet, Bridge = _Bridge?.Name, Ip = BridgeIp, Gateway = BridgeGateway,
+                Node = _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value,
                 Cores = _Cores!.Value, MemoryMb = _LxcMemoryMb
             };
             _Busy = true;
@@ -1268,7 +1287,8 @@ public sealed partial class NewVmDialog
             var container = new NewLxcRequest
             {
                 Name = name, Template = download is null ? _LxcTemplate : null, Appliance = download?.File, DownloadStorage = download?.Storage,
-                Vnet = _Vnet!.Name, Octet = _Octet!.Value, Node = _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value, Mounts = Mounts, Cores = _Cores!.Value,
+                Vnet = vnet, Octet = octet, Bridge = _Bridge?.Name, VlanTag = BridgeVlan, Ip = BridgeIp, Gateway = BridgeGateway,
+                Node = _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value, Mounts = Mounts, Cores = _Cores!.Value,
                 MemoryMb = _LxcMemoryMb, Password = string.IsNullOrEmpty(_LxcPassword) ? null : _LxcPassword, SshKeys = [.. _CiKeys], Start = _Start,
                 Pool = _Pool.Length == 0 ? null : _Pool, Tags = _Tags
             };
@@ -1284,7 +1304,8 @@ public sealed partial class NewVmDialog
 
         var request = new NewVmRequest
         {
-            Name = name, Vnet = _Vnet!.Name, Octet = _Octet!.Value, Node = AutoNode ? "" : _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value,
+            Name = name, Vnet = vnet, Octet = octet, Bridge = _Bridge?.Name, VlanTag = BridgeVlan, Ip = BridgeIp, Gateway = BridgeGateway,
+            Node = AutoNode ? "" : _Node!, Storage = _Storage!, DiskGb = _DiskGb!.Value,
             Iso = Clone ? "" : _Iso!, OsFamily = Clone ? null : EffectiveFamily, Cores = _Cores!.Value, CpuType = _CpuType, MemoryGb = _MemoryGb!.Value, Start = _Start, Pool = _Pool.Length == 0 ? null : _Pool, Tags = _Tags,
             DownloadDrivers = !Clone && _DownloadDrivers && WindowsHardware is { DriversIso: null },
             Template = Clone ? _Template : null, CloudInitUser = _CiUser.Trim(), CloudInitKeys = CiKeys, CloudInitDns = _CiDns,

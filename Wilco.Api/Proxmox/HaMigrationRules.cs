@@ -72,7 +72,9 @@ internal static class HaMigrationRules
     ///     Reason of a failed migration, read from its log: the last "ERROR:" line (without the timestamp nor "migration aborted
     ///     (duration …):"), for example "cannot migrate from storage type 'zfspool' to 'nfs'"; without an error line, the exit status.
     /// </summary>
-    public static string? FailureReason(IEnumerable<string> log, string? exitStatus)
+    public static string? FailureReason(IEnumerable<string> log, string? exitStatus) => ErrorText.Short(ReasonIn(log, exitStatus));
+
+    private static string? ReasonIn(IEnumerable<string> log, string? exitStatus)
     {
         const string Error = "ERROR: ";
         // "TASK ERROR:" (last line) only repeats the exit status.
@@ -85,6 +87,12 @@ internal static class HaMigrationRules
         // ("[pve3] KVM virtualisation configured, but not available") is in the source's log.
         if (NodeKvmRules.IsGenericMigrationFailure(reason.Length > 0 ? reason : exitStatus) && NodeKvmRules.RemoteCause(lines) is { } remote)
             return remote;
+        // "Problem found while scanning volumes - can't migrate VM - check log": the reason of each disk is in lines without "ERROR:".
+        const string Refused = "can't migrate local ";
+        if ((reason.Length > 0 ? reason : exitStatus)?.EndsWith("check log", StringComparison.Ordinal) == true
+            && lines.Where(l => l.Contains(Refused, StringComparison.Ordinal)).Select(l => l[l.IndexOf(Refused, StringComparison.Ordinal)..].Trim())
+                .Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } refused)
+            return string.Join(Words.Semicolon, refused);
         return reason.Length > 0 ? reason : exitStatus;
     }
 
@@ -103,7 +111,7 @@ internal static class HaMigrationRules
     /// </summary>
     public static (HaMigrationOutcome Outcome, string? Message) Decide(HaMigrationObservation o, HaMigrationLimits limits)
     {
-        if (o.MigrationTask == TaskState.Error)
+        if (o.MigrationTask == TaskState.Error || TaskExitRules.IsInterrupted(o.MigrationExitStatus))
             return (HaMigrationOutcome.Failed, F(Messages.N3_HaMigration_Failed, o.MigrationExitStatus ?? "?"));
         if (o.HaState is { } broken && _Broken.Contains(broken, StringComparer.Ordinal))
             return (HaMigrationOutcome.Failed, F(Messages.N3_HaMigration_HaError, broken));

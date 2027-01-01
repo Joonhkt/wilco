@@ -5,7 +5,6 @@ using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Microsoft.EntityFrameworkCore;
-using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
@@ -135,8 +134,11 @@ internal sealed class CephHealthGestures(ICephService ceph, ICephSetupService se
     {
         null => new HealthFixDiagnosis(Messages.CephFix_Cause_Fixed),
         { Gesture: CephOsdGesture.None } => new HealthFixDiagnosis(plan.Cause, Blocker: plan.Blocker),
-        _ => new HealthFixDiagnosis(plan.Cause, GestureLabel(plan.Gesture, monitor), GestureIcon(plan.Gesture), plan.Target, plan.Blocker)
+        _ => new HealthFixDiagnosis(plan.Cause, GestureLabel(plan.Gesture, monitor), GestureIcon(plan.Gesture), plan.Target, plan.Blocker, Shown: Shown(plan))
     };
+
+    /// <summary>Action and daemon shown by the dialog, sent back with the action: a restart never becomes an exit.</summary>
+    private static string Shown(Plan plan) => $"{plan.Gesture}:{plan.Service}";
 
     private static string GestureLabel(CephOsdGesture gesture, bool monitor) => gesture switch
     {
@@ -153,11 +155,14 @@ internal sealed class CephHealthGestures(ICephService ceph, ICephSetupService se
         _ => "bi-arrow-repeat"
     };
 
-    /// <summary>The action of the plan (read again just now by the caller); refused if there is none or if redundancy forbids it.</summary>
-    public async Task<OperationResult> RunAsync(string datacenterId, Plan? plan, AppUser user, CancellationToken ct)
+    /// <summary>The action of the plan (read again just now by the caller); refused if there is none, if redundancy forbids it or if it is not the
+    /// one shown.</summary>
+    public async Task<OperationResult> RunAsync(HealthFixContext context, Plan? plan, CancellationToken ct)
     {
+        var (datacenterId, user) = (context.TargetId, context.User);
         if (plan is null || plan.Gesture == CephOsdGesture.None || plan.Blocker is not null)
             throw ApiException.InvalidState(plan?.Blocker ?? plan?.Cause ?? Messages.CephFix_Cause_Fixed);
+        HealthFixShown.Ensure(context, Diagnosis(plan));
         var job = plan.Gesture switch
         {
             CephOsdGesture.Unblock => await setup.UnblockAsync(datacenterId, plan.Service!, user, false, ct),
@@ -184,7 +189,7 @@ internal sealed class CephOsdHealthFix(ICephService ceph, ICephSetupService setu
         CephHealthGestures.Diagnosis(await _Gestures.StoppedAsync(context.TargetId, ct));
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct) =>
-        await _Gestures.RunAsync(context.TargetId, await _Gestures.StoppedAsync(context.TargetId, ct), context.User, ct);
+        await _Gestures.RunAsync(context, await _Gestures.StoppedAsync(context.TargetId, ct), ct);
 }
 
 /// <summary>
@@ -240,7 +245,7 @@ internal sealed class CephSlowOsdHealthFix(ICephService ceph, ICephSetupService 
         CephHealthGestures.Diagnosis(await PlanAsync(context, ct));
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct) =>
-        await _Gestures.RunAsync(context.TargetId, await PlanAsync(context, ct), context.User, ct);
+        await _Gestures.RunAsync(context, await PlanAsync(context, ct), ct);
 }
 
 /// <summary>ceph.mon_down: "Restart the monitor" (wait for quorum, reset-failed and restart).</summary>
@@ -256,7 +261,7 @@ internal sealed class CephMonitorHealthFix(ICephService ceph, ICephSetupService 
         CephHealthGestures.Diagnosis(await _Gestures.MonitorAsync(context.TargetId, ct), monitor: true);
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct) =>
-        await _Gestures.RunAsync(context.TargetId, await _Gestures.MonitorAsync(context.TargetId, ct), context.User, ct);
+        await _Gestures.RunAsync(context, await _Gestures.MonitorAsync(context.TargetId, ct), ct);
 }
 
 /// <summary>ceph-status (degraded status without a readable alert): router to the action of the stopped OSD, then of the slow OSD; otherwise
@@ -277,7 +282,7 @@ internal sealed class CephStatusHealthFix(ICephService ceph, ICephSetupService s
         CephHealthGestures.Diagnosis(await RouteAsync(context.TargetId, ct));
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct) =>
-        await _Gestures.RunAsync(context.TargetId, await RouteAsync(context.TargetId, ct), context.User, ct);
+        await _Gestures.RunAsync(context, await RouteAsync(context.TargetId, ct), ct);
 }
 
 /// <summary>ceph-capacity and nearly full OSDs: free disks of the Ceph nodes → "Add OSDs"; otherwise space is freed by hand (ticked).</summary>
@@ -339,8 +344,8 @@ internal sealed class CephPoolRedundancyHealthFix(ICephService ceph, ICephSetupS
     private async Task<(IReadOnlyList<string> Pools, string? Blocker)> PlanAsync(string datacenterId, CancellationToken ct)
     {
         var overview = await ceph.GetOverviewAsync(datacenterId, true, ct);
-        var pools = CephHealthFixRules.NoRedundancy(overview.Pools).Select(p => p.Name).ToList();
-        return (pools, pools.Count == 0 ? Messages.CephFix_Cause_RedundancyNone : CephHealthFixRules.RedundancyRefusal(overview.Hosts.SelectMany(h => h.Osds)));
+        var pools = CephHealthFixRules.NoRedundancy(overview.Pools);
+        return ([.. pools.Select(p => p.Name)], pools.Count == 0 ? Messages.CephFix_Cause_RedundancyNone : CephHealthFixRules.RedundancyRefusal(overview, pools));
     }
 
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)

@@ -279,6 +279,9 @@ public sealed record SnapshotRollbackRequest
 
     /// <summary>First take a snapshot of the current state ("avant-retour-JJMM-HHMM"), then roll back; the rollback does not happen if this snapshot fails.</summary>
     public bool KeepCurrent { get; init; }
+
+    /// <summary>When the snapshot shown was taken: refused if another one has its name since; null: not compared.</summary>
+    public DateTimeOffset? Created { get; init; }
 }
 
 /// <summary>
@@ -292,6 +295,9 @@ public sealed record BackupRequest
     public BackupCompression? Compression { get; init; }
     public string? Notes { get; init; }
     public bool Protected { get; init; }
+
+    /// <summary>"Back up and prune": Proxmox then applies the retention of the storage to the backups of this VM. Asks for the arming.</summary>
+    public bool Prune { get; init; }
 }
 
 /// <summary>RAM kept free on the node that receives a migrated VM (the migration refuses whatever would exceed it).</summary>
@@ -505,6 +511,9 @@ public sealed record UpdateNetworkRequest
 {
     public string Bridge { get; init; } = "";
 
+    /// <summary>MAC address of the card shown under this key, refused if another card is there; null: nothing shown.</summary>
+    public string? ShownMac { get; init; }
+
     /// <summary>VLAN (1 to 4094), or null for none; refused on a VNet, which carries its own.</summary>
     public int? VlanTag { get; init; }
 
@@ -553,6 +562,12 @@ public sealed record RemoveDiskRequest
 
     /// <summary>The name of the disk (scsi1…) retyped: refused if it does not match.</summary>
     public string ConfirmName { get; init; } = "";
+
+    /// <summary>Volume shown under this key ("storage:volume", <see cref="GuestDisk.VolumeId" />), refused if another one is there; null: nothing shown.</summary>
+    public string? ShownVolume { get; init; }
+
+    /// <summary>Configuration the window was showing (<see cref="GuestDetailDto.ConfigVersion" />): refused if it changed since; null: not compared.</summary>
+    public string? ShownConfig { get; init; }
 }
 
 /// <summary>
@@ -562,6 +577,12 @@ public sealed record RemoveDiskRequest
 public sealed record UpdateDiskRequest
 {
     public string Disk { get; init; } = "";
+
+    /// <summary>Volume shown under this key ("storage:volume", <see cref="GuestDisk.VolumeId" />), refused if another one is there; null: nothing shown.</summary>
+    public string? ShownVolume { get; init; }
+
+    /// <summary>Configuration the window was showing (<see cref="GuestDetailDto.ConfigVersion" />): refused if it changed since; null: not compared.</summary>
+    public string? ShownConfig { get; init; }
 
     /// <summary>none, directsync, writethrough, writeback or unsafe; empty: no setting (the Proxmox default).</summary>
     public string? Cache { get; init; }
@@ -581,6 +602,12 @@ public sealed record UpdateDiskRequest
 public sealed record DetachDiskRequest
 {
     public string Disk { get; init; } = "";
+
+    /// <summary>Volume shown under this key ("storage:volume", <see cref="GuestDisk.VolumeId" />), refused if another one is there; null: nothing shown.</summary>
+    public string? ShownVolume { get; init; }
+
+    /// <summary>Configuration the window was showing (<see cref="GuestDetailDto.ConfigVersion" />): refused if it changed since; null: not compared.</summary>
+    public string? ShownConfig { get; init; }
 }
 
 /// <summary>VM page, "Reattach" an unused volume: bus and slot of the volume; without a slot, the first free one.</summary>
@@ -594,12 +621,21 @@ public sealed record AttachDiskRequest
 
     /// <summary>Desired slot (scsi2); empty: the first free one of the bus.</summary>
     public string? Slot { get; init; }
+
+    /// <summary>Volume shown under this key ("storage:volume", <see cref="GuestDisk.VolumeId" />), refused if another one is there; null: nothing shown.</summary>
+    public string? ShownVolume { get; init; }
+
+    /// <summary>Configuration the window was showing (<see cref="GuestDetailDto.ConfigVersion" />): refused if it changed since; null: not compared.</summary>
+    public string? ShownConfig { get; init; }
 }
 
 /// <summary>VM page, "Boot order": the devices tried, in order (disks, drives, cards); the others are taken out of it.</summary>
 public sealed record BootOrderRequest
 {
     public IReadOnlyList<string> Order { get; init; } = [];
+
+    /// <summary>Configuration the window was showing (<see cref="GuestDetailDto.ConfigVersion" />): refused if it changed since; null: not compared.</summary>
+    public string? ShownConfig { get; init; }
 }
 
 /// <summary>VM page, "Add a cloud-init drive": storage of the drive (4 MiB, created empty) and bus; without a bus, ide at the first free number.</summary>
@@ -701,7 +737,7 @@ public sealed record GuestLockDto
     /// <summary>Proxmox lock of the configuration (backup, migrate…), null for a disk move (no lock).</summary>
     public string? Lock { get; init; }
 
-    /// <summary>No task holds the VM: leftover lock, to be unlocked.</summary>
+    /// <summary>No task holds the VM: leftover lock, to be unlocked. Never during its move to another datacenter, which works between two tasks.</summary>
     public bool Stale { get; init; }
 
     /// <summary>Running task that holds the VM ("Stop the backup").</summary>

@@ -126,6 +126,7 @@
     private int _Active;
     private bool _Open;
     private bool _Loading;
+    private readonly RequestSequence _Readings = new();
 
     protected override void OnInitialized()
     {
@@ -207,7 +208,9 @@
     private void OnAccessChanged() => _ = InvokeAsync(() =>
     {
         // On the render thread: never while a search is going through _Dynamic.
+        _Readings.Next();
         _Dynamic = [];
+        _Guests = [];
         _LoadedAt = default;
     });
 
@@ -236,10 +239,23 @@
         {
             _Loading = true;
             StateHasChanged();
-            _Dynamic = await DynamicEntriesAsync(access);
-            _LoadedAt = DateTimeOffset.UtcNow;
+            var reading = _Readings.Next();
+            var read = await DynamicEntriesAsync(access);
             _Loading = false;
+            // Read for the person displayed before ("view as" started or left meanwhile): dropped, read again at the next opening.
+            if (!_Readings.IsCurrent(reading))
+            {
+                (_Dynamic, _Guests) = ([], []);
+                Search();
+                StateHasChanged();
+                return;
+            }
+
+            (_Dynamic, _LoadedAt) = (read, DateTimeOffset.UtcNow);
+            // Lines added above the chosen one: Enter opens the line the person was on, not its former position.
+            var chosen = _Results.ElementAtOrDefault(_Active);
             Search();
+            _Active = Math.Max(0, _Results.FindIndex(e => chosen is not null && e.Href == chosen.Href && e.Label == chosen.Label));
             StateHasChanged();
         }
     }

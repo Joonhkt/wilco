@@ -155,6 +155,8 @@ public sealed class ArmingIntegrationTests
         var (response, body) = await _Client.PostArmAsync(ArmingHttp.LaboArming, null);
         var armed = await _Client.ArmLaboAsync();
         var status = await _Client.GetFromJsonAsync<ApiResponse<ArmingStatusDto>>(ArmingHttp.LaboArming, ApiFactory.Json);
+        // Another machine of the same datacenter: the arming of the lab does not cover it.
+        var elsewhere = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/guests/111/power", new PowerRequest { Action = PowerAction.Start }, ApiFactory.Json);
         var audit = await ArmAuditAsync(dc.Id);
 
         Assert.Multiple(() =>
@@ -163,6 +165,7 @@ public sealed class ArmingIntegrationTests
             Assert.That(body!.Error!.Code, Is.EqualTo(ApiErrorCodes.ArmingCodeRequired));
             Assert.That(armed.ArmedUntil, Is.Not.Null);
             Assert.That(status!.Data!.IsArmed, Is.True);
+            Assert.That(elsewhere.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden), "hors du labo : pas armé");
             Assert.That(audit.Any(e => e is { Success: false, EntityType: AuditEntityTypes.Security } && e.Details!.StartsWith("Armement pour le labo", StringComparison.Ordinal)),
                 Is.True);
             // A successful lab arming is also a "Security" entry (as for a datacenter or a PBS).

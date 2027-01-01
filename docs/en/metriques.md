@@ -88,14 +88,19 @@ Create the token on the [Prometheus card](#cartes-observabilite), then add this 
 ```yaml
 scrape_configs:
   - job_name: wilco
-    scheme: https
+    scheme: http
     metrics_path: /metrics
     authorization:
       type: Bearer
       credentials_file: /etc/prometheus/wilco.token
     static_configs:
-      - targets: ["wilco.example.org"]
+      - targets: ["api:8080"]
 ```
+
+The address is that of the API on the network of the containers. The interface (port 8443) does not serve this page, and {app} publishes no port for it.
+
+- **Prometheus on the same Docker host**: connect its container to the `wilco_interne` network (name of the Compose project, then `_interne`), and keep `api:8080`.
+- **Prometheus on another machine**: put on this network an HTTPS reverse proxy that only forwards `/metrics` to `http://api:8080`, then use its address instead of `api:8080`, with `scheme: https`.
 
 The most costly metrics are kept for 120 s (**Metrics: keep time**). Scraping more often therefore does not load Proxmox. The page is rate-limited like the rest of the API.
 

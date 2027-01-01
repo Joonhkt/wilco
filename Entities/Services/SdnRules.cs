@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Entities.Models;
 using Entities.Resources;
@@ -164,8 +165,25 @@ public static partial class SdnRules
     }
 
     /// <summary>
-    ///     Reasons to refuse "Apply": unreadable SDN, SDN job running, offline or unreadable node, bridge of a VLAN zone missing from a
-    ///     node, or nothing to apply.
+    ///     Applying the SDN reloads the network of every node, their own pending changes included and without the automatic rollback: nodes
+    ///     with pending changes or with a change waiting for "Keep", then the alignment or maintenance running.
+    /// </summary>
+    public static IReadOnlyList<string> NodeNetworkRefusals(SdnPageDto page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        var reasons = new List<string>();
+        if (page.Nodes.Where(n => n.NetworkPending).Select(n => n.Name).ToList() is { Count: > 0 } pending)
+            reasons.Add(F(Messages.Sdn_NodeNetworkPending, ObjectList.Block(pending)));
+        if (page.Nodes.Where(n => n.NetworkGuarded).Select(n => n.Name).ToList() is { Count: > 0 } guarded)
+            reasons.Add(F(Messages.Sdn_NodeNetworkGuarded, ObjectList.Block(guarded)));
+        if (page.NetworkJobTitle is { } job)
+            reasons.Add(F(Messages.Sdn_NetworkJobRunning, job));
+        return reasons;
+    }
+
+    /// <summary>
+    ///     Reasons to refuse "Apply": unreadable SDN, SDN job running, offline or unreadable node, network of a node being changed, bridge of a
+    ///     VLAN zone missing from a node, or nothing to apply.
     /// </summary>
     public static IReadOnlyList<string> ApplyRefusals(SdnPageDto page)
     {
@@ -176,7 +194,13 @@ public static partial class SdnRules
         if (page.RunningJobTitle is { } running)
             reasons.Add(F(Messages.Sdn_Busy, running));
         reasons.AddRange(UnreachableNodes(page.Nodes));
+        reasons.AddRange(NodeNetworkRefusals(page));
         reasons.AddRange(MissingBridges(ZoneBridges(page), page.Nodes));
+        // Subnet saved before this check existed, or straight in Proxmox.
+        reasons.AddRange(page.Subnets.Where(s => s.Change is SdnChange.New or SdnChange.Changed)
+            .Select(s => NodeNetworkTaken(page, page.Zones.FirstOrDefault(z => z.Name == page.Vnets.FirstOrDefault(v => v.Name == s.Vnet)?.Zone), s.Cidr) is { } taken
+                ? $"{s.Vnet} {s.Cidr} : {taken}"
+                : null).OfType<string>());
         if (PendingCount(page) == 0 && NodesBehind(page).Count == 0)
             reasons.Add(Messages.Sdn_NothingToApply);
         return reasons;
@@ -369,6 +393,44 @@ public static partial class SdnRules
             .Select(s => $"{s.Cidr} ({s.Vnet})").ToList();
     }
 
+    /// <summary>
+    ///     Subnet of a simple or EVPN zone over a network the nodes are on: the nodes carry the gateway of these zones themselves, their own route
+    ///     (cluster, storage, access) would go into the VNet. In a VLAN or VXLAN zone the nodes take no address: nothing to object to. Null: fine.
+    /// </summary>
+    public static string? NodeNetworkTaken(SdnPageDto page, SdnZoneDto? zone, string? cidr)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        if (zone?.Type is not ("simple" or "evpn"))
+            return null;
+        var vnets = page.Vnets.Select(v => v.Name).ToHashSet(StringComparer.Ordinal);
+        var taken = page.Nodes.Where(n => zone.Nodes.Count == 0 || zone.Nodes.Contains(n.Name, StringComparer.Ordinal))
+            .SelectMany(n => n.Networks.Where(i => !vnets.Contains(i.Iface) && NetworkAddress.Overlaps(i.Cidr, cidr)).Select(i => $"{i.Cidr} ({n.Name} {i.Iface})")).ToList();
+        return taken.Count > 0 ? F(Messages.Sdn_NodeNetworkTaken, Words.List(taken)) : null;
+    }
+
+    /// <summary>
+    ///     Changes waiting for "Apply" that "New VNet" would take along without showing them; its own objects and the zone or VNet it was
+    ///     asked to use, when they are new, are not counted. Empty: none.
+    /// </summary>
+    public static IReadOnlyList<string> OthersPending(SdnPageDto page, SdnNewVnetRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        ArgumentNullException.ThrowIfNull(request);
+        var (vnet, zone, cidr) = (request.Vnet.Trim(), TargetZone(page, request)?.Name, NetworkAddress.CanonicalNetwork(request.Cidr));
+        return
+        [
+            .. page.Zones.Where(z => z.Change != SdnChange.None && !(z.Change == SdnChange.New && z.Name == zone)).Select(z => z.Name),
+            .. page.Vnets.Where(v => v.Change != SdnChange.None && !(v.Change == SdnChange.New && v.Name == vnet)).Select(v => v.Name),
+            .. page.Subnets.Where(s => s.Change != SdnChange.None
+                                       && !(s.Change == SdnChange.New && s.Vnet == vnet && NetworkAddress.CanonicalNetwork(s.Cidr) == cidr))
+                .Select(s => $"{s.Cidr} ({s.Vnet})")
+        ];
+    }
+
+    /// <summary>"New VNet" refused while other changes wait, naming them; null: none.</summary>
+    public static string? OthersPendingRefusal(SdnPageDto page, SdnNewVnetRequest request) =>
+        OthersPending(page, request) is { Count: > 0 } others ? F(Messages.Sdn_OthersPending, ObjectList.Block(others)) : null;
+
     /// <summary>DHCP served by Proxmox: simple zone only (not in a VLAN or VXLAN zone).</summary>
     public static bool DhcpPossible(SdnZoneDto? zone) => zone?.Type == "simple";
 
@@ -395,7 +457,8 @@ public static partial class SdnRules
         var cidr = request.Cidr.Trim();
         if (SdnValidator.Subnet(new SdnSubnetRequest { Cidr = cidr }) is { } badCidr)
             return new SdnSubnetErrors(badCidr, null, null);
-        var cidrError = Overlapping(page, cidr) is { Count: > 0 } overlaps ? F(Messages.Sdn_Overlaps, Words.List(overlaps)) : null;
+        var cidrError = Overlapping(page, cidr) is { Count: > 0 } overlaps ? F(Messages.Sdn_Overlaps, Words.List(overlaps))
+            : NodeNetworkTaken(page, TargetZone(page, request), cidr);
         var gateway = SdnValidator.Subnet(new SdnSubnetRequest { Cidr = cidr, Gateway = request.Gateway?.Trim() });
         string? dhcp = null;
         if (!string.IsNullOrWhiteSpace(request.DhcpStart) || !string.IsNullOrWhiteSpace(request.DhcpEnd))
@@ -419,6 +482,8 @@ public static partial class SdnRules
         ArgumentNullException.ThrowIfNull(request);
         if (Overlapping(page, request.Cidr.Trim(), vnet, subnetId) is { Count: > 0 } overlaps)
             return F(Messages.Sdn_Overlaps, Words.List(overlaps));
+        if (NodeNetworkTaken(page, page.Zones.FirstOrDefault(z => z.Name == page.Vnets.FirstOrDefault(v => v.Name == vnet)?.Zone), request.Cidr.Trim()) is { } taken)
+            return taken;
         if (string.IsNullOrWhiteSpace(request.DhcpStart) && string.IsNullOrWhiteSpace(request.DhcpEnd))
             return null;
         var zone = TargetZone(page, new SdnNewVnetRequest { ExistingVnet = true, Vnet = vnet });
@@ -448,7 +513,7 @@ public static partial class SdnRules
 
     /// <summary>
     ///     Reasons to refuse "Create and apply to all nodes" (checked again by the API and at job start): each error of the three
-    ///     steps, offline or unreadable node, SDN job running.
+    ///     steps, offline or unreadable node, network of a node being changed, other changes waiting, SDN job running.
     /// </summary>
     public static IReadOnlyList<string> NewVnetRefusals(SdnPageDto page, SdnNewVnetRequest request)
     {
@@ -457,8 +522,11 @@ public static partial class SdnRules
         var vnet = VnetErrors(page, request);
         var subnet = SubnetErrors(page, request);
         var reasons = new[] { ZoneError(page, request), vnet.Tag, vnet.Name, vnet.Alias, subnet.Cidr, subnet.Gateway, subnet.Dhcp }
-            .OfType<string>().Concat(UnreachableNodes(page.Nodes)).Concat(MissingBridges(ZoneBridges(page), page.Nodes))
+            .OfType<string>().Concat(UnreachableNodes(page.Nodes)).Concat(NodeNetworkRefusals(page))
+            .Concat(MissingBridges(ZoneBridges(page), page.Nodes))
             .Distinct(StringComparer.Ordinal).ToList();
+        if (OthersPendingRefusal(page, request) is { } others)
+            reasons.Add(others);
         if (page.AuditMissing)
             reasons.Insert(0, Messages.Sdn_AuditMissing);
         if (page.RunningJobTitle is { } running)
@@ -494,6 +562,27 @@ public static partial class SdnRules
             default:
                 return null;
         }
+    }
+
+    /// <summary>VNet with cards of VMs or containers plugged into it ("103 web"): its bridge would disappear from all the nodes. Null: none.</summary>
+    public static string? VnetGuestsRefusal(string vnet, IReadOnlyList<string> guests)
+    {
+        ArgumentNullException.ThrowIfNull(guests);
+        return guests.Count > 0 ? F(Messages.Sdn_VnetHasGuests, vnet, ObjectList.Block(guests)) : null;
+    }
+
+    /// <summary>
+    ///     Fingerprint of the changes "Apply" shows (objects and values): the page sends it back, a change saved in the meantime by someone
+    ///     else never leaves with it.
+    /// </summary>
+    public static string PendingFingerprint(SdnPageDto page)
+    {
+        ArgumentNullException.ThrowIfNull(page);
+        return TextRules.Sha256Hex(string.Join('\n', page.Zones.Where(z => z.Change != SdnChange.None).Select(z => JsonSerializer.Serialize(z))
+            .Concat(page.Vnets.Where(v => v.Change != SdnChange.None).Select(v => JsonSerializer.Serialize(v)))
+            .Concat(page.Subnets.Where(s => s.Change != SdnChange.None)
+                .Select(s => JsonSerializer.Serialize(s with { FreeIps = null, TotalIps = null, FreeLow = false })))
+            .Order(StringComparer.Ordinal)));
     }
 
     /// <summary>Name retyped to delete (common rule <see cref="ConfirmNameRules" />).</summary>

@@ -1,7 +1,9 @@
-﻿using System.Globalization;
+﻿using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Entities.Constants;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
@@ -60,22 +62,26 @@ internal sealed partial class ClusterPowerService(
     /// <summary>One launch at a time: two clicks never launch two shutdowns.</summary>
     private static readonly SemaphoreSlim _Launch = new(1, 1);
 
+    /// <summary>Time left to the HA manager to start the VMs it was asked to, before saying that they are not running.</summary>
+    private static readonly TimeSpan _HaStartLimit = TimeSpan.FromMinutes(2);
+
     public async Task<ClusterPowerDto> GetAsync(string datacenterId, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
         var row = await RowAsync(datacenter.Id, ct);
-        var interrupted = Interrupted(datacenter, row);
-        var read = await ReadAsync(datacenter, row is null || interrupted, ct);
+        var (interrupted, remaining) = After(datacenter, row);
+        var again = interrupted || remaining;
+        var read = await ReadAsync(datacenter, row is null || again, ct);
         var running = Running(datacenter.Id);
         var saved = row is null ? [] : Saved(row);
-        var inside = row is null || interrupted ? await WilcoGuestAsync(datacenter, read.Guests, sure: false, ct) : null;
+        var inside = row is null || again ? await WilcoGuestAsync(datacenter, read.Guests, sure: false, ct) : null;
         return new ClusterPowerDto
         {
             Datacenter = datacenter.ToRef(),
             Reachable = read.Reachable,
             Nodes = read.Nodes,
             EntryKnown = read.EntryKnown,
-            Guests = row is null ? ClusterPowerRules.ShutdownOrder(read.Guests) : ClusterPowerRules.StartOrder(saved),
+            Guests = row is null ? ClusterPowerRules.ShutdownOrder(read.Guests) : [.. ClusterPowerRules.StartOrder(saved).Select(g => g with { Identity = null })],
             CephPresent = read.CephPresent,
             StoppedAt = row?.StoppedAt,
             StoppedBy = row?.StoppedBy,
@@ -83,7 +89,9 @@ internal sealed partial class ClusterPowerService(
             HaDisarm = row is null && read.Reachable && await HaOfferedAsync(datacenter, ct),
             HaDisarmed = row?.HaDisarmed == true,
             Interrupted = interrupted,
-            ShutdownBlocked = ClusterPowerRules.ShutdownBlocked(row is not null, interrupted, read.Reachable, running?.Title, inside),
+            Remaining = remaining,
+            ShutdownBlocked = ClusterPowerRules.ShutdownBlocked(row is not null, again, read.Reachable, running?.Title, inside)
+                              ?? (row is null || again ? await PendingNetworkAsync(datacenter, read.Nodes, ct) : null),
             StartBlocked = ClusterPowerRules.StartBlocked(row is not null, running?.Title),
             ActiveJobId = jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenter.Id && j.Tool == ToolIds.ClusterPower && !j.IsFinished)?.Id
         };
@@ -96,13 +104,17 @@ internal sealed partial class ClusterPowerService(
         await _Launch.WaitAsync(ct);
         try
         {
+            using var reserved = maintenances.Reserve(datacenter);
             var row = await RowAsync(datacenter.Id, ct);
-            var interrupted = Interrupted(datacenter, row);
+            var (interrupted, remaining) = After(datacenter, row);
             var read = await ReadAsync(datacenter, true, ct);
             var inside = read.Reachable ? await WilcoGuestAsync(datacenter, read.Guests, sure: true, ct) : null;
-            if (ClusterPowerRules.ShutdownBlocked(row is not null, interrupted, read.Reachable, Running(datacenter.Id)?.Title, inside) is { } blocked)
+            if (ClusterPowerRules.ShutdownBlocked(row is not null, interrupted || remaining, read.Reachable, Running(datacenter.Id)?.Title, inside) is { } blocked)
                 throw ApiException.InvalidState(blocked);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            if (await PendingNetworkAsync(datacenter, read.Nodes, ct) is { } pendingNetwork)
+                throw ApiException.InvalidState(pendingNetwork);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.ClusterPower), ct);
+            read = read with { Guests = await IdentifiedAsync(datacenter, read.Guests, ct) };
 
             // VMs kept before any write: an interruption of the application during the shutdown loses none of them. Resumed shutdown: those already
             // stopped by the first one stay kept, those running now are added.
@@ -116,7 +128,7 @@ internal sealed partial class ClusterPowerService(
             else
                 await MergeGuestsAsync(datacenter.Id, read.Guests, ct);
             // Shutdown resumed after disarming HA: the idle wait accepts the "disarmed" state noted by the first one.
-            var run = new PowerRun(datacenter, user) { HaDisarmed = row?.HaDisarmed == true };
+            var run = new PowerRun(datacenter, user, Gate(read.Guests)) { HaDisarmed = row?.HaDisarmed == true };
             var phases = new List<JobPhase>();
             foreach (var group in ClusterPowerRules.ShutdownGroups(read.Guests))
             {
@@ -124,6 +136,11 @@ internal sealed partial class ClusterPowerService(
                 phases.Add(JobPhase.Of(label, [.. group.Select(g => StopGuestStep(run, g))], Parallelism, blocking: false,
                     description: Messages.ClusterPower_Plan_StopGuests));
             }
+
+            // A failed stop does not hold back the next groups; it is weighed here, before anything touches HA, Ceph or a node.
+            if (read.Guests.Count > 0)
+                phases.Add(JobPhase.Of(Messages.ClusterPower_Phase_CheckGuests,
+                    [new JobStep(Messages.ClusterPower_Phase_CheckGuests, (c, t) => CheckStoppedAsync(run, c, t))], description: Messages.ClusterPower_Plan_CheckGuests));
 
             // PVE 9.1: HA disarmed (resources frozen, watchdogs released) if the quorum is not at risk; otherwise the usual wait.
             if (await HaOfferedAsync(datacenter, ct))
@@ -174,13 +191,14 @@ internal sealed partial class ClusterPowerService(
         await _Launch.WaitAsync(ct);
         try
         {
+            using var reserved = maintenances.Reserve(datacenter);
             var row = await RowAsync(datacenter.Id, ct);
             if (ClusterPowerRules.StartBlocked(row is not null, Running(datacenter.Id)?.Title) is { } blocked)
                 throw ApiException.InvalidState(blocked);
-            await clients.EnsureArmedAsync(datacenter, user, ct);
+            await clients.EnsureArmedAsync(datacenter, user, OperationCodes.ForTool(ToolIds.ClusterPower), ct);
 
-            var run = new PowerRun(datacenter, user);
             var saved = Saved(row!);
+            var run = new PowerRun(datacenter, user, Gate(saved));
             var flags = Flags(row!);
             var waitLimit = TimeSpan.FromMinutes(settings.GetInteger(MaintenanceSettings.NodeReturnMinutes));
             // Resume as soon as quorate: a node that does not come back is reported absent, without blocking Ceph or the VMs.
@@ -218,12 +236,7 @@ internal sealed partial class ClusterPowerService(
                     description: Messages.ClusterPower_Plan_StartGuests));
             }
 
-            phases.Add(JobPhase.Of(Messages.ClusterPower_Phase_Done, [new JobStep(Messages.ClusterPower_Phase_Done, async (context, token) =>
-            {
-                await ForgetAsync(datacenter.Id, token);
-                await context.ReportAsync(F(Messages.ClusterPower_StartDone, saved.Count));
-                return null;
-            })]));
+            phases.Add(JobPhase.Of(Messages.ClusterPower_Phase_Done, [new JobStep(Messages.ClusterPower_Phase_Done, (c, t) => FinishStartAsync(run, saved, c, t))]));
 
             var job = await jobs.StartPhasesAsync(ToolIds.ClusterPower, title, datacenter, user, phases, AppLinks.Datacenter(datacenter.Id));
             logger.LogInformation("Redémarrage du cluster {Datacenter} lancé par {User} : {Guests} VM à relancer", datacenter.Name, user.Email, saved.Count);
@@ -253,10 +266,10 @@ internal sealed partial class ClusterPowerService(
                 throw ApiException.InvalidState(F(Messages.ClusterPower_Busy, running.Title));
             var saved = Saved(row);
             // Flags set by the shutdown and still there: removed first (arming checked by the veto); a failure keeps the shutdown in memory.
-            var cleared = await ClearPauseAsync(new PowerRun(datacenter, user), Flags(row), ct);
+            var cleared = await ClearPauseAsync(new PowerRun(datacenter, user, Gate(saved)), Flags(row), ct);
             // HA disarmed by the shutdown: re-armed before forgetting (a failure keeps the shutdown in memory, HA is never silently left disarmed).
             if (row.HaDisarmed)
-                await ArmNowAsync(new PowerRun(datacenter, user), ct);
+                await ArmNowAsync(new PowerRun(datacenter, user, Gate(saved)), ct);
             await ForgetAsync(datacenter.Id, ct);
             await audit.LogAsync(user, AuditActions.RunTool, AuditEntityTypes.Datacenter, datacenter.Id, new AuditContext
             {
@@ -283,16 +296,18 @@ internal sealed partial class ClusterPowerService(
     // ------------------------------------------------------------------ lecture
 
     /// <summary>
-    ///     Kept shutdown whose last job (shutdown or restart, launched since) is a shutdown that ended before its last step: interrupted or
-    ///     failed, it is resumed or forgotten.
+    ///     Kept shutdown, according to its last job (shutdown or restart, launched since): a shutdown that ended before its last step, interrupted
+    ///     or failed, is resumed or forgotten; a restart that went to the end leaves only the VMs that did not start.
     /// </summary>
-    private bool Interrupted(DatacenterRecord datacenter, ClusterPowerOffRow? row)
+    private (bool Interrupted, bool Remaining) After(DatacenterRecord datacenter, ClusterPowerOffRow? row)
     {
         if (row is null)
-            return false;
+            return (false, false);
         var last = jobs.GetRecent().FirstOrDefault(j => j.DatacenterId == datacenter.Id && j.Tool == ToolIds.ClusterPower && j.StartedAt >= row.StoppedAt.AddMinutes(-1));
-        return ClusterPowerRules.Interrupted(true, ClusterPowerRules.IsShutdownTitle(last?.Title, datacenter.Name), last?.IsFinished ?? false,
-            last is { Steps.Count: > 0 } ? last.Steps[^1].State : JobState.Pending);
+        var shutdown = ClusterPowerRules.IsShutdownTitle(last?.Title, datacenter.Name);
+        var finished = last?.IsFinished ?? false;
+        var lastStep = last is { Steps.Count: > 0 } ? last.Steps[^1].State : JobState.Pending;
+        return (ClusterPowerRules.Interrupted(true, shutdown, finished, lastStep), ClusterPowerRules.Remaining(true, shutdown, finished, lastStep));
     }
 
     /// <summary>
@@ -301,7 +316,7 @@ internal sealed partial class ClusterPowerService(
     /// </summary>
     private async Task<string?> WilcoGuestAsync(DatacenterRecord datacenter, IReadOnlyList<ClusterPowerGuestDto> running, bool sure, CancellationToken ct)
     {
-        if (wilcoAddress.Current is not { } address || running.Count == 0)
+        if ((wilcoAddress.For(datacenter.Id) ?? wilcoAddress.Current) is not { } address || running.Count == 0)
             return null;
         var ips = network.LatestGuestIps(datacenter.Id);
         if (ips.Count == 0 && sure)
@@ -359,7 +374,7 @@ internal sealed partial class ClusterPowerService(
             var ceph = CephPresenceRules.Of(snapshot.Installed, snapshot.Error, seenPresent: false) != CephPresence.Absent;
             if (!withGuests)
                 return new ClusterRead(true, order, [], ceph, entry is not null);
-            var running = (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => !g.IsStopped && !g.IsTemplate).ToList();
+            var running = await MayRunAsync(datacenter, nodes, ct);
             var list = new List<ClusterPowerGuestDto>();
             foreach (var guest in running)
             {
@@ -376,6 +391,39 @@ internal sealed partial class ClusterPowerService(
         {
             logger.LogDebug("Arrêt complet de {Datacenter} : cluster illisible ({Message})", datacenter.Name, ex.Message);
             return new ClusterRead(false, [], [], false, true);
+        }
+    }
+
+    /// <summary>
+    ///     VMs that the end of the nodes would cut. "Unknown" on a node that is on hides a VM that runs, unless the node itself says it stopped; all
+    ///     those of a node that is off are "unknown", and already cut.
+    /// </summary>
+    private async Task<List<GuestSummary>> MayRunAsync(DatacenterRecord datacenter, IReadOnlyList<NodeSummary> nodes, CancellationToken ct)
+    {
+        var on = nodes.Where(n => n.Online).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+        var reader = clients.CreateReader(datacenter);
+        var kept = new List<GuestSummary>();
+        foreach (var guest in (await inventory.GetGuestsAsync(datacenter, ct)).Where(g => g is { IsStopped: false, IsTemplate: false } && on.Contains(g.Node)))
+        {
+            if (guest.IsRunning || guest.IsPaused || !await IsSaidStoppedAsync(reader, guest, ct))
+                kept.Add(guest);
+        }
+
+        return kept;
+    }
+
+    private static async Task<bool> IsSaidStoppedAsync(ProxmoxClient reader, GuestSummary guest, CancellationToken ct)
+    {
+        var kind = guest.Type == GuestType.Lxc ? "lxc" : "qemu";
+        try
+        {
+            var read = await reader.GetAsync<PveGuestStatus>(
+                $"nodes/{Uri.EscapeDataString(guest.Node)}/{kind}/{guest.VmId.ToString(CultureInfo.InvariantCulture)}/status/current", ct: ct);
+            return read.Status == GuestStatuses.Stopped;
+        }
+        catch (ApiException)
+        {
+            return false;
         }
     }
 
@@ -400,14 +448,59 @@ internal sealed partial class ClusterPowerService(
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>Resumed shutdown: VMs running now added to the VMs kept by the first one (those it already stopped remain).</summary>
+    /// <summary>Machines about to be stopped, each with its stable markers; one that cannot be read, even twice, has none and is not stopped.</summary>
+    private async Task<IReadOnlyList<ClusterPowerGuestDto>> IdentifiedAsync(DatacenterRecord datacenter, IReadOnlyList<ClusterPowerGuestDto> running, CancellationToken ct)
+    {
+        if (running.Count == 0)
+            return running;
+        var read = await MarkedAsync(running);
+        if (read.Where(g => g.Identity is null).ToList() is not { Count: > 0 } unread)
+            return read;
+        var again = (await MarkedAsync(unread)).ToDictionary(g => g.VmId);
+        return [.. read.Select(g => again.GetValueOrDefault(g.VmId) ?? g)];
+
+        async Task<IReadOnlyList<ClusterPowerGuestDto>> MarkedAsync(IReadOnlyList<ClusterPowerGuestDto> list)
+        {
+            var gate = await guests.ConfirmShownAsync([.. list.Select(g => Target(datacenter, g))], ct, harmless: true);
+            return [.. list.Select(g => g with { Identity = gate.Confirmed(Target(datacenter, g)) })];
+        }
+    }
+
+    private IGuestGate Gate(IReadOnlyList<ClusterPowerGuestDto> list) => guests.KeptGate([.. list.Select(g => g.Identity).OfType<GuestIdentity>()]);
+
+    private static GuestTarget Target(DatacenterRecord datacenter, ClusterPowerGuestDto guest) => new() { DatacenterId = datacenter.Id, VmId = guest.VmId, Name = guest.Name };
+
+    /// <summary>
+    ///     Just before each stop and start: another machine under the number is neither stopped nor started, the step says so; still running, the
+    ///     question before the nodes names it.
+    /// </summary>
+    private static async Task<bool> StillSameAsync(PowerRun run, ClusterPowerGuestDto guest, JobStepContext context, CancellationToken ct)
+    {
+        try
+        {
+            await run.Gate.PassAsync(Target(run.Datacenter, guest), ct);
+            return true;
+        }
+        catch (ApiException ex) when (ex is GuestIdentityUnprovenException || ex.Code == ApiErrorCodes.InvalidState)
+        {
+            var message = F(Messages.ClusterPower_GuestNotOurs, guest.Name, guest.VmId, ex.Message);
+            await context.ReportAsync(message);
+            context.Warn(message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Resumed shutdown: VMs running now added to the VMs kept by the first one (those it already stopped remain); running again, it is the
+    ///     machine read now that counts.
+    /// </summary>
     private async Task MergeGuestsAsync(string datacenterId, IReadOnlyList<ClusterPowerGuestDto> running, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         if (await db.ClusterPowerOffs.FirstOrDefaultAsync(r => r.DatacenterId == datacenterId, ct) is not { } row)
             return;
         var saved = Saved(row);
-        row.Guests = JsonSerializer.Serialize(saved.Concat(running.Where(g => saved.All(s => s.VmId != g.VmId))).ToList());
+        row.Guests = JsonSerializer.Serialize(saved.Where(s => running.All(g => g.VmId != s.VmId)).Concat(running).ToList());
         await db.SaveChangesAsync(ct);
     }
 
@@ -417,6 +510,18 @@ internal sealed partial class ClusterPowerService(
         if (await db.ClusterPowerOffs.FirstOrDefaultAsync(r => r.DatacenterId == datacenterId, ct) is not { } row)
             return;
         row.CephFlags = string.Join(',', Flags(row).Union(flags, StringComparer.Ordinal));
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Restart: the flags it removed, or the VMs it started, are no longer kept (null: unchanged).</summary>
+    private async Task KeepAsync(string datacenterId, IReadOnlyList<ClusterPowerGuestDto>? guestsLeft, string? flagsLeft, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        if (await db.ClusterPowerOffs.FirstOrDefaultAsync(r => r.DatacenterId == datacenterId, ct) is not { } row)
+            return;
+        if (guestsLeft is not null)
+            row.Guests = JsonSerializer.Serialize(guestsLeft);
+        row.CephFlags = flagsLeft ?? row.CephFlags;
         await db.SaveChangesAsync(ct);
     }
 
@@ -455,15 +560,32 @@ internal sealed partial class ClusterPowerService(
                 return null;
             }
 
+            // Nothing to compare: another machine may have taken the number since. Still running, the question before the nodes names it.
+            if (guest.Identity is null)
+            {
+                var unread = F(Messages.ClusterPower_GuestUnread, guest.Name, guest.VmId);
+                await context.ReportAsync(unread);
+                context.Warn(unread);
+                return null;
+            }
+
+            if (!await StillSameAsync(run, guest, context, token))
+                return null;
             try
             {
                 var shutdown = await guests.PowerAsync(run.Datacenter.Id, guest.VmId, PowerAction.Shutdown, run.User, token);
-                if ((shutdown.Upid is not { } upid || (await tracker.WaitAsync(upid, token)).State is TaskState.Ok or TaskState.Warning)
+                if ((shutdown.Upid is not { } upid || TaskExitRules.ShutdownMayFollow(await tracker.WaitAsync(upid, token)))
                     && await WaitStoppedAsync(run, guest, context, token))
                 {
                     await context.ReportAsync(F(Messages.ClusterPower_GuestStopped, guest.Name));
                     return null;
                 }
+            }
+            catch (UnknownOutcomeException ex)
+            {
+                // Answer lost: the clean shutdown may be under way, it keeps its whole delay before the stop is forced.
+                logger.LogWarning("Arrêt complet : réponse perdue pour {VmId} ({Message}), attente de son arrêt", guest.VmId, ex.Message);
+                await WaitStoppedAsync(run, guest, context, token);
             }
             catch (ApiException ex) when (ex.StatusCode == StatusCodes.Status409Conflict)
             {
@@ -477,6 +599,8 @@ internal sealed partial class ClusterPowerService(
                 return null;
             }
 
+            if (!await StillSameAsync(run, guest, context, token))
+                return null;
             var stop = await guests.PowerAsync(run.Datacenter.Id, guest.VmId, PowerAction.Stop, run.User, token);
             if ((stop.Upid is { } stopUpid && (await tracker.WaitAsync(stopUpid, token)).State is not (TaskState.Ok or TaskState.Warning))
                 || !await WaitStoppedAsync(run, guest, context, token))
@@ -599,9 +723,59 @@ internal sealed partial class ClusterPowerService(
     ///     Clean shutdown of a node (POST nodes/{nœud}/status command=shutdown, armed, audited), then wait for it to be seen offline; the entry
     ///     node is not awaited: the application sees nothing after it.
     /// </summary>
+    private const string ContinueShutdown = "continue";
+
+    private const string StopShutdown = "stop";
+
+    /// <summary>
+    ///     VMs read again once all the stops are sent: some still running are named and the choice is left to a person. Nobody answers (power
+    ///     cut in the middle of the night): the shutdown goes on after the usual wait of a question, said in the job.
+    /// </summary>
+    private async Task<string?> CheckStoppedAsync(PowerRun run, JobStepContext context, CancellationToken ct)
+    {
+        inventory.Invalidate(run.Datacenter.Id);
+        var running = (await MayRunAsync(run.Datacenter, await inventory.GetNodesAsync(run.Datacenter, ct), ct))
+            .OrderBy(g => g.VmId).Select(g => $"{g.Name} ({g.VmId})").ToList();
+        if (running.Count == 0)
+        {
+            await context.ReportAsync(Messages.ClusterPower_GuestsAllStopped);
+            return null;
+        }
+
+        var minutes = Math.Max(1, settings.GetInteger(MaintenanceSettings.QuestionWaitMinutes));
+        var answer = await context.AskAsync(new JobManualAction(F(Messages.ClusterPower_GuestsStillRunning, minutes, ObjectList.Block(running)))
+        {
+            Choices =
+            [
+                new JobManualChoiceDto(ContinueShutdown, Messages.ClusterPower_GuestsStill_Continue, "bi-power", Danger: true),
+                new JobManualChoiceDto(StopShutdown, Messages.ClusterPower_GuestsStill_Stop, "bi-stop-circle")
+            ],
+            DefaultChoice = ContinueShutdown, DefaultAfter = TimeSpan.FromMinutes(minutes)
+        });
+        if (answer == StopShutdown)
+        {
+            await jobs.CancelAsync(context.JobId, run.User);
+            throw ApiException.InvalidState(F(Messages.ClusterPower_StoppedOnAnswer, ObjectList.Block(running)));
+        }
+
+        context.Warn(F(Messages.ClusterPower_GuestsStill_Continued, ObjectList.Block(running)));
+        return null;
+    }
+
+    /// <summary>Network change waiting on a node that is on: applied when it comes back, all the nodes at once here. Null: nothing waits.</summary>
+    private Task<string?> PendingNetworkAsync(DatacenterRecord datacenter, IEnumerable<ClusterPowerNodeDto> nodes, CancellationToken ct) =>
+        PendingNetwork.RefusalAsync(clients.CreateReader(datacenter), nodes.Where(n => n.Online).Select(n => n.Name), ct);
+
     private JobStep NodeOffStep(PowerRun run, string node, bool wait) =>
         new(F(Messages.ClusterPower_Step_NodeOff, node), async (context, token) =>
         {
+            // Read again: the VMs may have taken long to stop. Unreadable here: said, without stopping, because nothing waited at the launch and a
+            // cluster with its VMs off, HA idle and Ceph paused must not stay halfway for a reading.
+            var (pending, unreadable) = await PendingNetwork.ReadAsync(clients.CreateReader(run.Datacenter), node, token);
+            if (pending == true)
+                throw ApiException.InvalidState(PendingNetworkRules.Refusal(node, pending)!);
+            if (pending is null)
+                context.Warn(F(Messages.NodePendingNetwork_NotReadAgain, node, unreadable));
             var before = wait ? (await NodesAsync(run, token))?.FirstOrDefault(n => n.Name == node) : null;
             var watch = before is null ? null : await waiter.WatchAsync(before.Ip is { Length: > 0 } ip ? ip : node, token);
             var details = F(Messages.ClusterPower_AuditNodeOff, run.Datacenter.Name);
@@ -675,7 +849,41 @@ internal sealed partial class ClusterPowerService(
     private async Task<string?> ResumeCephAsync(PowerRun run, IReadOnlyList<string> flags, JobStepContext context, CancellationToken ct)
     {
         await CephWriteAsync(run, [.. flags.Select(f => new KeyValuePair<string, bool>(f, false))], ct);
+        // The shutdown may stay kept for VMs that do not start: its flags are no longer to be removed.
+        await KeepAsync(run.Datacenter.Id, null, "", ct);
         await context.ReportAsync(F(Messages.ClusterPower_CephResumed, string.Join(", ", flags)));
+        return null;
+    }
+
+    /// <summary>
+    ///     End of the restart: VMs read again. All running: the shutdown is forgotten. Otherwise (missing node, start refused), those that are not stay kept
+    ///     for another restart, named. A VM under HA is awaited: Proxmox only passes the request on to the HA manager.
+    /// </summary>
+    private async Task<string?> FinishStartAsync(PowerRun run, IReadOnlyList<ClusterPowerGuestDto> saved, JobStepContext context, CancellationToken ct)
+    {
+        var deadline = time.GetUtcNow() + _HaStartLimit;
+        IReadOnlyList<ClusterPowerGuestDto> left;
+        int running;
+        while (true)
+        {
+            inventory.Invalidate(run.Datacenter.Id);
+            var current = await inventory.GetGuestsAsync(run.Datacenter, ct);
+            (left, running) = ClusterPowerRules.AfterStart(saved, current);
+            var requested = left.Any(l => run.Started.ContainsKey(l.VmId) && current.Any(c => c.VmId == l.VmId && c.HaState is not null));
+            if (!requested || time.GetUtcNow() >= deadline)
+                break;
+            await Task.Delay(settings.PollInterval(), time, ct);
+        }
+
+        if (left.Count == 0)
+        {
+            await ForgetAsync(run.Datacenter.Id, ct);
+            await context.ReportAsync(F(Messages.ClusterPower_StartDone, running));
+            return null;
+        }
+
+        await KeepAsync(run.Datacenter.Id, left, null, ct);
+        context.Warn(F(Messages.ClusterPower_StartPartial, running, left.Count, ObjectList.Block(left.Select(g => $"{g.Name} ({g.VmId})"))));
         return null;
     }
 
@@ -684,6 +892,13 @@ internal sealed partial class ClusterPowerService(
         new(F(Messages.ClusterPower_Step_StartGuest, guest.Name, guest.VmId), async (context, token) =>
         {
             var current = await inventory.FindFreshGuestAsync(run.Datacenter.Id, guest.VmId, token);
+            // Deleted then recreated during the outage: the number is not enough to recognize the VM that was running.
+            if (ClusterPowerRules.Replaced(guest, current.Guest))
+            {
+                context.Warn(F(Messages.ClusterPower_GuestReplaced, guest.Name, guest.VmId, current.Guest.Name));
+                return null;
+            }
+
             if (current.Guest.IsRunning)
             {
                 await context.ReportAsync(F(Messages.ClusterPower_GuestAlreadyRunning, guest.Name));
@@ -696,7 +911,11 @@ internal sealed partial class ClusterPowerService(
                 return null;
             }
 
-            return (await guests.PowerAsync(run.Datacenter.Id, guest.VmId, PowerAction.Start, run.User, token)).Upid;
+            if (!await StillSameAsync(run, guest, context, token))
+                return null;
+            var upid = (await guests.PowerAsync(run.Datacenter.Id, guest.VmId, PowerAction.Start, run.User, token)).Upid;
+            run.Started[guest.VmId] = true;
+            return upid;
         });
 
     private async Task<IReadOnlyList<NodeSummary>?> NodesAsync(PowerRun run, CancellationToken ct)
@@ -723,9 +942,12 @@ internal sealed partial class ClusterPowerService(
     private sealed record ClusterRead(bool Reachable, IReadOnlyList<ClusterPowerNodeDto> Nodes, IReadOnlyList<ClusterPowerGuestDto> Guests, bool CephPresent,
         bool EntryKnown);
 
-    private sealed record PowerRun(DatacenterRecord Datacenter, AppUser User)
+    private sealed record PowerRun(DatacenterRecord Datacenter, AppUser User, IGuestGate Gate)
     {
         /// <summary>HA disarmed by this job: the wait for the HA agents then accepts the "disarmed" state.</summary>
         public bool HaDisarmed { get; set; }
+
+        /// <summary>VMs whose start was accepted by Proxmox.</summary>
+        public ConcurrentDictionary<int, bool> Started { get; } = new();
     }
 }

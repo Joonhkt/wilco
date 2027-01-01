@@ -72,7 +72,7 @@ internal static class McpArgumentFilter
                     if (allowed.TryGetValue(key, out var list) && InfraMcpRules.AllowedSpelling(list, value) is { } spelled && spelled != value)
                         given[key] = JsonSerializer.SerializeToElement(spelled);
             // Single-use previewId: replayed, refused and traced; refused action (nothing is done), the preview remains usable.
-            var preview = McpPreviewRules.BeginCall();
+            var preview = McpPreviewRules.BeginCall(context.Services?.GetService<ICurrentUserAccessor>()?.Current.TokenId?.ToString(CultureInfo.InvariantCulture));
             try
             {
                 var result = await next(context, ct);

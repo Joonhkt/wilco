@@ -10,7 +10,8 @@ namespace Wilco.Api.Controllers;
 
 /// <summary>
 ///     Files of a PBS backup of a VM (page › Backups › Browse the files): with the "VM backups" function
-///     on the VM, like Restore. Browsing and downloading write nothing (without arming, the download is recorded under a number);
+///     on the VM, like Restore. Browsing and downloading write nothing (without arming, the download is recorded under a number; it is signed
+///     on a production armed by passkey);
 ///     restoring a file into the VM goes through the guest agent, under the arming veto.
 /// </summary>
 [ApiController]
@@ -94,6 +95,44 @@ public sealed class BackupFilesController(IBackupFilesService files, ICurrentUse
             body.AllowSynchronousIO = true;
         await download.WriteAsync(Response.Body, ct);
     }
+
+    /// <summary>
+    ///     Challenge to download files of a backup of a production under "Production arming by passkey": the passkey signs these files only.
+    ///     Without data: nothing to sign, the download opens.
+    /// </summary>
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="vmId">VM.</param>
+    /// <param name="request">Backup and files to download.</param>
+    /// <param name="passkeys">Passkeys.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">Challenge.</response>
+    /// <response code="403">No active passkey for this person.</response>
+    [NotByToken]
+    [HttpPost("passkey/challenge")]
+    [EnableRateLimiting("strict")]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyChallengeDto?>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyChallengeDto?>>> PasskeyChallengeAsync(string datacenterId, int vmId, [FromBody] BackupFilesPasskeyRequest request,
+        [FromServices] IPasskeyService passkeys, CancellationToken ct)
+    {
+        var (guest, signed) = await files.ToSignAsync(datacenterId, vmId, request, ct);
+        return Ok(ApiResponse<PasskeyChallengeDto?>.Ok(await passkeys.FilesChallengeAsync(users.Current, guest, request.Volume!, signed, ct)));
+    }
+
+    /// <summary>Answer of the passkey: the signed files open for "Signed consoles and files: duration"; nothing is armed.</summary>
+    /// <param name="datacenterId">Datacenter.</param>
+    /// <param name="vmId">VM.</param>
+    /// <param name="request">Answer of the browser.</param>
+    /// <param name="passkeys">Passkeys.</param>
+    /// <param name="inventory">Inventory.</param>
+    /// <param name="ct">Cancellation.</param>
+    /// <response code="200">End of the signature.</response>
+    [NotByToken]
+    [HttpPost("passkey")]
+    [EnableRateLimiting("strict")]
+    [ProducesResponseType(typeof(ApiResponse<PasskeyOpeningDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<PasskeyOpeningDto>>> PasskeyAsync(string datacenterId, int vmId, [FromBody] PasskeyResponseRequest request,
+        [FromServices] IPasskeyService passkeys, [FromServices] IInventoryService inventory, CancellationToken ct) =>
+        Ok(ApiResponse<PasskeyOpeningDto>.Ok(await passkeys.OpenAsync(users.Current, await inventory.FindGuestAsync(datacenterId, vmId, ct), true, request, ct)));
 
     /// <summary>Restores a file of the backup into the VM through the guest agent (60 KB at most); read again and compared.</summary>
     /// <param name="datacenterId">Datacenter.</param>

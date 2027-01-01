@@ -28,7 +28,16 @@ internal sealed record FirmwarePlan(RedfishTarget Target, ManagementCardKind Kin
 {
     /// <summary>Short labels of the lines ("BIOS, PERC H755 Front"), for the job description.</summary>
     public string Labels => string.Join(", ", Rows.Select(r => NodeFirmwareSteps.Label(r, Kind)));
+
+    /// <summary>Image sent whose end is not known (card silent, duration exceeded, step stopped): nothing else is sent, the host is not restarted.</summary>
+    public FirmwareWriting? Unfinished { get; set; }
 }
+
+/// <summary>Line being written and the task of the card that follows it (null: the card gave none, or did not answer).</summary>
+internal sealed record FirmwareWriting(string Key, string Label, string? Monitor);
+
+/// <summary>The card says that the task failed: its end is known, unlike a silence.</summary>
+internal sealed class FirmwareTaskFailedException(string message) : ApiException(ApiErrorCodes.InvalidState, message, StatusCodes.Status409Conflict);
 
 /// <summary>
 ///     Management card of a node and steps of its firmware update, shared by the Hardware window (standalone job, node already empty)
@@ -64,20 +73,20 @@ internal sealed class NodeFirmwareSteps(
     /// <summary>IPMI to reach; <paramref name="remember" /> false for a temporary card ("Test"): nothing is kept or noted.</summary>
     public RedfishTarget Target(DatacenterRecord datacenter, NodeManagementCardRow row, bool remember = true, bool noteChange = false) =>
         new(datacenter, row.Node, NodeHardwareRules.RootOf(row.Address) ?? throw ApiException.InvalidState(Messages.Validation_Hardware_Address), row.Username,
-            MotDePasse(datacenter, row), row.CertificateFingerprint, remember, noteChange);
+            MotDePasse(row), row.CertificateFingerprint, remember, noteChange);
 
     public IpmiTarget IpmiTarget(DatacenterRecord datacenter, NodeManagementCardRow row) =>
         NodeHardwareRules.IpmiEndpointOf(row.Address) is { } endpoint
-            ? new IpmiTarget(datacenter, row.Node, endpoint.Host, endpoint.Port, row.Username, MotDePasse(datacenter, row))
+            ? new IpmiTarget(datacenter, row.Node, endpoint.Host, endpoint.Port, row.Username, MotDePasse(row))
             : throw ApiException.InvalidState(Messages.Validation_Hardware_IpmiAddress);
 
     /// <summary>
     ///     Password as seen by the order: empty column (registered card): reference to the vault, read by the connector;
     ///     filled column: temporary card of a test (entered value, encrypted in memory) or rollback to a version without a vault.
     /// </summary>
-    internal MotDePasseCarte MotDePasse(DatacenterRecord datacenter, NodeManagementCardRow row) =>
+    internal MotDePasseCarte MotDePasse(NodeManagementCardRow row) =>
         string.IsNullOrEmpty(row.Password)
-            ? MotDePasseCarte.AuCoffre(CleSecret.DeLaCarte(datacenter.Id, row.Node))
+            ? CardVault.PasswordOf(row)
             : MotDePasseCarte.Saisi(encryption.Decrypt(row.Password));
 
     public IReadOnlyList<FirmwareCatalogEntry> Catalog() => NodeHardwareRules.ParseCatalog(settings.GetText(MaterielSettings.FirmwareCatalog));
@@ -165,7 +174,7 @@ internal sealed class NodeFirmwareSteps(
                 var items = NodeHardwareRules.ItemsOf(firmware.Key, plan.Reading.Items, plan.Catalog);
                 var entry = NodeHardwareRules.Find(plan.Catalog, items[0].Name)!;
                 return new JobStep(F(Messages.Hardware_Step_Update, Label(firmware, plan.Kind), firmware.Installed, firmware.Latest),
-                    (step, token) => UpdateOneAsync(plan.Target, simpleUpdate, firmware, items, entry, user, pending, step, token))
+                    (step, token) => UpdateOneAsync(plan, simpleUpdate, firmware, items, entry, user, pending, step, token))
                 {
                     MaxDuration = TimeSpan.FromMinutes(settings.GetInteger(MaterielSettings.UpdateMinutes) + 5)
                 };
@@ -182,23 +191,55 @@ internal sealed class NodeFirmwareSteps(
     ///     check; a returned reason (VM arrived on the node, quorum that would be lost) prevents the restart. Maintenance has its own
     ///     guards before the step.
     /// </remarks>
-    public JobStep RestartStep(FirmwarePlan plan, AppUser user, ConcurrentQueue<string> pending, Func<CancellationToken, Task<string?>>? refusal = null) =>
-        new(F(Messages.Hardware_Step_Restart, plan.Target.Node), (step, token) => RestartAsync(plan.Target, plan.Reading.Reset, user, pending, step, refusal, token))
+    public JobStep RestartStep(FirmwarePlan plan, AppUser user, ConcurrentQueue<string> pending, Func<CancellationToken, Task<string?>>? refusal = null,
+        Action? sent = null) =>
+        new(F(Messages.Hardware_Step_Restart, plan.Target.Node), (step, token) => RestartAsync(plan, user, pending, step, refusal, sent, token))
         {
             MaxDuration = TimeSpan.FromMinutes(settings.GetInteger(MaterielSettings.RestartMinutes) + 5)
         };
 
-    private async Task<string?> UpdateOneAsync(RedfishTarget target, RedfishAction simpleUpdate, FirmwareRowDto firmware, IReadOnlyList<FirmwareItem> items,
+    /// <summary>
+    ///     Sends the image (or, on "Retry", follows the task of the one already sent) until its end is known: finished, refused or failed according
+    ///     to the card. Otherwise (<see cref="FirmwarePlan.Unfinished" />) the other lines and the restart are refused.
+    /// </summary>
+    private async Task<string?> UpdateOneAsync(FirmwarePlan plan, RedfishAction simpleUpdate, FirmwareRowDto firmware, IReadOnlyList<FirmwareItem> items,
         FirmwareCatalogEntry entry, AppUser user, ConcurrentQueue<string> pending, JobStepContext step, CancellationToken ct)
     {
+        var target = plan.Target;
         var what = $"{firmware.Name} {firmware.Installed} → {entry.Version} ({entry.ImageUri})";
         var context = new AuditContext { EntityName = target.Node, Datacenter = target.Datacenter };
         try
         {
-            var body = new Dictionary<string, object> { ["ImageURI"] = entry.ImageUri!, ["Targets"] = items.Select(i => i.Id).ToArray() };
-            var reply = await redfish.PostAsync(target, simpleUpdate.Target, body, user, ct);
-            var monitor = reply.Location?.ToString() ?? (reply.Body is { } posted ? RedfishJson.Text(posted, "@odata.id") : null);
-            var outcome = monitor is null ? RedfishTaskOutcome.Completed : await FollowAsync(target, monitor, step, MaterielSettings.UpdateMinutes, ct);
+            string? monitor;
+            if (plan.Unfinished is { } unfinished)
+            {
+                if (unfinished.Key != firmware.Key || unfinished.Monitor is null)
+                    throw ApiException.InvalidState(F(Messages.Hardware_UpdateUnfinished, unfinished.Label));
+                monitor = unfinished.Monitor;
+            }
+            else
+            {
+                var body = new Dictionary<string, object> { ["ImageURI"] = entry.ImageUri!, ["Targets"] = items.Select(i => i.Id).ToArray() };
+                monitor = await SendImageAsync(plan, new FirmwareWriting(firmware.Key, Label(firmware, plan.Kind), null), simpleUpdate.Target, body, user, ct);
+            }
+
+            var outcome = RedfishTaskOutcome.Completed;
+            if (monitor is not null)
+            {
+                try
+                {
+                    outcome = await FollowAsync(target, monitor, step, MaterielSettings.UpdateMinutes, ct);
+                }
+                catch (FirmwareTaskFailedException)
+                {
+                    plan.Unfinished = null;
+                    throw;
+                }
+            }
+
+            if (outcome == RedfishTaskOutcome.Running)
+                throw ApiException.InvalidState(F(Messages.Hardware_TaskTimeout, settings.GetInteger(MaterielSettings.UpdateMinutes)));
+            plan.Unfinished = null;
             if (outcome == RedfishTaskOutcome.ResetRequired)
             {
                 pending.Enqueue(monitor!);
@@ -218,9 +259,28 @@ internal sealed class NodeFirmwareSteps(
         }
     }
 
-    private async Task<string?> RestartAsync(RedfishTarget target, RedfishAction? reset, AppUser user, ConcurrentQueue<string> pending, JobStepContext step,
-        Func<CancellationToken, Task<string?>>? refusal, CancellationToken ct)
+    /// <summary>Image sent: noted as unfinished before the request; a refusal of the card (HTTP status) or of the arming veto wrote nothing.</summary>
+    private async Task<string?> SendImageAsync(FirmwarePlan plan, FirmwareWriting writing, string action, object body, AppUser user, CancellationToken ct)
     {
+        plan.Unfinished = writing;
+        try
+        {
+            var reply = await redfish.PostAsync(plan.Target, action, body, user, ct);
+            var monitor = reply.Location?.ToString() ?? (reply.Body is { } posted ? RedfishJson.Text(posted, "@odata.id") : null);
+            plan.Unfinished = writing with { Monitor = monitor };
+            return monitor;
+        }
+        catch (Exception ex) when (ex is ApiException or RedfishException { Status: not null } or RedfishException { CertificateChanged: true })
+        {
+            plan.Unfinished = null;
+            throw;
+        }
+    }
+
+    private async Task<string?> RestartAsync(FirmwarePlan plan, AppUser user, ConcurrentQueue<string> pending, JobStepContext step,
+        Func<CancellationToken, Task<string?>>? refusal, Action? sent, CancellationToken ct)
+    {
+        var (target, reset) = (plan.Target, plan.Reading.Reset);
         if (pending.IsEmpty)
         {
             await step.ReportAsync(Messages.Hardware_NoRestart);
@@ -233,9 +293,22 @@ internal sealed class NodeFirmwareSteps(
         {
             if (reset is null)
                 throw ApiException.InvalidState(F(Messages.Hardware_NoPowerOn, target.Node));
+            if (plan.Unfinished is { } unfinished)
+                throw ApiException.InvalidState(F(Messages.Hardware_UpdateUnfinished, unfinished.Label));
             if (refusal is not null && await refusal(ct) is { } refused)
                 throw ApiException.InvalidState(F(Messages.Hardware_RestartRefused, target.Node, refused));
-            await redfish.PostAsync(target, reset.Target, new Dictionary<string, string> { ["ResetType"] = type }, user, ct);
+            try
+            {
+                await redfish.PostAsync(target, reset.Target, new Dictionary<string, string> { ["ResetType"] = type }, user, ct);
+            }
+            catch (RedfishException ex) when (ex.Status is null)
+            {
+                // No answer: the card may well have taken the order.
+                sent?.Invoke();
+                throw;
+            }
+
+            sent?.Invoke();
             await audit.LogAsync(user, AuditActions.NodeReboot, AuditEntityTypes.Node, target.Node,
                 context with { Detail = AuditDetail.Of(nameof(Messages.AuditText_Firmware_Reset), type, pending.Count) });
             foreach (var monitor in pending)
@@ -257,13 +330,13 @@ internal sealed class NodeFirmwareSteps(
 
     /// <summary>
     ///     Follows a Redfish task at the set interval until it ends, waits for a restart (returned as is except during the
-    ///     restart, where it is awaited) or reaches the maximum duration; task failure: refusal with the card message.
+    ///     restart, where it is awaited) or reaches the maximum duration (returned as "running"); task failure: refusal with the card message.
+    ///     A missed answer does not end the wait: a card often stays silent while it writes, only a changed certificate stops it.
     /// </summary>
     private async Task<RedfishTaskOutcome> FollowAsync(RedfishTarget target, string monitor, JobStepContext step, SettingDefinition limit, CancellationToken ct)
     {
         var restarting = limit == MaterielSettings.RestartMinutes;
-        var minutes = settings.GetInteger(limit);
-        var deadline = time.GetUtcNow().AddMinutes(minutes);
+        var deadline = time.GetUtcNow().AddMinutes(settings.GetInteger(limit));
         while (true)
         {
             RedfishTask? task = null;
@@ -271,10 +344,10 @@ internal sealed class NodeFirmwareSteps(
             {
                 task = RedfishJson.Task(await redfish.GetAsync(target, monitor, ct));
             }
-            catch (RedfishException ex) when (restarting)
+            catch (RedfishException ex) when (restarting || !ex.CertificateChanged)
             {
-                // Host in the middle of a restart: the card may answer badly for a while.
-                logger.LogDebug("Tâche {Monitor} de {Node} illisible pendant le redémarrage : {Message}", monitor, target.Node, ex.Message);
+                // Host in the middle of a restart, or card busy writing: it may answer badly for a while.
+                logger.LogDebug("Tâche {Monitor} de {Node} illisible : {Message}", monitor, target.Node, ex.Message);
             }
 
             if (task is not null)
@@ -284,7 +357,7 @@ internal sealed class NodeFirmwareSteps(
                     case RedfishTaskOutcome.Completed:
                         return RedfishTaskOutcome.Completed;
                     case RedfishTaskOutcome.Failed:
-                        throw ApiException.InvalidState(F(Messages.Hardware_TaskFailed, task.Summary));
+                        throw new FirmwareTaskFailedException(F(Messages.Hardware_TaskFailed, task.Summary));
                     case RedfishTaskOutcome.ResetRequired when !restarting:
                         return RedfishTaskOutcome.ResetRequired;
                 }
@@ -293,11 +366,7 @@ internal sealed class NodeFirmwareSteps(
             }
 
             if (time.GetUtcNow() >= deadline)
-            {
-                if (restarting)
-                    return RedfishTaskOutcome.Running;
-                throw ApiException.InvalidState(F(Messages.Hardware_TaskTimeout, minutes));
-            }
+                return RedfishTaskOutcome.Running;
 
             await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, settings.GetInteger(MaterielSettings.TaskPollSeconds))), time, ct);
         }

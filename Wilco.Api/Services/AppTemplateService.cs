@@ -38,7 +38,11 @@ public interface IAppTemplateService
 
     Task DeleteAsync(long id, AppUser user, CancellationToken ct);
 
-    Task<AppTemplateDto> UploadAsync(long id, string? fileName, Stream content, AppUser user, CancellationToken ct);
+    /// <summary>
+    ///     File of a template sent by the browser. <paramref name="inputs" />: what the rights of the request were computed from, to judge them again
+    ///     once the file has arrived (a transfer may last); null: nobody to judge.
+    /// </summary>
+    Task<AppTemplateDto> UploadAsync(long id, string? fileName, Stream content, AppUser user, AccessInputs? inputs, CancellationToken ct);
 
     /// <summary>Templates the caller can launch somewhere (MCP tool list_app_templates, Tools › App templates).</summary>
     Task<IReadOnlyList<AppTemplateLaunchDto>> LaunchableAsync(AppUser user, CancellationToken ct);
@@ -68,7 +72,8 @@ internal sealed class AppTemplateService(
     IAuditService audit,
     IOptions<WilcoOptions> options,
     TimeProvider time,
-    AppInstallPlans plans) : IAppTemplateService
+    AppInstallPlans plans,
+    IAccessResolver resolver) : IAppTemplateService
 {
     /// <summary>Public path of the single-use link (served by the interface, relayed to the API).</summary>
     public const string LinkPath = "/app-files/";
@@ -105,6 +110,9 @@ internal sealed class AppTemplateService(
         AuditDetail? before = row is null ? null : Describe(row);
         row ??= db.AppTemplates.Add(new AppTemplateDbRow { Key = request.Key, Name = request.Name }).Entity;
         var secrets = Secrets(row);
+        // Secrets kept for what they were typed for: another source or command line, they are typed again.
+        if (row.Id > 0 && !AppTemplateRules.KeepsSecrets((AppSourceKind)row.Source, row.Url, row.SourceCommand, row.InstallCommand, request))
+            secrets.Clear();
         foreach (var name in secrets.Keys.Where(k => request.Parameters.All(p => p.Name != k || p.Type != AppParameterType.Secret)).ToList())
             secrets.Remove(name);
         foreach (var (name, value) in request.Secrets ?? new Dictionary<string, string>())
@@ -113,6 +121,7 @@ internal sealed class AppTemplateService(
                 secrets[name] = encryption.Encrypt(value)!;
         }
 
+        var read = row.Revision;
         var wasFile = row.Id > 0 && row.Source == (int)AppSourceKind.ServerFile;
         row.Key = request.Key;
         row.Name = request.Name.Trim();
@@ -139,7 +148,13 @@ internal sealed class AppTemplateService(
         row.UpdatedBy = user.Email;
         try
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // Saved by somebody else since the read above: only the revision read is replaced.
+            if (id is not null && await db.AppTemplates.Where(t => t.Id == row.Id && t.Revision == read)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.Revision, read + 1), ct) == 0)
+                throw ApiException.InvalidState(Messages.AppTemplate_Stale);
             await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
         {
@@ -164,7 +179,7 @@ internal sealed class AppTemplateService(
         await AuditAsync(user, AuditActions.AppTemplateDelete, row, Describe(row));
     }
 
-    public async Task<AppTemplateDto> UploadAsync(long id, string? fileName, Stream content, AppUser user, CancellationToken ct)
+    public async Task<AppTemplateDto> UploadAsync(long id, string? fileName, Stream content, AppUser user, AccessInputs? inputs, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(content);
         if (string.IsNullOrWhiteSpace(fileName))
@@ -202,11 +217,15 @@ internal sealed class AppTemplateService(
 
             if (size == 0)
                 throw ApiException.Validation(Messages.AppTemplate_FileEmpty);
+            await EnsureStillManagerAsync(inputs, ct);
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             row = (await db.AppTemplates.FromSql($"SELECT * FROM app_templates WHERE id = {id} FOR UPDATE").ToListAsync(ct)).FirstOrDefault()
                   ?? throw ApiException.NotFound(Messages.AppTemplate_NotFound);
             before = Describe(row);
+            // Secrets kept for what they were typed for: another content (or one whose hash is not known), they are typed again.
+            if (row.Source == (int)AppSourceKind.ServerFile && (row.Sha256 ?? row.FileName) is not null && row.Sha256 != sha)
+                row.SecretsJson = "{}";
             row.FileName = AppTemplateRules.SafeFileName(fileName);
             row.FileSize = size;
             // Template with another source (file sent before saving the source change): its hash remains its own.
@@ -229,24 +248,35 @@ internal sealed class AppTemplateService(
         return ToDto(row);
     }
 
+    /// <summary>The rights were read before a transfer that may last: judged again before anything changes.</summary>
+    private async Task EnsureStillManagerAsync(AccessInputs? inputs, CancellationToken ct)
+    {
+        if (inputs is null || AccessRules.Allows((await resolver.ResolveAsync(inputs, ct)).Grants, Capabilities.AppTemplatesManage, ScopeType.All, null))
+            return;
+        throw ApiException.Forbidden(F(Messages.Roles_Error_FunctionDenied,
+            FunctionCatalog.Find(Capabilities.AppTemplatesManage)?.Label ?? Capabilities.AppTemplatesManage, Messages.Roles_Scope_Everything));
+    }
+
     public async Task<IReadOnlyList<AppTemplateLaunchDto>> LaunchableAsync(AppUser user, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var groups = await GroupsOfAsync(db, user, ct);
+        var names = await NamesOfAsync(db, user, ct);
         var manager = access.Allows(Capabilities.AppTemplatesManage);
-        return [.. (await db.AppTemplates.AsNoTracking().OrderBy(t => t.Name).ToListAsync(ct)).Where(t => manager || OpenTo(t, user, groups)).Select(ToLaunch)];
+        return [.. (await db.AppTemplates.AsNoTracking().OrderBy(t => t.Name).ToListAsync(ct)).Where(t => manager || OpenTo(t, names)).Select(ToLaunch)];
     }
 
     public async Task<AppInstallChoicesDto> ChoicesAsync(string datacenterId, int vmId, AppUser user, CancellationToken ct)
     {
         var context = await inventory.FindFreshGuestAsync(datacenterId, vmId, ct);
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var groups = await GroupsOfAsync(db, user, ct);
+        var names = await NamesOfAsync(db, user, ct);
         var (laboVm, own) = await LaboOfAsync(db, context, user, ct);
+        if (Hidden(context, own))
+            throw UnknownGuest(context);
         var manager = access.Allows(Capabilities.AppTemplatesManage);
         var scoped = own || access.Scope(Capabilities.AppInstall).CoversGuest(context.Datacenter.Id, vmId, context.Guest.Pool);
         var open = scoped
-            ? (await db.AppTemplates.AsNoTracking().OrderBy(t => t.Name).ToListAsync(ct)).Where(t => manager || OpenTo(t, user, groups)).ToList()
+            ? (await db.AppTemplates.AsNoTracking().OrderBy(t => t.Name).ToListAsync(ct)).Where(t => manager || OpenTo(t, names)).ToList()
             : [];
         var templates = open.Where(t => AppTemplateRules.AllowsPlace((AppTemplateWhere)t.Where, laboVm, context.Datacenter.Protection)).Select(ToLaunch).ToList();
         var last = await db.AppInstalls.AsNoTracking().Where(i => scoped && i.DatacenterId == context.Datacenter.Id && i.VmId == vmId)
@@ -320,6 +350,8 @@ internal sealed class AppTemplateService(
                     // The summary is a progress message, never returned as a Proxmox task identifier.
                     await step.ReportAsync(await RunStepAsync(step, datacenter.Id, vmId, user, script.Script,
                         $"{prepared.Head} ; {script.Name} : {script.Shown}", prepared.Hidden, signed, script.Download, token));
+                    if (!script.Cleanup)
+                        state.Done.Add(script.Name);
                     return null;
                 }
                 catch when (!script.Cleanup)
@@ -330,22 +362,37 @@ internal sealed class AppTemplateService(
                 finally
                 {
                     if (script.Cleanup)
-                        await FinishAsync(row.Key, datacenter.Id, vmId, prepared.Version, step.JobId, !state.Failed, prepared.LinkHash);
+                        await FinishAsync(row.Key, datacenter.Id, vmId, prepared.Version, step.JobId,
+                            !state.Failed && prepared.Scripts.All(s => s.Cleanup || state.Done.Contains(s.Name)), prepared.LinkHash);
                 }
             }) { Guard = !script.Cleanup, Closing = script.Cleanup, Always = script.Cleanup, Guest = new GuestTarget { DatacenterId = datacenter.Id, VmId = vmId } };
 
-        var job = await jobs.StartAsync(ToolIds.AppInstall, prepared.Title, datacenter, user, [.. prepared.Scripts.Select(Step)], 1, "/tools/app-templates");
-        if (prepared.LinkHash is not null)
+        Task<JobDto> StartAsync() =>
+            jobs.StartAsync(ToolIds.AppInstall, prepared.Title, datacenter, user, [.. prepared.Scripts.Select(Step)], 1, "/tools/app-templates");
+        if (prepared.LinkHash is not { } linkHash)
+            return await StartAsync();
+
+        // The link first: the VM may ask for the file as soon as the job starts.
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        db.AppFileLinks.Add(new AppFileLinkDbRow
         {
-            await using var db = await contexts.CreateDbContextAsync(ct);
-            db.AppFileLinks.Add(new AppFileLinkDbRow
-            {
-                TokenHash = prepared.LinkHash, TemplateId = row.Id, DatacenterId = datacenter.Id, VmId = vmId, JobId = job.Id,
-                ExpiresAt = time.GetUtcNow().AddMinutes(settings.GetInteger(AppTemplateSettings.LinkMinutes))
-            });
-            await db.SaveChangesAsync(ct);
+            TokenHash = linkHash, TemplateId = row.Id, DatacenterId = datacenter.Id, VmId = vmId,
+            ExpiresAt = time.GetUtcNow().AddMinutes(settings.GetInteger(AppTemplateSettings.LinkMinutes))
+        });
+        await db.SaveChangesAsync(ct);
+        var link = db.AppFileLinks.Where(l => l.TokenHash == linkHash);
+        JobDto job;
+        try
+        {
+            job = await StartAsync();
+        }
+        catch
+        {
+            await link.ExecuteDeleteAsync(CancellationToken.None);
+            throw;
         }
 
+        await link.ExecuteUpdateAsync(s => s.SetProperty(l => l.JobId, job.Id), CancellationToken.None);
         return job;
     }
 
@@ -368,12 +415,14 @@ internal sealed class AppTemplateService(
         var row = await db.AppTemplates.AsNoTracking().FirstOrDefaultAsync(t => t.Key == template, ct);
         var label = row?.Name ?? template;
 
+        var (laboVm, own) = await LaboOfAsync(db, context, user, ct);
+        if (Hidden(context, own))
+            throw await RefuseAsync(UnknownGuest(context));
         if (row is null)
             throw await RefuseAsync(ApiException.NotFound(Messages.AppTemplate_NotFound));
-        var groups = await GroupsOfAsync(db, user, ct);
-        if (!access.Allows(Capabilities.AppTemplatesManage) && !OpenTo(row, user, groups))
+        var names = await NamesOfAsync(db, user, ct);
+        if (!access.Allows(Capabilities.AppTemplatesManage) && !OpenTo(row, names))
             throw await RefuseAsync(ApiException.Forbidden(F(Messages.AppInstall_NotOpen, row.Name)));
-        var (laboVm, own) = await LaboOfAsync(db, context, user, ct);
         if (!AppTemplateRules.AllowsPlace((AppTemplateWhere)row.Where, laboVm, datacenter.Protection))
             throw await RefuseAsync(ApiException.Forbidden(F(Messages.AppInstall_NotHere, row.Name, WhereLabel((AppTemplateWhere)row.Where))));
         if (!own && !access.Scope(Capabilities.AppInstall).CoversGuest(datacenter.Id, vmId, guest.Pool))
@@ -414,7 +463,8 @@ internal sealed class AppTemplateService(
         if (new[] { row.InstallCommand, source == AppSourceKind.Command ? row.SourceCommand : null }
                 .Select(l => AppTemplateRules.Placeholders(l).Problem).FirstOrDefault(p => p is not null) is { } shape)
             throw await refuse(ApiException.Validation(shape));
-        if (source == AppSourceKind.ServerFile && (row.FileName is null || !File.Exists(FilePath(row.Id))))
+        // Without its fingerprint, the VM would install the file without any check: to send again.
+        if (source == AppSourceKind.ServerFile && (row.FileName is null || !AppTemplateRules.IsSha256(row.Sha256) || !File.Exists(FilePath(row.Id))))
             throw await refuse(ApiException.Validation(Messages.AppTemplate_FileMissing));
         var root = publicAddress.Url?.TrimEnd('/');
         if (source == AppSourceKind.ServerFile && string.IsNullOrEmpty(root))
@@ -426,9 +476,10 @@ internal sealed class AppTemplateService(
         var work = AppTemplateRules.NewWorkId();
         var hidden = secrets.Values.ToList();
         var version = AppTemplateRules.VersionOf(values, row.Revision);
+        var secretNames = parameters.Where(p => p.Type == AppParameterType.Secret).Select(p => p.Name).ToList();
         var fileName = source == AppSourceKind.ServerFile
             ? AppTemplateRules.SafeFileName(row.FileName)
-            : AppTemplateRules.UrlFileName(row.Url, values, parameters.Where(p => p.Type == AppParameterType.Secret).Select(p => p.Name));
+            : AppTemplateRules.UrlFileName(row.Url, values, secretNames);
         var withFile = new Dictionary<string, string>(values, StringComparer.Ordinal) { [AppTemplateRules.FileParameter] = fileName };
         var http = settings.GetBoolean(AppTemplateSettings.HttpAllowed);
         string? linkHash = null;
@@ -437,7 +488,10 @@ internal sealed class AppTemplateService(
         switch (source)
         {
             case AppSourceKind.Url:
-                sourceScript = AppTemplateRules.DownloadScript(work, AppTemplateRules.RenderUrl(row.Url, values), fileName, row.Sha256, http);
+                var address = AppTemplateRules.RenderUrl(row.Url, values);
+                sourceScript = AppTemplateRules.UrlHasSecret(row.Url, values, secretNames)
+                    ? AppTemplateRules.DownloadScriptOfSecret(work, address, fileName, row.Sha256, http)
+                    : AppTemplateRules.DownloadScript(work, address, fileName, row.Sha256, http);
                 sourceShown = sourceScript;
                 break;
             case AppSourceKind.ServerFile:
@@ -542,8 +596,41 @@ internal sealed class AppTemplateService(
         return row?.FileName is null || path is null || !File.Exists(path) ? null : new AppFileDownload(path, row.FileName, new FileInfo(path).Length);
     }
 
-    private static async Task<IReadOnlyList<string>> GroupsOfAsync(WilcoDbContext db, AppUser user, CancellationToken ct) =>
-        await db.GroupMembers.AsNoTracking().Where(m => m.UserId == user.Id).Select(m => m.GroupId).ToListAsync(ct);
+    /// <summary>What "Who" may hold to mean this person: the screen takes what is typed, so a sign-in name or the name of a group, not only identifiers.</summary>
+    private sealed record PersonNames(IReadOnlyList<string> Own, IReadOnlyList<string> Groups);
+
+    /// <summary>
+    ///     Only a local account is in the groups of the Permissions page, and the database keeps it without "user:". The sign-in name of an outside
+    ///     person comes from their provider, which may let them choose it: that of a group, or the name or address of a local account of here, is never theirs.
+    /// </summary>
+    private static async Task<PersonNames> NamesOfAsync(WilcoDbContext db, AppUser user, CancellationToken ct)
+    {
+        if (AccountRules.LocalId(user.Id) is not { } id)
+        {
+            // Compared here like OpenTo does: the database does not fold case the same way.
+            var here = (await db.Groups.AsNoTracking().Select(g => new { g.Id, g.Name }).ToListAsync(ct)).SelectMany(g => new[] { g.Id, g.Name }).ToList();
+            foreach (var account in await db.Users.AsNoTracking().Select(u => new { u.Id, u.Login, u.Email }).ToListAsync(ct))
+                here.AddRange([AccountRules.LocalPrefix + account.Id, account.Login, account.Email?.Trim() ?? ""]);
+            var taken = user.Email.Length == 0 || here.Contains(user.Email, StringComparer.OrdinalIgnoreCase);
+            return new PersonNames(taken ? [user.Id] : [user.Id, user.Email], []);
+        }
+
+        List<string> own = [user.Id, .. await db.Users.AsNoTracking().Where(u => u.Id == id).Select(u => u.Login).ToListAsync(ct)];
+        var groups = await (from member in db.GroupMembers.AsNoTracking()
+            join g in db.Groups.AsNoTracking() on member.GroupId equals g.Id
+            where member.UserId == id
+            select new { g.Id, g.Name }).ToListAsync(ct);
+        return new PersonNames(own, [.. groups.SelectMany(g => new[] { g.Id, g.Name })]);
+    }
+
+    /// <summary>The person neither sees this VM nor may install on it, and it is not one of their lab: its number must look free.</summary>
+    private bool Hidden(GuestContext context, bool own) =>
+        !own && !access.Scope(Capabilities.AppInstall).CoversGuest(context.Datacenter.Id, context.Guest.VmId, context.Guest.Pool)
+             && !access.Scope(Capabilities.Infrastructure).CoversGuest(context.Datacenter.Id, context.Guest.VmId, context.Guest.Pool);
+
+    /// <summary>The very answer of a VM that does not exist (<see cref="IInventoryService.FindFreshGuestAsync" />).</summary>
+    private static ApiException UnknownGuest(GuestContext context) =>
+        ApiException.NotFound(F(Messages.Error_Guest_NotFound, context.Guest.VmId, context.Datacenter.Name));
 
     /// <summary>
     ///     VM of a Lab environment? And one of its own? As for the Lab, the VMID and the name: a VMID taken over by another VM
@@ -561,9 +648,8 @@ internal sealed class AppTemplateService(
         return (owners.Count > 0, owners.Contains(user.Id, StringComparer.Ordinal));
     }
 
-    private static bool OpenTo(AppTemplateDbRow row, AppUser user, IReadOnlyList<string> groups) =>
-        AppTemplateRules.OpenTo(row.Everyone, List(row.UsersJson), List(row.GroupsJson), user.Id, groups)
-        || (user.Email.Length > 0 && List(row.UsersJson).Contains(user.Email, StringComparer.OrdinalIgnoreCase));
+    private static bool OpenTo(AppTemplateDbRow row, PersonNames names) =>
+        AppTemplateRules.OpenTo(row.Everyone, List(row.UsersJson), List(row.GroupsJson), names.Own, names.Groups);
 
     private static string WhereLabel(AppTemplateWhere where) => where switch
     {
@@ -578,7 +664,7 @@ internal sealed class AppTemplateService(
     /// <summary>Audit text of a template: lines, source, hash, parameters, who and where; never a secret.</summary>
     private static AuditDetail Describe(AppTemplateDbRow row) =>
         AuditDetail.Of(nameof(Messages.AppTemplate_Audit_Detail), row.Name, row.Key, row.Revision, (AppSourceKind)row.Source,
-            row.Source == (int)AppSourceKind.Command ? row.SourceCommand : row.Source == (int)AppSourceKind.Url ? row.Url : row.FileName, row.Sha256 ?? "-",
+            row.Source == (int)AppSourceKind.Command ? row.SourceCommand : row.Source == (int)AppSourceKind.Url ? TextRules.ShownAddress(row.Url) : row.FileName, row.Sha256 ?? "-",
             row.InstallCommand, string.Join(", ", Parameters(row).Select(p => $"{p.Name}:{p.Type}")),
             row.Everyone ? "*" : string.Join(", ", List(row.GroupsJson).Concat(List(row.UsersJson))), (AppTemplateWhere)row.Where);
 
@@ -614,8 +700,40 @@ internal sealed class AppTemplateService(
         Where = (AppTemplateWhere)row.Where, Revision = row.Revision
     };
 
+    /// <summary>Temporary files of the uploads cut by the previous stop of the program (<see cref="AppUploadLeftovers" />, before any request).</summary>
+    internal void RemoveCutUploads()
+    {
+        if (!Directory.Exists(Folder))
+            return;
+        foreach (var part in Directory.EnumerateFiles(Folder, "*.part"))
+            File.Delete(part);
+    }
+
     private sealed class InstallState
     {
         public bool Failed { get; set; }
+
+        /// <summary>Steps carried out: a job stopped between two of them has installed nothing.</summary>
+        public HashSet<string> Done { get; } = new(StringComparer.Ordinal);
     }
+}
+
+/// <summary>At startup, removes what an upload cut by a stop left on disk; a file that cannot be removed is only logged.</summary>
+internal sealed class AppUploadLeftovers(AppTemplateService templates, ILogger<AppUploadLeftovers> logger) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            templates.RemoveCutUploads();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Envois de fichiers interrompus : fichiers temporaires non supprimés");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

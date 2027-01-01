@@ -6,6 +6,7 @@ using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Wilco.Api.Data;
+using Wilco.Api.Services;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -110,6 +111,68 @@ public sealed class ObjectGroupsIntegrationTests
         var access = await AccessAsync(user.Id);
 
         Assert.That(access.Grants.Where(g => g.ScopeType == ScopeType.Pool).Select(g => g.ScopeId).Distinct(), Is.EqualTo(new[] { AccessRules.PoolScopeId(_Dc.Id, "s-two") }));
+    }
+
+    [Test]
+    public async Task Rights_WhenTheVmEnds_ShouldNotGoToTheNextVmOfItsNumber()
+    {
+        // First reading of the inventory done: nothing in the background judges the number of the test.
+        await GetAsync<DashboardDto>($"/api/dashboard?datacenterId={_Dc.Id}&refresh=true");
+        await _Factory.Services.GetRequiredService<GuestLives>().EndedAsync(_Dc.Id, -1);
+        var vm = AccessRules.VmScopeId(_Dc.Id, 987_654);
+        var name = Unique("ended");
+        var group = await CreateAsync(name, Member(ObjectMemberType.Vm, vm));
+        var user = await CreateUserAsync(Unique("vera"));
+        await GrantAsync(user.Id, Profiles.LectureInfra, group.Id);
+        await AddVmRightAsync(user.Id, vm);
+        var before = await AccessAsync(user.Id);
+
+        await _Factory.Services.GetRequiredService<GuestLives>().EndedAsync(_Dc.Id, 987_654);
+        var after = await AccessAsync(user.Id);
+        var left = await GetAsync<ObjectGroupDto>($"{Base}/groups/{group.Id}");
+        // The group is still saved with its suspended member, and the permission given again counts.
+        await SendAsync<ObjectGroupDto>(HttpMethod.Put, $"{Base}/groups/{group.Id}", Request(name, [.. left.Members]));
+        var added = await _Admin.PutAsJsonAsync($"{Base}/groups/{group.Id}", Request(name, [.. left.Members, Member(ObjectMemberType.Vm, "~" + _Dc.Id + "/1")]));
+        await AddVmRightAsync(user.Id, vm);
+        var again = await AccessAsync(user.Id);
+        await using var db = await DbAsync();
+        var labels = await db.RoleAssignments.Where(a => a.PrincipalId == user.Id && a.ScopeType == ScopeType.Vm).OrderBy(a => a.Id).Select(a => a.ScopeLabel).ToListAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CanRead(before), Is.True);
+            Assert.That(CanRead(after), Is.False, "neither by the role nor by the group");
+            Assert.That(left.Members.Single().Label, Does.StartWith("987654 (").And.EndWith(")"), "still there, said suspended");
+            Assert.That(added.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "nobody adds a suspended member");
+            Assert.That(CanRead(again), Is.True);
+            Assert.That(labels, Has.Count.EqualTo(2));
+            Assert.That(labels[0], Does.StartWith("web ("));
+        });
+
+        bool CanRead(EffectiveAccessDto access) => AccessRules.Allows(access.Grants, Capabilities.Infrastructure, ScopeType.Vm, vm, _Dc.Id);
+    }
+
+    [Test]
+    public async Task Rights_WhenThePoolIsDeleted_ShouldNotGoToTheNextPoolOfItsName()
+    {
+        var pool = Unique("p");
+        var scope = AccessRules.PoolScopeId(_Dc.Id, pool);
+        var url = $"/api/datacenters/{_Dc.Id}/pools";
+        await SendAsync<ResourcePoolsDto>(HttpMethod.Post, url, new PoolRequest { Id = pool });
+        var group = await CreateAsync(Unique("pooled"), Member(ObjectMemberType.Pool, scope));
+        var user = await CreateUserAsync(Unique("paul"));
+        await GrantAsync(user.Id, Profiles.LectureInfra, group.Id);
+        var before = await AccessAsync(user.Id);
+
+        await SendAsync<ResourcePoolsDto>(HttpMethod.Delete, $"{url}/{pool}?confirm={pool}", null);
+        await SendAsync<ResourcePoolsDto>(HttpMethod.Post, url, new PoolRequest { Id = pool });
+        var after = await AccessAsync(user.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before.Grants.Any(g => g.ScopeId == scope), Is.True);
+            Assert.That(after.Grants.Any(g => g.ScopeId == scope), Is.False);
+        });
     }
 
     [Test]
@@ -590,6 +653,19 @@ public sealed class ObjectGroupsIntegrationTests
         {
             PrincipalType = PrincipalType.User, PrincipalId = userId, Profile = profile, ScopeType = ScopeType.Group, ScopeId = groupId
         });
+
+    /// <summary>Role given directly on a VM (row written directly: the API only gives on groups).</summary>
+    private async Task AddVmRightAsync(string userId, string vm)
+    {
+        await using var db = await DbAsync();
+        db.RoleAssignments.Add(new RoleAssignmentRow
+        {
+            PrincipalType = PrincipalType.User, PrincipalId = userId, Profile = Profiles.LectureInfra, ScopeType = ScopeType.Vm, ScopeId = vm, ScopeLabel = "web",
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        _Factory.Services.GetRequiredService<IAccessResolver>().Invalidate();
+    }
 
     private Task<EffectiveAccessDto> AccessAsync(string userId) => GetAsync<EffectiveAccessDto>($"/api/rights/access/user:{userId}");
 

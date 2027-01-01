@@ -2,9 +2,13 @@
 
 @*
     Generated key of a PBS storage, shown only once in the add window: download, copy, and the
-    "I saved this key" box which enables "Finish". {app} does not keep it: once closed, it cannot be read again.
+    "I saved this key" box which enables "Finish". Once closed, it cannot be read again.
 *@
 <div class="pko">
+    @if (Warning is { Length: > 0 } warning)
+    {
+        <div class="pko-warn" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span>@warning</span></div>
+    }
     <div class="pko-ok"><i class="bi bi-check-circle" aria-hidden="true"></i> @T("Stockage {0} ajouté, chiffrement actif.", Storage)</div>
     <div class="pko-warn" role="alert">
         <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
@@ -38,6 +42,10 @@
 
 @code {
     private bool _Copied;
+
+    /// <summary>Storage added, but what follows did not start: why.</summary>
+    [Parameter]
+    public string? Warning { get; set; }
 
     /// <summary>Name of the added storage.</summary>
     [Parameter, EditorRequired]

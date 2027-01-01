@@ -206,7 +206,7 @@ public static partial class RegleConnexionEntra
         var roles = (principalGraph?["appRoles"] as JsonArray ?? []).OfType<JsonObject>().ToList();
         return
         [
-            .. voulues.Select(v => roles.FirstOrDefault(r => string.Equals(r["value"]?.GetValue<string>(), v, StringComparison.Ordinal))?["id"]?.GetValue<string>())
+            .. voulues.Select(v => roles.FirstOrDefault(r => string.Equals(Texte(r["value"]), v, StringComparison.Ordinal)) is { } role ? Texte(role["id"]) : null)
                 .OfType<string>()
         ];
     }
@@ -216,8 +216,8 @@ public static partial class RegleConnexionEntra
     {
         ArgumentNullException.ThrowIfNull(voulus);
         var accordes = (attributions?["value"] as JsonArray ?? []).OfType<JsonObject>()
-            .Where(a => string.Equals(a["resourceId"]?.GetValue<string>(), principalGraph, StringComparison.OrdinalIgnoreCase))
-            .Select(a => a["appRoleId"]?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Where(a => string.Equals(Texte(a["resourceId"]), principalGraph, StringComparison.OrdinalIgnoreCase))
+            .Select(a => Texte(a["appRoleId"])).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         return [.. voulus.Where(v => !accordes.Contains(v))];
     }
 
@@ -360,9 +360,14 @@ public static partial class RegleConnexionEntra
     {
         var org = (organisations?["value"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault();
         var domaines = (org?["verifiedDomains"] as JsonArray ?? []).OfType<JsonObject>().ToList();
-        var initial = domaines.FirstOrDefault(d => d["isInitial"]?.GetValue<bool>() == true) ?? domaines.FirstOrDefault(d => d["isDefault"]?.GetValue<bool>() == true);
-        return (org?["id"]?.GetValue<string>(), initial?["name"]?.GetValue<string>());
+        var initial = domaines.FirstOrDefault(d => Vrai(d["isInitial"])) ?? domaines.FirstOrDefault(d => Vrai(d["isDefault"]));
+        return (Texte(org?["id"]), Texte(initial?["name"]));
     }
+
+    /// <summary>Text of an answer of Microsoft; null if it is absent or of another type.</summary>
+    internal static string? Texte(JsonNode? noeud) => noeud?.GetValueKind() == JsonValueKind.String ? noeud.GetValue<string>() : null;
+
+    private static bool Vrai(JsonNode? noeud) => noeud?.GetValueKind() == JsonValueKind.True;
 }
 
 /// <summary>wilco public address unusable for Entra ID.</summary>

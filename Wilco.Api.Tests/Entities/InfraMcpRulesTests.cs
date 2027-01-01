@@ -365,12 +365,14 @@ public sealed class InfraMcpRulesTests
             var options = new NewVmOptionsDto
             {
                 ContainerTemplates = [new NewLxcTemplateDto("pve1", "local:vztmpl/debian-12.tar.zst", "debian-12.tar.zst", 1)],
-                Appliances = [new NewLxcApplianceDto("alpine-3.20.tar.zst", "Alpine 3.20")]
+                Appliances = [new NewLxcApplianceDto("alpine-3.20.tar.zst", "Alpine 3.20")],
+                Bridges = [new NewVmBridgeDto("pve1", "vmbr0")]
             };
             var text = InfraMcpRules.NewVmOptions(options);
             Assert.Multiple(() =>
             {
                 Assert.That(text, Does.Contain("local:vztmpl/debian-12.tar.zst@pve1"));
+                Assert.That(text, Does.Contain("Ponts : vmbr0@pve1"));
                 Assert.That(text, Does.Contain("alpine-3.20.tar.zst (Alpine 3.20)"));
             });
         }

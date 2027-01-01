@@ -211,7 +211,25 @@ public sealed partial class SettingsPage
             var failed = new List<(SettingDto Setting, string Draft, ErrorDetail? Error)>();
             foreach (var (setting, draft) in queue)
             {
-                var response = _PilotageOnly ? await _Api.SavePilotageSettingAsync(setting.Key, draft, setting.Value) : await _Api.SaveSettingAsync(setting.Key, draft, setting.Value);
+                PasskeyResponseRequest? signature = null;
+                if (TurnsOffPasskeyArming(setting, draft))
+                {
+                    // Not signed: said at once, not retried with the others (the browser would ask for the passkey again); the draft stays in the bar.
+                    (signature, var unsigned) = await PasskeyBrowser.SignArmingOffAsync(_Api, _Js);
+                    if (signature is null)
+                    {
+                        _Toasts.ShowError(unsigned, T("« {0} » non enregistré.", setting.Label));
+                        continue;
+                    }
+                }
+
+                // Refused: nothing is sent, the draft stays in the bar.
+                if (TurnsOnPasskeyArming(setting, draft) && !await ConfirmPasskeyArmingAsync())
+                    continue;
+
+                var response = _PilotageOnly
+                    ? await _Api.SavePilotageSettingAsync(setting.Key, draft, setting.Value)
+                    : await _Api.SaveSettingAsync(setting.Key, draft, setting.Value, signature);
                 if (response.Success && response.Data is not null)
                 {
                     Replace(response.Data);
@@ -247,7 +265,7 @@ public sealed partial class SettingsPage
             return;
 
         _Saving = true;
-        var response = _PilotageOnly ? await _Api.ResetPilotageSettingAsync(setting.Key) : await _Api.ResetSettingAsync(setting.Key);
+        var response = await SendResetAsync(setting);
         _Saving = false;
         if (response.Success && response.Data is not null)
         {
@@ -256,6 +274,31 @@ public sealed partial class SettingsPage
         else
             _Toasts.ShowError(response.Error, T("Réinitialisation impossible."));
     }
+
+    /// <summary>Back to the default; production arming by passkey: saved off (its default) with the signature of an administrator passkey.</summary>
+    private async Task<ApiResponse<SettingDto>> SendResetAsync(SettingDto setting)
+    {
+        if (_PilotageOnly)
+            return await _Api.ResetPilotageSettingAsync(setting.Key);
+        if (!TurnsOffPasskeyArming(setting, setting.Default))
+            return await _Api.ResetSettingAsync(setting.Key);
+        var (signature, unsigned) = await PasskeyBrowser.SignArmingOffAsync(_Api, _Js);
+        return signature is null
+            ? new ApiResponse<SettingDto> { Error = unsigned }
+            : await _Api.SaveSettingAsync(setting.Key, setting.Default, setting.Value, signature);
+    }
+
+    /// <summary>Production arming by passkey, on until now, would be off with this value: the API requires a signature.</summary>
+    private static bool TurnsOffPasskeyArming(SettingDto setting, string value) =>
+        setting.Key == ZoneSettings.ProductionPasskey.Key && SettingRules.AsBoolean(setting.Value) && !SettingRules.AsBoolean(value);
+
+    private static bool TurnsOnPasskeyArming(SettingDto setting, string value) =>
+        setting.Key == ZoneSettings.ProductionPasskey.Key && !SettingRules.AsBoolean(setting.Value) && SettingRules.AsBoolean(value);
+
+    /// <summary>Says what happens to the schedules already approved; without any (or if they cannot be read), nothing is asked.</summary>
+    private async Task<bool> ConfirmPasskeyArmingAsync() =>
+        (await _Api.ProductionPasskeySchedulesAsync()).Data is not { } schedules || SettingsPageRules.PasskeySchedules(schedules) is not { } message
+        || await _Dialogs.ConfirmAsync(T("Armer la production par passkey ?"), message, T("Enregistrer"));
 
     private MailTemplateDialog? _MailTemplate;
 

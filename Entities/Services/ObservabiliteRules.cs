@@ -76,15 +76,11 @@ public static class ObservabiliteRules
     };
 
     /// <summary>
-    ///     Address of the metrics page to scrape, from the address of the call: "https://host[:port]/metrics". <c>null</c> if the host is
-    ///     empty.
+    ///     Address of the metrics page to scrape, from the address of the API as the interface calls it ("http://api:8080/api" →
+    ///     "http://api:8080/metrics"): the interface does not serve this page. <c>null</c> without an address.
     /// </summary>
-    public static string? MetricsUrl(string? scheme, string? host)
-    {
-        if (string.IsNullOrWhiteSpace(host))
-            return null;
-        return string.Create(CultureInfo.InvariantCulture, $"{(scheme is "http" ? "http" : "https")}://{host.Trim()}/metrics");
-    }
+    public static string? MetricsUrl(string? apiBaseUrl) =>
+        Uri.TryCreate(apiBaseUrl?.Trim(), UriKind.Absolute, out var api) && api.Scheme is "http" or "https" ? $"{api.Scheme}://{api.Authority}/metrics" : null;
 
     /// <summary><c>scrape_configs</c> block ready to paste, with the address; the token stays in a file (never written here).</summary>
     public static string ScrapeBlock(string metricsUrl)

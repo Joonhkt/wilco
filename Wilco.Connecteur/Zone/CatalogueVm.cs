@@ -121,7 +121,8 @@ public static partial class CatalogueVm
     /// <summary>
     ///     Write of a restore (null: outside the catalog). The backup is that of the original VM (the number of the volume is read here, never
     ///     taken on trust); in place, the targeted number is the original and <c>force</c> is sent; as a copy, the number is another one, <c>force</c>
-    ///     is never sent (Proxmox then refuses to overwrite an existing VM), the name and pool of the copy are bounded.
+    ///     is never sent (Proxmox then refuses to overwrite an existing VM), the name and pool of the copy are bounded, and it does not
+    ///     start with its node (it has the addresses of the original).
     /// </summary>
     private static ProxmoxWrite? Restauration(Geste geste, string noeud)
     {
@@ -147,6 +148,7 @@ public static partial class CatalogueVm
         {
             form.Add(new("name", nom));
             form.Add(new("pool", pool));
+            form.Add(new("onboot", "0"));
             if (demarrer == "1")
                 form.Add(new("start", "1"));
         }
@@ -251,6 +253,24 @@ public static partial class CatalogueVm
             return null;
         }
     }
+
+    /// <summary>Request of the agent that runs a command, after the guest in a path.</summary>
+    internal const string CheminAgentExec = "agent/exec";
+
+    /// <summary>
+    ///     Request of the order that cleans a VM before it becomes a template (<see cref="ReadyTemplateRules.CleanCommand" />, this exact text, under the
+    ///     action that makes a template), as the agent of the VM gets it; null for any other order. Without any input: it is judged like a write, not like a
+    ///     free-form command.
+    /// </summary>
+    public static ProxmoxWrite? Nettoyage(Ordre ordre) =>
+        ordre.Corps is CommandeNoeud { Arguments: [var argument] } commande && Catalogue.Commande(commande) == NodeSshCommand.GuestRun
+        && Passkeys.PorteePasskey.GesteDe(ordre) == ModelePret && CommandeLibre(argument) == ReadyTemplateRules.CleanCommand
+        && GuestCommandRules.GuestOf(argument) is { } vm && vm.StartsWith("qemu/", StringComparison.Ordinal)
+            ? new ProxmoxWrite(HttpMethod.Post, $"nodes/{commande.Noeud}/{vm}/{CheminAgentExec}", null)
+            : null;
+
+    /// <summary>"Ready template".</summary>
+    private const string ModelePret = "1471";
 
     /// <summary>
     ///     True if the command is the fixed reading of "Last errors" (<see cref="GuestErrorsRules" />, a catalog action with no input):

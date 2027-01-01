@@ -124,6 +124,12 @@ public sealed record GroupUpsertRequest
 public sealed record GroupMembersRequest
 {
     public IReadOnlyList<string> UserIds { get; init; } = [];
+
+    /// <summary>
+    ///     Members shown when the list was edited: only the differences are applied to the current members (nobody who came or left meanwhile is
+    ///     touched). Null: the list replaces the members.
+    /// </summary>
+    public IReadOnlyList<string>? SeenUserIds { get; init; }
 }
 
 /// <summary>A profile given to a person or a group, on a scope.</summary>
@@ -210,6 +216,12 @@ public sealed record EffectiveAccessDto
     /// </summary>
     public long PasswordStamp { get; init; }
 
+    /// <summary>
+    ///     Last sign-out of the person (Unix milliseconds, null: none): the sessions opened before are closed, even after a restart of the
+    ///     interface. Given only by "my rights" (api/me/access).
+    /// </summary>
+    public long? LoggedOutAt { get; init; }
+
     /// <summary>Local account without a verified mail address: a banner invites the person to verify it in My account.</summary>
     public bool MailToVerify { get; init; }
 
@@ -231,6 +243,16 @@ public sealed record LocalLoginEvent
     public string Login { get; init; } = "";
     public string? Ip { get; init; }
     public LocalLoginOutcome Outcome { get; init; }
+}
+
+/// <summary>Sign-out of a person as seen by the interface: their sessions opened before this instant are closed.</summary>
+public sealed record SignOutEvent
+{
+    /// <summary>Sign-in identifier of the session ("sub" of its tokens).</summary>
+    public string Subject { get; init; } = "";
+
+    /// <summary>Instant of the sign-out (Unix milliseconds, clock of the interface, like the sign-in time of the cookie).</summary>
+    public long AtMilliseconds { get; init; }
 }
 
 /// <summary>Verification of a local account by the interface, at sign-in time.</summary>

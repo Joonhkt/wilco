@@ -69,7 +69,7 @@ Vous n'avez pas à connaître ces outils : Claude choisit le bon. Ces tableaux s
 | `get_guest` | Fiche d'une VM : état, ressources, réseau, IP, sauvegarde programmée, config en attente, OS et fin de support, puis six [lignes de détail](#fiche-vm). |
 | `get_health` | Points à voir de la [Santé](sante.md), chacun avec sa référence (`target`, `check`, `subject`) et « geste possible » quand il en a un. |
 | `diagnose_health_point` | Diagnostic d'un point : cause, geste proposé, cible, et s'il est réalisable maintenant. |
-| `fix_health_point` | Applique le geste proposé par le diagnostic, jamais un autre, avec les droits de la page Santé : armement, la demande nomme le point, la cible et le geste. |
+| `fix_health_point` | Applique le geste proposé par le diagnostic, jamais un autre, avec les droits de la page Santé : armement, la demande nomme le point, la cible et le geste. Quand le geste porte sur une liste ou un choix, le diagnostic donne un `previewId`, à redonner. |
 | `list_tasks` · `list_guest_tasks` | Tâches récentes, ou celles d'une VM (UPID et n° de l'opération). |
 | `get_task_log` | Journal d'une tâche (UPID) : état, code de fin, dernières lignes. |
 | `wait_task` | Attend la fin d'une tâche (UPID rendu par une action), puis rend son état et la fin du journal. L'attente est limitée par le réglage « Attente d'une tâche par Claude ». |
@@ -106,7 +106,7 @@ Vous n'avez pas à connaître ces outils : Claude choisit le bon. Ces tableaux s
 | `list_docker_containers` | Conteneurs d'un hôte Docker : nom, image, état, date de l'image ; tri `name` ou `image-date`. |
 | `set_guest_network` | Changer une carte réseau : pont, VLAN, et pour un conteneur IP et passerelle ; l'IP d'une VM se règle dans la VM. |
 | `why_hidden` | Dit pourquoi un outil est caché ou refusé : clé resserrée ou en lecture, droit Commandes, droit du domaine, ou fonction de la personne de la clé. |
-| `create_vm` · `clone_guest` · `migrate_guest` · `relocate_guest` · `delete_guest` | Créer (avec pool et tags), cloner, migrer, déménager vers un autre datacenter, supprimer (nom tapé). |
+| `create_vm` · `clone_guest` · `migrate_guest` · `relocate_guest` · `delete_guest` | Créer (avec pool et tags, sur un VNet ou un pont), cloner, migrer, déménager vers un autre datacenter, supprimer (nom tapé). |
 | `create_container` | Créer un conteneur LXC non privilégié, comme la fenêtre Nouveau LXC : modèle présent ou du dépôt, réseau (VNet ou pont), mot de passe root ou clés SSH, jamais journalisés. |
 
 - Chaque geste répond en une ligne, avec la tâche Proxmox et le [n° de l'opération](numeros.md) pour le suivre. Il est tracé sous le n° du même geste à l'écran, avec le n° de la clé.
@@ -119,6 +119,7 @@ Vous n'avez pas à connaître ces outils : Claude choisit le bon. Ces tableaux s
 
 - Il faut être Admin infra, et avoir coché exprès le droit **Commandes dans une VM ou un CT** de la clé. « Écriture de tout » et « Tous mes droits » ne le comprennent jamais.
 - L'armement est demandé. Si « Armement de la prod par passkey » est activé, l'outil est refusé : chaque commande se signe alors dans l'interface.
+- L'accord porte sur **cette commande-là** : la demande affiche son texte exact et son empreinte. Il sert une seule fois. Une autre commande, ou la même une seconde fois, redemande un accord.
 - La durée, la longueur de la commande et la taille de la sortie sont limitées (Paramètres › Opérations).
 - La commande, son code, sa durée et sa sortie vont à l'audit, et **les secrets n'y sont pas masqués**.
 
@@ -168,35 +169,45 @@ Claude suit les mêmes règles que l'écran ([Sécurité](securite.md)). Sur un 
 
 ### En production {#armement-production}
 
-1. Au premier appel, Claude ne fait **rien**. Il vous donne un lien vers la demande d'armement, qui nomme le geste et la VM. Elle arrive aussi en notification, avec **Voir la demande**.
-2. Une personne dont l'armement couvre toutes les VM de la demande clique **Autoriser** ou **Refuser**. Pour créer ou recevoir une VM, il faut couvrir le datacenter entier. Pour les autres personnes, la demande est introuvable.
-3. Claude rappelle l'outil, qui agit sous cet accord seul, 15 minutes par défaut. Sans réponse en 10 minutes, la demande tombe.
+1. Au premier appel, Claude ne fait **rien**. Il vous donne un lien vers la demande d'armement, qui montre le geste, la VM et l'appel exact : l'outil et toutes ses valeurs, sauf les secrets (•••). Elle arrive aussi en notification, avec **Voir la demande**.
+2. Une personne dont l'armement couvre toutes les VM de la demande clique **Autoriser** ou **Refuser**. Si une VM de la demande a changé depuis, rien n'est accordé. Pour créer ou recevoir une VM, il faut couvrir le datacenter entier. Pour les autres personnes, la demande est introuvable.
+3. Claude rappelle l'outil avec les mêmes valeurs. L'accord sert **une seule fois**, dans les 15 minutes par défaut. Un appel différent, ou le même une seconde fois, redemande un accord. Sans réponse en 10 minutes, la demande tombe.
+
+- Certains gestes n'écrivent que dans {app}, et l'écran ne les arme pas. Une clé demande quand même l'accord d'une personne : changer la connexion d'un datacenter ou d'un PBS de production ou le retirer, supprimer la clé SSH de maintenance, cocher d'office une clé d'équipe, déployer un client, interrompre un job, déprogrammer une maintenance, supprimer ou reprendre une programmation, couper les notifications, oublier un hôte Docker.
 
 Pour un **serveur PBS** ou un **client** de production, la demande est la même. L'accorde qui a **Opérer les PBS** sur ce serveur, ou **Opérer les clients** sur le client entier. L'accord ne vaut que pour lui.
 
+### Signer avec une passkey {#armement-passkey}
+
+Si « Armement de la prod par passkey » est activé, **Autoriser** demande votre [passkey](compte.md#passkeys).
+
+- Elle signe cette demande exacte, une seule fois. Refuser n'en demande pas.
+- Sans passkey active, personne ne peut autoriser : ajoutez la vôtre dans **Mon compte**.
+- {app} n'envoie alors aucun code. Si Claude vous en demande un, ne le donnez pas.
+
 ### Répondre par un code dans Claude Code {#armement-code}
 
-Si votre propre armement couvre la demande, vous pouvez l'accorder sans quitter Claude Code. {app} vous envoie un code à 4 chiffres par mail et dans votre cloche, jamais par Teams. Claude Code vous le demande, avec le geste, la VM et le datacenter. Le bon code vaut **Autoriser**.
+Sans l'armement par passkey, et si votre propre armement couvre la demande, vous pouvez l'accorder sans quitter Claude Code. {app} vous envoie un code à 4 chiffres par mail et dans votre cloche, jamais par Teams. Claude Code vous le demande, avec le geste, la VM et le datacenter. Le bon code vaut **Autoriser**.
 
 - Le code sert une fois, pendant 2 minutes, avec 3 essais. Un nouvel appel ne remet pas les essais à zéro. Chaque refus est tracé, jamais le code.
-- Après trop d'essais, un code échu ou une question fermée, il reste le lien.
+- Après trop d'essais, un code échu, une question fermée ou une VM qui a changé, il reste le lien.
 - Une clé d'API utilisée sans Claude Code passe toujours par le lien.
 
 ### Sans demande {#armement-sans-demande}
 
-- Un **mandat** en cours sur la clé, pour ce geste et un groupe qui contient la VM, laisse passer l'appel. Il est tracé avec le n° du mandat. Sans mandat, la page de la demande propose **Donner un mandat** ([Mon compte](compte.md#mandat)).
+- Un **mandat** en cours sur la clé, pour ce geste et un groupe qui contient la VM, laisse passer l'appel, sauf les gestes qui ouvrent l'accès root. Il est tracé avec le n° du mandat. Sans mandat, la page de la demande propose **Donner un mandat** ([Mon compte](compte.md#mandat)).
 - Une sauvegarde hors mode `stop` ne demande jamais d'armement, comme à l'écran.
 
 ### Ce que Claude ne peut jamais faire {#armement-limites}
 
 - Pour supprimer une VM, restaurer par-dessus, revenir à un snapshot ou en supprimer un, il faut le nom ou le n° de la VM, **tapé par vous**. Pour un environnement du labo (`confirmName`), il faut son nom. Les majuscules sont libres.
 - Une clé n'arme jamais elle-même et ne décide jamais d'une demande. Le code ne passe que par votre mail et votre cloche, qui ne le montre pas à une clé.
-- Votre armement dans l'interface ne vaut pas pour vos clés. L'accord d'une clé ne vaut ni pour une autre clé, ni pour vous.
+- Votre armement dans l'interface ne vaut pas pour vos clés, ni pour une programmation faite par une clé : enregistrez-la vous-même pour la reprendre à votre nom. L'accord d'une clé ne vaut ni pour une autre clé, ni pour vous.
 - La console, le terminal Docker et le shell de nœud restent fermés à une clé. Claude passe par les outils de commande, avec le droit **Commandes**.
 
 ## Bon à savoir
 
-- **Clé API/MCP** : si elle fuite, révoquez-la dans **Mon compte**. Elle est refusée dès l'appel suivant. Changer votre mot de passe révoque toutes vos clés, comme la désactivation ou la suppression du compte.
+- **Clé API/MCP** : si elle fuite, révoquez-la dans **Mon compte**. Elle est refusée dès l'appel suivant, et une opération qu'elle a lancée s'arrête à la prochaine écriture, après avoir remis en état ce qu'elle avait changé. Changer votre mot de passe révoque toutes vos clés, comme la désactivation ou la suppression du compte.
 - **Langue** : Claude reçoit les réponses dans votre langue (**Mon compte**), comme vos mails.
 - **Fonctions fermées aux clés** : les comptes, les droits, les clés et l'armement sont refusés à Claude, et ces outils ne lui sont pas montrés.
 - **Débit** : les gestes de Claude comptent dans la même limite par minute que vos modifications à l'écran.

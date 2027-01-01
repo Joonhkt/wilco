@@ -94,12 +94,19 @@ function typable(text) {
 // "path": relay of the interface (docker/ws by default; node-shell/ws for the shell of a node); "prefill": command to type
 // without Enter (terminal ready), or nothing.
 export async function open(element, sessionId, interactive, dotNet, path, prefill) {
+    if (!element) {
+        return false;
+    }
     // Two openings of the same element while xterm is loading: only the last one opens, the other would never have been
     // closed (socket and observer lost).
     const turn = (opening.get(element) || 0) + 1;
     opening.set(element, turn);
     await load();
     if (opening.get(element) !== turn) {
+        return false;
+    }
+    // Page or dialog left during the loading: no terminal without a screen.
+    if (!element.isConnected) {
         return false;
     }
     close(element);
@@ -255,14 +262,31 @@ export function download(element, fileName) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+// A terminal whose component has left the page: its element is no longer in the document, and .NET can only give null for it. Its
+// session is found again here, otherwise the shell would stay open, out of sight, until its maximum duration.
+function closeDetached() {
+    for (const [element, session] of [...sessions]) {
+        if (!element.isConnected) {
+            end(element, session, true);
+        }
+    }
+}
+
 // "silent": the closing does not come back to the .NET object (automatic console: the replaced session must not speak for the next one).
 export function close(element, silent) {
+    closeDetached();
+    if (!element) {
+        return;
+    }
     // Closed while xterm is loading: the pending opening (open) sees its round outdated and gives up, without opening a session.
     opening.set(element, (opening.get(element) || 0) + 1);
     const session = sessions.get(element);
-    if (!session) {
-        return;
+    if (session) {
+        end(element, session, silent);
     }
+}
+
+function end(element, session, silent) {
     sessions.delete(element);
     session.closed = true;
     session.silent = !!silent;

@@ -1,12 +1,11 @@
 using System.Globalization;
-using System.Reflection;
 
 namespace Wilco.FakePve;
 
 /// <summary>
 ///     Version of the simulated maintenance script, ranked like Entities.Services.NodeScriptVersion (the fake does not reference Entities;
 ///     the two are kept equal by a test): an old integer keeps its value, a wilco version is worth 10^9 and more, a prerelease
-///     "a.b.c-beta.n" sorts just before "a.b.c". The recent script carries the wilco version.
+///     "a.b.c-beta.n" sorts just before "a.b.c". The script has its own version, which does not follow wilco's.
 /// </summary>
 internal static class FakeScriptVersion
 {
@@ -15,8 +14,17 @@ internal static class FakeScriptVersion
     /// <summary>Rank of the wilco version "a.b.c.d".</summary>
     public static int Of(int major, int minor, int build, int revision = 0) => AppBase + major * Major + minor * Minor + build * Build + revision;
 
-    /// <summary>wilco version of this build (Directory.Build.props), as a rank: default of the simulated nodes' script.</summary>
-    public static int App { get; } = Parse((typeof(FakeScriptVersion).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0").Split('+')[0]) is { } rank and >= AppBase ? rank : AppBase;
+    /// <summary>Version of the script embedded in the application (1.0.0-beta.6), as a rank: default of the simulated nodes' script.</summary>
+    public static readonly int Script = Of(1, 0, 0) - PreRelease + 6;
+
+    /// <summary>First version that knows "packages-busy" (1.0.0-beta.4, NodeSshRules.SharedScriptSince).</summary>
+    public static readonly int PackagesBusySince = Of(1, 0, 0) - PreRelease + 4;
+
+    /// <summary>First version whose "helper-lxc" is used (1.0.0-beta.5, NodeSshRules.HelperScriptSince).</summary>
+    public static readonly int HelperScriptSince = Of(1, 0, 0) - PreRelease + 5;
+
+    /// <summary>First version that knows "upgrade-only" (1.0.0-beta.6, NodeSshRules.UpgradeOnlySince).</summary>
+    public static readonly int UpgradeOnlySince = Of(1, 0, 0) - PreRelease + 6;
 
     /// <summary>Rank of a version written in a script (old integer or wilco version); null if unreadable.</summary>
     public static int? Parse(string text)

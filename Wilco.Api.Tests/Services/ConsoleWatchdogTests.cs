@@ -14,6 +14,17 @@ public sealed class ConsoleWatchdogTests
     private static readonly TimeSpan _Interval = TimeSpan.FromMinutes(5);
 
     [Test]
+    public async Task WatchAsync_WhenARecheckNeverAnswers_ShouldStillCloseAtTheMaximumDuration()
+    {
+        var never = new TaskCompletionSource<ConsoleCheck?>();
+
+        var reason = await ConsoleWatchdog.WatchAsync(_ => never.Task, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeProvider.System, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.That(reason, Does.Contain("durée maximale"));
+    }
+
+    [Test]
     public async Task AllRules()
     {
         await Scenarios.RunAsync(

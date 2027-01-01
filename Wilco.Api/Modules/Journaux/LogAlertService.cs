@@ -120,9 +120,11 @@ internal sealed class LogAlertService(
         await using var db = await contexts.CreateDbContextAsync(ct);
         var rows = await db.LogAlerts.AsNoTracking().ToDictionaryAsync(a => a.Id, ct);
         var firings = await db.LogAlertFirings.AsNoTracking().Where(f => f.At >= since).OrderByDescending(f => f.At).ToListAsync(ct);
+        // Limited reader: only the triggers of the datacenters whose nodes they read in full (a trigger names its sources).
+        var scope = access.Scope(Capabilities.NodesMaintenance);
         return
         [
-            .. firings.Where(f => rows.ContainsKey(f.AlertId))
+            .. firings.Where(f => rows.ContainsKey(f.AlertId) && (scope.IsEverything || (f.DatacenterId is { } dc && scope.CoversDatacenter(dc))))
                 .Select(f => new LogAlertFiring(f.AlertId, rows[f.AlertId].Pattern, rows[f.AlertId].Severity, f.At, f.Count, f.Sources, f.DatacenterId))
         ];
     }
@@ -140,7 +142,7 @@ internal sealed class LogAlertService(
     {
         ArgumentNullException.ThrowIfNull(logs);
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var rules = await db.LogAlerts.Where(a => a.Enabled).ToListAsync(ct);
+        var rules = await db.LogAlerts.AsNoTracking().Where(a => a.Enabled).ToListAsync(ct);
         if (rules.Count == 0)
             return;
         var wanted = rules.Any(r => r.Sources.Length == 0) ? [] : rules.SelectMany(r => Split(r.Sources)).ToHashSet(StringComparer.Ordinal);
@@ -161,7 +163,10 @@ internal sealed class LogAlertService(
             var recent = hits.Where(h => h.At > now.AddMinutes(-rule.Minutes)).ToList();
             if (recent.Count == 0)
                 continue;
-            rule.LastFiredAt = now;
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // Only this date is written: the reading was long, and what was changed meanwhile stays. Paused or deleted since: it no longer fires.
+            if (await db.LogAlerts.Where(a => a.Id == rule.Id && a.Enabled).ExecuteUpdateAsync(s => s.SetProperty(a => a.LastFiredAt, (DateTimeOffset?)now), ct) == 0)
+                continue;
             // One trigger per datacenter: filed under its own (Health), notified unless that datacenter's cut-off is in progress.
             var perDatacenter = recent.GroupBy(h => h.Source.DatacenterId, StringComparer.Ordinal)
                 .Select(g => (Datacenter: g.First().Source.DatacenterName, Id: g.Key, Count: g.Count(), Names: string.Join(", ", g.Select(h => h.Source.Name).Distinct(StringComparer.Ordinal))))
@@ -169,6 +174,7 @@ internal sealed class LogAlertService(
             foreach (var group in perDatacenter)
                 db.LogAlertFirings.Add(new LogAlertFiringRow { AlertId = rule.Id, At = now, Count = group.Count, Sources = TextRules.Cut(group.Names, 1000), DatacenterId = group.Id });
             await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
             foreach (var group in perDatacenter)
                 await NotifyAsync(rule, group.Count, group.Names, group.Datacenter, ct);
         }

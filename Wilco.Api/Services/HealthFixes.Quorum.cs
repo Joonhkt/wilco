@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -18,12 +19,25 @@ namespace Wilco.Api.Services;
 /// <summary>MTU change of a node: the "net-apply" lines (ports first, then the targeted interface).</summary>
 internal sealed record MtuNodeChange(string Node, IReadOnlyList<NetPlanLine> Lines);
 
-/// <summary>Plan of an interface: the lines to send, or the port that wilco refuses to raise (type, VLAN, OVS).</summary>
-internal sealed record MtuPlan(IReadOnlyList<NetPlanLine> Lines, string? RefusedPort = null, string? RefusedType = null);
+/// <summary>Plan of an interface: the lines to send, the port that wilco refuses to raise (type, VLAN, OVS), or the interface that would lose its IPv6.</summary>
+internal sealed record MtuPlan(IReadOnlyList<NetPlanLine> Lines, string? RefusedPort = null, string? RefusedType = null, string? LosesIpv6 = null);
 
 /// <summary>Pure core of the quorum and network actions (tested without Proxmox).</summary>
-internal static class QuorumFixRules
+internal static partial class QuorumFixRules
 {
+    /// <summary>
+    ///     Does corosync.conf declare a QDevice (a "device" block in "quorum")? The API only answers for a running corosync-qdevice: after a
+    ///     failed setup, the file is what counts. Null: this text is not a corosync.conf.
+    /// </summary>
+    public static bool? DeclaresQDevice(string? conf) =>
+        conf is null || !QuorumBlock().IsMatch(conf) ? null : QuorumDevice().IsMatch(conf);
+
+    [GeneratedRegex(@"^\s*quorum\s*\{", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex QuorumBlock();
+
+    [GeneratedRegex(@"^\s*quorum\s*\{[^}]*?\bdevice\s*\{", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex QuorumDevice();
+
     /// <summary>Port of the qnetd (corosync-qnetd) on the third host.</summary>
     public const int QnetdPort = 5403;
 
@@ -51,6 +65,7 @@ internal static class QuorumFixRules
             return new MtuPlan([], root.Name, root.Type);
         var lines = new List<NetPlanLine>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? loses = null;
 
         (string Port, string Type)? Raise(HostInterface item, bool isRoot)
         {
@@ -65,11 +80,19 @@ internal static class QuorumFixRules
             }
 
             if (item.Mtu != target && (isRoot || item.Mtu < target))
-                lines.Add(new NetPlanLine(false, item.Name, [new("mtu", target.ToString(CultureInfo.InvariantCulture))]));
+            {
+                List<KeyValuePair<string, string>> values = [new("mtu", target.ToString(CultureInfo.InvariantCulture))];
+                if (!item.Kept.Complete(values, NodeSshRules.NetPlanKeys))
+                    loses ??= item.Name;
+                lines.Add(new NetPlanLine(false, item.Name, values));
+            }
+
             return null;
         }
 
-        return Raise(root, true) is { } refusal ? new MtuPlan([], refusal.Port, refusal.Type) : new MtuPlan(lines);
+        if (Raise(root, true) is { } refusal)
+            return new MtuPlan([], refusal.Port, refusal.Type);
+        return loses is null ? new MtuPlan(lines) : new MtuPlan([], LosesIpv6: loses);
     }
 
     /// <summary>The network read again after "net-apply" does carry the targeted MTU on each interface of the plan.</summary>
@@ -90,7 +113,7 @@ internal static class QuorumFixRules
 ///     (<c>NodeHardwareService.PowerOnAsync</c>, arming, "NodePowerOn" audit). All on (isolated node): the isolated node is named from
 ///     the reading of the links of each node (<see cref="CorosyncRules.IsolatedNodes" />) and corosync is restarted on it only, through the
 ///     "corosync-restart" verb of the script (arming, audit 2254); frozen (silent SSH), "Restart through IPMI". Isolated one not found:
-///     corosync restarted on each node, one by one, stop at the first failure. Never "pvecm expected 1".
+///     corosync restarted on each node, one by one, each back before the next, stop at the first failure. Never "pvecm expected 1".
 /// </summary>
 internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareService hardware, NodeSshService ssh, INodeTuningService? tuning = null,
     IProxmoxClientFactory? clients = null) : IHealthFix
@@ -99,6 +122,11 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
     public bool IsSafeAuto => false;
     public bool IsDeletion => false;
     public bool IsHeavyRead => true;
+
+    /// <summary>Readings of the quorum after each restart of corosync, and their pace.</summary>
+    private const int QuorumReads = 5;
+
+    private static readonly TimeSpan _QuorumPace = TimeSpan.FromSeconds(3);
 
     /// <summary>The action of the plan: power on nodes that are off, restart corosync, or restart a frozen node through IPMI.</summary>
     private enum Move
@@ -126,6 +154,57 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
         }
     }
 
+    /// <summary>Does the cluster say it has quorum right now? Null: not read.</summary>
+    private async Task<bool?> QuorateAsync(DatacenterRecord datacenter, CancellationToken ct)
+    {
+        if (clients is null)
+            return null;
+        try
+        {
+            return InventoryMapper.Cluster(await clients.CreateReader(datacenter).GetAsync<List<PveClusterStatusItem>>("cluster/status", ct: ct)).Quorate;
+        }
+        catch (ApiException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Does corosync answer on this node ("corosync-cfgtool")? Quorum is not asked of it: it may already be lost. Null: not read.</summary>
+    private async Task<bool?> AnswersAsync(DatacenterRecord datacenter, NodeSummary node, CancellationToken ct) =>
+        tuning is null ? null : (await tuning.CorosyncLinkOutputsAsync(datacenter, [node], ct)).ContainsKey(node.Name);
+
+    /// <summary>
+    ///     Corosync restarted one node at a time: after each one, the time for it to join the others again. Quorum back: the following nodes are
+    ///     left alone. Quorum still lost but corosync back on the node: the next one. Corosync not back: it stops there, a second node without
+    ///     corosync would only make things worse.
+    /// </summary>
+    /// <param name="nodes">Nodes, in order.</param>
+    /// <param name="restart">Restarts corosync on a node; an exception stops everything.</param>
+    /// <param name="answers">Does corosync answer on this node? Null: not read (the restart, successful, is then enough).</param>
+    /// <param name="quorate">Does the cluster have quorum? Null: not read.</param>
+    /// <param name="pause">Wait before each reading.</param>
+    internal static async Task RestartOneByOneAsync(IReadOnlyList<string> nodes, Func<string, Task> restart, Func<string, Task<bool?>> answers,
+        Func<Task<bool?>> quorate, Func<Task> pause)
+    {
+        foreach (var node in nodes)
+        {
+            await restart(node);
+            if (nodes.Count == 1)
+                return;
+            bool? back = null;
+            for (var read = 0; read < QuorumReads; read++)
+            {
+                await pause();
+                back = await answers(node);
+                if (back != false && await quorate() == true)
+                    return;
+            }
+
+            if (back == false)
+                throw ApiException.InvalidState(F(Messages.Sante_Fix_Quorum_NotBack, node));
+        }
+    }
+
     private async Task<(HealthFixDiagnosis Diagnosis, IReadOnlyList<string> Nodes, Move Move)> PlanAsync(HealthFixContext context, CancellationToken ct)
     {
         var datacenter = await inventory.GetDatacenterAsync(context.TargetId, ct);
@@ -136,6 +215,13 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
             var all = nodes.Select(n => n.Name).Order(StringComparer.Ordinal).ToList();
             if (await IsolatedAsync(datacenter, nodes, ct) is not { } isolated)
             {
+                // The finding may be old: quorum back and nobody apart, a restart everywhere would only lose it again.
+                if (await QuorateAsync(datacenter, ct) == true)
+                {
+                    return (new HealthFixDiagnosis(HealthFixService.CauseOf(context.Finding), Messages.Sante_Fix_Quorum_Restart, "bi-arrow-repeat",
+                        Blocker: Messages.Sante_Fix_Quorum_Back), [], Move.Restart);
+                }
+
                 return (new HealthFixDiagnosis(Messages.Sante_Fix_Quorum_AllOn, Messages.Sante_Fix_Quorum_Restart, "bi-arrow-repeat", ObjectList.Lines(all)),
                     all, Move.Restart);
             }
@@ -151,6 +237,8 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
             var card = await hardware.GetAsync(context.TargetId, isolated.Node, ct);
             if (card.Card is null || !card.Read)
                 return (new HealthFixDiagnosis(cause, Blocker: F(Messages.Sante_Fix_Quorum_NoCard, isolated.Node, card.Error ?? Messages.Sante_Fix_Quorum_CardMissing)), [], Move.PowerCycle);
+            if (card.Maintenance is { } maintenance)
+                return (new HealthFixDiagnosis(cause, Blocker: F(Messages.Hardware_PowerCycleMaintenance, isolated.Node, maintenance)), [], Move.PowerCycle);
             if (NodeHardwareRules.PowerCycleRefusal(nodes, isolated.Node, frozenByLinks: true) is { } refusal)
                 return (new HealthFixDiagnosis(cause, Blocker: refusal), [], Move.PowerCycle);
             var running = NodeHardwareRules.GuestsThatMayRun(await inventory.GetGuestsAsync(datacenter, ct), isolated.Node).Select(g => g.Name).Take(5).ToList();
@@ -164,7 +252,10 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
         foreach (var node in offline)
         {
             var dto = await hardware.GetAsync(context.TargetId, node, ct);
-            if (dto.Card is not null && dto.Read && dto.CanPowerOn)
+            // Off for its maintenance: somebody may be working in it, only the person who put it there turns it back on.
+            if (dto.Maintenance is { } maintenance)
+                refused.Add(F(Messages.Sante_Fix_Quorum_NoCard, node, F(Messages.Sante_Fix_Quorum_InMaintenance, maintenance)));
+            else if (dto.Card is not null && dto.Read && dto.CanPowerOn)
                 ready.Add(node);
             else
                 refused.Add(F(Messages.Sante_Fix_Quorum_NoCard, node, dto.Card is null ? Messages.Sante_Fix_Quorum_CardMissing : dto.Error ?? Messages.Sante_Fix_Quorum_CardOn));
@@ -180,8 +271,12 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return (await PlanAsync(context, ct)).Diagnosis;
+        var (diagnosis, nodes, move) = await PlanAsync(context, ct);
+        return diagnosis with { Shown = Shown(nodes, move) };
     }
+
+    /// <summary>Kind of action and nodes shown: a confirmed "restart corosync" never becomes a cold restart.</summary>
+    private static string? Shown(IReadOnlyList<string> nodes, Move move) => nodes.Count == 0 ? null : $"{move}:{string.Join(',', nodes)}";
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
     {
@@ -189,6 +284,7 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
         var (diagnosis, nodes, move) = await PlanAsync(context, ct);
         if (diagnosis.Blocker is not null || nodes.Count == 0)
             throw ApiException.InvalidState(diagnosis.Blocker ?? diagnosis.Cause);
+        HealthFixShown.Ensure(context, diagnosis with { Shown = Shown(nodes, move) });
         if (move == Move.PowerCycle)
         {
             // The plan has just read the links again: the node is isolated and frozen, its inventory "online" is not a refusal.
@@ -197,8 +293,15 @@ internal sealed class QuorumLostFix(IInventoryService inventory, INodeHardwareSe
         }
 
         if (move == Move.Restart)
-            return await HealthFixScript.EachAsync(ssh, await inventory.GetDatacenterAsync(context.TargetId, ct), nodes, NodeSshCommand.CorosyncRestart,
-                context.User, ct);
+        {
+            var datacenter = await inventory.GetDatacenterAsync(context.TargetId, ct);
+            var known = (await inventory.GetNodesAsync(datacenter, ct)).ToDictionary(n => n.Name, StringComparer.Ordinal);
+            await RestartOneByOneAsync(nodes, node => HealthFixScript.RunAsync(ssh, datacenter, node, NodeSshCommand.CorosyncRestart, context.User, ct),
+                async node => known.TryGetValue(node, out var summary) ? await AnswersAsync(datacenter, summary, ct) : null,
+                () => QuorateAsync(datacenter, ct), () => Task.Delay(_QuorumPace, ct));
+            return new OperationResult();
+        }
+
         // One by one: each power-on is armed and audited by the IPMI service; a refusal stops what follows (nothing else is attempted).
         foreach (var node in nodes)
             await hardware.PowerOnAsync(context.TargetId, node, context.User, ct);
@@ -243,8 +346,8 @@ internal sealed class QDeviceDownFix(IInventoryService inventory, IProxmoxClient
         var cause = string.Format(CultureInfo.CurrentCulture, reached ? Messages.Sante_Fix_QDevice_QnetdUp : Messages.Sante_Fix_QDevice_QnetdDown, host);
         if (!reached)
             return new HealthFixDiagnosis(cause, Messages.Sante_Fix_QDevice_Gesture, "bi-arrow-repeat", host, Messages.Sante_Fix_QDevice_ThirdHost);
-        var nodes = (await inventory.GetNodesAsync(datacenter, ct)).Where(n => n.Online).Select(n => n.Name).Order(StringComparer.Ordinal);
-        return new HealthFixDiagnosis(cause, Messages.Sante_Fix_QDevice_Gesture, "bi-arrow-repeat", ObjectList.Lines(nodes));
+        var nodes = (await inventory.GetNodesAsync(datacenter, ct)).Where(n => n.Online).Select(n => n.Name).Order(StringComparer.Ordinal).ToList();
+        return new HealthFixDiagnosis(cause, Messages.Sante_Fix_QDevice_Gesture, "bi-arrow-repeat", ObjectList.Lines(nodes), Shown: string.Join(',', nodes));
     }
 
     public async Task<OperationResult> ApplyAsync(HealthFixContext context, CancellationToken ct)
@@ -254,6 +357,7 @@ internal sealed class QDeviceDownFix(IInventoryService inventory, IProxmoxClient
             throw ApiException.InvalidState(blocker);
         var datacenter = await inventory.GetDatacenterAsync(context.TargetId, ct);
         var nodes = (await inventory.GetNodesAsync(datacenter, ct)).Where(n => n.Online).Select(n => n.Name).Order(StringComparer.Ordinal).ToList();
+        HealthFixShown.Ensure(context, diagnosis with { Shown = string.Join(',', nodes) });
         return await HealthFixScript.EachAsync(ssh, datacenter, nodes, NodeSshCommand.QDeviceRestart, context.User, ct);
     }
 }
@@ -264,7 +368,8 @@ internal sealed class QDeviceDownFix(IInventoryService inventory, IProxmoxClient
 ///     first, the old configuration comes back on its own after the configured delay), check (the node answers, the MTU is read again),
 ///     "net-keep". Failed check: "net-revert" and stop; node lost: stop, it comes back on its own. Never done on its own.
 /// </summary>
-internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFactory clients, NodeSshService ssh, ISettingsService settings) : IHealthFix
+internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFactory clients, NodeSshService ssh, ISettingsService settings,
+    INodeNetworkEditService nodeNetwork, TimeProvider time) : IHealthFix
 {
     public IReadOnlyCollection<string> Checks { get; } = [HealthCheckIds.BridgeMtu, HealthCheckIds.PortMtu];
     public bool IsSafeAuto => false;
@@ -272,6 +377,8 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
 
     private sealed record Plan(HealthFixDiagnosis Diagnosis, DatacenterRecord? Datacenter = null, string Iface = "", int Target = 0,
         IReadOnlyList<MtuNodeChange>? Changes = null);
+
+    private static readonly TimeSpan _KeepPace = TimeSpan.FromSeconds(3);
 
     private int RevertSeconds => (int)Math.Clamp(settings.GetInteger(NouvelHoteSettings.NetworkRevertSeconds), NodeSshRules.NetRevertMinSeconds,
         NodeSshRules.NetRevertMaxSeconds);
@@ -340,6 +447,8 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
             var plan = QuorumFixRules.Plan(interfaces, iface, target);
             if (plan.RefusedPort is { } refused)
                 return Blocked(F(Messages.Sante_Fix_Mtu_PortKind, refused, node, plan.RefusedType));
+            if (plan.LosesIpv6 is { } loses)
+                return Blocked(F(Messages.NodeNet_LosesIpv6, loses, node));
             if (plan.Lines.Count > 0)
                 changes.Add(new MtuNodeChange(node, plan.Lines));
         }
@@ -348,7 +457,9 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
             return Blocked(Messages.Sante_Fix_Mtu_Nothing);
         var list = ObjectList.Block(changes.Select(c => $"{c.Node} : {string.Join(", ", c.Lines.Select(l => l.Iface))}"));
         return new Plan(new HealthFixDiagnosis(F(Messages.Sante_Fix_Mtu_Cause, iface, HostRules.Number(target), list, RevertSeconds), gesture, "bi-ethernet",
-            F(Messages.Sante_Fix_Mtu_Target, iface, HostRules.Number(target), ObjectList.Block(changes.Select(c => c.Node)))), datacenter, iface, target, changes);
+            F(Messages.Sante_Fix_Mtu_Target, iface, HostRules.Number(target), ObjectList.Block(changes.Select(c => c.Node))),
+            Shown: string.Join(';', changes.Select(c => $"{c.Node}:{string.Join(',', c.Lines.Select(l => l.Iface))}").Prepend(HostRules.Number(target)))), datacenter, iface,
+            target, changes);
     }
 
     public async Task<HealthFixDiagnosis> DiagnoseAsync(HealthFixContext context, CancellationToken ct)
@@ -365,6 +476,7 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
             throw ApiException.InvalidState(blocker);
         if (plan is not { Datacenter: { } datacenter, Changes: { } changes })
             throw ApiException.InvalidState(Messages.Sante_Fix_Mtu_Nothing);
+        HealthFixShown.Ensure(context, plan.Diagnosis);
 
         var seconds = RevertSeconds;
         var reader = clients.CreateReader(datacenter);
@@ -372,7 +484,10 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
         {
             // One node at a time: a lost node stops everything, the others keep their network.
             foreach (var change in changes)
-                await ApplyNodeAsync(datacenter, reader, change, plan, seconds, context.User, ct);
+            {
+                await nodeNetwork.AloneAsync(datacenter.Id, change.Node, context.User, seconds, string.Join(", ", change.Lines.Select(l => l.Iface)),
+                    settled => ApplyNodeAsync(datacenter, reader, change, plan, seconds, context.User, settled, ct), ct);
+            }
         }
         finally
         {
@@ -383,19 +498,24 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
     }
 
     private async Task ApplyNodeAsync(DatacenterRecord datacenter, ProxmoxClient reader, MtuNodeChange change, Plan plan, int seconds, AppUser user,
-        CancellationToken ct)
+        Action settled, CancellationToken ct)
     {
         var node = change.Node;
         var input = NodeSshRules.NetPlanInput(change.Lines) ?? throw ApiException.InvalidState(Messages.Sante_Fix_Mtu_Nothing);
         var mtu = HostRules.Number(plan.Target);
         var ifaces = string.Join(", ", change.Lines.Select(l => l.Iface));
+        var revertAt = time.GetUtcNow().AddSeconds(seconds);
         var run = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetApply, user, _ => Task.CompletedTask, ct, NodeSshRules.NetApplyArgument(seconds),
             input: input, auditDetails: F(Messages.Sante_Fix_Mtu_Audit, ifaces, mtu, node, seconds), auditAction: AuditActions.NodeMtu);
         var answers = (await ssh.RunAsync(datacenter, node, NodeSshCommand.Check, user, _ => Task.CompletedTask, ct)).Success;
         if (!answers)
             throw ApiException.InvalidState(F(Messages.Sante_Fix_Mtu_Lost, node, seconds));
         if (!run.Success)
+        {
+            // Refused or already put back by the node itself.
+            settled();
             throw ApiException.InvalidState(F(Messages.Sante_Fix_Mtu_Failed, node, run.Tail is { Length: > 0 } tail ? $"{run.Error} {tail}" : run.Error));
+        }
 
         IReadOnlyList<HostInterface> after;
         try
@@ -409,13 +529,28 @@ internal sealed class MtuAlignFix(IInventoryService inventory, IProxmoxClientFac
 
         if (!QuorumFixRules.Applied(after, change.Lines, plan.Target))
         {
-            await ssh.RunAsync(datacenter, node, NodeSshCommand.NetRevert, user, _ => Task.CompletedTask, ct,
+            var revert = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetRevert, user, _ => Task.CompletedTask, ct,
                 auditDetails: F(Messages.Sante_Fix_Mtu_AuditRevert, ifaces, node), auditAction: AuditActions.NodeMtu);
+            if (revert.Success)
+                settled();
+            else if (revert.ExitCode == NodeSshRules.NetNotInServiceExit)
+                throw ApiException.InvalidState(F(Messages.NodeNet_NotInService, node));
+            else if (revert.ExitCode == NodeSshRules.NetBusyExit)
+                throw ApiException.InvalidState(F(Messages.NodeNet_RevertFailed, node, revert.ErrorAndTail(), ClockText.Seconds(revertAt)));
             throw ApiException.InvalidState(F(Messages.Sante_Fix_Mtu_Failed, node, F(Messages.Sante_Fix_Mtu_NotRead, mtu)));
         }
 
-        var keep = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetKeep, user, _ => Task.CompletedTask, ct,
-            auditDetails: F(Messages.Sante_Fix_Mtu_AuditKeep, ifaces, mtu, node), auditAction: AuditActions.NodeMtu);
+        // The node may still be applying: asked again until its timer fires.
+        NodeSshRun keep;
+        while (true)
+        {
+            keep = await ssh.RunAsync(datacenter, node, NodeSshCommand.NetKeep, user, _ => Task.CompletedTask, ct,
+                auditDetails: F(Messages.Sante_Fix_Mtu_AuditKeep, ifaces, mtu, node), auditAction: AuditActions.NodeMtu);
+            if (!NodeSshRules.NetStillApplying(keep.ExitCode, $"{keep.Output}\n{keep.Stderr}") || time.GetUtcNow() + _KeepPace >= revertAt)
+                break;
+            await Task.Delay(_KeepPace, time, ct);
+        }
+
         if (!keep.Success)
             throw ApiException.InvalidState(F(Messages.Sante_Fix_Mtu_Failed, node, keep.Error));
     }

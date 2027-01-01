@@ -5,6 +5,16 @@ namespace Entities.Services;
 /// <summary>Pure cores of the modification of configured resources: rewriting a network card, hot apply.</summary>
 public static class GuestConfigEdit
 {
+    /// <summary>Size of a disk grown by <paramref name="addGb" /> GiB, as Proxmox takes it (largest whole unit); null if its size is unknown.</summary>
+    public static string? GrownSize(long? currentBytes, int addGb)
+    {
+        if (currentBytes is not > 0)
+            return null;
+        var total = currentBytes.Value + ((long)addGb << 30);
+        var (size, unit) = total % (1L << 30) == 0 ? (total >> 30, "G") : total % (1L << 20) == 0 ? (total >> 20, "M") : ((total + 1023) >> 10, "K");
+        return size.ToString(CultureInfo.InvariantCulture) + unit;
+    }
+
     /// <summary>
     ///     Proxmox network card ("virtio=BC:24:..,bridge=vmbr0,firewall=1,tag=20", or "name=eth0,bridge=vmbr0,ip=dhcp" for a CT) with another
     ///     bridge and another VLAN: the other options, model and MAC address included, are kept in place.

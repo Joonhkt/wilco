@@ -49,6 +49,7 @@ internal sealed class SParefeu2McpTools(
     public Task<string> UpdateFirewallGroupRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(GroupHelp)] [Required] [MaxLength(64)] string group,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
         [Description("in or out.")] [AllowedValues("in", "out")] string? type = null,
         [Description("ACCEPT, DROP or REJECT.")] [AllowedValues("ACCEPT", "DROP", "REJECT")] string? action = null,
         [Description("Rule enabled.")] bool? enabled = null,
@@ -60,7 +61,7 @@ internal sealed class SParefeu2McpTools(
         [Description(IfaceHelp)] [MaxLength(16)] string? iface = null,
         [Description("Comment.")] [MaxLength(256)] string? comment = null,
         [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null, CancellationToken ct = default) =>
-        FwUpdateRule(datacenter, null, group.Trim(), null, pos, current => InfraMcpRules.FirewallRuleEdit(current, type, action, enabled, macro, source, dest, proto, dport, iface, comment, moveTo, null),
+        FwUpdateRule(datacenter, null, group.Trim(), null, pos, current => InfraMcpRules.FirewallRuleEdit(current, type, action, enabled, macro, source, dest, proto, dport, iface, comment, moveTo, digest),
             (id, r) => Firewall.UpdateGroupRuleAsync(id, group.Trim(), pos, r, Gate.User, ct), ct);
 
     [McpServerTool(Name = "delete_firewall_group_rule", Title = "Delete a rule of a security group", Destructive = true, Idempotent = false, OpenWorld = false)]
@@ -70,9 +71,10 @@ internal sealed class SParefeu2McpTools(
         [Description(GroupHelp)] [Required] [MaxLength(64)] string group,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
         [Description(GroupTyped)] [Required] [MaxLength(64)] string confirmName,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
+        CancellationToken ct = default) =>
         FwDeleteRule(datacenter, null, group.Trim(), null, pos, confirmName, _ => group.Trim(),
-            id => Firewall.DeleteGroupRuleAsync(id, group.Trim(), pos, TextRules.NullIfBlank(digest), Gate.User, ct), ct);
+            id => Firewall.DeleteGroupRuleAsync(id, group.Trim(), pos, digest, Gate.User, ct), ct);
 
     // ------------------------------------------------------------------ VNet
 
@@ -120,6 +122,7 @@ internal sealed class SParefeu2McpTools(
     public Task<string> UpdateFirewallVnetRuleAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description(VnetHelp)] [Required] [MaxLength(64)] string vnet,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
         [Description("forward, or group (action = group name).")] [AllowedValues("forward", "group")] string? type = null,
         [Description(ActionHelp)] [MaxLength(64)] string? action = null,
         [Description("Rule enabled.")] bool? enabled = null,
@@ -130,8 +133,7 @@ internal sealed class SParefeu2McpTools(
         [Description(DportHelp)] [MaxLength(128)] string? dport = null,
         [Description(IfaceHelp)] [MaxLength(16)] string? iface = null,
         [Description("Comment.")] [MaxLength(256)] string? comment = null,
-        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(MoveToHelp)] [Range(0, 9999)] int? moveTo = null, CancellationToken ct = default) =>
         FwUpdateRule(datacenter, null, null, vnet.Trim(), pos, current => InfraMcpRules.FirewallRuleEdit(current, type, action, enabled, macro, source, dest, proto, dport, iface, comment, moveTo, digest),
             (id, r) => Firewall.UpdateVnetRuleAsync(id, vnet.Trim(), pos, r, Gate.User, ct), ct);
 
@@ -142,9 +144,10 @@ internal sealed class SParefeu2McpTools(
         [Description(VnetHelp)] [Required] [MaxLength(64)] string vnet,
         [Description(PosHelp)] [Range(0, 9999)] int pos,
         [Description(VnetTyped)] [Required] [MaxLength(64)] string confirmName,
-        [Description(DigestHelp)] [MaxLength(64)] string? digest = null, CancellationToken ct = default) =>
+        [Description(DigestHelp)] [Required] [MaxLength(64)] string digest,
+        CancellationToken ct = default) =>
         FwDeleteRule(datacenter, null, null, vnet.Trim(), pos, confirmName, _ => vnet.Trim(),
-            id => Firewall.DeleteVnetRuleAsync(id, vnet.Trim(), pos, TextRules.NullIfBlank(digest), Gate.User, ct), ct);
+            id => Firewall.DeleteVnetRuleAsync(id, vnet.Trim(), pos, digest, Gate.User, ct), ct);
 
     // ------------------------------------------------------------------ profil de pare-feu
 

@@ -7,10 +7,14 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Wilco.Api.Auth;
+using Wilco.Api.Configuration;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using static Entities.Localization.Text;
 
@@ -27,7 +31,10 @@ public interface ISignInService
     /// <summary>Return from the provider: person recognized, or refusal (401) / provider unreachable (503).</summary>
     Task<ExternalSignInDto> CompleteAsync(SsoCompleteRequest request, string? ip, CancellationToken ct);
 
-    /// <summary>Directory account: person recognized, null if refused; directory unreachable: 503.</summary>
+    /// <summary>
+    ///     Directory account: person recognized, null if refused; directory unreachable: 503. A name carried by a local account, active or not, is
+    ///     refused without asking the directory: the password of a local account never leaves the server.
+    /// </summary>
     Task<ExternalSignInDto?> DirectoryLoginAsync(DirectoryLoginRequest request, CancellationToken ct);
 
     Task<SignInTestResultDto> TestProviderAsync(SignInProviderTestRequest request, AppUser user, CancellationToken ct);
@@ -43,12 +50,20 @@ internal sealed class SignInService(
     IAuditService audit,
     ISettingsService settings,
     IMemoryCache cache,
+    IDbContextFactory<WilcoDbContext> contexts,
+    IOptions<AuthenticationModeOptions> authentication,
     ILogger<SignInService> logger,
     Wilco.Api.Services.EndpointUrlRules urls,
     IProxmoxIdentityTrigger? identities = null,
     Wilco.Api.Services.PublicAddress.IPublicAddress? publicAddress = null) : ISignInService
 {
-    private sealed record Pending(string ProviderId, string Nonce, string Verifier, string RedirectUri);
+    private sealed record Pending(string ProviderId, string Nonce, string Verifier, string RedirectUri)
+    {
+        private int _Taken;
+
+        /// <summary>True only the first time, even for two returns that arrive together.</summary>
+        public bool Take() => Interlocked.Exchange(ref _Taken, 1) == 0;
+    }
 
     public async Task<SsoStartDto> StartAsync(SsoStartRequest request, CancellationToken ct)
     {
@@ -89,7 +104,7 @@ internal sealed class SignInService(
     {
         var key = StateKey(request.State);
         // Single use: a replayed return (same code, same state) does not get through.
-        if (!cache.TryGetValue(key, out Pending? pending) || pending is null || string.IsNullOrEmpty(request.Code))
+        if (!cache.TryGetValue(key, out Pending? pending) || pending is null || string.IsNullOrEmpty(request.Code) || !pending.Take())
             throw ApiException.Unauthorized(Messages.Connexion_Error_Expired);
         cache.Remove(key);
         var provider = await secrets.ProviderAsync(pending.ProviderId, ct) ?? throw ApiException.Unauthorized(Messages.Connexion_Error_ProviderNotFound);
@@ -135,7 +150,7 @@ internal sealed class SignInService(
     public async Task<ExternalSignInDto?> DirectoryLoginAsync(DirectoryLoginRequest request, CancellationToken ct)
     {
         var config = await secrets.DirectoryAsync(ct);
-        if (config is null)
+        if (config is null || await IsLocalNameAsync(request.Login, ct))
             return null;
         DirectoryPerson? person;
         try
@@ -192,6 +207,17 @@ internal sealed class SignInService(
     }
 
     // ------------------------------------------------------------------------------------------- Outils
+
+    /// <summary>Name of a local account (active or disabled) or of an account of the server configuration, whatever the form typed.</summary>
+    private async Task<bool> IsLocalNameAsync(string login, CancellationToken ct)
+    {
+        var name = SignInRules.LocalNameOf(login);
+        if (AccountRules.ParseReservedLogins(authentication.Value.ReservedLogins).Contains(name))
+            return true;
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        // Compared here: a local login may itself have an accent, an "@"… Few local accounts, and only at a directory sign-in.
+        return (await db.Users.AsNoTracking().Select(u => u.Login).ToListAsync(ct)).Any(l => SignInRules.LocalNameOf(l) == name);
+    }
 
     /// <summary>
     ///     Is the expected redirect address (public address) registered on the application? Probe of the Microsoft authorization page, without
@@ -250,8 +276,7 @@ internal sealed class SignInService(
             secretOk = true;
             checks.Add(new SignInCheckDto(Messages.Connexion_Test_Secret, true, Messages.Connexion_Test_SecretAccepted));
         }
-        catch (OidcTokenException ex) when (ex.Status != System.Net.HttpStatusCode.Unauthorized && ex.Error != "invalid_client"
-                                             && ex.Error is "unauthorized_client" or "unsupported_grant_type" or "invalid_scope" or "invalid_grant" or "access_denied" or "no_token")
+        catch (OidcTokenException ex) when (SignInRules.SecretSeenAtSignIn(ex.Error, ex.Description, ex.Status == System.Net.HttpStatusCode.Unauthorized))
         {
             // The provider does not allow the application token: the secret is only verified at the first sign-in.
             secretOk = true;

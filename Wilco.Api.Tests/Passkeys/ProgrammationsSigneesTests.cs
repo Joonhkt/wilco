@@ -1,3 +1,4 @@
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Settings;
@@ -92,7 +93,7 @@ public sealed class ProgrammationsSigneesTests
         Assert.Multiple(() =>
         {
             Assert.That(ex.StatusCode, Is.EqualTo(StatusCodes.Status403Forbidden));
-            Assert.That(ex.Message, Does.Contain(CodesPasskey.PorteeDepassee));
+            Assert.That(ex.Message, Does.Contain(PasskeyRefusalTexts.Of(CodesPasskey.PorteeDepassee)));
             _Arming.DidNotReceiveWithAnyArgs().HoldForScheduledJob(default!, default!, default!);
         });
     }

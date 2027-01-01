@@ -147,7 +147,7 @@ public sealed class MaintenancePlannerTests
             ("QuorumCheck_ShouldOnlyBlockWhenTheNodeGoesDownAndTheQuorumWouldBeLost (null, true, MaintenanceCheckStatus.Warning)", () => QuorumCheck_ShouldOnlyBlockWhenTheNodeGoesDownAndTheQuorumWouldBeLost(null, true, MaintenanceCheckStatus.Warning)),
             ("QuorumCheck_ShouldOnlyBlockWhenTheNodeGoesDownAndTheQuorumWouldBeLost (false, true, MaintenanceCheckStatus.Ok)", () => QuorumCheck_ShouldOnlyBlockWhenTheNodeGoesDownAndTheQuorumWouldBeLost(false, true, MaintenanceCheckStatus.Ok)),
             ("DownGuard_WhenAnotherNodeWentDownAndTheQuorumWouldBeLost_ShouldBlockEvenWithoutCeph", DownGuard_WhenAnotherNodeWentDownAndTheQuorumWouldBeLost_ShouldBlockEvenWithoutCeph),
-            ("DownGuard_WhenTheQuorumIsUnknown_ShouldWarnWithoutBlocking", DownGuard_WhenTheQuorumIsUnknown_ShouldWarnWithoutBlocking),
+            ("DownGuard_WhenTheQuorumIsUnknown_ShouldBlockWhereThePlanOnlyWarns", DownGuard_WhenTheQuorumIsUnknown_ShouldBlockWhereThePlanOnlyWarns),
             ("Targets_WhenNothingMoves_ShouldBeEmpty", Targets_WhenNothingMoves_ShouldBeEmpty),
             ("""AllPresetLabel_WhenUpdatesArePendingOrNot_ShouldNameWhatTheNodeWillDo (true, "Mettre à jour puis redémarrer")""", () => AllPresetLabel_WhenUpdatesArePendingOrNot_ShouldNameWhatTheNodeWillDo(true, "Mettre à jour puis redémarrer")),
             ("""AllPresetLabel_WhenUpdatesArePendingOrNot_ShouldNameWhatTheNodeWillDo (false, "Tout")""", () => AllPresetLabel_WhenUpdatesArePendingOrNot_ShouldNameWhatTheNodeWillDo(false, "Tout")),
@@ -271,6 +271,10 @@ public sealed class MaintenancePlannerTests
                     Is.EqualTo(Messages.Maintenance_Validation_Unknown));
                 Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Operations = (MaintenanceOperations)1024 }, 10),
                     Is.EqualTo(Messages.Maintenance_Validation_Unknown));
+                // Chosen packages: in place only, and names alone.
+                Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Operations = MaintenancePlanner.UpdateOnly, UpdateInPlace = true, Packages = ["openssl"] }, 10), Is.Null);
+                Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Operations = MaintenancePlanner.UpdateOnly, Packages = ["openssl"] }, 10), Is.Not.Null);
+                Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Operations = MaintenancePlanner.UpdateOnly, UpdateInPlace = true, Packages = ["openssl;reboot"] }, 10), Is.Not.Null);
                 Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Parallelism = 11 }, 10), Is.Not.Null);
                 Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Parallelism = -1 }, 10), Is.Not.Null);
                 Assert.That(MaintenanceValidator.Request(new MaintenanceRequest { Parallelism = 0 }, 10), Is.Null, "0 : la valeur proposée par défaut");
@@ -642,6 +646,11 @@ public sealed class MaintenancePlannerTests
 
             var plan = MaintenancePlanner.Plan("n1", MaintenanceOperations.Update | MaintenanceOperations.Reboot, facts);
             var never = MaintenancePlanner.Plan("n1", MaintenanceOperations.Reboot, facts with { Reboot = MaintenanceRebootMode.Never });
+            var containers = MaintenancePlanner.Plan("n1", MaintenanceOperations.Evacuate, facts with { Restarted = ["web-ct"] });
+            Assert.That(containers.SelectMany(s => s.Actions), Has.Some.Contains("web-ct"), "a container restarts: said in the plan, not only under \"Why?\"");
+            Assert.That(containers.Single(s => s.Operation == MaintenanceOperations.Evacuate).Actions[0], Does.EndWith(Messages.Maintenance_Plan_Restarts_One), "without unfolding");
+            var withCd = MaintenancePlanner.Plan("n1", MaintenanceOperations.Evacuate, facts with { Restarted = ["web-ct"], EjectCd = ["db02"] });
+            Assert.That(withCd.Single(s => s.Operation == MaintenanceOperations.Evacuate).Actions[0], Does.StartWith(Messages.Maintenance_Plan_Restarts_One).And.EndWith("db02"), "never glued to the names");
 
             var guard = string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Maintenance_Plan_GuardWatch, "n1");
             Assert.Multiple(() =>
@@ -1053,7 +1062,7 @@ public sealed class MaintenancePlannerTests
                 ("MDS sans secours : jamais bloquant", Quorum(false), true, healthy, Stop(yes, yes, no), MaintenanceCheckStatus.Ok, " Ceph accepte l'arrêt de n1."),
                 ("réponse pas lue", Quorum(false), true, healthy, Stop(unread, unread, unread), MaintenanceCheckStatus.Info, " Arrêt sûr non vérifié : pas de clé SSH."),
                 ("pas lue, un moniteur lu", Quorum(false), true, healthy, Stop(unread, yes, yes), MaintenanceCheckStatus.Info, " Arrêt sûr non vérifié : pas de clé SSH."),
-                ("pas lue, quorum inconnu : l'avertissement d'avant", Quorum(null), true, healthy, Stop(unread, unread, unread), MaintenanceCheckStatus.Warning,
+                ("pas lue, quorum inconnu : le refus d'avant", Quorum(null), true, healthy, Stop(unread, unread, unread), MaintenanceCheckStatus.Blocking,
                     " Arrêt sûr non vérifié : pas de clé SSH."),
                 ("oui de Ceph, PG dégradés : toujours bloquant", Quorum(false), true, degraded, Stop(yes, yes, yes), MaintenanceCheckStatus.Blocking, null),
                 ("sans Ceph : jamais lu", Quorum(false), false, null, Stop(no, no, no), MaintenanceCheckStatus.Ok, null)
@@ -1480,8 +1489,12 @@ public sealed class MaintenancePlannerTests
         void DownGuard_WhenAnotherNodeWentDownAndTheQuorumWouldBeLost_ShouldBlockEvenWithoutCeph() =>
             Assert.That(MaintenancePlanner.DownGuard("n1", Quorum(true), cephPresent: false, null, null).Status, Is.EqualTo(MaintenanceCheckStatus.Blocking));
 
-        void DownGuard_WhenTheQuorumIsUnknown_ShouldWarnWithoutBlocking() =>
-            Assert.That(MaintenancePlanner.DownGuard("n1", Quorum(null), cephPresent: false, null, null).Status, Is.EqualTo(MaintenanceCheckStatus.Warning));
+        void DownGuard_WhenTheQuorumIsUnknown_ShouldBlockWhereThePlanOnlyWarns()
+        {
+            Assert.That(MaintenancePlanner.DownGuard("n1", Quorum(null), cephPresent: false, null, null).Status, Is.EqualTo(MaintenanceCheckStatus.Blocking));
+            Assert.That(MaintenancePlanner.QuorumCheck("n1", Quorum(null), nodeGoesDown: true).Status, Is.EqualTo(MaintenanceCheckStatus.Warning));
+            Assert.That(MaintenancePlanner.QuorumStopCheck("n1", Quorum(false)).Status, Is.EqualTo(MaintenanceCheckStatus.Ok));
+        }
 
         void Targets_WhenNothingMoves_ShouldBeEmpty() =>
             Assert.That(MaintenancePlanner.Targets("n1", [new MaintenanceNodeLoad("n2", true, 1, 2)], [], []), Is.Empty);

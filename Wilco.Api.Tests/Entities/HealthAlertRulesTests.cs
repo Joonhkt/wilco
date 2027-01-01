@@ -308,4 +308,18 @@ public sealed class HealthAlertRulesTests
         Severity = HealthSeverity.Warning, Items = key is null ? [] : ["VM de " + key.Split('/')[^1]], Reason = HealthIgnoreReason.Planned,
         CreatedBy = "amartin", CreatedAt = _Now.AddDays(-id)
     };
+
+    [Test]
+    public void SeenBy_WhenARestrictedAccountReadsAnEverywhereDecision_ShouldReadTheFamilyNotTheAlertTitle()
+    {
+        var everywhere = new HealthDecisionDto { Check = "disk", Category = "Disques", Title = "Disque plein sur pve9", CreatedBy = "a@x.example", Scope = HealthIgnoreScope.Check };
+        var here = everywhere with { Scope = HealthIgnoreScope.Alert };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(HealthAlertRules.SeenBy(everywhere, everything: false).Title, Is.EqualTo("Disques"));
+            Assert.That(HealthAlertRules.SeenBy(everywhere, everything: true).Title, Is.EqualTo("Disque plein sur pve9"));
+            Assert.That(HealthAlertRules.SeenBy(here, everything: false).Title, Is.EqualTo("Disque plein sur pve9"), "décision d'un datacenter qu'il voit");
+        });
+    }
 }

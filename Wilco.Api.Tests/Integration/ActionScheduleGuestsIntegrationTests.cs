@@ -67,6 +67,41 @@ public sealed class ActionScheduleGuestsIntegrationTests
         });
     }
 
+    // Token of the datacenter with fewer rights: Proxmox answers a shorter list without an error, every schedule lost its VMs and was disabled.
+    [Test]
+    public async Task Schedules_WhenTheTokenNoLongerSeesTheVms_ShouldKeepTheirVms()
+    {
+        var factory = await _Hosts.GetAsync();
+        await factory.InitializeFakePveAsync();
+        using var client = factory.CreateClient();
+        var dc = await ApiFactory.CreateDatacenterAsync(client, DatacenterProtection.Test);
+        var (hidden, other) = await TwoVmsAsync(client, dc.Id);
+        var both = await CreateAsync(client, dc.Id, "Nuit", hidden.VmId, other.VmId);
+        var alone = await CreateAsync(client, dc.Id, "Seule", hidden.VmId);
+        var lives = factory.Services.GetRequiredService<GuestLives>();
+
+        factory.FakePveState.HiddenGuests[hidden.VmId] = 0;
+        try
+        {
+            await UntilAsync(async () => !(await GetAsync<DashboardDto>(client, $"/api/dashboard?datacenterId={dc.Id}&refresh=true")).Guests.Any(g => g.VmId == hidden.VmId));
+            await UntilAsync(() => Task.FromResult(lives.IsHidden(dc.Id, hidden.VmId)));
+            var kept = await GetAsync<ActionScheduleDto>(client, $"/api/action-planner/{both.Id}");
+            var single = await GetAsync<ActionScheduleDto>(client, $"/api/action-planner/{alone.Id}");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(lives.IsHidden(dc.Id, hidden.VmId), Is.True, "vue comme cachée au jeton, pas comme supprimée");
+                Assert.That(kept.VmIds, Is.EquivalentTo(new[] { hidden.VmId, other.VmId }));
+                Assert.That(single.VmIds, Is.EqualTo(new[] { hidden.VmId }));
+                Assert.That(single.Active, Is.True, "elle partira comme prévu");
+            });
+        }
+        finally
+        {
+            factory.FakePveState.HiddenGuests.Clear();
+        }
+    }
+
     [Test]
     public async Task ForgetGuests_WhenTheTargetsWereChosenAfterTheEnd_ShouldKeepThem()
     {

@@ -356,8 +356,8 @@ internal static class LoadCapacityRules
         };
     }
 
-    /// <summary>Physical cores of a host (cores per socket × sockets); null without hardware read.</summary>
-    internal static double? PhysicalCores(NodeHardwareSpecs? specs) => specs?.Cpu is { Cores: > 0 } cpu ? cpu.Cores * Math.Max(1, cpu.Sockets) : null;
+    /// <summary>Physical cores of a host, all sockets together; null without hardware read.</summary>
+    internal static double? PhysicalCores(NodeHardwareSpecs? specs) => specs?.Cpu is { Cores: > 0 } cpu ? cpu.Cores : null;
 
     private static double? ClusterCores(IReadOnlyList<PeakNode> nodes, IReadOnlyDictionary<string, NodeHardwareSpecs?> specs)
     {

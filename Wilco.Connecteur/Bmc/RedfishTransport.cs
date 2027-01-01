@@ -64,7 +64,33 @@ public sealed class RedfishTransport(IHttpClientFactory http, IConnecteurSetting
     ///     resolved and checked again, DNS rebinding included): never loopback, a link-local or metadata address, where the password would go.
     /// </summary>
     /// <param name="allowsLocalAddresses">Demo only (fake cards on loopback): direct connection.</param>
-    public static HttpMessageHandler CreateHandler(bool allowsLocalAddresses = false)
+    public static HttpMessageHandler CreateHandler(bool allowsLocalAddresses = false) => new HandshakePerRequest(allowsLocalAddresses);
+
+    /// <summary>
+    ///     One connection per request: the TLS callback only receives the TLS stream, never the request; a connection of its own is what ties
+    ///     the certificate seen to the fingerprint retained for this card.
+    /// </summary>
+    private sealed class HandshakePerRequest(bool allowsLocalAddresses) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            using var invoker = new HttpMessageInvoker(ConnectionOf(request, allowsLocalAddresses));
+            var response = await invoker.SendAsync(request, cancellationToken);
+            try
+            {
+                // Read before the connection closes with its handler.
+                await response.Content.LoadIntoBufferAsync(cancellationToken);
+                return response;
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private static SocketsHttpHandler ConnectionOf(HttpRequestMessage request, bool allowsLocalAddresses)
     {
         var handler = new SocketsHttpHandler
         {
@@ -74,11 +100,8 @@ public sealed class RedfishTransport(IHttpClientFactory http, IConnecteurSetting
             ConnectCallback = allowsLocalAddresses ? null : (context, ct) =>
                 OutboundAddressRules.ConnectGuardedAsync(context.DnsEndPoint, (host, token) => Dns.GetHostAddressesAsync(host, token), ct)
         };
-        // Sender of the SocketsHttpHandler TLS callback: the request (its options carry the retained fingerprint and the noted one).
-        handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, _, errors) =>
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
         {
-            if (sender is not HttpRequestMessage request)
-                return false;
             var presented = certificate is null ? null : IpmiCertificateRules.Fingerprint(certificate.GetRawCertData());
             if (request.Options.TryGetValue(PresentedCertificate, out var box))
                 box.Value = presented;

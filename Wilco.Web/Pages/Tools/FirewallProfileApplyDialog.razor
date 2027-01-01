@@ -267,7 +267,7 @@
     private FirewallProfileApplyRequest Request() => new()
     {
         Targets = [.. _Targets.Select(t => t.Target)],
-        Profiles = [.. _Profiles!.Where(p => _Chosen.ContainsKey(p.Key)).Select(p => new FirewallProfileChoice { Key = p.Key, Values = new Dictionary<string, string>(_Chosen[p.Key], StringComparer.Ordinal) })],
+        Profiles = [.. _Profiles!.Where(p => _Chosen.ContainsKey(p.Key)).Select(p => new FirewallProfileChoice { Key = p.Key, Version = p.Version, Values = new Dictionary<string, string>(_Chosen[p.Key], StringComparer.Ordinal) })],
         TickNicFirewall = _TickNics
     };
 

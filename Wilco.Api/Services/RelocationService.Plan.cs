@@ -38,7 +38,9 @@ internal sealed partial class RelocationService
         {
             var context = await inventory.FindGuestAsync(sourceId, wanted.VmId, ct);
             var raw = await guests.GetRawConfigAsync(sourceId, wanted.VmId, ct);
-            guestPlans.Add(new GuestPlan(context, raw));
+            // The list of the cluster keeps the state of a VM for some seconds after it started or stopped: read from the VM itself.
+            var status = await LiveAsync(sourceId, wanted.VmId, ct) ?? context.Guest.Status;
+            guestPlans.Add(new GuestPlan(context with { Guest = context.Guest with { Status = status } }, raw, await clients.MovedConfigAsync(context, ct)));
         }
 
         var chosen = routes.FirstOrDefault(r => r.Destination.Id == destinationId && r.Destination.Mode is not null)
@@ -49,7 +51,7 @@ internal sealed partial class RelocationService
             return new PlanContext(source, null, null, null, [], guestPlans, new RelocationPlanDto
             {
                 SourceId = source.Id, SourceName = source.Name, Destinations = [.. routes.Select(r => r.Destination)],
-                Guests = [.. guestPlans.Select(g => Describe(g, sourceFacts, null, null, null))], ParallelMax = ParallelMax, ReminderDays = ReminderDays,
+                Guests = [.. guestPlans.Select(g => Describe(g, sourceFacts, null, null, null, false))], ParallelMax = ParallelMax, ReminderDays = ReminderDays,
                 IpFrom = IpRange.From, IpTo = IpRange.To
             });
         }
@@ -70,7 +72,7 @@ internal sealed partial class RelocationService
         var destinationGuests = (await inventory.GetGuestsAsync(destination, ct)).Select(g => g.VmId).ToHashSet();
         var networks = destinationFacts is null ? [] : NetworkReport.VnetNetworks(destinationFacts);
         var target = Target(destinationFacts);
-        var described = guestPlans.Select(g => Describe(g, sourceFacts, destination, destinationGuests, target, networks)).ToList();
+        var described = guestPlans.Select(g => Describe(g, sourceFacts, destination, destinationGuests, target, chosen.Destination.Mode == RelocationMode.Pbs, networks)).ToList();
         var pbs = chosen.Destination.Mode == RelocationMode.Pbs ? chosen.Pbs : null;
         return new PlanContext(source, destination, chosen.Destination.Mode, pbs, networks, guestPlans, new RelocationPlanDto
         {
@@ -96,7 +98,7 @@ internal sealed partial class RelocationService
         foreach (var route in possible)
         {
             var taken = (await inventory.GetGuestsAsync(route.Record, ct)).Select(g => g.VmId).ToHashSet();
-            if (guestPlans.Any(g => Describe(g, sourceFacts, route.Record, taken, null).Refusal is null))
+            if (guestPlans.Any(g => Describe(g, sourceFacts, route.Record, taken, null, route.Destination.Mode == RelocationMode.Pbs).Refusal is null))
                 return route;
         }
 
@@ -121,7 +123,7 @@ internal sealed partial class RelocationService
             try
             {
                 var root = await TokenPrivileges.ReadAsync(reader, "/", ct);
-                var vms = await TokenPrivileges.ReadAsync(reader, "/inventory", ct);
+                var vms = await TokenPrivileges.ReadAsync(reader, "/vms", ct);
                 directRefusal = RelocationRules.DirectRefusal(destination.Name, root, vms);
             }
             catch (ApiException ex)
@@ -149,7 +151,7 @@ internal sealed partial class RelocationService
         {
             return (await clients.CreateReader(datacenter).GetAsync<List<PveStorageConfig>>("storage", ct: ct))
                 .Where(s => s.Type == "pbs" && s.Server is { Length: > 0 } && s.Accepts("backup"))
-                .Select(s => new RelocationPbsStorage(s.Storage, s.Server!, s.Datastore, s.Namespace, s.Disable != 1)).ToList();
+                .Select(s => new RelocationPbsStorage(s.Storage, s.Server!, s.Datastore, s.Namespace, s.Disable != 1, s.Port, s.Fingerprint, s.EncryptionKey)).ToList();
         }
         catch (ApiException ex)
         {
@@ -191,7 +193,7 @@ internal sealed partial class RelocationService
 
     /// <summary>A VM of the plan: size, reason not to leave, network cards and their fate on arrival.</summary>
     private static RelocationGuestDto Describe(GuestPlan plan, NetworkDatacenterFacts? sourceFacts, DatacenterRecord? destination, IReadOnlySet<int>? taken,
-        RelocationTarget? target, IReadOnlyList<NetworkVnetNetwork>? networks = null)
+        RelocationTarget? target, bool byPbs, IReadOnlyList<NetworkVnetNetwork>? networks = null)
     {
         var guest = plan.Context.Guest;
         var config = GuestConfigParser.Parse(guest.Type, plan.Raw);
@@ -205,6 +207,12 @@ internal sealed partial class RelocationService
         string? refusal = guest.IsTemplate ? Messages.Relocation_Refusal_Template
             : local.Count > 0 ? F(Messages.Relocation_Refusal_LocalResources, ObjectList.Block(local))
             : guest.Lock is { Length: > 0 } held ? F(Messages.Relocation_Refusal_Busy, held)
+            : byPbs && RelocationSafetyRules.LeftByBackup(guest.Type, plan.Raw) is { Count: > 0 } left ? F(Messages.Relocation_Refusal_NotBackedUp, ObjectList.Block(left))
+            : destination is not null && RelocationSafetyRules.RootOnly(guest.Type, plan.Moved, byPbs) is { Count: > 0 } root
+                ? F(Messages.Relocation_Refusal_RootOnly, ObjectList.Block(root))
+            // By the direct link, Proxmox refuses any snapshot, of a VM or a container, running or stopped, after having stopped a running container.
+            : destination is not null && !byPbs && config.HasSnapshots
+                ? Messages.Relocation_Refusal_Snapshots
             : null;
         var nics = config.Networks.Select(n =>
         {
@@ -219,7 +227,7 @@ internal sealed partial class RelocationService
         return new RelocationGuestDto
         {
             VmId = guest.VmId, Name = guest.Name, Type = guest.Type, Running = guest.IsRunning || guest.IsPaused, DiskBytes = DiskBytes(config, guest),
-            Refusal = refusal, VmIdTaken = destination is not null && taken is not null && taken.Contains(guest.VmId),
+            Refusal = refusal, PendingLeft = byPbs ? [] : RelocationSafetyRules.PendingLeft(guest.Type, plan.Raw, plan.Moved), VmIdTaken = destination is not null && taken is not null && taken.Contains(guest.VmId),
             AutoIp = guest.Type == GuestType.Lxc || cloudInit, Nics = nics
         };
     }

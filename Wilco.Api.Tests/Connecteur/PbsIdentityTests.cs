@@ -336,6 +336,49 @@ public sealed class PbsIdentityTests
         });
     }
 
+    /// <summary>The rights are read again once the accounts are removed: this reading failing, who left and what was removed are still told.</summary>
+    [Test]
+    public async Task RunAsync_WhenTheRightsCannotBeReadAfterTheRemovals_ShouldStillTellWhoLeft()
+    {
+        ProxmoxActualUser Account(ProxmoxIdentityWish wish) => new(PbsIdentityRules.UserId(wish.Kind, wish.Login)!, wish.ExternalId, true, [], []);
+        var stays = new ProxmoxIdentityWish(ProxmoxPersonKind.Entra, "oid-a", "alice@example.net", "pbs:Admin / 1", true, "oid-a");
+        var leaves = new ProxmoxIdentityWish(ProxmoxPersonKind.Entra, "oid-b", "bob@example.net", null, true, "oid-b");
+        var access = new UnreadableRights([Account(stays), Account(leaves)]);
+        var told = new CollecteProvisionnement();
+
+        var report = await new PbsIdentityProvisioner(new MemoryCoffre(), told, TimeProvider.System, NullLogger.Instance, told).RunAsync(Server, access, [stays, leaves], 90,
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(report.Failed, Is.EqualTo(1));
+            Assert.That(told.Departs, Is.EqualTo(new[] { "oid-b" }));
+            Assert.That(told.Audit.Any(a => a is { Kind: ProxmoxIdentityActionKind.DeleteUser, Success: true }), Is.True);
+            Assert.That(told.Audit.Any(a => !a.Success), Is.True, "the failure itself");
+        });
+    }
+
+    /// <summary>PBS server that does everything, except say its rights.</summary>
+    private sealed class UnreadableRights(IReadOnlyList<ProxmoxActualUser> users) : IPbsIdentityAccess
+    {
+        public Task<IReadOnlyList<ProxmoxActualUser>> ListUsersAsync(CancellationToken ct) => Task.FromResult(users);
+
+        public Task<IReadOnlyList<PbsActualAcl>> ListAclAsync(CancellationToken ct) =>
+            Task.FromException<IReadOnlyList<PbsActualAcl>>(new HttpRequestException("read timeout"));
+
+        public Task CreateUserAsync(string userId, string comment, CancellationToken ct) => Task.CompletedTask;
+
+        public Task<string> CreateTokenAsync(string userId, string tokenName, long expire, CancellationToken ct) => Task.FromResult("secret");
+
+        public Task DeleteTokenAsync(string userId, string tokenName, CancellationToken ct) => Task.CompletedTask;
+
+        public Task DeleteUserAsync(string userId, CancellationToken ct) => Task.CompletedTask;
+
+        public Task EnableUserAsync(string userId, CancellationToken ct) => Task.CompletedTask;
+
+        public Task SetAclAsync(string authId, string path, string role, bool propagate, bool remove, CancellationToken ct) => Task.CompletedTask;
+    }
+
     [Test]
     public async Task Plan_WhenLoginTooLong_ShouldRefuseAsUnusable()
     {

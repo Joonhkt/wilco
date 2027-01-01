@@ -120,6 +120,9 @@
     private bool _Ready;
     private bool _Busy;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
 
@@ -144,6 +147,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _Busy = false;
         var current = Guest.Startup;
         (_Order, _Up, _Down) = (current.Order, current.Up, current.Down);
@@ -173,13 +177,15 @@
         var g = Guest.Summary;
         var request = new GuestStartupRequest { Order = _Order, Up = _Up, Down = _Down };
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(() => _Api.SetGuestStartupAsync(Datacenter.Id, g.VmId, request),
-            T("Ordre de démarrage — {0}", g.Name), T("{0} : {1}", g.Name, StartupRules.Detail(new GuestStartup(_Order, _Up, _Down))), error => _ActionError = error);
-        _Busy = false;
+            T("Ordre de démarrage — {0}", g.Name), T("{0} : {1}", g.Name, StartupRules.Detail(new GuestStartup(_Order, _Up, _Down))), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Entities.Models;
+using Entities.Resources;
 
 namespace Entities.Services;
 
@@ -193,6 +194,10 @@ public static partial class HelperScriptRules
             ? argument
             : null;
     }
+
+    /// <summary>On a bridge of the node: the node script takes neither DHCP nor a VLAN, so a fixed address and its gateway are required; null: given.</summary>
+    public static string? BridgeRefusal(string? ip, string? gateway) =>
+        string.IsNullOrWhiteSpace(ip) || ip.Trim() == "dhcp" || string.IsNullOrWhiteSpace(gateway) ? Messages.HelperScript_Bridge : null;
 
     /// <summary>Version of the launched script (short fingerprint of the file of the day) from its output, or null if it is not there.</summary>
     public static string? Version(string? output) =>

@@ -173,13 +173,15 @@ internal sealed class NotificationService(
             var text = Compose(compose);
             var linked = Linked(link, text);
             var journal = NotificationDispatcher.Mask(text.Body, hidden);
+            // Mail not attempted: its journal masks the link like that of a mail sent.
+            var kept = NotificationDispatcher.Mask(linked, hidden);
             if (invalid is not null)
                 return await dispatcher.RecordAsync(NotificationChannel.Email, Shown(address), text.Subject, journal, NotificationStatus.Failed, invalid,
-                    linked, author);
+                    kept, author);
             return smtp.IsReady
                 ? (await dispatcher.MailAsync(smtp, [address], text.Subject, text.Body, [], null, linked, author, hidden)).Result
                 : await dispatcher.RecordAsync(NotificationChannel.Email, address, text.Subject, journal, NotificationStatus.Disabled,
-                    Messages.Integration_Disabled_Smtp, linked, author);
+                    Messages.Integration_Disabled_Smtp, kept, author);
         });
     }
 
@@ -486,6 +488,10 @@ internal sealed class NotificationDispatcher(
     internal static string Mask(string text, string? hidden) =>
         string.IsNullOrEmpty(hidden) ? text : text.Replace(hidden, "••••••", StringComparison.Ordinal);
 
+    /// <summary>Link kept in the log: the one of the text, masked too.</summary>
+    internal static NotificationLink? Mask(NotificationLink? link, string? hidden) =>
+        link?.Url is { } url ? link with { Url = Mask(url, hidden) } : link;
+
     public Task<DispatchOutcome> MailAsync(IntegrationSettings smtp, IReadOnlyList<string> to, string subject, string body,
         IReadOnlyList<NotificationFact> facts, string? replyTo, NotificationLink? link, AppUser author, string? hidden = null)
     {
@@ -498,7 +504,9 @@ internal sealed class NotificationDispatcher(
             Html = NotificationFormat.Html(subject, body, facts, absolute, OpenLabel(link), Messages.Integration_Message_Footer),
             ReplyTo = replyTo
         };
-        return AttemptAsync(NotificationChannel.Email, string.Join(", ", to), subject, Mask(outgoing.Text, hidden), link, author, async ct =>
+        // The link of the log is the one of the text: masked too.
+        var kept = Mask(link, hidden);
+        return AttemptAsync(NotificationChannel.Email, string.Join(", ", to), subject, Mask(outgoing.Text, hidden), kept, author, async ct =>
         {
             await mail.SendAsync(smtp, outgoing, ct);
             return null;

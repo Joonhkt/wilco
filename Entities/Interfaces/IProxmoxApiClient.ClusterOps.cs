@@ -21,6 +21,9 @@ public partial interface IProxmoxApiClient
     /// <summary>Checks for adding a node (nothing is modified).</summary>
     Task<ApiResponse<NodeJoinPreviewDto>> PreviewNodeJoinAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default);
 
+    /// <summary>The person compared the SSH fingerprint of the new node (<see cref="NodeJoinRequest.HostKey" />).</summary>
+    Task<ApiResponse<bool>> ConfirmNodeJoinHostKeyAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default);
+
     /// <summary>Adds the node to the cluster (one job).</summary>
     Task<ApiResponse<JobDto>> JoinNodeAsync(string datacenterId, NodeJoinRequest request, CancellationToken ct = default);
 

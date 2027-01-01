@@ -253,6 +253,106 @@ public sealed class ConnexionEntraTests
     }
 
     [Test]
+    public async Task RunAsync_WhenMicrosoftRefusesTheReplacement_ShouldNotSayTheOtherInstallationIsRemoved()
+    {
+        var microsoft = new FauxMicrosoft();
+        var service = await ConnecteAsync(microsoft);
+        microsoft.Inscrites = ["https://labo.example.com/signin/callback", Url + "/signin/callback"];
+        await service.RunAsync(AppUser.System, true, null, CancellationToken.None);
+        microsoft.EcritureRefusee = true;
+
+        var etat = await service.RunAsync(AppUser.System, true, new ChoixPartageEntra(ReponsePartageEntra.Remplacer, "https://labo.example.com"), CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(etat.Ready, Is.False);
+            Assert.That(etat.RemovedInstallations, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task RunAsync_WhenTheMessageOfMicrosoftIsLong_ShouldKeepAShortReason()
+    {
+        var microsoft = new FauxMicrosoft();
+        var service = await ConnecteAsync(microsoft);
+        (microsoft.LectureEnEchec, microsoft.Panne) = (true, new string('x', 5000));
+
+        var etat = await service.RunAsync(AppUser.System, true, null, CancellationToken.None);
+
+        Assert.That(etat.Steps.Single(s => s.Reason is not null).Reason, Has.Length.LessThan(400).And.Contain("ServiceUnavailable: xxx"));
+    }
+
+    [Test]
+    public async Task RunAsync_WhenTheListOfApplicationsIsNotOne_ShouldNotCreateAnother()
+    {
+        var microsoft = new FauxMicrosoft { ListeSansValeur = true };
+        var service = await ConnecteAsync(microsoft);
+
+        var etat = await service.StateAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(etat.Ready, Is.False);
+            Assert.That(microsoft.EtiquettesCreees, Is.Null, "no application created");
+        });
+    }
+
+    [Test]
+    public void Reading_WhenMicrosoftAnswersOtherTypes_ShouldReadNothingInsteadOfFailing()
+    {
+        var odd = JsonNode.Parse("""{"value":[{"id":5,"verifiedDomains":[{"isInitial":"yes","name":3}]}],"appRoles":[{"id":1,"value":2}]}""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(RegleConnexionEntra.Locataire(odd), Is.EqualTo(((string?)null, (string?)null)));
+            Assert.That(RegleConnexionEntra.RolesGraph(odd, SignInRules.GraphPermissions), Is.Empty);
+            Assert.That(RegleConnexionEntra.RolesManquants(["r1"], JsonNode.Parse("""{"value":[{"resourceId":1,"appRoleId":2}]}"""), "g"), Is.EqualTo(new[] { "r1" }));
+        });
+    }
+
+    [Test]
+    public async Task StateAsync_WhenTheStateChangesWhileItIsRead_ShouldNotWriteTheOldOneBack()
+    {
+        var store = new EtatEnMemoire();
+        var microsoft = new FauxMicrosoft();
+        var (service, _, _, temps) = Service(microsoft, store: store);
+        await service.StartSignInAsync(CancellationToken.None);
+        temps.Maintenant = temps.Maintenant.AddSeconds(10);
+        await service.RunAsync(AppUser.System, false, null, CancellationToken.None);
+        temps.Maintenant = temps.Maintenant.AddMinutes(1);
+        store.ApresLecture = etat => etat with { Domaine = "nouveau.example.com" };
+
+        await service.StateAsync(CancellationToken.None);
+
+        Assert.That((await store.ReadAsync(CancellationToken.None)).Domaine, Is.EqualTo("nouveau.example.com"));
+    }
+
+    [Test]
+    public async Task StateAsync_WhenTheCodeWasReplacedMeanwhile_ShouldNotTakeItsToken()
+    {
+        var microsoft = new FauxMicrosoft();
+        var (service, _, _, temps) = Service(microsoft);
+        await service.StartSignInAsync(CancellationToken.None);
+        temps.Maintenant = temps.Maintenant.AddSeconds(10);
+        // The operator asks for another code while the answer for the first one is on its way.
+        microsoft.AvantJeton = () => service.StartSignInAsync(CancellationToken.None);
+
+        var etat = await service.StateAsync(CancellationToken.None);
+
+        Assert.That((etat.SignedIn, etat.SignIn is not null), Is.EqualTo((false, true)));
+    }
+
+    /// <summary>Service signed in to the fake Microsoft, its steps run once.</summary>
+    private static async Task<EntraAppProvisioner> ConnecteAsync(FauxMicrosoft microsoft)
+    {
+        var (service, _, _, temps) = Service(microsoft);
+        await service.StartSignInAsync(CancellationToken.None);
+        temps.Maintenant = temps.Maintenant.AddSeconds(10);
+        await service.RunAsync(AppUser.System, false, null, CancellationToken.None);
+        return service;
+    }
+
+    [Test]
     public void AdressesFusionnees_WhenOthersRegistered_ShouldKeepThemAndAddOnlyTheMissing()
     {
         // Two instances share the application (same tenant, same tag): one never removes the addresses of the other.
@@ -573,7 +673,8 @@ public sealed class ConnexionEntraTests
     private static EtatConnexionEntra Faites(params EtapeConnexionEntra[] etapes) =>
         etapes.Aggregate(new EtatConnexionEntra { TenantId = "t", ApplicationId = "a", ApplicationObjet = "o" }, (e, x) => e.Faite(x));
 
-    private static (EntraAppProvisioner Service, ISignInMethodStore Methods, ISignInService SignIn, Horloge Temps) Service(FauxMicrosoft microsoft, string url = Url)
+    private static (EntraAppProvisioner Service, ISignInMethodStore Methods, ISignInService SignIn, Horloge Temps) Service(FauxMicrosoft microsoft, string url = Url,
+        EtatEnMemoire? store = null)
     {
         var temps = new Horloge();
         var settings = Substitute.For<ISettingsService>();
@@ -599,7 +700,7 @@ public sealed class ConnexionEntraTests
         });
         var signIn = Substitute.For<ISignInService>();
         signIn.TestProviderAsync(Arg.Any<SignInProviderTestRequest>(), Arg.Any<AppUser>(), Arg.Any<CancellationToken>()).Returns(new SignInTestResultDto { Ok = true });
-        var service = new EntraAppProvisioner(new EtatEnMemoire(), methods, signIn, settings, PublicAddressFixture.FromEnvironment(url), microsoft, temps,
+        var service = new EntraAppProvisioner(store ?? new EtatEnMemoire(), methods, signIn, settings, PublicAddressFixture.FromEnvironment(url), microsoft, temps,
             NullLogger<EntraAppProvisioner>.Instance);
         return (service, methods, signIn, temps);
     }
@@ -613,7 +714,17 @@ public sealed class ConnexionEntraTests
     private sealed class EtatEnMemoire : IEntraAppStateStore
     {
         private EtatConnexionEntra _Etat = new();
-        public Task<EtatConnexionEntra> ReadAsync(CancellationToken ct) => Task.FromResult(_Etat);
+
+        /// <summary>Change made by another step just after the next reading.</summary>
+        public Func<EtatConnexionEntra, EtatConnexionEntra>? ApresLecture { get; set; }
+
+        public Task<EtatConnexionEntra> ReadAsync(CancellationToken ct)
+        {
+            var lu = _Etat;
+            if (ApresLecture is { } change)
+                (_Etat, ApresLecture) = (change(_Etat), null);
+            return Task.FromResult(lu);
+        }
 
         public Task WriteAsync(EtatConnexionEntra etat, CancellationToken ct)
         {
@@ -633,6 +744,18 @@ public sealed class ConnexionEntraTests
         /// <summary>Reading the application refused (503 error from Microsoft).</summary>
         public bool LectureEnEchec { get; set; }
 
+        /// <summary>Message of that error.</summary>
+        public string Panne { get; set; } = "indisponible";
+
+        /// <summary>Change of an application refused.</summary>
+        public bool EcritureRefusee { get; set; }
+
+        /// <summary>Search of the application answered without its list.</summary>
+        public bool ListeSansValeur { get; set; }
+
+        /// <summary>Run once, before the answer to a request for a token.</summary>
+        public Func<Task>? AvantJeton { get; set; }
+
         /// <summary>Tags of the existing application (obj1): the shared one.</summary>
         public IReadOnlyList<string> Etiquettes { get; set; } = [RegleConnexionEntra.Etiquette];
 
@@ -641,10 +764,18 @@ public sealed class ConnexionEntraTests
 
         public IReadOnlyList<string> InscritesCreee { get; private set; } = [];
 
-        public Task<EntraReponse> PostFormAsync(string url, IReadOnlyList<KeyValuePair<string, string>> fields, CancellationToken ct) =>
-            Task.FromResult(url.EndsWith("/devicecode", StringComparison.Ordinal)
-                ? Json("""{"device_code":"dc","user_code":"ABCD","verification_uri":"https://microsoft.com/devicelogin","expires_in":900,"interval":5}""")
-                : Json("""{"access_token":"jeton-graph","expires_in":3600}"""));
+        public async Task<EntraReponse> PostFormAsync(string url, IReadOnlyList<KeyValuePair<string, string>> fields, CancellationToken ct)
+        {
+            if (url.EndsWith("/devicecode", StringComparison.Ordinal))
+                return Json("""{"device_code":"dc","user_code":"ABCD","verification_uri":"https://microsoft.com/devicelogin","expires_in":900,"interval":5}""");
+            if (AvantJeton is { } avant)
+            {
+                AvantJeton = null;
+                await avant();
+            }
+
+            return Json("""{"access_token":"jeton-graph","expires_in":3600}""");
+        }
 
         public Task<EntraReponse> SendAsync(HttpMethod method, string url, string? bearer, JsonObject? body, CancellationToken ct)
         {
@@ -667,7 +798,9 @@ public sealed class ConnexionEntraTests
             return Task.FromResult((methode, adresse) switch
             {
                 ("GET", _) when LectureEnEchec && adresse.Contains("/applications/obj1?", StringComparison.Ordinal) =>
-                    Json("""{"error":{"code":"ServiceUnavailable","message":"indisponible"}}""", HttpStatusCode.ServiceUnavailable),
+                    Json($$$"""{"error":{"code":"ServiceUnavailable","message":"{{{Panne}}}"}}""", HttpStatusCode.ServiceUnavailable),
+                ("PATCH", _) when EcritureRefusee => Json("""{"error":{"code":"ServiceUnavailable","message":"indisponible"}}""", HttpStatusCode.ServiceUnavailable),
+                ("GET", _) when ListeSansValeur && adresse.Contains("/applications?$filter=tags", StringComparison.Ordinal) => Json("{}"),
                 ("GET", _) when adresse.Contains("/organization", StringComparison.Ordinal) =>
                     Json("""{"value":[{"id":"tid","verifiedDomains":[{"name":"contoso.com","isDefault":true},{"name":"contoso.onmicrosoft.com","isInitial":true}]}]}"""),
                 ("GET", _) when adresse.Contains("/applications/obj1?", StringComparison.Ordinal) =>

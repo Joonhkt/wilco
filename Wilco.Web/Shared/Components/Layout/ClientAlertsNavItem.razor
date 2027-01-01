@@ -8,6 +8,7 @@
 
 @code {
     private int _Count;
+    private readonly RequestSequence _Reads = new();
 
     protected override void OnInitialized()
     {
@@ -25,7 +26,11 @@
     private async Task RefreshAsync()
     {
         // Indicative counter: an error (API unavailable) simply leaves the entry without a badge.
+        var reading = _Reads.Next();
         var response = await _Api.GetClientAlertsAsync(count: true);
+        // An older answer that arrives last does not replace the newer one.
+        if (!_Reads.IsCurrent(reading))
+            return;
         _Count = response.Data?.Items.Count ?? 0;
     }
 

@@ -1,5 +1,6 @@
 using Wilco.Connecteur.Bmc;
 using Entities.Models;
+using Entities.Services;
 using Wilco.Api.Data;
 
 namespace Wilco.Api.Services;
@@ -19,7 +20,7 @@ internal sealed class ManagementCardProbe(NodeFirmwareSteps cards, IIpmiClient i
     public async Task<IReadOnlyList<(string Node, string? Error)>> ProbeAsync(DatacenterRecord datacenter, ISet<string> skip, CancellationToken ct)
     {
         var rows = await cards.CardsAsync(datacenter.Id, ct);
-        return await Task.WhenAll(rows.Where(c => !skip.Contains(c.Node)).Select(async card =>
+        return await BoundedParallel.MapAsync(rows.Where(c => !skip.Contains(c.Node)), 8, async card =>
         {
             try
             {
@@ -40,6 +41,6 @@ internal sealed class ManagementCardProbe(NodeFirmwareSteps cards, IIpmiClient i
                 logger.LogInformation("Santé de {Datacenter} : carte de gestion de {Node} illisible ({Message})", datacenter.Name, card.Node, ex.Message);
                 return (card.Node, ex.Message);
             }
-        }));
+        }, ct);
     }
 }

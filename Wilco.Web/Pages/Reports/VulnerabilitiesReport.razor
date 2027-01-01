@@ -63,9 +63,16 @@
                 <button type="button" class="vr-pill @(_RealRisk ? "active" : "")" aria-pressed="@(_RealRisk ? "true" : "false")" @onclick="() => SortBy(true)">@T("Risque réel")</button>
             </div>
         }
-        @if (_Report is { Datacenters.Count: > 1 } r)
+        @if (HasHosts || Kind is "vm" or "node")
         {
-            <SingleSelect TValue="string" Icon="bi-bug" Filter="true" AriaLabel="Objet" Options="KindOptions" Value="@(Kind ?? "")" ValueChanged="@(v => NavigateFilter("object", v))"/>
+            @* VMs or Proxmox hosts, in one click: a host is not updated like a VM. *@
+            <div class="vr-pills" role="group" aria-label="@T("VM ou hôtes")">
+                @foreach (var option in KindOptions)
+                {
+                    var on = option.Value == (Kind is "vm" or "node" ? Kind : "");
+                    <button type="button" class="vr-pill @(on ? "active" : "")" aria-pressed="@(on ? "true" : "false")" @onclick="@(() => NavigateFilter("object", option.Value))">@option.Label</button>
+                }
+            </div>
         }
         <ReportClientFilter Code="@(ClientQuery ?? "")" ScopeChanged="@(c => _Client = c)"/>
         @* "My VMs": the VMs created by the person with wilco, read from the audit log; combines with the datacenter. *@
@@ -149,10 +156,20 @@
         <BulkBarTopSlot/>
         <section class="vr-tiles" aria-label="@T("En bref")" data-row-fit="kpi">
             <button type="button" class="vr-tile vr-tile-cover @(_ShowUnread ? "active" : "")" aria-pressed="@(_ShowUnread ? "true" : "false")" disabled="@(unread.Count == 0)"
-                    title="@(unread.Count == 0 ? T("Toutes les VM en marche sont lues") : T("Voir les VM non lues"))" @onclick="() => _ShowUnread = !_ShowUnread">
-                <strong>@read / @(read + unreadVms)</strong>
-                <span><i class="bi bi-pc-display" aria-hidden="true"></i> @ReportCountTexts.ReadCover(read, unreadVms)@(nodes > 0 ? " · " + Words.N(nodes, T("nœud"), T("nœuds")) : "")</span>
-                <span class="vr-track" aria-hidden="true"><span class="vr-fill" style="width: @Percent(read, read + unreadVms)%"></span></span>
+                    title="@(unread.Count == 0 ? (Kind == "node" ? T("Tous les hôtes sont lus") : T("Toutes les VM en marche sont lues")) : Kind == "node" ? T("Voir les hôtes non lus") : T("Voir les VM non lues"))" @onclick="() => _ShowUnread = !_ShowUnread">
+                @if (Kind == "node")
+                {
+                    var readNodes = nodes - unread.Count;
+                    <strong>@readNodes / @nodes</strong>
+                    <span><i class="bi bi-hdd-rack" aria-hidden="true"></i> @(readNodes == 1 ? T("hôte lu") : T("hôtes lus"))</span>
+                    <span class="vr-track" aria-hidden="true"><span class="vr-fill" style="width: @Percent(readNodes, nodes)%"></span></span>
+                }
+                else
+                {
+                    <strong>@read / @(read + unreadVms)</strong>
+                    <span><i class="bi bi-pc-display" aria-hidden="true"></i> @ReportCountTexts.ReadCover(read, unreadVms)@(nodes > 0 ? " · " + Words.N(nodes, T("nœud"), T("nœuds")) : "")</span>
+                    <span class="vr-track" aria-hidden="true"><span class="vr-fill" style="width: @Percent(read, read + unreadVms)%"></span></span>
+                }
             </button>
             @Tile(ExploitRules.ExploitedCount(rows), T("attaque connue"), T("attaques connues"), "vr-tone-kev", "bi-crosshair", VulnerabilityTileFilter.Exploited, T("Failles utilisées dans des attaques ailleurs (liste KEV de la CISA), sur les VM lues ; rien n'indique qu'elles l'ont été chez vous"))
             @Tile(rows.Count(x => x.Risk == SoftwareRisk.Critical), T("critique"), T("critiques"), "vr-tone-critical", "bi-exclamation-octagon", VulnerabilityTileFilter.Critical, T("Logiciels dont la faille la plus grave est critique : chaque logiciel et version compte une fois, quel que soit le nombre de ses VM ou de ses CVE"))
@@ -428,7 +445,7 @@
         var updatable = rows.Where(r => VulnerabilitiesReportRules.HasUpdate(r) && CanUpdateRow(r)).ToList();
         var checkedSoftware = updatable.Where(r => _CheckedSoftware.Contains(RowKey(r))).ToList();
         var allChecked = updatable.Count > 0 && checkedSoftware.Count == updatable.Count;
-        var allPlan = VulnerabilitiesReportRules.SoftwareUpdatePlan(updatable, _Access.IsViewingAs);
+        var allPlan = SoftwarePlan(updatable);
         var colspan = CanUpdate ? 8 : 7;
         @if (CanUpdate)
         {
@@ -436,7 +453,7 @@
             <div class="vr-bar vr-updall">
                 <DisabledReason Reason="@allPlan.Blocked">
                     <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(allPlan.Blocked is not null)" @onclick="() => UpdateSoftwareAsync(updatable)"
-                            title="@(allPlan.Blocked ?? T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant"))">
+                            title="@(allPlan.Blocked ?? UpdateHint(updatable.SelectMany(r => r.Guests), T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant")))">
                         <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Tout mettre à jour")
                     </button>
                 </DisabledReason>
@@ -593,12 +610,12 @@
         @if (CanUpdate)
         {
             @* Grouped bar of the view by VM: the same action for the checked rows. *@
-            var plan = VulnerabilitiesReportRules.SoftwareUpdatePlan(checkedSoftware, _Access.IsViewingAs);
-            var datacenters = plan.Guests.Select(g => g.DatacenterName).Distinct(StringComparer.Ordinal).ToList();
+            var plan = SoftwarePlan(checkedSoftware);
+            var datacenters = (plan.Guests.Count > 0 ? plan.Guests : HostsOf(checkedSoftware)).Select(g => g.DatacenterName).Distinct(StringComparer.Ordinal).ToList();
             <BulkBar Count="checkedSoftware.Count" Noun="@(checkedSoftware.Count == 1 ? T("logiciel") : T("logiciels"))" Where="@(datacenters.Count == 1 ? datacenters[0] : T("{0} datacenters", datacenters.Count))" OnClear="() => _CheckedSoftware.Clear()">
                 <Actions>
                     <BulkButton Icon="@CommandIcons.UpdatePackages" Label="@T("Mettre à jour")" Tone="ActionTone.Blue" Disabled="@(plan.Blocked is not null)"
-                                Title="@(plan.Blocked ?? T("Installer ce qui corrige ces failles, VM par VM ; snapshot avant"))"
+                                Title="@(plan.Blocked ?? UpdateHint(checkedSoftware.SelectMany(r => r.Guests), T("Installer ce qui corrige ces failles, VM par VM ; snapshot avant")))"
                                 OnClick="() => UpdateSoftwareAsync(checkedSoftware)"/>
                 </Actions>
             </BulkBar>
@@ -625,7 +642,7 @@
             <div class="vr-bar vr-updall">
                 <DisabledReason Reason="@allBlocked">
                     <button type="button" class="btn btn-sm btn-cmd act-blue" disabled="@(allBlocked is not null)" @onclick="() => ResolveAsync(guests)"
-                            title="@(allBlocked ?? T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant"))">
+                            title="@(allBlocked ?? UpdateHint(guests.Select(g => g.Guest), T("Installer ce qui corrige toutes les failles affichées, VM par VM ; snapshot avant")))">
                         <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Tout mettre à jour")
                     </button>
                 </DisabledReason>
@@ -696,13 +713,13 @@
         {
             @* The grouped bar, with this single action; the window sets aside the VMs that do not qualify, with their reason. *@
             var datacenters = checkedRows.Select(g => g.Guest.DatacenterName).Distinct(StringComparer.Ordinal).ToList();
-            <BulkBar Count="checkedRows.Count" Noun="VM" Where="@(datacenters.Count == 1 ? datacenters[0] : T("{0} datacenters", datacenters.Count))" OnClear="() => _Checked.Clear()">
+            <BulkBar Count="checkedRows.Count" Noun="@CheckedNoun(checkedRows)" Where="@(datacenters.Count == 1 ? datacenters[0] : T("{0} datacenters", datacenters.Count))" OnClear="() => _Checked.Clear()">
                 <Actions>
                     <BulkButton Icon="@CommandIcons.UpdatePackages" Label="@T("Mettre à jour les paquets")" Tone="ActionTone.Blue" Disabled="@_Access.IsViewingAs"
-                                Title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : T("apt, dnf ou Windows Update par l'agent QEMU, VM par VM ; snapshot avant"))"
+                                Title="@(_Access.IsViewingAs ? T("Lecture seule (voir comme)") : UpdateHint(checkedRows.Select(g => g.Guest), T("apt, dnf ou Windows Update par l'agent QEMU, VM par VM ; snapshot avant")))"
                                 OnClick="() => OpenPackagesAsync(checkedRows)"/>
                     <BulkButton Icon="bi-bandaid" Label="@T("Résoudre")" Tone="ActionTone.Blue" Disabled="@(ResolveBlocked(checkedRows) is not null)"
-                                Title="@(ResolveBlocked(checkedRows) ?? T("Installer ce qui corrige leurs failles : paquets ou KB, VM par VM ; snapshot avant"))"
+                                Title="@(ResolveBlocked(checkedRows) ?? UpdateHint(checkedRows.Select(g => g.Guest), T("Installer ce qui corrige leurs failles : paquets ou KB, VM par VM ; snapshot avant")))"
                                 OnClick="() => ResolveAsync(checkedRows)"/>
                 </Actions>
             </BulkBar>

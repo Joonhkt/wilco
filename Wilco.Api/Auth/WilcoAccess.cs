@@ -121,7 +121,9 @@ internal sealed class WilcoClaimsTransformation(IAccessResolver resolver, IHttpC
             return principal;
 
         var roles = principal.Claims.Where(c => c.Type is ClaimTypes.Role or "roles").Select(c => c.Value).Distinct(StringComparer.Ordinal).ToList();
-        if (roles.Contains(UserRoles.WilcoWeb))
+        // Technical role of the interface: only for its own token (or the Dev mode, which signs nothing). An application role of the same name given
+        // to a person at their provider opens nothing: they go on as a person, without it.
+        if (roles.Remove(UserRoles.WilcoWeb) && IsInterface(principal))
             return principal;
 
         var id = AppUser.ResolveId(principal) ?? "anonymous";
@@ -153,7 +155,7 @@ internal sealed class WilcoClaimsTransformation(IAccessResolver resolver, IHttpC
             ? tokenId
             : null;
         var inputs = new AccessInputs(id, AppUser.ResolveEmail(principal), account ? [] : roles, groups, key, keyId);
-        var access = await resolver.ResolveAsync(inputs, context.RequestAborted);
+        var access = await resolver.ResolvePresentAsync(inputs, context.RequestAborted);
         // Token roles are never added to those of a limited key (they would give back what the limit removed).
         var tokenLimited = key is not null && (key.Functions() is not null || key.Groups() is not null);
         context.Items[AccessInputsItem] = inputs;
@@ -180,6 +182,9 @@ internal sealed class WilcoClaimsTransformation(IAccessResolver resolver, IHttpC
         // Blocked also wins over the token roles (DevOps from Entra ID…): no role.
         return Rebuild(principal, account || access.Blocked || tokenLimited ? access.Roles : roles.Union(access.Roles, StringComparer.Ordinal));
     }
+
+    private static bool IsInterface(ClaimsPrincipal principal) =>
+        principal.Identity?.AuthenticationType == DevAuthenticationHandler.SchemeName || AppUser.ResolveId(principal) == LocalAuth.WebSubject;
 
     /// <summary>Person requested by "View as": empty if none.</summary>
     internal static string ViewAsTarget(IHeaderDictionary headers) =>

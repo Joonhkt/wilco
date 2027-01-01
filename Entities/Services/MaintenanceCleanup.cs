@@ -23,32 +23,64 @@ public static class MaintenanceCleanup
     /// <summary>Cleanup command for noout.</summary>
     public const string NooutUnset = "ceph osd unset noout";
 
-    public static IReadOnlyList<MaintenanceLeftover> Pending(JobDto job)
+    /// <param name="job">Maintenance.</param>
+    /// <param name="nooutGone">noout read on the cluster, no longer set: someone removed it since.</param>
+    public static IReadOnlyList<MaintenanceLeftover> Pending(JobDto job, bool nooutGone = false)
     {
         ArgumentNullException.ThrowIfNull(job);
         if (job.Tool != ToolIds.Maintenance || !job.IsFinished)
             return [];
 
         var leftovers = new List<MaintenanceLeftover>();
-        if (LeftNoout(job))
+        if (!nooutGone && LeftNoout(job))
             leftovers.Add(new MaintenanceLeftover(Messages.Maintenance_Cleanup_Noout, NooutUnset));
 
         var disabled = Confirmed(job, HaDisable).ToHashSet(StringComparer.Ordinal);
         foreach (var node in Confirmed(job, HaEnable).Where(n => !disabled.Contains(n) && !NotInMaintenance(job, n)))
             leftovers.Add(new MaintenanceLeftover(string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Cleanup_Ha, node), HaDisable + node));
 
+        if (LeftBackups(job))
+            leftovers.Add(new MaintenanceLeftover(Messages.Maintenance_Cleanup_Backups, null));
+
         if (MaintenancePlanner.WizardNode(job.Origin) is { } off && ShutDown(job, off))
             leftovers.Add(new MaintenanceLeftover(string.Format(CultureInfo.CurrentCulture, Messages.Maintenance_Cleanup_PowerOn, off), null));
         return leftovers;
     }
 
-    /// <summary>noout set by this maintenance (its result, or the confirmed fallback manual action) and never removed: to be removed.</summary>
+    /// <summary>
+    ///     noout set by this maintenance (its result, or the confirmed fallback manual action) and not removed since: to be removed. A maintenance of
+    ///     the whole cluster sets and removes it once per server: its last step about it decides.
+    /// </summary>
     public static bool LeftNoout(JobDto job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return job.Tool == ToolIds.Maintenance && job.IsFinished
-                                               && job.Steps.Any(s => LanguageScope.InAnyLanguage(() => Done(s, Messages.Maintenance_Step_NooutSet, Messages.Maintenance_NooutSet)))
-                                               && !job.Steps.Any(s => LanguageScope.InAnyLanguage(() => Done(s, Messages.Maintenance_Step_NooutUnset, Messages.Maintenance_NooutUnset)));
+        if (job.Tool != ToolIds.Maintenance || !job.IsFinished)
+            return false;
+        int Last(Func<string> label, Func<string> message) =>
+            job.Steps.Where(s => LanguageScope.InAnyLanguage(() => Done(s, label(), message()))).Select(s => s.Index).DefaultIfEmpty(-1).Max();
+        return Last(() => Messages.Maintenance_Step_NooutSet, () => Messages.Maintenance_NooutSet)
+               > Last(() => Messages.Maintenance_Step_NooutUnset, () => Messages.Maintenance_NooutUnset);
+    }
+
+    /// <summary>Scheduled backups paused by this maintenance, no step after the pause turned them back on.</summary>
+    private static bool LeftBackups(JobDto job)
+    {
+        int Last(Func<JobStepDto, bool> matches) =>
+            job.Steps.Where(s => s.State is JobState.Ok or JobState.Warning && LanguageScope.InAnyLanguage(() => matches(s))).Select(s => s.Index).DefaultIfEmpty(-1).Max();
+        return Last(s => s.Label == Messages.Maintenance_Step_BackupsPause && s.Message?.StartsWith(Before(Messages.Maintenance_BackupsPaused), StringComparison.Ordinal) == true)
+               > Last(s => s.Label == Messages.Maintenance_Step_BackupsResume);
+    }
+
+    /// <summary>Start of a text, up to its first value.</summary>
+    private static string Before(string format) => format[..format.IndexOf("{0}", StringComparison.Ordinal)];
+
+    /// <summary>Maintenance of this node, or of the whole cluster (started from its wizard or from the page of the datacenter).</summary>
+    public static bool Covers(JobDto job, string node)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return MaintenancePlanner.WizardNode(job.Origin) is { } origin
+            ? origin == MaintenancePlanner.ClusterChoice || origin == node
+            : job.Origin == AppLinks.Datacenter(job.DatacenterId);
     }
 
     /// <summary>
@@ -61,11 +93,10 @@ public static class MaintenanceCleanup
         ArgumentNullException.ThrowIfNull(job);
         return job.Steps.Any(s => LanguageScope.InAnyLanguage(() =>
         {
-            var leftoverUnset = Messages.Maintenance_NooutLeftoverUnset[..Messages.Maintenance_NooutLeftoverUnset.IndexOf("{0}", StringComparison.Ordinal)];
             return Done(s, Messages.Maintenance_Step_NooutSet, Messages.Maintenance_NooutSet)
                    || Done(s, Messages.Maintenance_Step_NooutUnset, Messages.Maintenance_NooutUnset)
                    || (s.Label == Messages.Maintenance_Step_NooutUnset && s.State is JobState.Ok or JobState.Warning
-                       && s.Message?.StartsWith(leftoverUnset, StringComparison.Ordinal) == true);
+                       && s.Message?.StartsWith(Before(Messages.Maintenance_NooutLeftoverUnset), StringComparison.Ordinal) == true);
         }));
     }
 

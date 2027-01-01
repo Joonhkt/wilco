@@ -29,6 +29,7 @@ public static class GuestFacts
         GuestStatuses.Stopped => Messages.Ui_GuestStatus_Stopped,
         GuestStatuses.Paused => Messages.Ui_GuestStatus_Paused,
         GuestStatuses.Suspended => Messages.Ui_GuestStatus_Suspended,
+        GuestStatuses.InMigrate => Messages.Ui_GuestStatus_HalfCopy,
         null or "" or "unknown" => Messages.Ui_GuestStatus_Unknown,
         _ => status
     };
@@ -66,10 +67,12 @@ public static class GuestFacts
 
     /// <summary>
     ///     Real state of a VM: Proxmox answers "running" for a paused QEMU VM and puts the pause in the QMP status ("paused", "suspended",
-    ///     "prelaunch"); the badge must then say "paused". Without a QMP status, the Proxmox state as is.
+    ///     "prelaunch"); the badge must then say "paused". The same for a VM that waits for the rest of its copy. Without a QMP status, the Proxmox
+    ///     state as is.
     /// </summary>
     public static string? EffectiveStatus(string? status, string? qmpStatus) =>
-        status == GuestStatuses.Running && qmpStatus is GuestStatuses.Paused or GuestStatuses.Suspended or "prelaunch" ? GuestStatuses.Paused : status;
+        status == GuestStatuses.Running && qmpStatus == GuestStatuses.InMigrate ? GuestStatuses.InMigrate
+        : status == GuestStatuses.Running && qmpStatus is GuestStatuses.Paused or GuestStatuses.Suspended or "prelaunch" ? GuestStatuses.Paused : status;
 
     /// <summary>Current Proxmox lock in French ("migration en cours"…), null without a lock.</summary>
     public static string? LockLabel(string? lockName) => lockName switch
@@ -91,6 +94,13 @@ public static class GuestFacts
             GuestStatuses.Paused or GuestStatuses.Suspended => GuestTone.Paused,
             _ => GuestTone.Stopped
         };
+
+    /// <summary>TPM state of a running VM: Proxmox only moves it once the VM is stopped.</summary>
+    public static bool TpmInUse(GuestDisk disk, bool running)
+    {
+        ArgumentNullException.ThrowIfNull(disk);
+        return running && disk.Key.StartsWith("tpmstate", StringComparison.Ordinal);
+    }
 
     /// <summary>Data disk: no CD drive, no cloud-init, no unused volume, no small EFI / TPM volume.</summary>
     public static bool IsDataDisk(GuestDisk disk)

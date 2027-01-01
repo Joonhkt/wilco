@@ -25,6 +25,9 @@ public interface IEntraAppProvisioner
     /// <summary>State of the steps; a pending device code is exchanged here for a token as soon as the operator has signed in.</summary>
     Task<EntraAppStateDto> StateAsync(CancellationToken ct);
 
+    /// <summary>Waits for the end of the running step, then keeps any other from starting until the result is disposed ("Disconnect").</summary>
+    Task<IDisposable> HoldAsync(CancellationToken ct);
+
     Task<EntraAppStateDto> StartSignInAsync(CancellationToken ct);
 
     /// <summary>
@@ -120,6 +123,9 @@ internal sealed class EntraAppProvisioner(
 {
     private const string Login = "https://login.microsoftonline.com";
 
+    /// <summary>Characters kept of an error of Microsoft.</summary>
+    private const int RaisonMax = 300;
+
     private readonly SemaphoreSlim _Verrou = new(1, 1);
     private Jeton? _Graph;
     private CodeAppareil? _Code;
@@ -136,6 +142,23 @@ internal sealed class EntraAppProvisioner(
 
     public void Dispose() => _Verrou.Dispose();
 
+    public async Task<IDisposable> HoldAsync(CancellationToken ct)
+    {
+        await _Verrou.WaitAsync(ct);
+        return new Tour(_Verrou);
+    }
+
+    private sealed class Tour(SemaphoreSlim verrou) : IDisposable
+    {
+        private int _Rendu;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _Rendu, 1) == 0)
+                verrou.Release();
+        }
+    }
+
     public async Task<EntraAppStateDto> StateAsync(CancellationToken ct)
     {
         await EssayerJetonAsync(ct);
@@ -149,8 +172,13 @@ internal sealed class EntraAppProvisioner(
                 var lue = await EnvoyerAsync(HttpMethod.Get, $"{RegleConnexionEntra.Graph}/applications/{objet}?$select=id,web,displayName", null, ct);
                 if (lue is { Statut: HttpStatusCode.OK, Corps: { } corps })
                 {
-                    etat = etat with { NomAzure = corps["displayName"]?.GetValue<string>(), AdressesAzure = RegleConnexionEntra.AdressesInscrites(corps) };
-                    await store.WriteAsync(etat, ct);
+                    // Read again now that the turn is held: a run may have ended since, its state is not undone.
+                    etat = await store.ReadAsync(ct);
+                    if (etat.ApplicationObjet == objet)
+                    {
+                        etat = etat with { NomAzure = RegleConnexionEntra.Texte(corps["displayName"]), AdressesAzure = RegleConnexionEntra.AdressesInscrites(corps) };
+                        await store.WriteAsync(etat, ct);
+                    }
                 }
             }
             finally
@@ -305,11 +333,11 @@ internal sealed class EntraAppProvisioner(
         {
             // Exact label (letters, digits, hyphens: validated); never an application other than the one for our label.
             var filtre = Uri.EscapeDataString($"tags/any(t:t eq '{voulue}')");
-            var existante = (await GraphAsync(HttpMethod.Get, $"/applications?$filter={filtre}&$select=id,appId,web,tags", null, ct))?["value"]?.AsArray()
+            var existante = Liste(await GraphAsync(HttpMethod.Get, $"/applications?$filter={filtre}&$select=id,appId,web,tags", null, ct))
                             .FirstOrDefault(a => EntraInstallationRules.KeepsApplication(RegleConnexionEntra.Etiquettes(a), voulue))
                             ?? await GraphAsync(HttpMethod.Post, "/applications", RegleConnexionEntra.CorpsCreation(nom, voulue), ct);
             application = existante;
-            etat = etat with { ApplicationObjet = existante?["id"]?.GetValue<string>(), ApplicationId = existante?["appId"]?.GetValue<string>() };
+            etat = etat with { ApplicationObjet = RegleConnexionEntra.Texte(existante?["id"]), ApplicationId = RegleConnexionEntra.Texte(existante?["appId"]) };
             if (etat.ApplicationObjet is null)
                 throw new ErreurMicrosoft("applications: id absent");
         }
@@ -318,6 +346,7 @@ internal sealed class EntraAppProvisioner(
         var inscrites = RegleConnexionEntra.AdressesInscrites(application);
         var autres = EntraInstallationRules.OtherInstallations(inscrites, publicAddress.Url)
             .Where(r => !etat.PartageAccepte.Contains(r, StringComparer.OrdinalIgnoreCase)).ToList();
+        IReadOnlyList<string> retirees = [];
         if (autres.Count > 0)
         {
             switch (_Choix)
@@ -327,11 +356,10 @@ internal sealed class EntraAppProvisioner(
                     break;
                 case { Reponse: ReponsePartageEntra.Remplacer } choix when autres.Any(r => EntraInstallationRules.ConfirmsRoot(choix.Confirmation, r)):
                     inscrites = EntraInstallationRules.WithoutInstallations(inscrites, autres);
-                    _Retirees = autres;
-                    logger.LogWarning("Connexion à Entra ID : adresses de retour d'une autre installation retirées de l'application ({Installations})", string.Join(", ", autres));
+                    retirees = autres;
                     break;
                 default:
-                    return etat with { PartageAvec = autres, AdressesAzure = inscrites, NomAzure = application?["displayName"]?.GetValue<string>() ?? etat.NomAzure };
+                    return etat with { PartageAvec = autres, AdressesAzure = inscrites, NomAzure = RegleConnexionEntra.Texte(application?["displayName"]) ?? etat.NomAzure };
             }
         }
 
@@ -341,24 +369,31 @@ internal sealed class EntraAppProvisioner(
         // "Replace"): running it again changes nothing if nothing has moved.
         var adresses = RegleConnexionEntra.AdressesFusionnees(inscrites, RegleConnexionEntra.AdressesRetour(publicAddress.Url, inscrites));
         await GraphAsync(HttpMethod.Patch, $"/applications/{etat.ApplicationObjet}", RegleConnexionEntra.CorpsApplication(adresses, roles, nom), ct);
+        // Said (and audited) as removed only once Microsoft has accepted the change.
+        if (retirees.Count > 0)
+        {
+            _Retirees = retirees;
+            logger.LogWarning("Connexion à Entra ID : adresses de retour d'une autre installation retirées de l'application ({Installations})", string.Join(", ", retirees));
+        }
+
         etat = etat with { NomAzure = nom, AdressesAzure = adresses, PartageAvec = [] };
         // The English address is registered: the already saved provider now sends it (the old one stays registered for one version).
         if (etat.FournisseurId is { } fournisseur && RegleConnexionEntra.AdressesRetour(publicAddress.Url).Count > 0)
             await methods.UseEnglishReturnPathAsync(fournisseur, user, ct);
-        return (etat with { PrincipalGraph = graphe?["id"]?.GetValue<string>() }).Faite(EtapeConnexionEntra.Application);
+        return (etat with { PrincipalGraph = RegleConnexionEntra.Texte(graphe?["id"]) }).Faite(EtapeConnexionEntra.Application);
     }
 
     private async Task<EtatConnexionEntra> PrincipalAsync(EtatConnexionEntra etat, CancellationToken ct)
     {
-        var principal = Premier(await GraphAsync(HttpMethod.Get, $"/servicePrincipals?$filter={Uri.EscapeDataString($"appId eq '{etat.ApplicationId}'")}&$select=id", null, ct))?["id"]?.GetValue<string>()
-                        ?? (await GraphAsync(HttpMethod.Post, "/servicePrincipals", new JsonObject { ["appId"] = etat.ApplicationId }, ct))?["id"]?.GetValue<string>();
+        var principal = RegleConnexionEntra.Texte(Premier(await GraphAsync(HttpMethod.Get, $"/servicePrincipals?$filter={Uri.EscapeDataString($"appId eq '{etat.ApplicationId}'")}&$select=id", null, ct))?["id"])
+                        ?? RegleConnexionEntra.Texte((await GraphAsync(HttpMethod.Post, "/servicePrincipals", new JsonObject { ["appId"] = etat.ApplicationId }, ct))?["id"]);
         return principal is null ? throw new ErreurMicrosoft("servicePrincipals: id absent") : (etat with { PrincipalId = principal }).Faite(EtapeConnexionEntra.Principal);
     }
 
     private async Task<EtatConnexionEntra> ConsentementAsync(EtatConnexionEntra etat, CancellationToken ct)
     {
         var graphe = Premier(await GraphAsync(HttpMethod.Get, $"/servicePrincipals?$filter={Uri.EscapeDataString($"appId eq '{RegleConnexionEntra.IdGraph}'")}&$select=id,appRoles", null, ct));
-        var grapheId = graphe?["id"]?.GetValue<string>() ?? throw new ErreurMicrosoft("Microsoft Graph: service principal absent");
+        var grapheId = RegleConnexionEntra.Texte(graphe?["id"]) ?? throw new ErreurMicrosoft("Microsoft Graph: service principal absent");
         var accords = await GraphAsync(HttpMethod.Get,
             $"/oauth2PermissionGrants?$filter={Uri.EscapeDataString($"clientId eq '{etat.PrincipalId}' and resourceId eq '{grapheId}'")}", null, ct);
         if (Premier(accords) is null)
@@ -379,8 +414,8 @@ internal sealed class EntraAppProvisioner(
     {
         var cree = await GraphAsync(HttpMethod.Post, $"/applications/{etat.ApplicationObjet}/addPassword",
             RegleConnexionEntra.CorpsSecret(time.GetUtcNow(), (int)settings.GetInteger(ConnexionSettings.EntraAppSecretDays)), ct);
-        var texte = cree?["secretText"]?.GetValue<string>() ?? throw new ErreurMicrosoft("addPassword: secretText absent");
-        var fin = DateTimeOffset.TryParse(cree["endDateTime"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var f) ? f : (DateTimeOffset?)null;
+        var texte = RegleConnexionEntra.Texte(cree?["secretText"]) ?? throw new ErreurMicrosoft("addPassword: secretText absent");
+        var fin = DateTimeOffset.TryParse(RegleConnexionEntra.Texte(cree?["endDateTime"]), CultureInfo.InvariantCulture, DateTimeStyles.None, out var f) ? f : (DateTimeOffset?)null;
         // Application changed (different label): the previously filled provider is updated (same button, same people), never duplicated.
         var existant = await FournisseurAsync(etat, ct) ?? await FournisseurPrecedentAsync(etat, ct);
         var demande = new SignInProviderRequest
@@ -397,7 +432,7 @@ internal sealed class EntraAppProvisioner(
             EnglishReturnPath = existant is null ? true : null,
         };
         var enregistre = existant is null ? await methods.AddProviderAsync(demande, user, ct) : await methods.UpdateProviderAsync(existant.Id, demande, user, ct);
-        var nouvelle = cree["keyId"]?.GetValue<string>();
+        var nouvelle = RegleConnexionEntra.Texte(cree?["keyId"]);
         if (etat.SecretCle is { } ancienne && ancienne != nouvelle)
         {
             try
@@ -478,6 +513,9 @@ internal sealed class EntraAppProvisioner(
         _ProchainEssai = maintenant.AddSeconds(code.Intervalle);
         var reponse = await PosterFormulaireAsync($"{Login}/organizations/oauth2/v2.0/token",
             [new("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), new("client_id", Client()), new("device_code", code.Code)], ct);
+        // Another code was asked for meanwhile: this answer is for the previous one.
+        if (!ReferenceEquals(_Code, code))
+            return;
         if (reponse.Statut == HttpStatusCode.OK && reponse.Corps?["access_token"]?.GetValue<string>() is { Length: > 0 } acces)
         {
             _Graph = new Jeton(acces, maintenant.AddSeconds((reponse.Corps["expires_in"]?.GetValue<int>() ?? 3600) - 60));
@@ -486,7 +524,7 @@ internal sealed class EntraAppProvisioner(
             return;
         }
 
-        var erreur = reponse.Corps?["error"]?.GetValue<string>();
+        var erreur = RegleConnexionEntra.Texte(reponse.Corps?["error"]);
         if (erreur == "slow_down")
             _ProchainEssai = _ProchainEssai.AddSeconds(5);
         else if (erreur != "authorization_pending")
@@ -541,7 +579,11 @@ internal sealed class EntraAppProvisioner(
     private EtatConnexionEntra PourPlan(EtatConnexionEntra etat) =>
         _ARefaire.Count == 0 ? etat : etat with { Faites = [.. etat.Faites.Where(e => !_ARefaire.Contains(e))] };
 
-    private static JsonNode? Premier(JsonNode? liste) => liste?["value"]?.AsArray().FirstOrDefault();
+    /// <summary>First of a list of Microsoft; an answer that is not a list is refused: read as empty, it would make wilco create what already exists.</summary>
+    private static JsonNode? Premier(JsonNode? liste) => Liste(liste).FirstOrDefault();
+
+    private static JsonArray Liste(JsonNode? liste) =>
+        liste is JsonObject objet && objet["value"] is JsonArray valeurs ? valeurs : throw new ErreurMicrosoft("Microsoft Graph: value absent");
 
     private string Client() => settings.GetText(PortailSettings.DirectorySignInClient).Trim();
 
@@ -564,7 +606,7 @@ internal sealed class EntraAppProvisioner(
     private static string? Code(EntraReponse reponse)
     {
         var erreur = reponse.Corps?["error"];
-        return erreur is JsonObject o ? o["code"]?.GetValue<string>() : erreur?.GetValueKind() == JsonValueKind.String ? erreur.GetValue<string>() : null;
+        return erreur is JsonObject o ? RegleConnexionEntra.Texte(o["code"]) : erreur?.GetValueKind() == JsonValueKind.String ? erreur.GetValue<string>() : null;
     }
 
     private static bool EstRefusDroits(EntraReponse reponse) =>
@@ -576,8 +618,10 @@ internal sealed class EntraAppProvisioner(
         if (EstRefusDroits(reponse))
             return Messages.Error_EntraApp_Rights;
         var erreur = reponse.Corps?["error"];
-        var message = erreur is JsonObject o ? o["message"]?.GetValue<string>() : reponse.Corps?["error_description"]?.GetValue<string>();
-        return $"HTTP {(int)reponse.Statut} {Code(reponse)}: {message}".Trim();
+        var message = erreur is JsonObject o ? RegleConnexionEntra.Texte(o["message"]) : RegleConnexionEntra.Texte(reponse.Corps?["error_description"]);
+        // Cut: kept in the state, whose column is bounded.
+        var raison = $"HTTP {(int)reponse.Statut} {Code(reponse)}: {message}".Trim();
+        return raison.Length <= RaisonMax ? raison : raison[..RaisonMax];
     }
 
     /// <summary>Access token in memory; never printed.</summary>
@@ -614,11 +658,15 @@ internal sealed class EntraAppDisconnect(
     IRightsService rights,
     IDbContextFactory<WilcoDbContext> contexts,
     SecretsIntegrations? secrets = null,
-    TimeProvider? time = null) : IEntraAppDisconnect
+    TimeProvider? time = null,
+    IAccessResolver? access = null,
+    IEntraAppProvisioner? provisioner = null) : IEntraAppDisconnect
 {
     public async Task<EntraAppDisconnectDto> DisconnectAsync(AppUser user, bool retirerComptes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
+        // A running step ends first: it would write its state back over the erased one.
+        using var tour = provisioner is null ? null : await provisioner.HoldAsync(ct);
         var etat = await store.ReadAsync(ct);
         var dto = await methods.GetAsync(ct);
         if (!RegleConnexionEntra.PeutDeconnecter(dto.LocalAccountCount, dto.BreakGlassAccounts.Count))
@@ -648,6 +696,8 @@ internal sealed class EntraAppDisconnect(
             foreach (var oublie in oublies)
                 await NotificationDestinations.ForgetAsync(db, secrets, oublie, ct);
             enAttente = gardes.Count;
+            // The rights they had from their groups are cached.
+            access?.Invalidate();
         }
 
         if (fournisseur is not null)

@@ -1,4 +1,5 @@
 using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Wilco.Api.Services;
@@ -300,17 +301,50 @@ public sealed class HealthRunQueueTests
         var down = new InfraStatusDto { Id = "dc-1", Name = "DC", Kind = EndpointKind.Pve, State = InfraState.Down };
         var noQuorum = down with { State = InfraState.Degraded, Quorate = false };
         var up = down with { State = InfraState.Up, Quorate = true };
+        var failedOnce = up with { State = InfraState.Degraded, Issues = [new ConnectivityIssueDto { Kind = ConnectivityIssueKind.FailedOnce, Text = "no answer" }] };
 
         Assert.Multiple(() =>
         {
             Assert.That(HealthRefreshRules.AfterConnectivity(down, up), Is.True, "joignable de nouveau");
             Assert.That(HealthRefreshRules.AfterConnectivity(noQuorum, up), Is.True, "quorum retrouvé");
+            Assert.That(HealthRefreshRules.AfterConnectivity(failedOnce, up), Is.True, "one failed check, then back");
+            Assert.That(HealthRefreshRules.AfterConnectivity(up, failedOnce), Is.False, "one failed check is not down yet");
             Assert.That(HealthRefreshRules.AfterConnectivity(up, up), Is.False, "rien ne change");
             Assert.That(HealthRefreshRules.AfterConnectivity(null, up), Is.False, "première vérification");
             Assert.That(HealthRefreshRules.AfterConnectivity(down, up with { Kind = EndpointKind.Pbs }), Is.True, "serveur PBS revenu");
             Assert.That(HealthRefreshRules.AfterConnectivity(up with { Kind = EndpointKind.Pbs }, down with { Kind = EndpointKind.Pbs }), Is.True, "serveur PBS tombé");
             Assert.That(HealthRefreshRules.AfterConnectivity(down, down), Is.False, "toujours injoignable");
             Assert.That(HealthRefreshRules.AfterConnectivity(null, down), Is.False, "première vérification, déjà injoignable");
+        });
+    }
+
+    [Test]
+    public void ReturnedUnseen_WhenOnlyHealthSawTheOutage_ShouldRefreshOnceTheConnectionAnswersAfterIt()
+    {
+        var up = new InfraStatusDto { Id = "dc-1", Name = "DC", Kind = EndpointKind.Pve, State = InfraState.Up, Quorate = true };
+        var said = new DateTimeOffset(2026, 12, 28, 8, 35, 28, TimeSpan.Zero);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(HealthRefreshRules.ReturnedUnseen(up, said, said.AddSeconds(20)), Is.True);
+            Assert.That(HealthRefreshRules.ReturnedUnseen(up, said, said.AddSeconds(-5)), Is.False, "answer from before the outage");
+            Assert.That(HealthRefreshRules.ReturnedUnseen(up, null, said), Is.False, "Health says nothing");
+            Assert.That(HealthRefreshRules.ReturnedUnseen(up with { State = InfraState.Down }, said, said.AddSeconds(20)), Is.False, "still down");
+        });
+    }
+
+    [Test]
+    public void LostDuring_WhenTheChecksSayUnreachableButNotTheOverview_ShouldAskForAnotherReading()
+    {
+        var unreachable = new HealthFindingDto { Severity = HealthSeverity.Critical, Category = "Datacenter", Title = "Labo", Check = HealthCheckIds.DatacenterUnreachable };
+        string[] skipped = [$"Labo : {string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Error_Proxmox_Unreachable, "Labo")}"];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(HealthUnreachableRules.LostDuring([], skipped, "Labo"), Is.True);
+            Assert.That(HealthUnreachableRules.LostDuring([unreachable], skipped, "Labo"), Is.False, "already said");
+            Assert.That(HealthUnreachableRules.LostDuring([], skipped, "Prod"), Is.False, "another datacenter");
+            Assert.That(HealthUnreachableRules.LostDuring([], ["Labo : 403"], "Labo"), Is.False, "another reason");
         });
     }
 

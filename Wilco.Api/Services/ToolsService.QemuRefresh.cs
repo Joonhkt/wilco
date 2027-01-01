@@ -240,7 +240,7 @@ internal sealed partial class ToolsService
         var listed = request.Option
             ? await OnCephAsync(datacenter, request.Items.Select(i => i.VmId).ToHashSet(), ct)
             : reading.Outdated.Select(g => g.VmId).ToHashSet();
-        var away = (await disksAway.ListAsync(datacenter.Id, ct)).Select(r => r.VmId).ToHashSet();
+        var away = (await DisksAwayAsync(datacenter, ct)).Select(r => r.VmId).ToHashSet();
         var steps = new List<JobStep>();
         foreach (var item in request.Items)
         {
@@ -359,7 +359,7 @@ internal sealed partial class ToolsService
             inventory.Invalidate(datacenter.Id);
             var current = (await inventory.FindGuestAsync(datacenter.Id, guest.VmId, token)).Guest;
             var disks = await GuestDisksAsync(datacenter, current, token);
-            foreach (var row in (await disksAway.ListAsync(datacenter.Id, token)).Where(r => r.VmId == guest.VmId))
+            foreach (var row in (await DisksAwayAsync(datacenter, token)).Where(r => r.VmId == guest.VmId))
             {
                 if (disks.Any(d => d.Key == row.Disk && d.Storage == row.Temporary))
                 {
@@ -376,15 +376,47 @@ internal sealed partial class ToolsService
             return null;
         });
 
+    /// <summary>
+    ///     Disks recorded as gone, without those of an earlier VM of the number (<see cref="GuestLifeRules.Replaced" />: the current one was created
+    ///     after the record): forgotten, the disk of the new VM is never moved. Creation unreadable: kept, nothing proves it.
+    /// </summary>
+    private async Task<IReadOnlyList<QemuDiskAway>> DisksAwayAsync(DatacenterRecord datacenter, CancellationToken ct)
+    {
+        var margin = TimeSpan.FromSeconds(settings.GetInteger(InventaireSettings.ReusedNumberMarginSeconds));
+        var kept = new List<QemuDiskAway>();
+        foreach (var rows in (await disksAway.ListAsync(datacenter.Id, ct)).GroupBy(r => r.VmId))
+        {
+            DateTimeOffset? born = null;
+            try
+            {
+                born = await guests.GetCreatedAtAsync(datacenter.Id, rows.Key, ct);
+            }
+            catch (ApiException ex)
+            {
+                logger.LogDebug("Création de la VM {VmId} illisible pour ses disques restés ailleurs : {Message}", rows.Key, ex.Message);
+            }
+
+            foreach (var row in rows)
+            {
+                if (!GuestLifeRules.Replaced(row.CreatedAt, born, margin))
+                    kept.Add(row);
+                else
+                    await disksAway.RemoveAsync(datacenter.Id, row.VmId, row.Disk, ct);
+            }
+        }
+
+        return kept;
+    }
+
     /// <summary>Disks recorded as gone and still on their temporary storage (configuration read again), per VM; a vanished or unreadable VM is left
     /// out.</summary>
     private async Task<Dictionary<int, (GuestSummary Guest, IReadOnlyList<QemuDiskAway> Disks)>> StrandedAsync(DatacenterRecord datacenter,
-        IReadOnlyList<GuestSummary> guests, CancellationToken ct)
+        IReadOnlyList<GuestSummary> all, CancellationToken ct)
     {
         var result = new Dictionary<int, (GuestSummary, IReadOnlyList<QemuDiskAway>)>();
-        foreach (var rows in (await disksAway.ListAsync(datacenter.Id, ct)).GroupBy(r => r.VmId))
+        foreach (var rows in (await DisksAwayAsync(datacenter, ct)).GroupBy(r => r.VmId))
         {
-            if (guests.FirstOrDefault(g => g.VmId == rows.Key && g.Type == GuestType.Qemu) is not { } guest)
+            if (all.FirstOrDefault(g => g.VmId == rows.Key && g.Type == GuestType.Qemu) is not { } guest)
                 continue;
             IReadOnlyList<GuestDisk> disks;
             try

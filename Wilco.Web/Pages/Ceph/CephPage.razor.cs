@@ -488,6 +488,8 @@ public sealed partial class CephPage
         StateHasChanged();
         var id = Id;
         var shown = _Overview?.CheckedAt;
+        // Who asks: "View as" can change during the reading, and what was read stays kept for the one who asked.
+        var viewer = _ViewAs.Target;
         var request = _LoadSequence.Next();
         var response = await _Api.GetCephOverviewAsync(id, refresh);
         // Answer of a read sent before moving to another datacenter, or overtaken by a more recent reread: discarded.
@@ -503,7 +505,7 @@ public sealed partial class CephPage
         }
 
         if (response is { Success: true, Data: { } kept })
-            _Kept.Keep(_ViewAs.Target, id, kept);
+            _Kept.Keep(viewer, id, kept);
         _Loading = false;
         // The view is displayed as soon as it is read; free disks (ceph/setup, ~0.7 s) and encryption (~0.3 s)
         // are then read together, instead of one after the other before the first display (the encryption badge has its "reading" state).

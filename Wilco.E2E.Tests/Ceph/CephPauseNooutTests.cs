@@ -30,12 +30,9 @@ public sealed class CephPauseNooutTests : Support.E2EPageTest
     [SetUp]
     public async Task ArmAndCheckAsync()
     {
-        var body = await _Http.GetFromJsonAsync<JsonElement>("datacenters");
-        var dc = body.GetProperty("data")[0];
-        _Id = dc.GetProperty("id").GetString()!;
-        _ProxmoxUrl = dc.GetProperty("apiUrl").GetString()!;
-        if (dc.GetProperty("protection").GetString() != "Test")
-            await ArmAsync();
+        var main = await Support.StackApi.MainAsync();
+        (_Id, _ProxmoxUrl) = (main.Id, main.ApiUrl);
+        await ArmAsync();
         if ((await PauseAsync()).GetProperty("askNoout").GetBoolean())
             return;
         // noout set by wilco (mark left over from a trial): removed by wilco, which erases the mark; then set "by someone else".
@@ -99,9 +96,23 @@ public sealed class CephPauseNooutTests : Support.E2EPageTest
 
     private async Task<ILocator> OpenAsync()
     {
-        await GotoAsync($"/datacenters/{_Id}/ceph");
+        var end = Page.GetByRole(AriaRole.Button, new() { Name = "Terminer la maintenance" }).First;
+        // The flag was just set behind the back of wilco: the page shows it at the next reading of the cluster.
+        for (var i = 0; i < 12; i++)
+        {
+            await GotoAsync($"/datacenters/{_Id}/ceph");
+            try
+            {
+                await end.WaitForAsync(new() { Timeout = 10_000 });
+                break;
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
         var dialog = Page.GetByRole(AriaRole.Dialog);
-        await ClickUntilVisibleAsync(Page.GetByRole(AriaRole.Button, new() { Name = "Terminer la maintenance" }).First, dialog);
+        await ClickUntilVisibleAsync(end, dialog);
         return dialog;
     }
 

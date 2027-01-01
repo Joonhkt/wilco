@@ -22,19 +22,67 @@ public interface IPasskeyService
     Task<PasskeyDto> RegisterAsync(AppUser user, PasskeyResponseRequest request, CancellationToken ct);
     Task<PasskeyDto> RenameAsync(AppUser user, string id, PasskeyNameRequest request, CancellationToken ct);
     Task RemoveAsync(AppUser user, string id, CancellationToken ct);
-    Task RemoveForAsync(AppUser admin, string owner, string id, CancellationToken ct);
+
+    /// <summary>
+    ///     Removes the passkey of another person. <paramref name="signature" />: answer of an administrator passkey of the caller, required for an active
+    ///     administrator passkey while "Production arming by passkey" is on.
+    /// </summary>
+    Task RemoveForAsync(AppUser admin, string owner, string id, CancellationToken ct, PasskeyResponseRequest? signature = null);
+
+    /// <summary>Challenge to remove the passkey of another administrator: signs this removal only, once.</summary>
+    Task<PasskeyChallengeDto> RemoveForChallengeAsync(AppUser admin, string owner, string id, CancellationToken ct);
+
     Task<PasskeyChallengeDto> CountersignChallengeAsync(AppUser user, string id, CancellationToken ct);
     Task<PasskeyDto> CountersignAsync(AppUser user, PasskeyResponseRequest request, CancellationToken ct);
     Task<PasskeyChallengeDto> ArmChallengeAsync(AppUser user, string datacenterId, PasskeyScopeRequest request, CancellationToken ct);
     Task<ArmingStatusDto> ArmAsync(AppUser user, string datacenterId, PasskeyResponseRequest request, CancellationToken ct);
 
+    /// <summary>Challenge to open the screen or the terminal of a VM: signs these only, for "Signed consoles and files: duration". Null: they open without signing, or are signed already.</summary>
+    Task<PasskeyChallengeDto?> ConsoleChallengeAsync(AppUser user, GuestContext guest, IReadOnlyList<ConsoleMode> modes, CancellationToken ct) =>
+        throw new NotSupportedException();
+
+    /// <summary>Challenge to download files of a backup: signs these only, for the same time; null as for <see cref="ConsoleChallengeAsync" />.</summary>
+    /// <param name="user">Caller.</param>
+    /// <param name="guest">VM of the backup.</param>
+    /// <param name="volume">Backup.</param>
+    /// <param name="paths">Files and folders, as sent to Proxmox (base64).</param>
+    /// <param name="ct">Cancellation.</param>
+    Task<PasskeyChallengeDto?> FilesChallengeAsync(AppUser user, GuestContext guest, string volume, IReadOnlyList<string> paths, CancellationToken ct) =>
+        throw new NotSupportedException();
+
+    /// <summary>
+    ///     Answer to <see cref="ConsoleChallengeAsync" /> or <see cref="FilesChallengeAsync" /> (<paramref name="files" />) for this VM. Nothing is armed:
+    ///     only what was signed opens.
+    /// </summary>
+    Task<PasskeyOpeningDto> OpenAsync(AppUser user, GuestContext guest, bool files, PasskeyResponseRequest request, CancellationToken ct) =>
+        throw new NotSupportedException();
+
+    /// <summary>Challenge to switch off "Production arming by passkey": an administrator passkey of this person signs this gesture only, once.</summary>
+    Task<PasskeyChallengeDto> SwitchOffChallengeAsync(AppUser user, CancellationToken ct);
+
+    /// <summary>
+    ///     Challenge to take a datacenter or a PBS server out of production: an active passkey of this person signs this change only, once.
+    ///     Refused without a passkey.
+    /// </summary>
+    Task<PasskeyChallengeDto> ProtectionChallengeAsync(AppUser user, string datacenterId, CancellationToken ct);
+
+    /// <summary>
+    ///     Challenge to allow the request of an API key on a production armed by passkey: an active passkey of this person signs this request and what it shows
+    ///     (<paramref name="sentence" />), once. Refused without a passkey.
+    /// </summary>
+    Task<PasskeyChallengeDto> ApprovalChallengeAsync(AppUser user, string datacenterId, long requestId, string sentence, CancellationToken ct);
+
+    /// <summary>Checks the signature of an approval (<see cref="ApprovalChallengeAsync" />); refused if it is missing, already used or signs another request.</summary>
+    Task CheckApprovalAsync(AppUser user, string datacenterId, long requestId, string sentence, PasskeyResponseRequest signature, CancellationToken ct);
+
     /// <summary>
     ///     Challenge of a persisted scope (scheduled job, recurrence, API token) of nature <paramref name="kind" /> ("plan", "maintenance",
-    ///     "jeton"): its reference is drawn here (never chosen by the browser), end <paramref name="until" /> (at most the
-    ///     "Passkey scope of a schedule" setting), number = executions of the series.
+    ///     "jeton"): its reference is drawn here (never chosen by the browser). A schedule on a datacenter that the core judges itself has neither an end nor a
+    ///     number of executions; behind a connector outside the stack, end <paramref name="until" /> (at most the "Passkey scope of a schedule" setting),
+    ///     number = executions of the series. <paramref name="pbsId" />: backup server that the schedule acts on, named by the same signature.
     /// </summary>
     Task<PasskeyChallengeDto> JobChallengeAsync(AppUser user, string datacenterId, string kind, PasskeyScopeRequest request, DateTimeOffset? until,
-        CancellationToken ct) => throw new NotSupportedException();
+        CancellationToken ct, string? pbsId = null) => throw new NotSupportedException();
 
     /// <summary>
     ///     Challenge of the scope of an API token on a production: action families drawn here from its rights <paramref name="scope" />
@@ -63,6 +111,20 @@ public interface IPasskeyService
     /// </summary>
     Task<string?> RearmJobAsync(string owner, string userId, string jobId, DateTimeOffset finJob, CancellationToken ct) => Task.FromResult<string?>(CodesVeto.NonArme);
 
+    /// <summary>
+    ///     Launch of a schedule approved when it was saved, before productions were armed by passkey: the core opens this run itself (<paramref name="jobId" />,
+    ///     <paramref name="gestures" /> on <paramref name="targets" />, all of them if empty). Null if open, otherwise the refusal code: a connector outside the
+    ///     stack only takes a signature. <paramref name="operations" />: how many it may do without a job of its own.
+    /// </summary>
+    Task<string?> OpenApprovedAsync(string userId, IReadOnlyList<DatacenterRecord> servers, IReadOnlyList<string> gestures, IReadOnlyList<string> targets, string jobId,
+        DateTimeOffset finJob, CancellationToken ct, int operations = 1) => Task.FromResult<string?>(CodesVeto.NonArme);
+
+    /// <summary>True if the signature kept with this job was revoked (passkey removed, person gone, right removed).</summary>
+    Task<bool> IsJobRevokedAsync(string owner, CancellationToken ct) => Task.FromResult(false);
+
+    /// <summary>Does the core judge this server itself, without a connector outside the stack?</summary>
+    bool IsJudgedHere(DatacenterRecord server) => true;
+
     /// <summary>Run of a schedule refused: audited, with the reference and the reason.</summary>
     Task AuditJobRefusedAsync(AppUser user, DatacenterRecord datacenter, string owner, string reason, CancellationToken ct) => Task.CompletedTask;
 }
@@ -84,9 +146,6 @@ internal sealed class PasskeyService(
     IPasskeyJobScopeStore? jobScopes = null,
     Wilco.Api.Tunnel.ServiceEnrolement? enrolements = null) : IPasskeyService
 {
-    /// <summary>Actions of a VM console (passkey of the day).</summary>
-    private static readonly string[] _Console = ["1191"];
-
     public async Task<PasskeysDto> ListAsync(AppUser user, CancellationToken ct)
     {
         var admin = IsAdmin(user);
@@ -96,6 +155,8 @@ internal sealed class PasskeyService(
             Available = passkeys.Simule || (settings.GetText(ZoneSettings.PasskeyOrigin) is { Length: > 0 } origin && PasskeyOriginRules.Error(origin) is null),
             Origin = settings.GetText(ZoneSettings.PasskeyOrigin) is { Length: > 0 } configured ? configured : null,
             Simulated = passkeys.Simule,
+            LastRemovable = !settings.GetBoolean(ZoneSettings.ProductionPasskey),
+            NeedsAnchor = admin && !await passkeys.AdminActiveAsync(ct),
             CanCountersign = admin,
             ToCountersign = admin ? [.. (await passkeys.EnAttenteAsync(ct)).Where(p => p.Oid != user.Id).Select(Dto)] : []
         };
@@ -106,7 +167,7 @@ internal sealed class PasskeyService(
 
     public async Task<PasskeyDto> RegisterAsync(AppUser user, PasskeyResponseRequest request, CancellationToken ct)
     {
-        var passkey = Value(await passkeys.EnregistrerAsync(request.ChallengeId, request.Response, user.Id, ct));
+        var passkey = Value(await passkeys.EnregistrerAsync(request.ChallengeId, request.Response, user.Id, ct, IsAdmin(user)));
         await audit.LogAsync(user, AuditActions.Create, AuditEntityTypes.Security, passkey.Id,
             new AuditContext { EntityName = passkey.Nom, Detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_Added), passkey.Nom) });
         return Dto(passkey);
@@ -125,16 +186,23 @@ internal sealed class PasskeyService(
     }
 
     /// <summary>Removal by an admin of another person's passkey, audited as a removal.</summary>
-    public async Task RemoveForAsync(AppUser admin, string owner, string id, CancellationToken ct)
+    public async Task RemoveForAsync(AppUser admin, string owner, string id, CancellationToken ct, PasskeyResponseRequest? signature = null)
     {
         if (!IsAdmin(admin))
             throw Error(CodesPasskey.SignatureRefusee);
+        // Otherwise a session alone removes every administrator passkey, then adds its own, active at once.
+        if (settings.GetBoolean(ZoneSettings.ProductionPasskey) && await passkeys.EstAdminActiveAsync(owner, id, ct)
+            && !await passkeys.SignerRetraitAsync(signature?.ChallengeId, signature?.Response, admin.Id, true, owner, id, ct))
+            throw ApiException.Forbidden(Messages.Error_Passkey_RemoveUnsigned);
         if (await passkeys.RetirerParAdminAsync(admin.Id, owner, id, ct) is { } refus)
             throw Error(refus);
         await DisarmEverywhereAsync(owner, ct);
         await audit.LogAsync(admin, AuditActions.Delete, AuditEntityTypes.Security, id,
             new AuditContext { EntityName = owner, Detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_Removed), id) });
     }
+
+    public async Task<PasskeyChallengeDto> RemoveForChallengeAsync(AppUser admin, string owner, string id, CancellationToken ct) =>
+        Challenge(await passkeys.DefiRetraitAsync(admin.Id, IsAdmin(admin), owner, id, ct));
 
     public async Task<PasskeyChallengeDto> CountersignChallengeAsync(AppUser user, string id, CancellationToken ct) =>
         IsAdmin(user) ? Challenge(await passkeys.DefiContresignatureAsync(user.Id, id, ct)) : throw Error(CodesPasskey.ContresignatureRefusee);
@@ -150,63 +218,145 @@ internal sealed class PasskeyService(
     }
 
     /// <summary>
-    ///     Arming challenge: the scope is built here (person, datacenter, 30 min or end of day for the console) and the connector
+    ///     Arming challenge: the scope is built here (person, datacenter, arming duration) and the connector
     ///     verifies and keeps it; the passkey signs SHA-256(d ‖ octets(P)).
     /// </summary>
     public async Task<PasskeyChallengeDto> ArmChallengeAsync(AppUser user, string datacenterId, PasskeyScopeRequest request, CancellationToken ct)
     {
         var record = await RecordAsync(datacenterId, ct);
         // Only actions from the number catalog can be signed: the connector only checks their form.
-        if (!request.Console && !request.Gestures.All(OperationCodes.IsKnown))
+        var duree = Duree();
+        var fin = time.GetUtcNow() + duree;
+        var portee = new PorteePasskey(ConnecteurDe(record), record.Id, user.Id, [.. request.Gestures.Distinct(StringComparer.Ordinal)],
+            [.. request.Targets.Distinct(StringComparer.Ordinal)], request.Count, fin, null);
+        if (!request.Gestures.All(OperationCodes.IsKnown) || portee.SigneOuverture)
             throw Error(CodesPasskey.PorteeRefusee);
-        var (gestes, fin, max) = request.Console
-            ? (_Console, FinDuJour(), TimeSpan.FromHours(24))
-            : (request.Gestures, time.GetUtcNow() + Duree(), Duree());
-        var portee = new PorteePasskey(ConnecteurDe(record), record.Id, user.Id, [.. gestes.Distinct(StringComparer.Ordinal)],
-            [.. request.Targets.Distinct(StringComparer.Ordinal)], request.Console ? PorteePasskey.NombreLimite : request.Count, fin, null);
-        return Challenge(await passkeys.DefiArmementAsync(portee, max, ct, Distant(record))) with { Until = fin };
+        return Challenge(await passkeys.DefiArmementAsync(portee, duree, ct, Distant(record))) with { Until = fin };
     }
 
     /// <summary>Signature: the scope is saved by the connector, the person armed (banner, jobs), the arming audited.</summary>
     public async Task<ArmingStatusDto> ArmAsync(AppUser user, string datacenterId, PasskeyResponseRequest request, CancellationToken ct)
     {
         var record = await RecordAsync(datacenterId, ct);
-        var signee = Value(await passkeys.SignerAsync(request.ChallengeId, request.Response, user.Id, ct));
-        if (signee.Portee.Datacenter != record.Id)
-        {
-            portees.Annuler(user.Id, signee.Portee.Datacenter);
-            throw Error(CodesPasskey.PorteeRefusee);
-        }
-
+        var signee = Value(await passkeys.SignerAsync(request.ChallengeId, request.Response, user.Id, ct, p => p.Datacenter == record.Id && !p.SigneOuverture));
         var status = arming.Arm(user.ArmingId, record);
-        await audit.LogAsync(user, AuditActions.Arm, AuditEntityTypes.Security, record.Id, new AuditContext
-        {
-            EntityName = record.Name, Datacenter = record,
-            Detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_Signed), string.Join(", ", signee.Portee.Gestes),
-                signee.Portee.NombreMax.ToString(CultureInfo.InvariantCulture), signee.Portee.Fin.ToString("O", CultureInfo.InvariantCulture))
-        });
+        await AuditSignedAsync(user, record, signee.Portee, signee.Portee.Gestes);
         await notifier.ArmingChangedAsync(user.Id, record.Id);
         return status;
+    }
+
+    public Task<PasskeyChallengeDto?> ConsoleChallengeAsync(AppUser user, GuestContext guest, IReadOnlyList<ConsoleMode> modes, CancellationToken ct) =>
+        OpeningChallengeAsync(user, guest, "91", modes.Distinct().Select(m => m == ConsoleMode.Terminal ? OuvertureSignee.Terminal : OuvertureSignee.Ecran), ct);
+
+    public Task<PasskeyChallengeDto?> FilesChallengeAsync(AppUser user, GuestContext guest, string volume, IReadOnlyList<string> paths, CancellationToken ct) =>
+        OpeningChallengeAsync(user, guest, "30",
+            paths.Distinct(StringComparer.Ordinal).Select(p => OuvertureSignee.CibleFichier(volume, p) ?? throw Error(CodesPasskey.PorteeRefusee)), ct);
+
+    private async Task<PasskeyChallengeDto?> OpeningChallengeAsync(AppUser user, GuestContext guest, string function, IEnumerable<string> targets, CancellationToken ct)
+    {
+        var record = guest.Datacenter;
+        var duree = TimeSpan.FromMinutes(Math.Clamp(settings.GetInteger(SecuritySettings.ConsolePasskeyMinutes), 1, 480));
+        var fin = time.GetUtcNow() + duree;
+        var portee = new PorteePasskey(ConnecteurDe(record), record.Id, user.Id, [(guest.Guest.Type == GuestType.Lxc ? "12" : "11") + function],
+            [Target(guest), .. targets], PorteePasskey.NombreLimite, fin, null);
+        if (!portee.SigneOuverture)
+            throw Error(CodesPasskey.PorteeRefusee);
+        // The guest takes one of the targets.
+        if (portee.Cibles.Count > PorteePasskey.NombreLimite)
+            throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.Error_Passkey_TooManyFiles, PorteePasskey.NombreLimite - 1));
+        return record.Protection != DatacenterProtection.Production || !settings.GetBoolean(ZoneSettings.ProductionPasskey) || !settings.GetBoolean(ZoneSettings.ConsolePasskey)
+               || portees.Actives(user.Id, record.Id).Any(a => a.Faites < a.Portee.NombreMax && a.Portee.SigneOuverture
+                   && a.Portee.Gestes.SequenceEqual(portee.Gestes) && !portee.Cibles.Except(a.Portee.Cibles, StringComparer.Ordinal).Any())
+            ? null
+            : Challenge(await passkeys.DefiArmementAsync(portee, duree, ct, Distant(record))) with { Until = fin };
+    }
+
+    public async Task<PasskeyOpeningDto> OpenAsync(AppUser user, GuestContext guest, bool files, PasskeyResponseRequest request, CancellationToken ct)
+    {
+        var record = guest.Datacenter;
+        var signee = Value(await passkeys.SignerAsync(request.ChallengeId, request.Response, user.Id, ct, p => p.Datacenter == record.Id && p.SigneOuverture
+            && p.Cibles.Contains(Target(guest), StringComparer.Ordinal) && p.Gestes.All(g => g.EndsWith("91", StringComparison.Ordinal)) != files));
+        await AuditSignedAsync(user, record, signee.Portee, [$"{signee.Portee.Gestes[0]} ({Target(guest)})"]);
+        return new PasskeyOpeningDto(signee.Portee.Fin);
+    }
+
+    private static string Target(GuestContext guest) => PasskeyPlan.GuestTarget(guest.Guest.Type, guest.Guest.VmId);
+
+    private Task AuditSignedAsync(AppUser user, DatacenterRecord record, PorteePasskey portee, IEnumerable<string> signed) =>
+        audit.LogAsync(user, AuditActions.Arm, AuditEntityTypes.Security, record.Id, new AuditContext
+        {
+            EntityName = record.Name, Datacenter = record,
+            Detail = portee.EstSansFin
+                ? AuditDetail.Of(nameof(Messages.AuditText_Passkey_SignedSchedule), ObjectList.Block(signed))
+                : AuditDetail.Of(nameof(Messages.AuditText_Passkey_Signed), string.Join(", ", signed), portee.NombreMax.ToString(CultureInfo.InvariantCulture),
+                    portee.Fin.ToString("O", CultureInfo.InvariantCulture))
+        });
+
+    public async Task<PasskeyChallengeDto> ProtectionChallengeAsync(AppUser user, string datacenterId, CancellationToken ct)
+    {
+        var record = await RecordAsync(datacenterId, ct);
+        var defi = await passkeys.DefiProtectionAsync(user.Id, record.Id, ProductionPasskeyGuard.OutOfProduction, ct);
+        return defi.Refus == CodesPasskey.AucunePasskey ? throw ApiException.Forbidden(F(Messages.Error_Datacenter_LeaveProductionUnsigned, record.Name)) : Challenge(defi);
+    }
+
+    public async Task<PasskeyChallengeDto> ApprovalChallengeAsync(AppUser user, string datacenterId, long requestId, string sentence, CancellationToken ct)
+    {
+        var defi = await passkeys.DefiMandatAsync(user.Id, Approval(datacenterId, requestId), sentence, ct);
+        return defi.Refus == CodesPasskey.AucunePasskey ? throw ApiException.Forbidden(Messages.Error_TokenArming_NoPasskey) : Challenge(defi);
+    }
+
+    public async Task CheckApprovalAsync(AppUser user, string datacenterId, long requestId, string sentence, PasskeyResponseRequest signature, CancellationToken ct)
+    {
+        if (!await passkeys.SignerMandatAsync(signature.ChallengeId, signature.Response, user.Id, Approval(datacenterId, requestId), sentence, ct))
+            throw ApiException.Forbidden(Messages.Error_TokenArming_Unsigned);
+    }
+
+    /// <summary>What the passkey signs with the sentence: this request only.</summary>
+    private static string Approval(string datacenterId, long requestId) => $"approval|{datacenterId}|{requestId.ToString(CultureInfo.InvariantCulture)}";
+
+    public async Task<PasskeyChallengeDto> SwitchOffChallengeAsync(AppUser user, CancellationToken ct)
+    {
+        var defi = await passkeys.DefiReglageAsync(user.Id, IsAdmin(user), ZoneSettings.ProductionPasskey.Key, ProductionPasskeyGuard.Off, ct);
+        // Without an administrator passkey: the message says how to get one, there is no other way out.
+        return defi.Refus == CodesPasskey.AucunePasskey ? throw ApiException.Forbidden(Messages.Error_Setting_ProductionPasskeyOffUnsigned) : Challenge(defi);
     }
 
     /// <summary>Job natures whose scope can be signed in advance.</summary>
     internal static readonly IReadOnlySet<string> JobKinds = new HashSet<string>(StringComparer.Ordinal) { "plan", "maintenance", "jeton" };
 
     public async Task<PasskeyChallengeDto> JobChallengeAsync(AppUser user, string datacenterId, string kind, PasskeyScopeRequest request,
-        DateTimeOffset? until, CancellationToken ct)
+        DateTimeOffset? until, CancellationToken ct, string? pbsId = null)
     {
         var record = await RecordAsync(datacenterId, ct);
         if (!JobKinds.Contains(kind) || request.Gestures.Count == 0 || !request.Gestures.All(OperationCodes.IsKnown))
             throw Error(CodesPasskey.PorteeRefusee);
         var max = TimeSpan.FromDays(Math.Clamp(settings.GetInteger(ZoneSettings.PasskeyScheduleDays), 1, 365));
-        var fin = until ?? time.GetUtcNow() + max;
         // Reference drawn here: a proof only serves the job that keeps it, the connector counter follows it.
         var reference = kind + ":" + Guid.NewGuid().ToString("N");
+        if (pbsId is not null)
+        {
+            // Both are judged here, or the server is not named: a connector outside the stack knows its own datacenter only.
+            if (kind != "plan" || !IsJudgedHere(record) || await pbsServers.GetAsync(pbsId, ct) is not { } pbs || !IsJudgedHere(pbs))
+                throw Error(CodesPasskey.PorteeRefusee);
+            reference += PbsMark + pbs.Id;
+        }
+
+        var isSchedule = kind is "plan" or "maintenance";
+        var fin = until ?? (isSchedule && IsJudgedHere(record) ? PorteePasskey.SansFin : time.GetUtcNow() + max);
         // Production served by a connector outside the stack: the scope names it, it checks it again at each launch.
         var portee = new PorteePasskey(ConnecteurDe(record), record.Id, user.Id, [.. request.Gestures.Distinct(StringComparer.Ordinal)],
             [.. request.Targets.Distinct(StringComparer.Ordinal)], request.Count, fin, reference);
-        return Challenge(await passkeys.DefiArmementAsync(portee, max, ct, Distant(record))) with { Until = fin };
+        return Challenge(await passkeys.DefiArmementAsync(portee, max, ct, Distant(record))) with { Until = portee.EstSansFin ? null : fin };
     }
+
+    /// <summary>In the signed reference, before the backup server that it names.</summary>
+    private const string PbsMark = ":pbs:";
+
+    /// <summary>Backup server that the signature of a schedule names, null if none.</summary>
+    internal static string? PbsOf(PorteePasskey portee) =>
+        portee.Job?.IndexOf(PbsMark, StringComparison.Ordinal) is { } at and >= 0 ? portee.Job[(at + PbsMark.Length)..] : null;
+
+    public bool IsJudgedHere(DatacenterRecord server) => Distant(server) is null;
 
     public async Task<PasskeyChallengeDto> TokenChallengeAsync(AppUser user, string datacenterId, string? scope, int days, CancellationToken ct)
     {
@@ -233,12 +383,7 @@ internal sealed class PasskeyService(
         var preuve = Value(await passkeys.SignerPreuveAsync(request.ChallengeId, request.Response, user.Id, ct));
         if (preuve.Portee.Datacenter != record.Id || jobScopes is null)
             throw Error(CodesPasskey.PorteeRefusee);
-        await audit.LogAsync(user, AuditActions.Arm, AuditEntityTypes.Security, record.Id, new AuditContext
-        {
-            EntityName = record.Name, Datacenter = record,
-            Detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_Signed), string.Join(", ", preuve.Portee.Gestes),
-                preuve.Portee.NombreMax.ToString(CultureInfo.InvariantCulture), preuve.Portee.Fin.ToString("O", CultureInfo.InvariantCulture))
-        });
+        await AuditSignedAsync(user, record, preuve.Portee, preuve.Portee.Gestes);
         return preuve;
     }
 
@@ -259,16 +404,38 @@ internal sealed class PasskeyService(
         // Signed by another person (schedule taken over by someone else): to be signed again.
         if (garde.Preuve.Portee.Oid != userId)
             return CodesPasskey.PorteeRefusee;
-        // Connector outside the stack of the signed datacenter: read again here, never taken from the proof alone.
-        var distant = garde.Preuve.Portee.Connecteur == passkeys.Connecteur
-            ? null
-            : Distant(await RecordAsync(garde.Preuve.Portee.Datacenter, ct));
+        // Connector outside the stack of the signed datacenter: read again here, never taken from the proof alone. Signed for another one: to be signed again.
+        var distant = Distant(await RecordAsync(garde.Preuve.Portee.Datacenter, ct));
+        if (garde.Preuve.Portee.Connecteur != (distant ?? passkeys.Connecteur))
+            return CodesPasskey.PorteeRefusee;
+        var pbs = PbsOf(garde.Preuve.Portee) is { } named ? await pbsServers.GetAsync(named, ct) : null;
+        if (pbs is not null && !IsJudgedHere(pbs))
+            return CodesPasskey.PorteeRefusee;
         if (await passkeys.RearmerAsync(garde.Preuve, reference, jobId, finJob, ct, distant) is { } refus)
             return refus;
-        // Count only displayed: the number is bounded by the connector (ICompteurPortees).
-        await jobScopes.CountRunAsync(owner, ct);
+        if (pbs is not null)
+            portees.EnregistrerPourJob(garde.Preuve.Portee with { Datacenter = pbs.Id }, jobId, finJob);
+        // Count only displayed: the number is bounded by the connector (ICompteurPortees). No row left to count: revoked since it was read.
+        if (await jobScopes.CountRunAsync(owner, ct))
+            return null;
+        portees.AnnulerJob(jobId);
+        return CodesPasskey.PorteeRevoquee;
+    }
+
+    public async Task<string?> OpenApprovedAsync(string userId, IReadOnlyList<DatacenterRecord> servers, IReadOnlyList<string> gestures, IReadOnlyList<string> targets,
+        string jobId, DateTimeOffset finJob, CancellationToken ct, int operations = 1)
+    {
+        if (jobScopes is not null && await jobScopes.PersonGoneAsync(userId, ct))
+            return CodesPasskey.PersonneInactive;
+        var scopes = servers.Select(s => new PorteePasskey(passkeys.Connecteur, s.Id, userId, gestures, targets, operations, finJob, jobId)).ToList();
+        if (!servers.All(IsJudgedHere) || !scopes.TrueForAll(s => s.EstBienFormee()))
+            return CodesPasskey.PorteeRefusee;
+        foreach (var scope in scopes)
+            portees.EnregistrerPourJob(scope, jobId, finJob, nombre: operations);
         return null;
     }
+
+    public Task<bool> IsJobRevokedAsync(string owner, CancellationToken ct) => jobScopes?.RevokedAsync(owner, ct) ?? Task.FromResult(false);
 
     public Task AuditJobRefusedAsync(AppUser user, DatacenterRecord datacenter, string owner, string reason, CancellationToken ct) =>
         audit.LogAsync(user, AuditActions.Arm, AuditEntityTypes.Security, datacenter.Id, new AuditContext
@@ -296,14 +463,6 @@ internal sealed class PasskeyService(
     }
 
     private TimeSpan Duree() => TimeSpan.FromMinutes(Math.Clamp(settings.GetInteger(SecuritySettings.ArmingMinutes), 1, 24 * 60));
-
-    private DateTimeOffset FinDuJour()
-    {
-        var zone = TimeZoneInfo.Local;
-        var local = TimeZoneInfo.ConvertTime(time.GetUtcNow(), zone);
-        var minuit = local.Date.AddDays(1);
-        return new DateTimeOffset(minuit, zone.GetUtcOffset(minuit));
-    }
 
     /// <summary>Known admin: full access (DevOps, IT).</summary>
     /// <summary>Passkey admin (countersign, link a production): role read again at each action, never the one frozen in the passkey.</summary>

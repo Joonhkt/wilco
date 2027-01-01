@@ -17,6 +17,28 @@ public enum SubscriptionNagState
     Removed
 }
 
+/// <summary>What became of the previous network of a node after a change under automatic return.</summary>
+public enum NodeNetworkReturn
+{
+    /// <summary>Not said (older script) or nothing kept.</summary>
+    None,
+
+    /// <summary>Still kept, its timer runs.</summary>
+    Waiting,
+
+    /// <summary>Still kept, no timer any more.</summary>
+    Alone,
+
+    /// <summary>Its file is back, the node is putting it in service.</summary>
+    Trying,
+
+    /// <summary>Its file is back, the node could not put it in service.</summary>
+    Stuck,
+
+    /// <summary>Back in service.</summary>
+    Back
+}
+
 /// <summary>What a node's maintenance script says about itself ("facts" command, read-only).</summary>
 public sealed record NodeFacts
 {
@@ -36,6 +58,14 @@ public sealed record NodeFacts
     public string? BootGovernor { get; init; }
 
     public SubscriptionNagState Nag { get; init; }
+
+    /// <summary>Previous network of the node (core only, never in the API).</summary>
+    [JsonIgnore]
+    public NodeNetworkReturn NetworkReturn { get; init; }
+
+    /// <summary>Repositories of an unfinished major upgrade still in place (core only, never in the API).</summary>
+    [JsonIgnore]
+    public bool ReposPending { get; init; }
 }
 
 /// <summary>Optimizations of a node or a PBS (CPU governor and Subscription banner tools): state read through the SSH key and choices stored.</summary>

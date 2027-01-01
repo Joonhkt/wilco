@@ -23,19 +23,7 @@ public sealed class TachesTests : Support.E2EPageTest
     [OneTimeSetUp]
     public async Task FindDatacenterAsync()
     {
-        try
-        {
-            using var list = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-            var dc = list.RootElement.GetProperty("data").EnumerateArray()
-                .FirstOrDefault(d => d.GetProperty("protection").GetString() == "Production" && d.GetProperty("kind").GetString() == "Pve");
-            if (dc.ValueKind != JsonValueKind.Object)
-                throw new IgnoreException("aucun datacenter Proxmox de production sur la pile locale.");
-            _Dc = dc.GetProperty("id").GetString()!;
-        }
-        catch (HttpRequestException)
-        {
-            throw new IgnoreException("pile locale absente.");
-        }
+        _Dc = (await Support.StackApi.MainAsync()).Id;
     }
 
     [OneTimeTearDown]
@@ -140,11 +128,16 @@ public sealed class TachesTests : Support.E2EPageTest
         if ((int)probe.StatusCode != 403)
             Assert.Ignore("pile lancée avec le droit d'interrompre : relancer par pile.sh restart Support");
 
-        using var history = JsonDocument.Parse(await _Http.GetStringAsync("jobs/history?states=Error&states=Warning&pageSize=5"));
-        var failed = history.RootElement.GetProperty("data").GetProperty("items").EnumerateArray().FirstOrDefault();
-        if (failed.ValueKind != JsonValueKind.Object)
-            Assert.Ignore("aucun job en échec sur la pile locale.");
-        var id = failed.GetProperty("id").GetString()!;
+        // An account that only reads cannot make a job fail: it is set in the database.
+        var psql = Environment.GetEnvironmentVariable("WILCO_E2E_PSQL");
+        if (string.IsNullOrWhiteSpace(psql))
+            Assert.Ignore("WILCO_E2E_PSQL (client psql de la base de la pile) absent : job en échec impossible à poser.");
+        var id = Guid.NewGuid().ToString("N");
+        var datacenter = await Support.StackApi.MainAsync();
+        await Support.StackApi.SqlAsync(psql, "insert into jobs (id, tool, title, datacenter_id, datacenter_name, requested_by, started_at, ended_at, state, parallelism) " +
+            $"values ('{id}', 'bulk-snapshot', 'e2e job en échec', '{datacenter.Id}', '{datacenter.Name}', 'dev', now() - interval '2 minutes', now() - interval '1 minute', 'Error', 1); " +
+            "insert into job_steps (job_id, index, label, state, phase, has_output) " +
+            $"values ('{id}', 0, 'dev-web-01 (101)', 'Error', 0, false)");
 
         await GotoAsync($"/jobs/{id}");
         await Expect(Page.GetByRole(AriaRole.Heading).First).ToBeVisibleAsync();

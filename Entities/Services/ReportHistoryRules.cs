@@ -15,6 +15,9 @@ public static class ReportHistoryRules
         public (string, int, string, string) Key => (DatacenterId, VmId, VulnerabilityId, Package);
     }
 
+    /// <summary>Characters kept by the database for a vulnerability and a package: the comparison uses the names as they are saved.</summary>
+    public const int VulnerabilityMax = 128, PackageMax = 200;
+
     /// <summary>Vulnerability open in the database: its line number and its key.</summary>
     public sealed record OpenFinding(long Id, string DatacenterId, int VmId, string VulnerabilityId, string Package)
     {
@@ -40,7 +43,8 @@ public static class ReportHistoryRules
                 var id = string.IsNullOrWhiteSpace(v.Id) ? v.OsvId : v.Id;
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(package))
                     continue;
-                var finding = new Finding(guest.DatacenterId, guest.VmId, guest.Name, id, CveOf(v), package, version, v.Severity, v.Score);
+                var finding = new Finding(guest.DatacenterId, guest.VmId, guest.Name, TextRules.Cut(id, VulnerabilityMax), CveOf(v), TextRules.Cut(package, PackageMax), version, v.Severity,
+                    v.Score);
                 found.TryAdd(finding.Key, finding);
             }
         }
@@ -188,7 +192,11 @@ public static class ReportHistoryRules
     public static IReadOnlyDictionary<string, int> CapacityCounters(CapacityReportDto report)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return new SortedDictionary<string, int>(StringComparer.Ordinal) { ["nodes"] = report.Nodes.Count, ["survives"] = report.SurvivesNodeLoss ? 1 : 0 };
+        var counters = new SortedDictionary<string, int>(StringComparer.Ordinal) { ["nodes"] = report.Nodes.Count };
+        // Room for every VM but a quorum that could not be read: neither "survives" nor "does not survive".
+        if (report.Verdict != NodeLossVerdict.Absorbed || (report.Quorum.HasQuorum is not null && report.Quorum.NodeLossBreaksQuorum is not null))
+            counters["survives"] = report.SurvivesNodeLoss ? 1 : 0;
+        return counters;
     }
 
     /// <summary>Ceph counters of a datacenter: present (1/0), OSD (total, up, in), alerts.</summary>

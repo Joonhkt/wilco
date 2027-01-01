@@ -73,6 +73,9 @@ public sealed record HealthFixDto
     /// <summary>"Add the link" window: candidate networks, address of each node, preview of corosync.conf; null for the other actions.</summary>
     public HealthFixCorosyncDto? Corosync { get; init; }
 
+    /// <summary>"Start" window (guest-left-off): the VM, since when it is off and during which operation; null for the other actions.</summary>
+    public HealthFixLeftOffDto? LeftOff { get; init; }
+
     /// <summary>"Free up" window (storage-full): the storage and its old backups to tick; null for the other actions.</summary>
     public HealthFixReclaimDto? Reclaim { get; init; }
 
@@ -205,6 +208,12 @@ public sealed record HealthFixRequest
 ///     root on ZFS (initramfs rebuilt).
 /// </summary>
 public sealed record HealthFixZfsArcDto(string Node, long Size, long CMax, long MemTotal, long MinGib, long MaxGib, long ProposedGib, bool RootOnZfs);
+
+/// <summary>
+///     VM left off by the application: its name, since when, and the operation that stopped it ("Restore no. 26C-42"; null: unknown). Rolled back
+///     halfway: its disks may be from two different dates, to say before "Start".
+/// </summary>
+public sealed record HealthFixLeftOffDto(string Name, DateTimeOffset Since, string? During, bool RollbackHalfway = false);
 
 /// <summary>Pools to spread across sites: each with its target rule and its volume, application rules to create, total volume to move.</summary>
 public sealed record HealthFixPoolSitesDto(IReadOnlyList<CephPoolSpread> Pools, IReadOnlyList<string> Create, long Bytes);

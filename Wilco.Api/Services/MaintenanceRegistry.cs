@@ -1,11 +1,13 @@
 using Wilco.Connecteur.Proxmox;
 using System.Collections.Concurrent;
 using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
+using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
 
@@ -21,8 +23,11 @@ internal sealed class MaintenanceRegistry(IJobRunner jobs, IProxmoxClientFactory
     private readonly AsyncTtlCache<IReadOnlySet<string>> _NoKvm = new(time ?? TimeProvider.System);
 
     private readonly ConcurrentDictionary<(string Datacenter, string Node), string> _Active = new();
+    private readonly ConcurrentDictionary<(string Datacenter, string Node), string> _Removals = new();
+    private readonly ConcurrentDictionary<string, byte> _ScheduledStops = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _Clusters = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _Starting = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Datacenter, string Node), DateTimeOffset> _CardStops = new();
 
     /// <summary>
     ///     Reserves the datacenter while a mass action is started (maintenance, evacuation, return, rebalancing): two simultaneous
@@ -32,6 +37,60 @@ internal sealed class MaintenanceRegistry(IJobRunner jobs, IProxmoxClientFactory
 
     /// <summary>End of the start reserved by <see cref="TryReserve" /> (the started job is then visible as running).</summary>
     public void Release(string datacenterId) => _Starting.TryRemove(datacenterId, out _);
+
+    /// <summary>
+    ///     The same reservation, for an operation on the cluster itself (full stop, restart, node added or removed, QDevice): held until
+    ///     Dispose; a start already in progress there, whatever it is, refuses this one.
+    /// </summary>
+    public IDisposable Reserve(DatacenterRecord datacenter)
+    {
+        ArgumentNullException.ThrowIfNull(datacenter);
+        return TryReserve(datacenter.Id)
+            ? new Reservation(this, datacenter.Id)
+            : throw ApiException.Conflict(F(Messages.Maintenance_StartingOnDatacenter, datacenter.Name));
+    }
+
+    private sealed class Reservation(MaintenanceRegistry registry, string datacenterId) : IDisposable
+    {
+        private int _Released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _Released, 1) == 0)
+                registry.Release(datacenterId);
+        }
+    }
+
+    /// <summary>The management card of this node was asked to stop or restart it: it counts as down in every quorum check until it is seen off or back.</summary>
+    public void CardStopSent(string datacenterId, string node) => _CardStops[(datacenterId, node)] = _Time.GetUtcNow();
+
+    /// <summary>
+    ///     Nodes of this list still going down after an order to their management card (<see cref="CardStopRules" />), without
+    ///     <paramref name="except" /> (the node that the caller is about to stop). An order that is over is forgotten.
+    /// </summary>
+    public IReadOnlyList<string> GoingDown(string datacenterId, IReadOnlyList<NodeSummary> nodes, params IEnumerable<string> except)
+    {
+        ArgumentNullException.ThrowIfNull(nodes);
+        // A host that takes longer than twice the time allowed for a node to stop will not stop on this order.
+        var limit = TimeSpan.FromMinutes((settings?.GetInteger(MaintenanceSettings.NodeDownMinutes) ?? 10) * 2);
+        var going = new List<string>();
+        foreach (var (key, sent) in _CardStops.Where(p => p.Key.Datacenter == datacenterId).ToList())
+        {
+            if (nodes.FirstOrDefault(n => n.Name == key.Node) is { } node && CardStopRules.GoingDown(node.Online, node.UptimeSeconds, _Time.GetUtcNow() - sent, limit))
+                going.Add(key.Node);
+            else
+                _CardStops.TryRemove(new KeyValuePair<(string, string), DateTimeOffset>(key, sent));
+        }
+
+        return [.. going.Except(except, StringComparer.Ordinal)];
+    }
+
+    /// <summary>The nodes as every quorum check must see them: those of <see cref="GoingDown" /> already offline.</summary>
+    public IReadOnlyList<NodeSummary> ForQuorum(string datacenterId, IReadOnlyList<NodeSummary> nodes, params IEnumerable<string> except)
+    {
+        var going = GoingDown(datacenterId, nodes, except);
+        return going.Count == 0 ? nodes : [.. nodes.Select(n => going.Contains(n.Name, StringComparer.Ordinal) ? n with { Status = "offline" } : n)];
+    }
 
     /// <summary>Notes the update of the whole cluster started on this datacenter.</summary>
     public void RegisterCluster(string datacenterId, string jobId) => _Clusters[datacenterId] = jobId;
@@ -104,6 +163,33 @@ internal sealed class MaintenanceRegistry(IJobRunner jobs, IProxmoxClientFactory
             return job;
         _Active.TryRemove(new KeyValuePair<(string, string), string>((datacenterId, node), id));
         return null;
+    }
+
+    /// <summary>Notes the removal of this node from its cluster, started as this job.</summary>
+    public void RegisterRemoval(string datacenterId, string node, string jobId) => _Removals[(datacenterId, node)] = jobId;
+
+    /// <summary>This maintenance only stops its node, at the hour of a schedule: nobody works on it, and it waits for the node to be started.</summary>
+    public void NoteScheduledStop(string jobId)
+    {
+        foreach (var old in _ScheduledStops.Keys.Except(_Active.Values, StringComparer.Ordinal).ToList())
+            _ScheduledStops.TryRemove(old, out _);
+        _ScheduledStops[jobId] = 0;
+    }
+
+    /// <summary>
+    ///     Why nobody starts this node from here: its maintenance is running (it is off because somebody works on it), or its removal (its VMs
+    ///     were moved, they could run twice). Null: nothing holds it, or only the stop of a schedule.
+    /// </summary>
+    public string? StartRefusal(string datacenterId, string node)
+    {
+        if (_Removals.TryGetValue((datacenterId, node), out var id))
+        {
+            if (jobs.Get(id) is { IsFinished: false })
+                return F(Messages.NodeDown_InRemoval, node);
+            _Removals.TryRemove(new KeyValuePair<(string, string), string>((datacenterId, node), id));
+        }
+
+        return Active(datacenterId, node) is { } running && !_ScheduledStops.ContainsKey(running.Id) ? F(Messages.NodeDown_InMaintenance, node, running.Title) : null;
     }
 
     /// <summary>Maintenances running on this datacenter: node → job.</summary>

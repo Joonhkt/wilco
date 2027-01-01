@@ -94,7 +94,7 @@
   "Utilisé (brut)": "Used (raw)",
   "Données du pool, sans la réplication (la valeur brute est au survol de chaque ligne).": "Pool data, without replication (the raw value shows on hover for each row).",
   "Occupation brute, réplication comprise : {0}. Après réplication et compression : l'onglet Stockage de Proxmox compte les données avant compression.": "Raw usage, replication included: {0}. After replication and compression: the Proxmox Storage tab counts data before compression.",
-  "sur {0} utiles": "of {0} usable",
+  "sur {0} pour ce pool": "of {0} for this pool",
   "% utilisé": "% used",
   "MAX AVAIL de ceph df : données encore inscriptibles, avant réplication": "MAX AVAIL from ceph df: data still writable, before replication",
   "Disponible max": "Max available",

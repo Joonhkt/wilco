@@ -3,6 +3,7 @@ extern alias WilcoWeb;
 using Entities.Constants;
 using Entities.Interfaces;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -131,6 +132,79 @@ public sealed class MigrationDialogsRenderTests
         await dialog.InvokeAsync("LoadAsync");
 
         Assert.That(dialog.Field<string>("_AllTarget"), Is.Null, "stoA n'existe pas sur pve3 : le choix est oublié, pas envoyé");
+    }
+
+    /// <summary>The click follows the rule of the button: a click that comes from an earlier display sends nothing. "Recalculate" keeps the node chosen, or says it is lost.</summary>
+    [Test]
+    public async Task GuestMigration_WhenClickedTooEarlyOrRecalculated_ShouldFollowWhatIsShown()
+    {
+        var api = Api();
+        var guest = new GuestDetailDto { Datacenter = _Datacenter, Summary = Summary(101), Functions = [Capabilities.VmMigrate] };
+        MigrationPlanDto Plan(params string[] nodes) => new()
+        {
+            SourceNode = "pve1", Running = true, ReservePercent = 20,
+            Candidates = [.. nodes.Select((n, i) => new MigrationCandidate { Node = n, Online = true, Allowed = true, Fits = true, Recommended = i == 0 })]
+        };
+        api.GetMigrationPlanAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(ApiResponse<MigrationPlanDto>.Ok(Plan("pve2", "pve3")),
+            ApiResponse<MigrationPlanDto>.Ok(Plan("pve2", "pve3")), ApiResponse<MigrationPlanDto>.Ok(Plan("pve2")));
+        api.MigrateAsync("dc1", 101, Arg.Any<MigrateRequest>(), Arg.Any<CancellationToken>()).Returns(ApiResponse<OperationResult>.Fail("REFUSED", "non"));
+        int Sent() => api.ReceivedCalls().Count(c => c.GetMethodInfo().Name.StartsWith("Migrate", StringComparison.Ordinal));
+        await using var dialog = await RenderAsync<GuestMigrationDialog>(api, new Dictionary<string, object> { ["Guest"] = guest, ["Datacenter"] = _Datacenter });
+        await dialog.InvokeAsync("ShowAsync");
+
+        dialog.SetField("_Ready", false);
+        await dialog.InvokeAsync("MigrateAsync");
+        var early = Sent();
+        dialog.SetField("_Target", "pve3");
+        await dialog.InvokeAsync("LoadAsync");
+        var (kept, quiet) = (dialog.Field<string>("_Target"), dialog.Html);
+        await dialog.InvokeAsync("LoadAsync");
+        var (replaced, said) = (dialog.Field<string>("_Target"), dialog.Html);
+        dialog.SetField("_Ready", true);
+        await dialog.InvokeAsync("MigrateAsync");
+
+        Assert.That((early, kept, replaced, Sent()), Is.EqualTo((0, "pve3", "pve2", 1)));
+        Assert.That(said, Does.Contain("pve3 n'est plus possible : pve2 est choisi à sa place."));
+        Assert.That(quiet, Does.Not.Contain("n'est plus possible"));
+    }
+
+    /// <summary>VM on a local ZFS disk with a snapshot, replicated to pve2: what will happen is said before leaving, and nothing is to be deleted there.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task GuestMigration_WhenTheTargetHasTheCopy_ShouldSayItAndNotAskToDeleteTheSnapshots(bool replicated)
+    {
+        var api = Api();
+        var guest = new GuestDetailDto
+        {
+            Datacenter = _Datacenter, Summary = Summary(101), Functions = [Capabilities.VmMigrate, Capabilities.VmDisks, Capabilities.VmSnapshotsDelete],
+            Disks = [new GuestDisk { Key = "scsi0", Storage = "tank", Volume = "vm-101-disk-0", Movable = true }]
+        };
+        var copy = new MoveReason(MoveCodes.CopyThere, false, new Dictionary<string, string> { ["host"] = "pve2", ["source"] = "pve1", ["last"] = "1798300000" });
+        api.GetMigrationPlanAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(ApiResponse<MigrationPlanDto>.Ok(new MigrationPlanDto
+        {
+            SourceNode = "pve1", Running = true, ReservePercent = 20, LocalStorages = ["tank"], Snapshots = ["avant"],
+            Candidates =
+            [
+                new MigrationCandidate
+                {
+                    Node = "pve2", Online = true, Allowed = true, Fits = true, Recommended = true, TargetStorages = ["tank"], DefaultTargetStorage = "tank",
+                    KeepsSnapshots = replicated, Move = replicated ? new MoveCheck { Reasons = [copy] } : new MoveCheck()
+                }
+            ]
+        }));
+        api.GetSnapshotsAsync("dc1", 101, Arg.Any<CancellationToken>()).Returns(ApiResponse<IReadOnlyList<SnapshotDto>>.Ok([new SnapshotDto { Name = "avant" }]));
+        await using var dialog = await RenderAsync<GuestMigrationDialog>(api, new Dictionary<string, object> { ["Guest"] = guest, ["Datacenter"] = _Datacenter });
+
+        await dialog.InvokeAsync("ShowAsync");
+
+        var html = System.Net.WebUtility.HtmlDecode(dialog.Html);
+        Assert.Multiple(() =>
+        {
+            Assert.That(html.Contains(MoveTexts.Sentence(copy), StringComparison.Ordinal), Is.EqualTo(replicated), "la copie déjà là est dite");
+            Assert.That(html.Contains("à copier", StringComparison.Ordinal), Is.EqualTo(!replicated));
+            Assert.That(html.Contains("puis copie de", StringComparison.Ordinal), Is.EqualTo(!replicated), "pas de copie entière annoncée en bas quand elle est déjà là");
+            Assert.That(html.Contains("Un snapshot bloque la migration", StringComparison.Ordinal), Is.EqualTo(!replicated), "rien à supprimer quand les snapshots sont déjà répliqués");
+        });
     }
 
     [Test]

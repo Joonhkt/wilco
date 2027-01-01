@@ -1,4 +1,5 @@
 @inject IProxmoxApiClient _Api
+@inject IToastService _Toasts
 @implements IDisposable
 @inject GuestActionRunner _Runner
 @*
@@ -191,8 +192,17 @@
             return;
 
         _Busy = true;
+        var opening = _Reads.Token;
         var request = new ManagementCardRequest { Kind = Enum.Parse<ManagementCardKind>(_Kind), Address = _Address, Username = _User, Password = _Password };
+        var name = _State?.Name;
         var saved = await _Api.SavePbsCardAsync(_Id, request);
+        // Window closed, or opened on another PBS, during the save: its state and its card stay its own.
+        if (opening.IsCancellationRequested)
+        {
+            if (!saved.Success)
+                _Toasts.ShowError(saved.Error, T("Enregistrement impossible"), name);
+            return;
+        }
         _Busy = false;
         if (saved is { Success: true, Data: { } state })
         {
@@ -215,19 +225,21 @@
             return;
 
         _Sending = true;
+        var (opening, id) = (_Reads.Token, _Id);
         try
         {
             _Busy = true;
             var done = await _Runner.RunInFormAsync(async () =>
             {
-                var result = await _Api.PbsPowerOnAsync(_Id);
+                var result = await _Api.PbsPowerOnAsync(id);
                 return result.Success ? ApiResponse<OperationResult>.Ok(new OperationResult()) : ApiResponse<OperationResult>.Fail(result.Error?.Code ?? "error", result.Error?.Message ?? "");
             }, T("allumage {0}", _State?.Name ?? ""));
-            await FinishAsync(done is not null);
+            await FinishAsync(done is not null, opening);
         }
         finally
         {
-            _Sending = false;
+            if (!opening.IsCancellationRequested)
+                _Sending = false;
         }
     }
 
@@ -237,24 +249,29 @@
             return;
 
         _Sending = true;
+        var (opening, id) = (_Reads.Token, _Id);
         try
         {
             _Busy = true;
-            var done = await _Runner.RunInFormAsync(() => _Api.PbsRestartServiceAsync(_Id), T("relance du service de {0}", _State?.Name ?? ""));
-            await FinishAsync(done is not null);
+            var done = await _Runner.RunInFormAsync(() => _Api.PbsRestartServiceAsync(id), T("relance du service de {0}", _State?.Name ?? ""));
+            await FinishAsync(done is not null, opening);
         }
         finally
         {
-            _Sending = false;
+            if (!opening.IsCancellationRequested)
+                _Sending = false;
         }
     }
 
-    private async Task FinishAsync(bool ok)
+    /// <summary>End of an action: frees and closes its own window only, never the one opened on another PBS since.</summary>
+    private async Task FinishAsync(bool ok, CancellationToken opening)
     {
-        _Busy = false;
+        if (!opening.IsCancellationRequested)
+            _Busy = false;
         if (!ok)
             return;
-        await _Dialog.CloseAsync();
+        if (!opening.IsCancellationRequested)
+            await _Dialog.CloseAsync();
         await OnDone.InvokeAsync();
     }
 }

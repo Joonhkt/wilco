@@ -39,6 +39,19 @@ public static class LaboLifetime
     public static DateTimeOffset DeleteAt(DateTimeOffset expiresAt, int graceDays) => expiresAt.AddDays(Math.Max(0, graceDays));
 
     /// <summary>
+    ///     Expiry kept when the environment really expires (<paramref name="now" />), so that the grace period is always given in full: its date may be
+    ///     long past (wilco stopped meanwhile, older database put back).
+    /// </summary>
+    public static DateTimeOffset ExpiredAt(DateTimeOffset expiresAt, DateTimeOffset now) => now > expiresAt ? now.ToUniversalTime() : expiresAt;
+
+    /// <summary>
+    ///     The same once expired: counted from the notice of expiry when it left later (datacenter silent, channel down), so that its owner always has
+    ///     the whole grace period.
+    /// </summary>
+    public static DateTimeOffset DeleteAt(DateTimeOffset expiresAt, DateTimeOffset? expiredNoticeAt, int graceDays) =>
+        DeleteAt(expiredNoticeAt is { } notice && notice > expiresAt ? notice : expiresAt, graceDays);
+
+    /// <summary>
     ///     The dates of the environment page: "expires on 26/10, deleted on 02/11"; once expired,
     ///     "expired since 26/10, deleted on 02/11" ("until" would say the opposite).
     /// </summary>
@@ -173,15 +186,22 @@ public static class LaboLifetime
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(env);
-        if (env.State is not (LaboState.Ready or LaboState.Expired))
+        if (env.State is not (LaboState.Ready or LaboState.Expired or LaboState.Failed))
             return LaboReminder.None;
 
-        if (env.State == LaboState.Expired)
+        // A failed environment never becomes "expired": past its date, its owner is told of the deletion in the same way.
+        if (env.State == LaboState.Failed && now < env.ExpiresAt)
+            return LaboReminder.None;
+
+        if (env.State != LaboState.Ready)
         {
-            var deleteAt = DeleteAt(env.ExpiresAt, settings.GraceDays);
+            // Without a notice of expiry, nothing is about to be deleted: it leaves first.
+            if (env.ExpiredNoticeAt is null)
+                return env.DeletionNoticeAt is null ? LaboReminder.Expired : LaboReminder.None;
+            var deleteAt = DeleteAt(env.ExpiresAt, env.ExpiredNoticeAt, settings.GraceDays);
             if (settings.GraceDays >= 2 && env.DeletionNoticeAt is null && now >= deleteAt.AddDays(-1) && now < deleteAt)
                 return LaboReminder.BeforeDeletion;
-            return env.ExpiredNoticeAt is null && env.DeletionNoticeAt is null ? LaboReminder.Expired : LaboReminder.None;
+            return LaboReminder.None;
         }
 
         var remindAt = env.ExpiresAt.AddDays(-settings.ReminderDays);

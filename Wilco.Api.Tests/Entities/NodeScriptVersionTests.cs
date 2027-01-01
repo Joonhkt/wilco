@@ -36,7 +36,7 @@ public sealed class NodeScriptVersionTests
         });
 
     [Test]
-    public void App_WhenEmbeddedVersionIsRead_ShouldBeRankable() =>
-        Assert.That(NodeScriptVersion.Text(NodeScriptVersion.App), Is.EqualTo(NodeScriptVersion.AppText),
-            "la version de wilco doit se lire comme un rang, sinon le script des nœuds ne se met plus à jour");
+    public void Script_WhenEmbeddedVersionIsRead_ShouldBeRankable() =>
+        Assert.That(NodeScriptVersion.Text(NodeScriptVersion.Script), Is.EqualTo(NodeScriptVersion.ScriptText),
+            "la version du script doit se lire comme un rang, sinon le script des nœuds ne se met plus à jour");
 }

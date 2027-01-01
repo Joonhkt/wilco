@@ -73,6 +73,16 @@ public static class MaintenanceLocalDiskRules
     public static MaintenanceLocalDisks Choice(int vmId, long totalBytes, IReadOnlyDictionary<int, MaintenanceLocalDisks>? chosen, long migrateMaxBytes) =>
         chosen is not null && chosen.TryGetValue(vmId, out var choice) && IsValid(choice) ? choice : DefaultChoice(totalBytes, migrateMaxBytes);
 
+    /// <summary>
+    ///     VMs left and shut down, or whose disk is moved, that the plan shown (<paramref name="seen" />) did not announce with this same fate: appeared
+    ///     since, grown beyond the threshold, or another VM under the number. "web (101)", none if nothing was given to compare.
+    /// </summary>
+    public static IReadOnlyList<string> Unseen(IReadOnlyList<ClusterLocalDiskGuestDto>? seen, IEnumerable<ClusterLocalDiskGuestDto> now) =>
+        seen is null ? []
+        : [.. now.Where(g => g.Choice != MaintenanceLocalDisks.Migrate
+                             && !seen.Any(s => s.VmId == g.VmId && s.Name == g.Name && s.Choice == g.Choice && s.MoveStorage == g.MoveStorage))
+            .Select(g => $"{g.Name} ({g.VmId})")];
+
     /// <summary>VMs of the request that are unknown or without a local disk: ignored (noted in the log).</summary>
     public static IReadOnlyList<int> Ignored(IReadOnlyDictionary<int, MaintenanceLocalDisks> chosen, IEnumerable<int> localDiskVmIds)
     {

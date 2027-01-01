@@ -436,7 +436,6 @@ public static class PagesPortail
         h.Append("<p class=\"discret\">Sauvegarde du <b>").Append(E(jour)).Append("</b> · ").Append(E(RegleEcrans.Taille(sauvegarde.Taille))).Append("</p>");
         h.Append("<div class=\"choix\"><b>À côté (conseillé)</b><span class=\"discret\">Une copie « ").Append(E(serveur.Nom))
             .Append("-restauration » est créée. Le serveur actuel ne bouge pas.</span>");
-        h.Append("<label class=\"case\"><input type=\"checkbox\" name=\"demarrer\" value=\"1\"> Démarrer la copie une fois restaurée</label>");
         h.Append("<button class=\"bouton vert\" type=\"submit\" name=\"mode\" value=\"acote\">Restaurer à côté</button></div>");
         h.Append("<div class=\"choix danger\"><b>Sur place</b><span class=\"discret\">Le serveur actuel est arrêté puis remplacé par la sauvegarde. Sans retour.</span>");
         h.Append("<span class=\"discret\">Ce qui a changé depuis le ").Append(E(jour)).Append(" sera perdu.</span>");

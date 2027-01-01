@@ -262,12 +262,13 @@ public sealed partial class GuestIdentityGateGuardTests
         Assert.That(faults, Is.Empty, string.Join(Environment.NewLine, faults));
     }
 
-    /// <summary>Files that require the shown name (RequireShown): all confirm through the gate, none compares the name at the step.</summary>
+    /// <summary>Files that require the shown name (RequireShown): all confirm through the gate (RunBulkAsync does it), none compares the name at the step.</summary>
     [Test]
     public void RequireShown_WhenAFileUsesIt_ShouldAlsoConfirmThroughTheGate()
     {
         var faults = Sources().Where(f => Path.GetFileName(f) != "GuestOperationsService.Bulk.cs")
-            .Where(f => File.ReadAllText(f) is var s && s.Contains("RequireShown(", StringComparison.Ordinal) && !s.Contains("ConfirmShownAsync(", StringComparison.Ordinal))
+            .Where(f => File.ReadAllText(f) is var s && s.Contains("RequireShown(", StringComparison.Ordinal) && !s.Contains("ConfirmShownAsync(", StringComparison.Ordinal)
+                        && !s.Contains("RunBulkAsync(", StringComparison.Ordinal))
             .ToList();
         Assert.That(faults, Is.Empty);
     }

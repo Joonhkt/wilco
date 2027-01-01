@@ -90,7 +90,7 @@ Utilisez cet outil pour mettre à jour ou redémarrer un nœud sans couper ses V
 | Carte | Ce qu'elle fait |
 |---|---|
 | **Tout** (« Mettre à jour puis redémarrer » s'il y a des paquets) | Tout le cycle : évacuer, mettre à jour, redémarrer, ramener les VM. |
-| **Mettre à jour seulement** | Met à jour sur place, sans évacuer ni redémarrer. Les VM restent. |
+| **Mettre à jour seulement** | Met à jour sur place, sans évacuer ni redémarrer. Les VM restent. Pour un seul paquet : [Failles](rapports.md#failles-hote). |
 | **Redémarrer** | Évacue, redémarre et ramène les VM, sans mise à jour. |
 | **Évacuer** | Vide le nœud et contrôle qu'il est vide, sans le mettre à jour. |
 | **Nœud déjà vide** | Fait la maintenance sans évacuer. |
@@ -106,8 +106,8 @@ Toutes les étapes sont cochées, sauf **Arrêter**. {app} coche aussi celles do
 2. **Préparer** : {app} pose `noout` sur Ceph et met en pause, jusqu'à **Contrôler**, les sauvegardes de ce nœud prévues dans les 12 heures (`maintenance.sauvegardes.*`). Si Ceph est illisible, vous choisissez **Réessayer**, **Continuer sans les gardes Ceph** ou **Arrêter la maintenance**.
 3. **Évacuer** : toutes les VM migrables partent, HA comprises. Si la cible du plan n'a plus la place, la VM va vers le nœud le plus libre. Une migration est tentée 3 fois. **Un nœud non vide n'est jamais redémarré, ni mis à jour**, sauf avec **Mettre à jour seulement**.
 4. **Mettre en maintenance** : le nœud passe en maintenance HA par la [clé SSH](integrations.md#cle-ssh-de-maintenance), ou par une action guidée. Cela n'arrive jamais tant qu'une VM sous HA y tourne encore.
-5. **Mettre à jour** : par la clé SSH, **Semaphore**, la console Proxmox ou **à la main**. Un échec devient une action manuelle. Par la clé SSH, les anciens noyaux sont purgés si /boot manque de place, jamais celui en cours, le plus récent ni celui épinglé (`maintenance.noyaux.purger`).
-6. **Redémarrer** ou **Arrêter** : l'opération attend que le nœud soit de retour dans le cluster. Après un arrêt, c'est à vous de le rallumer. Avec une carte iDRAC, la **Sortie** montre l'écran du serveur.
+5. **Mettre à jour** : par la clé SSH, **Semaphore**, la console Proxmox ou **à la main**. Un échec devient une action manuelle. Si le délai est dépassé, « C'est fait » est refusé tant qu'apt tourne. Par la clé SSH, les anciens noyaux sont purgés si /boot manque de place, jamais celui en cours, le plus récent ni celui épinglé (`maintenance.noyaux.purger`).
+6. **Redémarrer** ou **Arrêter** : refusé tant que des paquets s'installent sur le nœud, même lancés à la main ou par un autre outil (vu par la clé SSH, avec un script à jour). L'opération attend que le nœud soit de retour dans le cluster. Après un arrêt, c'est à vous de le rallumer. Avec une carte iDRAC, la **Sortie** montre l'écran du serveur.
 7. **Contrôler** : le nœud doit être en ligne et Ceph en `HEALTH_OK`, avec ses PG `active+clean`. {app} retire alors son `noout` et réactive les sauvegardes.
 8. **Sortir de maintenance** : le nœud quitte la maintenance HA.
 9. **Récupérer** : les VM évacuées reviennent, celles éteintes redémarrent, et un disque local parti ailleurs retrouve son stockage. Si la réserve de RAM refuse une VM, vous choisissez **Ramener quand même** ou **La laisser où elle est**.
@@ -119,6 +119,7 @@ Toutes les étapes sont cochées, sauf **Arrêter**. {app} coche aussi celles do
 - Ceph a un OSD hors service, des PG qui ne sont pas `active+clean`, ou il est en `HEALTH_ERR`.
 - Les autres nœuds n'ont pas assez de RAM.
 - Il manque au jeton `Sys.PowerMgmt` sur le nœud (redémarrage, arrêt) ou `Sys.Modify` sur `/` (`noout`).
+- Un changement réseau est préparé et pas appliqué sur un nœud à redémarrer ou à éteindre, ou son réseau est illisible ([Réseau du nœud](datacenters.md#reseau-du-noeud)).
 
 Si le blocage est passager, comme une sauvegarde, **Lancer** s'active seul dès la fin. Une maintenance programmée est réessayée pendant une durée réglable.
 
@@ -133,9 +134,10 @@ Si le blocage est passager, comme une sauvegarde, **Lancer** s'active seul dès 
 
 **Les VM qui posent question**
 
-- **VM non migrables** (disque local, périphérique PCI ou USB, CD monté) : choisissez **Déplacer**, **Éteindre** (la VM est rallumée au retour) ou **Laisser**. Si vous en laissez une, la maintenance ne part pas quand le nœud doit redémarrer ou s'arrêter.
+- **VM non migrables** (disque local, périphérique PCI ou USB, CD monté) : choisissez **Déplacer** ou **Éteindre** (la VM est rallumée au retour). La maintenance ne part pas sans réponse quand le nœud doit redémarrer ou s'arrêter. S'il reste allumé, vous pouvez aussi **Laisser** la VM dessus.
 - **VM sur disque local** : **Migrer** est plus long mais sans coupure, et c'est le choix d'office jusqu'à 100 Go (Paramètres). Sinon, choisissez **Éteindre**. Une VM arrêtée peut demander un **stockage d'arrivée** partagé, si aucun nœud n'a le même type de stockage.
 - **VM éteintes** : choisissez **Migrer** (par défaut) ou **Laisser sur le nœud**.
+- **Snapshots qui bloquent** : pour chaque VM ou conteneur, l'analyse demande quoi faire : **Déplacer** (supprime les snapshots), ou **Éteindre** (snapshots gardés). Sans réponse, l'opération repose la question. Seuls ceux que la fenêtre a nommés sont supprimés. Si un autre a été pris depuis, tous sont gardés et la VM reste sur place, avec la raison.
 - **VM en marche** (maintenance partielle) : choisissez **Migrer**, **Éteindre** ou **La laisser allumée**. Si une VM se bloque en cours de route, vous pouvez aussi l'ignorer : elle reste allumée et la maintenance continue.
 
 **La RAM**
@@ -146,14 +148,14 @@ Si le blocage est passager, comme une sauvegarde, **Lancer** s'active seul dès 
 **Les arrêts de VM**
 
 - Si une VM est encore allumée juste avant la mise à jour, choisissez **Migrer les VM (réessayer)**, **Forcer l'arrêt**, **Ne pas toucher ce nœud, passer au suivant** ou **Arrêter la maintenance**. **Forcer l'arrêt** n'arrête que la VM montrée, si elle est encore sur ce nœud.
-- {app} n'éteint une VM que si son numéro désigne toujours la machine vue au plan. Une autre machine sous ce numéro n'est ni éteinte ni rallumée, et son disque ne bouge pas. Un conteneur sans carte réseau est contrôlé par son nom, son type et l'historique des tâches.
+- {app} n'éteint, ne déplace et ne rallume une VM que si son numéro désigne toujours la machine vue au lancement, même après **Reprendre**. Une autre machine sous ce numéro, même de même nom, n'est pas touchée et l'étape la nomme. Une VM seulement renommée reste la même. Un conteneur sans carte réseau est contrôlé par son nom, son type et l'historique des tâches.
 
 **Après un échec ou un arrêt**
 
 - Si une étape bloquante échoue, la suite est suspendue et le demandeur est prévenu. Choisissez **C'est réglé, réessayer**, **Continuer quand même** ou **Interrompre**. Un redémarrage réessayé repasse d'abord par la garde quorum et Ceph.
 - **Passer** une VM ou un disque les laisse où ils sont, sans échec.
 - **Reprendre**, sur la page de l'opération, relance une maintenance arrêtée avant la fin. Les sous-tâches abouties restent.
-- Si vous ne reprenez pas, faites le **Nettoyage à faire à la main** (`ceph osd unset noout`, fin de la maintenance HA), ou lancez l'action **Récupérer**, qui s'en charge.
+- Si vous ne reprenez pas, faites le **Nettoyage à faire à la main** (`ceph osd unset noout`, fin de la maintenance HA), ou lancez l'action **Récupérer**, qui s'en charge. {app} ne retire que le `noout` qu'il a posé, même si la maintenance a été coupée au moment de le poser. Celui de quelqu'un d'autre reste.
 
 ### Plan de migration (Tout le cluster) {#plan-migration}
 
@@ -184,9 +186,10 @@ Avec **Tout le cluster**, **Zone par zone** redémarre ensemble les serveurs d'u
 
 2. Cliquez le bouton, qui dit par exemple « Programmer le 18/10 à 01:00 ».
 
-- L'armement donné en programmant vaut pour l'heure prévue. Vos droits et vos rôles sont relus à cette heure-là.
+- L'armement donné en programmant vaut pour cette programmation, jusqu'à ce qu'elle soit lancée ou annulée. Vos droits et vos rôles sont relus à cette heure-là. Avec Entra ID, vos groupes le sont aussi, si {app} a la permission de les lire ([Droits](droits.md#membres-d-un-groupe-relie)).
 - Les vérifications sont refaites à l'heure dite. Si l'une échoue, rien n'est lancé et la raison reste dans [Tâches](taches-audit.md#programmees).
 - Rien n'est lancé non plus avec plus de 30 minutes de retard, si {app} était arrêté, ni si le datacenter est passé de test à production entre-temps. Il faut alors reprogrammer.
+- Rien n'est lancé non plus si une autre VM a pris le numéro d'une VM choisie (à éteindre, à laisser, à déplacer quand même…). La raison la nomme.
 - **Évacuer** et **Réintégrer un nœud** se programment de la même façon.
 
 ### À la main (repli) {#a-la-main}
@@ -312,6 +315,8 @@ Un profil est un modèle de règles que vous posez en un geste sur une VM, un LX
 - Un profil peut demander des **variables** au moment de l'appliquer (`{ports}`, `{source}`).
 - **Seules les règles du profil sont remplacées**. Elles portent la marque `[wilco-profil:clé]` dans leur note. Les règles écrites à la main ne sont jamais touchées. **Retirer de cette VM** ne supprime que les règles de ce profil.
 - Modifier un profil déjà posé met à jour toutes ses cibles, que la fenêtre liste.
+- Les nouvelles règles sont posées avant le retrait des anciennes : une écriture interrompue ne laisse jamais une VM sans règles. Appliquez de nouveau le profil pour finir.
+- Si quelqu'un d'autre a changé le profil depuis l'ouverture de la fenêtre, l'application et l'enregistrement sont refusés : rouvrez-la.
 - Une règle qui couperait l'accès de {app} aux nœuds (8006, 22) est refusée. SSH ouvert à tous donne un avertissement. Une carte sans « Pare-feu Proxmox » est signalée, et la fenêtre propose de le cocher.
 - Les profils font partie de l'export de la configuration.
 
@@ -420,8 +425,15 @@ Une programmation enchaîne des actions sur une cible d'un datacenter, une fois 
 
 **À l'heure dite**
 
-- L'**armement** donné à la création est revérifié. S'il ne vaut plus, rien ne part et le refus est noté.
+- L'**armement** se donne une seule fois, en enregistrant. Il est revérifié à chaque passage et n'ouvre que celui-ci : ni vous ni vos autres tâches n'êtes armés. **Désarmer** ne l'arrête pas.
+- Changer la cible, les actions ou l'heure redemande l'armement. Changer seulement le nom, désactiver ou supprimer ne le demande pas.
+- Si l'accord ne vaut plus (programmation reprise par quelqu'un d'autre, importée ou modifiée hors de {app}), rien ne part. La programmation passe en pause et la cloche le dit : ouvrez-la et enregistrez-la avec votre accord. Elle reprend à sa prochaine heure, jamais pour une heure passée.
+- Une programmation que vous avez **mise en pause** vous-même le reste quand vous l'enregistrez : **Reprendre** la relance.
+- Avec l'**armement de la prod par passkey**, la signature vaut aussi pour tous les passages. Elle s'arrête si la passkey est retirée, si votre compte est désactivé ou si un droit vous est retiré.
+- Derrière un **connecteur distant**, la signature a une fin : 365 jours et 100 passages au plus. La cloche prévient 7 jours ou 10 passages avant.
 - Un passage est une opération, avec 4 VM à la fois par défaut (réglage « Actions programmées : VM menées en même temps »). Une action en échec n'arrête que la VM concernée.
+- Une programmation ne tourne jamais deux fois en même temps. Si le passage précédent n'est pas fini, le nouveau est refusé, à l'heure dite comme à la main. Le passage de l'heure dite l'est aussi si un autre s'est terminé depuis cette heure.
+- **Revenir au dernier snapshot** vise le dernier de chaque VM au lancement. Un snapshot pris pendant le passage n'est jamais choisi.
 - Une VM supprimée ou remplacée depuis est ignorée. Une programmation qui n'a plus aucune VM est désactivée, jamais supprimée.
 - Une programmation faite par une **clé API ou MCP** dépend de cette clé. Si elle est révoquée, ou n'ouvre plus l'action ou la cible, rien n'est lancé et son auteur est prévenu dans la cloche.
 
@@ -489,7 +501,7 @@ Le nœud quitte le cluster pour de bon. Pour revenir, il doit être réinstallé
 | Sortir le nœud de la HA | Le nœud quitte d'abord les groupes HA et les règles d'affinité, sinon la HA y ramènerait ses VM. |
 | Déplacer les VM (nœud en ligne) | Chaque VM et conteneur, templates compris, migre vers un autre nœud. Les disques locaux vont sur un stockage partagé. Le nœud doit ensuite être vide. |
 | Reprendre les VM (nœud mort) | Une VM dont tous les disques sont sur un stockage partagé passe, arrêtée, sur le nœud en ligne le plus libre. |
-| VM perdues (nœud mort) | Les VM sur disque local sont nommées **avant** de lancer. Elles sortent de la HA et leur configuration est supprimée. |
+| VM perdues (nœud mort) | Les VM sur disque local sans copie répliquée sont nommées **avant** de lancer. Elles sortent de la HA et leur configuration est supprimée. |
 | Vider Ceph | Les OSD sortent, le rééquilibrage est attendu, puis ils sont arrêtés et purgés. Le moniteur, le manager et le MDS sont retirés. C'est refusé si moins de la moitié des moniteurs restait en quorum, ou si le nœud en ligne porte le seul manager ou le seul MDS en service d'un CephFS. |
 | Nettoyer la config | Le nœud est retiré de `storage.cfg`, avec les stockages limités à lui seul. Ses réplications sont supprimées. |
 | Éteindre (nœud en ligne) | L'arrêt est demandé, puis attendu. |
@@ -498,4 +510,6 @@ Le nœud quitte le cluster pour de bon. Pour revenir, il doit être réinstallé
 
 - L'opération **s'arrête à la première erreur**. Tout est relu au clic, puis au début de chaque étape.
 - Le retrait est refusé si le quorum serait perdu, si Ceph serait trop petit sans ses OSD, ou si Ceph ou les VM du nœud mort sont illisibles.
+- Un nœud mort qui **répond encore** (ping, port 8006 ou 22, ou carte de gestion qui ne le dit pas éteint) n'est pas retiré : ses VM y tournent peut-être, et les relancer ailleurs abîmerait leurs disques. Vérifié avant de lancer, avant de reprendre les VM et avant `pvecm delnode`. Si aucune carte de gestion ne le dit éteint, le plan le signale et vous demande de confirmer que vous l'avez vérifié : un nœud coupé du réseau est aussi muet qu'un nœud éteint.
+- Une VM arrivée sur le nœud en ligne pendant le retrait l'arrête avant de vider Ceph et avant d'éteindre le nœud ; elle est nommée.
 - Il est aussi refusé si aucun nœud n'est joint par la clé SSH, si le nom tapé est faux, si le datacenter n'est pas armé, ou si une autre opération est en cours.

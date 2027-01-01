@@ -60,8 +60,8 @@ public sealed record LaboAccessMatrix(IReadOnlyList<LaboAccessColumn> Columns, I
     public static LaboAccessMatrix Build(LaboTemplateAccessPageDto page, string everyoneLabel)
     {
         ArgumentNullException.ThrowIfNull(page);
-        var groups = page.Groups.ToDictionary(g => g.Id, StringComparer.Ordinal);
-        var people = page.People.ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var groups = page.Groups.DistinctBy(g => g.Id, StringComparer.Ordinal).ToDictionary(g => g.Id, StringComparer.Ordinal);
+        var people = page.People.DistinctBy(p => p.Id, StringComparer.Ordinal).ToDictionary(p => p.Id, StringComparer.Ordinal);
 
         var columns = new List<LaboAccessColumn> { new(LaboPrincipalType.Everyone, "", everyoneLabel, null) };
         foreach (var type in new[] { LaboPrincipalType.Group, LaboPrincipalType.User })

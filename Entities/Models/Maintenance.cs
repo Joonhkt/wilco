@@ -187,6 +187,9 @@ public sealed record MaintenanceRequest
     /// <summary>"Update only": packages updated in place, without emptying or rebooting the node; the VMs stay.</summary>
     public bool UpdateInPlace { get; init; }
 
+    /// <summary>"Update only", these packages alone (NodeSshRules.UpgradeOnlyArgument); empty: everything that is pending.</summary>
+    public IReadOnlyList<string> Packages { get; init; } = [];
+
     /// <summary>VMs whose local CD (ISO of a non-shared storage) is removed just before their migration ("Remove the CD then migrate").</summary>
     public IReadOnlyList<int> EjectCdVmIds { get; init; } = [];
 
@@ -204,6 +207,21 @@ public sealed record MaintenanceRequest
 
     /// <summary>Delete the snapshots that block the migration of a running VM (local disk), just before the migrations.</summary>
     public bool DeleteSnapshots { get; init; }
+
+    /// <summary>VMs whose blocking snapshots are deleted so that they can leave, chosen one by one (<see cref="DeleteSnapshots" />: all of them).</summary>
+    public IReadOnlyList<int> DeleteSnapshotVmIds { get; init; } = [];
+
+    /// <summary>
+    ///     Snapshots that the person saw before asking for their deletion (VM → names): one taken since is never deleted, its VM stays. Null: those
+    ///     read when the maintenance is launched or scheduled.
+    /// </summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<string>>? SnapshotsSeen { get; init; }
+
+    /// <summary>
+    ///     Scheduled maintenance: markers (name, creation) of the VMs named by the choices, taken when scheduling; another VM under one of these
+    ///     numbers at the set time: nothing is launched.
+    /// </summary>
+    public IReadOnlyList<GuestIdentity> ChosenIdentities { get; init; } = [];
 
     /// <summary>Migrations run at the same time (0: the value offered by default in Settings).</summary>
     public int Parallelism { get; init; }
@@ -317,6 +335,9 @@ public sealed record MaintenanceGuestDto
 
     /// <summary>Snapshots that block its migration (local disk): deleted if the request says so.</summary>
     public IReadOnlyList<string> Snapshots { get; init; } = [];
+
+    /// <summary>It leaves because its blocking snapshots are deleted first (<see cref="Snapshots" />), as asked.</summary>
+    public bool DeleteSnapshots { get; init; }
 
     /// <summary>Chosen to be shut down during the maintenance (<see cref="MaintenanceRequest.ShutdownVmIds" />): it does not leave.</summary>
     public bool ShutdownChosen { get; init; }
@@ -571,6 +592,9 @@ public sealed record MaintenancePreviewDto
 
     public IReadOnlyList<MaintenanceUpdateModeDto> UpdateModes { get; init; } = [];
 
+    /// <summary>Why <see cref="MaintenanceRequest.Packages" /> is refused on this node (no SSH key, script too old); null: possible.</summary>
+    public string? PackagesBlocked { get; init; }
+
     /// <summary>Mode retained (the requested one if it is available, otherwise the first available one).</summary>
     public MaintenanceUpdateMode UpdateMode { get; init; } = MaintenanceUpdateMode.Manual;
 
@@ -640,6 +664,9 @@ public sealed record MaintenancePreviewDto
 /// <summary>VM evacuated from a node, awaiting its return: its name, its number and the node where it is today.</summary>
 public sealed record PendingReturnGuestDto(int VmId, string Name, string Node);
 
+/// <summary>VM noted by a maintenance (<see cref="JobId" />) right before its shutdown, not started again since.</summary>
+public sealed record ShutDownGuestDto(int VmId, string Name, string JobId);
+
 /// <summary>State of a node for the maintenance buttons (node card in Reports, node page).</summary>
 public sealed record NodeMaintenanceStatusDto
 {
@@ -677,6 +704,9 @@ public sealed record NodeMaintenanceStatusDto
 
     /// <summary>VMs recorded as shut down by a maintenance of this node (not started again yet) and still stopped: "Restart the VMs shut down".</summary>
     public IReadOnlyList<int> ShutDownStopped { get; init; } = [];
+
+    /// <summary>The same VMs, with the maintenance that shut them down: it also knows the one whose shutdown was cut.</summary>
+    public IReadOnlyList<ShutDownGuestDto> ShutDownGuests { get; init; } = [];
 }
 
 /// <summary>Update of the whole cluster: a server, what it is waiting for.</summary>
@@ -777,6 +807,18 @@ public sealed record ClusterUpdateRequest
 
     /// <summary>Delete the snapshots that block a migration (<see cref="MaintenanceRequest.DeleteSnapshots" />), on each server.</summary>
     public bool DeleteSnapshots { get; init; }
+
+    /// <summary>VMs whose blocking snapshots are deleted, chosen one by one (<see cref="MaintenanceRequest.DeleteSnapshotVmIds" />).</summary>
+    public IReadOnlyList<int> DeleteSnapshotVmIds { get; init; } = [];
+
+    /// <summary>Snapshots shown by the plan (<see cref="MaintenanceRequest.SnapshotsSeen" />); null: those of the plan computed at launch.</summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<string>>? SnapshotsSeen { get; init; }
+
+    /// <summary>
+    ///     VMs on a local disk as the plan showed them: a VM that the launch would shut down, or whose disk it would move, without this fate having
+    ///     been shown refuses it. Null: not compared.
+    /// </summary>
+    public IReadOnlyList<ClusterLocalDiskGuestDto>? LocalDisksSeen { get; init; }
 
     /// <summary>Chosen processing order (each server once); null or empty: the order proposed by the preview (HA master last).</summary>
     public IReadOnlyList<string>? Order { get; init; }

@@ -3,6 +3,7 @@ using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Proxmox;
 using static Entities.Localization.Text;
@@ -12,8 +13,37 @@ namespace Wilco.Api.Services;
 /// <summary>Actions on the node: restart, shutdown, awaited return, offered console, noout and audited writes.</summary>
 internal sealed partial class MaintenanceService
 {
+    /// <summary>Why the node cannot be stopped now: VMs running on it, named; null: empty.</summary>
+    private async Task<string?> NodeBusyAsync(MaintenanceRun run, CancellationToken ct) =>
+        await RunningOnNodeAsync(run, ct) is { Count: > 0 } left ? F(Messages.Maintenance_NodeBusy_Ask, run.Node, GuestStopRules.BusyVms(left.Count), Names(left)) : null;
+
+    /// <summary>
+    ///     Node read again right before the order that stops it: the wait for Ceph, a manual step or a retry may have lasted hours since the
+    ///     "empty node" step, and a VM created, started or migrated there from Proxmox in the meantime would be cut; a network change prepared in
+    ///     the meantime would be applied at its start (<see cref="PendingNetworkRules" />). Null: it can be stopped.
+    /// </summary>
+    private async Task<string?> StopRefusalAsync(MaintenanceRun run, CancellationToken ct) =>
+        await NodeBusyAsync(run, ct) ?? await PackagesRefusalAsync(run.Datacenter, run.Node, ct)
+        // "Pin and restart": the change that waits is the pinning itself, checked just before, and made for this restart.
+        ?? (run.NicPins.Count > 0 ? null : await PendingNetwork.RefusalAsync(clients.CreateReader(run.Datacenter), run.Node, ct));
+
+    /// <summary>
+    ///     Packages still being installed on the node, by wilco (an update left to finish after its delay, or started from another page) or by
+    ///     anyone else (console, Semaphore), which the node itself says through the SSH key: stopped in the middle, it may no longer start.
+    ///     Null: none, or a node that cannot say it (never joined, script not updated yet).
+    /// </summary>
+    private async Task<string?> PackagesRefusalAsync(DatacenterRecord datacenter, string node, CancellationToken ct) =>
+        ssh.PackagesRunning(datacenter.Id, node) || await ssh.PackagesBusyAsync(datacenter, node, ct) ? F(Messages.Maintenance_PackagesRunning, node) : null;
+
+    private async Task EnsureCanStopAsync(MaintenanceRun run, CancellationToken ct)
+    {
+        if (await StopRefusalAsync(run, ct) is { } refused)
+            throw ApiException.InvalidState(refused);
+    }
+
     private async Task<string?> RebootAsync(MaintenanceRun run, JobStepContext context, CancellationToken ct)
     {
+        await EnsureCanStopAsync(run, ct);
         var before = await NodeAsync(run, ct) ?? throw ApiException.InvalidState(F(Messages.Maintenance_NodeUnreadable, run.Node));
         run.UptimeBefore = Math.Max(1, before.UptimeSeconds);
         run.StopConfirmed = false;
@@ -33,6 +63,7 @@ internal sealed partial class MaintenanceService
     /// </summary>
     private async Task<string?> ShutdownAsync(MaintenanceRun run, JobStepContext context, CancellationToken ct)
     {
+        await EnsureCanStopAsync(run, ct);
         var before = await NodeAsync(run, ct) ?? throw ApiException.InvalidState(F(Messages.Maintenance_NodeUnreadable, run.Node));
         run.UptimeBefore = Math.Max(1, before.UptimeSeconds);
         run.StopConfirmed = false;
@@ -61,12 +92,17 @@ internal sealed partial class MaintenanceService
         if (NooutSet(ceph))
         {
             // Step replayed by a resume: noout set by this maintenance before its interruption remains its own (removed at the check);
-            // saying it is "already set" would leave it on Ceph at the end.
+            // saying it is "already set" would leave it on Ceph at the end. The same for the one that an unfinished maintenance left behind.
+            run.NooutSetByUs = run.NooutSetByUs || await NooutLeftByAsync(run.Datacenter, run.Node, ct) is not null;
             await context.ReportAsync(MaintenanceResume.NooutFoundMessage(run.NooutSetByUs));
             return null;
         }
 
         run.NooutByHand = false;
+        // Noted before writing: if the answer is lost, noout is still removed at the check, even after an interruption.
+        run.NooutSetByUs = true;
+        if (pauseMarks is not null)
+            await pauseMarks.RecordAsync(run.Datacenter.Id, wasSet: false, CancellationToken.None);
         if (!await CephFlagAsync(run, true, ct))
         {
             run.NooutByHand = true;
@@ -74,7 +110,6 @@ internal sealed partial class MaintenanceService
                 F(Messages.Maintenance_Manual_Noout, run.Datacenter.Name, Messages.Maintenance_Manual_NooutSet), "ceph osd set noout"));
         }
 
-        run.NooutSetByUs = true;
         await context.ReportAsync(Messages.Maintenance_NooutSet);
         return null;
     }
@@ -141,26 +176,56 @@ internal sealed partial class MaintenanceService
         {
             await clients.CreateWriter(run.Datacenter, run.User).PutAsync("cluster/ceph/flags/noout",
                 new Dictionary<string, string?> { ["value"] = set ? "1" : "0" }, ct);
-            // noout set by wilco: noted as its own (the Ceph Pause never says it is "set by someone else" after the maintenance
+            // noout set by wilco: already noted as its own (the Ceph Pause never says it is "set by someone else" after the maintenance
             // is stopped); removed: the mark is forgotten.
-            if (pauseMarks is not null)
-            {
-                if (set)
-                    await pauseMarks.RecordAsync(run.Datacenter.Id, wasSet: false, CancellationToken.None);
-                else
-                    await pauseMarks.ClearAsync(run.Datacenter.Id, CancellationToken.None);
-            }
-
+            if (!set && pauseMarks is not null)
+                await pauseMarks.ClearAsync(run.Datacenter.Id, CancellationToken.None);
             await audit.LogAsync(run.User, AuditActions.CephFlag, AuditEntityTypes.Datacenter, run.Datacenter.Id, context with { Duration = stopwatch.Elapsed });
             return true;
         }
         catch (ApiException ex)
         {
+            if (set)
+            {
+                var found = await NooutFoundAsync(run, ct);
+                if (found == true)
+                {
+                    // Only the answer was lost: noout is set.
+                    await audit.LogAsync(run.User, AuditActions.CephFlag, AuditEntityTypes.Datacenter, run.Datacenter.Id, context with { Duration = stopwatch.Elapsed });
+                    return true;
+                }
+
+                // Nothing set and nothing under way: noout set later by someone else will not be removed by this maintenance.
+                var mayStillApply = ex.Code is ApiErrorCodes.ProxmoxUnreachable or ApiErrorCodes.InvalidState
+                                    || (found is null && ex is ProxmoxApiException { ProxmoxStatus: >= 500 });
+                if (!mayStillApply)
+                {
+                    run.NooutSetByUs = false;
+                    if (pauseMarks is not null)
+                        await pauseMarks.ClearAsync(run.Datacenter.Id, CancellationToken.None);
+                }
+            }
+
             await audit.LogAsync(run.User, AuditActions.CephFlag, AuditEntityTypes.Datacenter, run.Datacenter.Id,
                 context.Failed(ex.Message, stopwatch.Elapsed));
             if (ex is ProxmoxApiException { ProxmoxStatus: 403 })
                 return false;
             throw;
+        }
+    }
+
+    /// <summary>noout read again on Ceph after a failed write; null: unreadable.</summary>
+    private async Task<bool?> NooutFoundAsync(MaintenanceRun run, CancellationToken ct)
+    {
+        try
+        {
+            var ceph = await CephReader.ReadAsync(clients.CreateReader(run.Datacenter), await inventory.GetNodesAsync(run.Datacenter, ct), CephParts.Flags, ct);
+            return ceph is { Installed: true, Flags: not null } ? NooutSet(ceph) : null;
+        }
+        catch (ApiException ex)
+        {
+            logger.LogWarning("Maintenance de {Node} : noout illisible après un échec : {Message}", run.Node, ex.Message);
+            return null;
         }
     }
 

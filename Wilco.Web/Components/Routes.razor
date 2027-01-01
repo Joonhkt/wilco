@@ -1,6 +1,8 @@
+@inject AccessState _Access
+
 <Router AppAssembly="@typeof(App).Assembly" NotFoundPage="@typeof(NotFoundPage)">
     <Found Context="routeData">
-        <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
+        <AuthorizeRouteView RouteData="@(IsClosed(routeData.PageType) ? _NotFound : routeData)" DefaultLayout="@typeof(MainLayout)">
             <NotAuthorized>
                 @if (context.User.Identity?.IsAuthenticated != true)
                 {
@@ -20,4 +22,11 @@
 @if (RendererInfo.IsInteractive)
 {
     <span hidden data-interactive="1"></span>
+}
+
+@code {
+    private static readonly RouteData _NotFound = new(typeof(NotFoundPage), new Dictionary<string, object?>());
+
+    /// <summary>A page of the modules, while they are closed.</summary>
+    private bool IsClosed(Type page) => !_Access.ModulesOpen && page.Namespace == typeof(Wilco.Pages.Modules.ModulesPage).Namespace;
 }

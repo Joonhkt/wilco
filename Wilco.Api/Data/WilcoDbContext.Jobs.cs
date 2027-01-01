@@ -42,6 +42,9 @@ internal sealed class JobRow
 
     public DateTimeOffset? ResumedAt { get; set; }
 
+    /// <summary>End of the arming held by the job, null once it holds none (never held, or its person disarmed).</summary>
+    public DateTimeOffset? ArmedUntil { get; set; }
+
     /// <summary>What is needed to resume the job (maintenance of a node: node and request, JSON); null for a job that cannot be resumed.</summary>
     public string? ResumeData { get; set; }
 
@@ -91,7 +94,6 @@ internal sealed class JobRowConfiguration : IEntityTypeConfiguration<JobRow>
         builder.Property(x => x.State).HasConversion<string>().HasMaxLength(16);
         builder.Property(x => x.Origin).HasMaxLength(JobRows.OriginMaxLength);
         builder.Property(x => x.ResumedBy).HasMaxLength(JobRows.UserMaxLength);
-        builder.Property(x => x.ResumeData).HasMaxLength(JobRows.ResumeDataMaxLength);
         builder.HasMany(x => x.Steps).WithOne().HasForeignKey(s => s.JobId).OnDelete(DeleteBehavior.Cascade);
         // History (most recent first) and purge: everything goes by the start date.
         builder.HasIndex(x => x.StartedAt);

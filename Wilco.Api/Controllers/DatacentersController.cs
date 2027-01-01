@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
 using Wilco.Api.Services;
+using Wilco.Api.Services.Connexion;
 
 namespace Wilco.Api.Controllers;
 
@@ -126,6 +127,21 @@ public sealed class DatacentersController(IDatacenterService datacenters, IInven
     public async Task<ActionResult<ApiResponse<DatacenterDto>>> SetColorAsync(string id, [FromBody] DatacenterColorRequest request, CancellationToken ct) =>
         Ok(ApiResponse<DatacenterDto>.Ok(await datacenters.SetColorAsync(id, request.Color, users.Current, ct)));
 
+    /// <summary>"Allow the automatic tasks" on a datacenter just added: until then, wilco does nothing there by itself. The accounts of the people first.</summary>
+    /// <response code="200">Allowed (nothing left to allow: unchanged).</response>
+    [NotByToken]
+    [HttpPost("{id}/automatic-tasks")]
+    [EnableRateLimiting("strict")]
+    [Authorize(Roles = UserRoles.ManageDatacenters)]
+    [Function(Capabilities.Datacenters)]
+    [ProducesResponseType(typeof(ApiResponse<DatacenterDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ApiResponse<DatacenterDto>>> AllowAutomaticTasksAsync(string id, [FromServices] IProxmoxIdentityTrigger identities, CancellationToken ct)
+    {
+        var allowed = await datacenters.AllowAutomaticTasksAsync(id, users.Current, ct);
+        identities.Trigger(users.Current.Email);
+        return Ok(ApiResponse<DatacenterDto>.Ok(allowed));
+    }
+
     /// <summary>Deletes a datacenter from the application (nothing is changed on the Proxmox side).</summary>
     /// <response code="200">Deleted.</response>
     [HttpDelete("{id}")]
@@ -240,6 +256,7 @@ public sealed class DatacentersController(IDatacenterService datacenters, IInven
     /// <summary>Disarms a datacenter for the caller.</summary>
     /// <response code="200">Arming state.</response>
     [HttpDelete("{id}/arming")]
+    [AllowedWithoutAudit]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.ArmDatacenter)]
     [Function(Capabilities.Arming, Check = FunctionCheck.InDatacenter, DatacenterRoute = "id")]

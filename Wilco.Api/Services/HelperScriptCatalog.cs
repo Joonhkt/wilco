@@ -94,7 +94,10 @@ internal sealed class HelperScriptCatalogService(
 
         if (scripts.Count == 0)
         {
-            logger.LogWarning("Catalogue Helper-Scripts vide : le précédent est gardé");
+            if ((await GetAsync(ct)).ReadAt is null)
+                logger.LogWarning("Catalogue Helper-Scripts sans aucun script, et aucun gardé : rien à proposer");
+            else
+                logger.LogWarning("Catalogue Helper-Scripts sans aucun script : le précédent est gardé");
             return false;
         }
 

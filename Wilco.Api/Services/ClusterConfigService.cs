@@ -63,6 +63,7 @@ internal sealed class ClusterConfigService(
     IPbsServerRepository pbsServers,
     HealthAfterChange health,
     ISettingsService settings,
+    PrunedBackups pruned,
     ILogger<ClusterConfigService> logger) : IClusterConfigService
 {
     // ------------------------------------------------------------------ HA
@@ -249,6 +250,9 @@ internal sealed class ClusterConfigService(
             throw ApiException.Validation(invalid);
         var jobs = await ReadJobsAsync(clients.CreateReader(datacenter), ct);
         var previous = jobs.FirstOrDefault(j => j.Id == request.Id);
+        // Shown before someone else's change: refused, never a silent overwrite of it.
+        if (!isCreate && previous is not null && request.Digest is { } shown && shown != BackupJobRules.Digest(previous))
+            throw ApiException.Conflict(Messages.ActionPlanner_ChangedMeanwhile);
         // Advanced settings left null (planner, MCP, "Add to"): their current value is kept.
         request = ClusterConfigParsers.WithUntouched(request, previous) with { DropProxmoxMail = request.DropProxmoxMail && previous?.MailTo is not null };
         // Storage kept as is on change: accepted even if no longer listed (disabled, nodes absent), to be able at least to
@@ -264,6 +268,7 @@ internal sealed class ClusterConfigService(
             throw ApiException.Conflict(string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_Exists, request.Id));
         if (!isCreate && !exists)
             throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_BackupNotFound, request.Id));
+        await EnsurePrunesOursAsync(datacenter, request, previous, ct);
         var folder = request.NewFleecingFolder;
         var reused = (folder is not null || (request.FleecingStorage is { Length: > 0 } && (isCreate || request.FleecingStorage != previous?.FleecingStorage)))
                      && await CheckFleecingAsync(datacenter, request, ct);
@@ -290,7 +295,7 @@ internal sealed class ClusterConfigService(
             details = string.Join("; ", new[] { details, $"mailto: {previous!.MailTo} → —" }.Where(d => d.Length > 0));
         try
         {
-            await WriteAsync(datacenter, user, AuditActions.BackupJob, JobName(request.Id, request.Comment),
+            await WriteAsync(datacenter, user, AuditActions.BackupJob, BackupPlannerRules.LogName(request.Id, request.Comment),
                 string.Format(CultureInfo.CurrentCulture, isCreate ? Messages.ClusterConfig_Audit_Created : Messages.ClusterConfig_Audit_Updated, details),
                 writer => isCreate ? writer.PostAsync("cluster/backup", form, ct) : writer.PutAsync($"cluster/backup/{Uri.EscapeDataString(request.Id)}", form, ct));
         }
@@ -302,6 +307,42 @@ internal sealed class ClusterConfigService(
         }
 
         return await GetBackupJobsAsync(datacenterId, ct);
+    }
+
+    /// <summary>"Run now" starts without a prune when the backups are not all told apart by then: the backup that is asked for does not wait for it.</summary>
+    private static readonly TimeSpan _RunPatience = TimeSpan.FromSeconds(20);
+
+    private async Task<bool> PrunesOursInTimeAsync(DatacenterRecord datacenter, BackupJobDto job, CancellationToken ct)
+    {
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        patience.CancelAfter(_RunPatience);
+        try
+        {
+            return await pruned.UnprovenAsync(datacenter, job, null, patience.Token) is { Count: 0 };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Proxmox prunes by number: refused if the retention could take the backups of a VM of another datacenter, or if nothing tells. Also asked of a
+    ///     backup saved switched off: switching it on writes nothing else. One that prunes no more than before goes on as it is, only its new VMs count.
+    /// </summary>
+    private async Task EnsurePrunesOursAsync(DatacenterRecord datacenter, BackupJobRequest request, BackupJobDto? previous, CancellationToken ct)
+    {
+        var job = new BackupJobDto
+        {
+            Id = request.Id ?? "", Storage = request.Storage, Selection = request.Selection, VmIds = request.VmIds, Excluded = request.Excluded, Pool = request.Pool,
+            Node = request.Node, KeepLast = request.KeepLast, KeepHourly = request.KeepHourly, KeepDaily = request.KeepDaily, KeepWeekly = request.KeepWeekly,
+            KeepMonthly = request.KeepMonthly, OtherRetention = previous?.OtherRetention
+        };
+        var unproven = await pruned.UnprovenAsync(datacenter, job, previous, ct)
+                       ?? throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_PruneUnknown, request.Storage));
+        if (unproven.Count > 0)
+            throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_PruneShared, request.Storage,
+                ObjectList.Block(unproven.Select(id => id.ToString(CultureInfo.InvariantCulture)))));
     }
 
     /// <summary>
@@ -332,7 +373,7 @@ internal sealed class ClusterConfigService(
         var path = $"cluster/backup/{Uri.EscapeDataString(id)}";
         // Log: the content of the deleted backup (schedule, storage, VMs, retention), not only its name.
         var content = Technical(ClusterConfigParsers.BackupJobForm(ClusterConfigParsers.Request(job), false, job.OtherRetention).Where(p => p.Key != "delete"));
-        await WriteAsync(datacenter, user, AuditActions.BackupJob, JobName(id, job.Comment),
+        await WriteAsync(datacenter, user, AuditActions.BackupJob, BackupPlannerRules.LogName(id, job.Comment),
             string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_Audit_Deleted, $"{path} ({content})"),
             writer => writer.DeleteAsync(path, ct: ct));
         return await GetBackupJobsAsync(datacenterId, ct);
@@ -346,13 +387,31 @@ internal sealed class ClusterConfigService(
         var forms = BackupRunRules.Forms(job, await inventory.GetGuestsAsync(datacenter, ct));
         if (forms.Count == 0)
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.BackupRun_NothingToSave, id));
+        // Backups that may be of another VM, or not told apart in time: the backup is made, nothing is pruned after it.
+        var kept = !await PrunesOursInTimeAsync(datacenter, job, ct);
+        if (kept)
+            foreach (var (_, form) in forms)
+            {
+                form.Remove("prune-backups");
+                form["remove"] = "0";
+            }
+
         // One vzdump per node, like Proxmox's "Run now"; a refusal stops the rest and stays in the audit.
-        await WriteAsync(datacenter, user, AuditActions.BackupJobRun, JobName(id, job.Comment),
-            string.Format(CultureInfo.CurrentCulture, Messages.BackupRun_Audit, id, ObjectList.Block(forms.Select(f => $"{f.Node}: {f.Form["vmid"]}"))),
+        await WriteAsync(datacenter, user, AuditActions.BackupJobRun, BackupPlannerRules.LogName(id, job.Comment),
+            string.Format(CultureInfo.CurrentCulture, Messages.BackupRun_Audit, id, ObjectList.Block(forms.Select(f => $"{f.Node}: {f.Form["vmid"]}")))
+            + (kept ? string.Format(CultureInfo.CurrentCulture, Messages.BackupRun_NotPruned, job.Storage) : ""),
             async writer =>
             {
+                // "OK" without a task: the VMs left this node since, nothing is saved there; the other nodes still start.
+                var idle = new List<string>();
                 foreach (var (node, form) in forms)
-                    await writer.PostAsync($"nodes/{Uri.EscapeDataString(node)}/vzdump", form, ct);
+                {
+                    if (!Upid.TryParse(await writer.PostAsync($"nodes/{Uri.EscapeDataString(node)}/vzdump", form, ct), out _))
+                        idle.Add(node);
+                }
+
+                if (idle.Count > 0)
+                    throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.BackupRun_NotStarted, ObjectList.Block(idle)));
             });
         return await GetBackupJobsAsync(datacenterId, ct);
     }
@@ -389,6 +448,7 @@ internal sealed class ClusterConfigService(
             };
             if (ProxmoxValidator.BackupJob(request, false) is { } invalid)
                 throw ApiException.Validation(invalid);
+            await EnsurePrunesOursAsync(datacenter, request, previous, ct);
             writes.Add((previous, request));
         }
 
@@ -406,7 +466,7 @@ internal sealed class ClusterConfigService(
                 {
                     Enabled = request.Enabled, Storage = request.Storage, Schedule = request.Schedule
                 }, true, other));
-            await WriteAsync(datacenter, user, AuditActions.BackupJob, JobName(request.Id, previous.Comment),
+            await WriteAsync(datacenter, user, AuditActions.BackupJob, BackupPlannerRules.LogName(request.Id, previous.Comment),
                 string.Format(CultureInfo.CurrentCulture, Messages.ClusterConfig_Audit_Updated, details),
                 writer => writer.PutAsync($"cluster/backup/{Uri.EscapeDataString(request.Id)}", form, ct));
         }
@@ -601,9 +661,6 @@ internal sealed class ClusterConfigService(
         if (action == AuditActions.BackupJob)
             health.Request(datacenter.Id);
     }
-
-    /// <summary>Name of a backup in the log: its comment (first line), otherwise its Proxmox identifier.</summary>
-    private static string JobName(string id, string? comment) => (comment ?? "").Split('\n')[0].Trim() is { Length: > 0 } name ? name : id;
 
     /// <summary>The name typed again must be exactly that of the deleted item.</summary>
     private static void EnsureConfirmed(string name, string? confirm)

@@ -22,7 +22,7 @@ public sealed partial class ClientRunFollowerReadTests
             Assert.That(reload, Does.Not.Contain("if (_Loading)"), "une lecture pour une autre tâche n'est jamais sautée");
             Assert.That(reload.IndexOf("_Reads.Next()", StringComparison.Ordinal), Is.GreaterThan(-1)
                 .And.LessThan(reload.IndexOf("await Api.GetClientRunAsync", StringComparison.Ordinal)));
-            Assert.That(reload, Does.Match(@"await Api\.GetClientRunAsync\(Code, runId\);\r?\n\s+if \(!_Reads\.IsCurrent\(read\) \|\| runId != RunId\)\r?\n\s+return;"),
+            Assert.That(reload, Does.Match(@"await Api\.GetClientRunAsync\(code, runId\);\r?\n\s+if \(!_Reads\.IsCurrent\(read\) \|\| runId != RunId \|\| code != Code\)\r?\n\s+return;"),
                 "la réponse d'une lecture remplacée ne peint rien");
         });
     }

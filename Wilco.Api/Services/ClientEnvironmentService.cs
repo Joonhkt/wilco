@@ -49,7 +49,7 @@ internal sealed class ClientEnvironmentService(
     public async Task<DetectedClientsDto> DetectAsync(CancellationToken ct)
     {
         var records = await ClientDatacentersAsync(ct);
-        var (configured, states, error) = await StatesAsync(ct);
+        var (configured, states, error, _) = await StatesAsync(ct);
         var known = await registry.GetAllAsync(ct);
         var probes = await ProbeCodesAsync(ct);
         var labo = await LaboAsync(ct);
@@ -79,9 +79,9 @@ internal sealed class ClientEnvironmentService(
     {
         ArgumentNullException.ThrowIfNull(client);
         var records = await ClientDatacentersAsync(ct);
-        var (configured, states, error) = await StatesAsync(ct);
+        var (configured, states, error, namesWorkspaces) = await StatesAsync(ct);
         if (records.FirstOrDefault(d => d.Id == client.DatacenterId) is not { } datacenter)
-            return new ClientEnvironmentDto { TerrakubeConfigured = configured, TerrakubeError = error };
+            return new ClientEnvironmentDto { TerrakubeConfigured = configured, TerrakubeError = ErrorForOne(error, namesWorkspaces, null) };
         // Two stages: the client no. of the record's pool first (without subnets), then the subnets of its VLANs only.
         var labo = await LaboAsync(ct);
         var probes = await ProbeCodesAsync(ct);
@@ -92,8 +92,14 @@ internal sealed class ClientEnvironmentService(
             ? null
             : ClientEnvironmentRules.Detect(plan, await ReadAsync(plan, datacenter, labo, ct, v => plan.ParseTag(v.Tag)?.Cc == first.Cc), states, [client], probes,
                 records.Count == 1).FirstOrDefault(c => c.RegistryCode == client.Code);
-        return new ClientEnvironmentDto { Client = detected, TerrakubeConfigured = configured, TerrakubeError = error };
+        return new ClientEnvironmentDto { Client = detected, TerrakubeConfigured = configured, TerrakubeError = ErrorForOne(error, namesWorkspaces, detected) };
     }
+
+    /// <summary>
+    ///     What to say to whoever sees one client: never the name of the workspace of another. Its own state read: the others are not its business.
+    /// </summary>
+    internal static string? ErrorForOne(string? error, bool namesWorkspaces, DetectedClientDto? client) =>
+        !namesWorkspaces ? error : client?.Workspace is null ? Messages.Terrakube_Error_SomeStates : null;
 
     public async Task<ClientDto> TakeOverAsync(ClientTakeOverRequest request, AppUser user, CancellationToken ct)
     {
@@ -115,7 +121,7 @@ internal sealed class ClientEnvironmentService(
 
         if (!arming.IsArmed(user.ArmingId, datacenter))
             throw await RefuseAsync(ApiException.Locked(string.Format(CultureInfo.CurrentCulture, Messages.Error_Datacenter_Locked, datacenter.Name), datacenter.Name));
-        var (_, states, _) = await StatesAsync(ct);
+        var (_, states, _, _) = await StatesAsync(ct);
         var known = await registry.GetAllAsync(ct);
         var plan = settings.ClientNetwork();
         var client = ClientEnvironmentRules.Detect(plan, await ReadAsync(plan, datacenter, await LaboAsync(ct), ct), states, known, null, records.Count == 1)
@@ -165,18 +171,18 @@ internal sealed class ClientEnvironmentService(
     }
 
     /// <summary>OpenTofu states: Terrakube not set up = none; unreachable or an unreadable workspace = message, the rest is kept.</summary>
-    private async Task<(bool Configured, IReadOnlyList<OpenTofuState> States, string? Error)> StatesAsync(CancellationToken ct)
+    private async Task<(bool Configured, IReadOnlyList<OpenTofuState> States, string? Error, bool NamesWorkspaces)> StatesAsync(CancellationToken ct)
     {
         if (!await terrakube.IsConfiguredAsync(ct))
-            return (false, [], null);
+            return (false, [], null, false);
         try
         {
             var read = await terrakube.GetStatesAsync(ct);
-            return (true, read.States, read.Errors.Count == 0 ? null : string.Join(Words.Semicolon, read.Errors));
+            return (true, read.States, read.Errors.Count == 0 ? null : string.Join(Words.Semicolon, read.Errors), read.Errors.Count > 0);
         }
         catch (ApiException ex)
         {
-            return (true, [], ex.Message);
+            return (true, [], ex.Message, false);
         }
     }
 

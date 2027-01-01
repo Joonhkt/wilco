@@ -7,31 +7,52 @@ using Wilco.Connecteur.Zone;
 namespace Wilco.Api.Tests.Entities;
 
 /// <summary>
-///     The maintenance script placed on the nodes lives in an embedded .sh file; its final content (all substitutions
-///     made) is frozen by its SHA-256: a change to the script changes the hash, hence the version, and this test must be updated.
+///     The maintenance script placed on the nodes is one text, shared with the Rust version of wilco: embedded as it is, known by its
+///     SHA-256. Its version and its fingerprint are those of the line delivered with it (node_script.txt); a change to the script raises its
+///     version, whatever the version of wilco.
 /// </summary>
 [TestFixture]
 public sealed class NodeSshMaintenanceScriptTests
 {
-    private const string KnownHash = "528312fe232e18a47a8ba350270eca59c62ae2d75589e434f6a51bd702acf1a5";
+    private const string SharedHash = "3d68e4d409a16e4a4b3d9dcd37472addc4560110e3ae801edcb584f4ea2569f6";
+    private const string DeliveredVersion = "1.0.0-beta.6";
+    private const string DeliveredFingerprint = "311ed1ac5342fd0d9dcefc1dc2284c27f097a00569c4176240b304fc6c3fd2af";
 
     [Test]
-    public void MaintenanceScript_WhenBuilt_ShouldMatchKnownHash()
+    public void MaintenanceScript_WhenEmbedded_ShouldBeTheSharedText()
     {
-        // The wilco version changes with each delivery: its two lines go back to the mark, the rest of the body is kept.
-        var script = NodeSshRules.NodeScript()
-            .Replace($"{NodeSshRules.VersionMarker}{NodeSshRules.ScriptVersionText}\n", $"{NodeSshRules.VersionMarker}@VERSION@\n", StringComparison.Ordinal)
-            .Replace($"\nversion={NodeSshRules.ScriptVersionText}\n", "\nversion=@VERSION@\n", StringComparison.Ordinal)
-            // The content hash follows the version (it is computed on the already substituted body): it goes back to its mark too.
-            .Replace($"\ncontent={NodeSshRules.ScriptHash}\n", "\ncontent=@SCRIPTHASH@\n", StringComparison.Ordinal);
+        using var stream = typeof(NodeSshRules).Assembly.GetManifestResourceStream("Entities.Services.Scripts.wilco-maintenance.sh")!;
 
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script))).ToLowerInvariant();
+        Assert.That(Convert.ToHexStringLower(SHA256.HashData(stream)), Is.EqualTo(SharedHash));
+    }
 
-        Assert.That(hash, Is.EqualTo(KnownHash));
+    [Test]
+    public void MaintenanceScript_WhenSigned_ShouldHaveTheDeliveredVersionAndFingerprint()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var script = NodeSshRules.NodeScript(NodeScriptSigning.PublicKey(key));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(NodeSshRules.ScriptVersionText, Is.EqualTo(DeliveredVersion));
+            Assert.That(script, Does.Contain($"\n{NodeSshRules.VersionMarker}{DeliveredVersion}\n").And.Contain($"\nversion={DeliveredVersion}\n"));
+            Assert.That(NodeSshRules.ScriptHash, Is.EqualTo(DeliveredFingerprint[..16]), "réponse du nœud à « check »");
+            Assert.That(Fingerprint(NodeScriptSigning.Sign(script, key)), Is.EqualTo(DeliveredFingerprint), "celle qu'un connecteur Rust accepte");
+        });
+    }
+
+    /// <summary>Fingerprint that a Rust connector computes on what it receives: without the public key, the repeated fingerprint nor the signature line.</summary>
+    private static string Fingerprint(string signed)
+    {
+        var script = signed[..signed.LastIndexOf($"\n{NodeScriptSigning.Marker}", StringComparison.Ordinal)];
+        var lines = script.Split('\n');
+        lines[Array.FindIndex(lines, l => l.StartsWith("signing_key='", StringComparison.Ordinal))] = "signing_key='@SIGNKEY@'";
+        lines[Array.FindIndex(lines, l => l.StartsWith("content=", StringComparison.Ordinal))] = "content=@SCRIPTHASH@";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
     }
 
     /// <summary>
-    ///     The script grows with each version (72: 210 KB). Signed for "self-update", it must fit in the standard input read by a
+    ///     The script grows with each version. Signed for "self-update", it must fit in the standard input read by a
     ///     remote connector, and never travel in a signed order, even in demo: escaped as JSON in the fake Proxmox order, the
     ///     full script exceeded the maximum size of an order ("Ordre refusé par le connecteur (Malforme)").
     /// </summary>
@@ -45,7 +66,8 @@ public sealed class NodeSshMaintenanceScriptTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(Encoding.UTF8.GetByteCount(signed), Is.LessThanOrEqualTo(ConnecteurLocal.EntreeMaxOctets), "entrée standard par le tunnel d'un connecteur distant");
+            Assert.That(Encoding.UTF8.GetByteCount(signed), Is.LessThanOrEqualTo(ConnecteurLocal.EntreeMax(NodeSshCommand.SelfUpdate) * 3 / 4),
+                "au-delà des trois quarts, relever la limite du connecteur une version avant le script");
             Assert.That(form.Keys, Is.EqualTo(new[] { "command" }), "champs signés dans l'ordre de la démo : jamais le script");
             Assert.That(body is not null, Is.True, "le script part à côté de l'ordre");
         });

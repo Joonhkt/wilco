@@ -47,6 +47,7 @@ public sealed partial class McpArmingCodeIntegrationTests
         });
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
+        await ArmingApproval.AddPasskeyAsync(_Factory);
         _Production = await ApiFactory.CreateDatacenterAsync(_Client);
         var response = await _Client.PostAsJsonAsync("/api/me/tokens", new ApiTokenCreateRequest { Name = "claude-code", Scope = ApiTokenScopes.WriteAll });
         _Token = (await response.Content.ReadFromJsonAsync<ApiResponse<ApiTokenCreatedDto>>(ApiFactory.Json))!.Data!.Token;
@@ -97,17 +98,18 @@ public sealed partial class McpArmingCodeIntegrationTests
             Assert.That(Text(started), Does.Contain("lancé"), "bon code : l'outil agit");
             Assert.That(started.IsError, Is.Not.True);
             Assert.That(asked[0], Does.Contain(vm.Name).And.Contain(_Production.Name).And.Contain("claude-code"), "la question dit le geste, la VM, le datacenter");
-            Assert.That(asked[0], Does.Not.Contain(code), "le code ne passe jamais par le client");
+            Assert.That(ArmingApproval.Shows(asked[0], code), Is.False, "le code ne passe jamais par le client");
             Assert.That(_Sender.Sent.First().What, Does.Contain(vm.Name).And.Contain(_Production.Name));
             Assert.That(request.Gestures, Is.EqualTo("start"));
             Assert.That(request.State, Is.EqualTo(TokenArmingState.Granted));
             Assert.That(audit.Any(a => a.Action == AuditActions.TokenArmingGrant && a.Success && a.OperationNumber == request.OperationNumber
                                        && a.DetailParts!.Contains(nameof(Messages.AuditText_TokenArm_GrantedByCode), StringComparison.Ordinal)), Is.True,
                 "accord audité sous le n° de la demande, « par code dans Claude Code »");
-            Assert.That(Text(started), Does.Not.Contain(code));
-            Assert.That(audit.Where(a => a.Timestamp > request.CreatedAt.AddSeconds(-5)).Any(a => (a.Details + a.DetailParts).Contains(code, StringComparison.Ordinal)), Is.False,
+            Assert.That(ArmingApproval.Shows(Text(started), code), Is.False);
+            Assert.That(audit.Where(a => a.Timestamp > request.CreatedAt.AddSeconds(-5)).Any(a => ArmingApproval.Shows(a.Details + a.DetailParts, code)), Is.False,
                 "jamais le code dans l'audit");
             Assert.That(asked, Has.Count.EqualTo(1), "une question, un code");
+            Assert.That(request.UsedAt, Is.Not.Null, "accord servi, une seule fois");
         });
     }
 
@@ -137,7 +139,7 @@ public sealed partial class McpArmingCodeIntegrationTests
             Assert.That(request.State, Is.EqualTo(TokenArmingState.Pending), "rien d'accordé");
             Assert.That(audit.Count(a => !a.Success), Is.EqualTo(3), "chaque code faux audité");
             Assert.That(audit.Any(a => a.Success), Is.False);
-            Assert.That(audit.Any(a => (a.Details + a.DetailParts).Contains(code, StringComparison.Ordinal)), Is.False, "jamais le code");
+            Assert.That(audit.Any(a => ArmingApproval.Shows(a.Details + a.DetailParts, code)), Is.False, "jamais le code");
         });
     }
 
@@ -197,6 +199,67 @@ public sealed partial class McpArmingCodeIntegrationTests
         {
             Assert.That(text, Does.StartWith("Rien n'est fait").And.Contain($"/arming/{_Production.Id}/{request.Id}"));
             Assert.That(_Sender.Sent, Is.Empty, "aucun code envoyé");
+            Assert.That(request.State, Is.EqualTo(TokenArmingState.Pending));
+        });
+    }
+
+    /// <summary>A production armed by passkey is approved on its page, signed: no code is sent nor asked, even when the client can ask the person.</summary>
+    [TestCase(null, TestName = "StartGuest_WhenTheClientCouldAskACode_ShouldOnlyGiveTheLinkWhenArmedByPasskey(MRTR)")]
+    [TestCase("2025-11-25", TestName = "StartGuest_WhenTheClientCouldAskACode_ShouldOnlyGiveTheLinkWhenArmedByPasskey(session)")]
+    public async Task StartGuest_WhenTheClientCouldAskACode_ShouldOnlyGiveTheLinkWhenArmedByPasskey(string? protocol)
+    {
+        var asked = 0;
+        await using var mcp = await ConnectAsync(_ =>
+        {
+            asked++;
+            return Accept(_Sender.Last);
+        }, protocol);
+        var vm = await UntouchedAsync();
+
+        await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, true);
+        string text;
+        try
+        {
+            text = Text(await mcp.CallToolAsync("start_guest", Vm(vm.VmId)));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
+
+        var request = await LastRequestAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(text, Does.StartWith("Rien n'est fait").And.Contain($"/arming/{_Production.Id}/{request.Id}"));
+            Assert.That(asked, Is.Zero, "aucune question");
+            Assert.That(_Sender.Sent, Is.Empty, "aucun code envoyé");
+            Assert.That(request.State, Is.EqualTo(TokenArmingState.Pending));
+        });
+    }
+
+    /// <summary>Another VM took the number since the request: no code is taken for it, nor a click.</summary>
+    [Test]
+    public async Task CodeRight_WhenTheVmBehindTheNumberChanged_ShouldGrantNothing()
+    {
+        var vm = await UntouchedAsync();
+        await using var mcp = await ConnectAsync(_ =>
+        {
+            using var db = _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContext();
+            db.TokenArmingRequests.Where(r => r.State == TokenArmingState.Pending).ExecuteUpdate(set => set.SetProperty(r => r.VmNames, "avant"));
+            return Accept(_Sender.Last);
+        });
+
+        var text = Text(await mcp.CallToolAsync("start_guest", Vm(vm.VmId)));
+        TokenArmingRequestRow request;
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            request = await db.TokenArmingRequests.AsNoTracking().SingleAsync(r => r.VmNames == "avant");
+        var click = await ArmingApproval.PostAsync(_Client, $"/api/datacenters/{_Production.Id}/arming-requests/{request.Id}/grant", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(text, Does.Not.Contain("lancé"));
+            Assert.That(click.Error?.Message, Is.EqualTo(Messages.Error_TokenArming_Changed));
             Assert.That(request.State, Is.EqualTo(TokenArmingState.Pending));
         });
     }

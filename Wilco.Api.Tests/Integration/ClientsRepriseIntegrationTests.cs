@@ -8,6 +8,7 @@ using Entities.Constants;
 using Entities.Models;
 using Entities.Settings;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -17,6 +18,7 @@ using Microsoft.IdentityModel.Tokens;
 using Wilco.Api.Connectors;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.Services;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -57,7 +59,7 @@ public sealed class ClientsRepriseIntegrationTests
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        // 60 ms steps: a deployment lasts more than a second, time enough to stop it.
+        // A task that a test stops is held until then (HeldAsync), whatever the step.
         _Services = FakeServicesApp.Build(new FakeServicesOptions
         {
             SmtpPort = -1, SemaphoreToken = SemaphoreToken, SemaphoreStep = TimeSpan.FromMilliseconds(60)
@@ -278,6 +280,52 @@ public sealed class ClientsRepriseIntegrationTests
         });
     }
 
+    [Test]
+    public async Task Setup_WhenThePersonMayNotDeployOnTheDatacenter_ShouldNotGiveTheRules()
+    {
+        var (elsewhere, _) = await PersonAsync("nadia.acme", Profiles.OperateurClient, ScopeType.Client, "acme");
+
+        var setup = await GetAsync<ClientDeploySetupDto>(elsewhere, "/api/clients-deploy/setup");
+        var allowed = await GetAsync<ClientDeploySetupDto>(_Operator, "/api/clients-deploy/setup");
+        using var plan = await elsewhere.PostAsJsonAsync("/api/clients-deploy/plan", new ClientDeployRequest { Code = "sierra", Name = "Sierra", Values = _DeployValues }, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(setup is { Denied: true, Error: not null }, Is.True, "the wizard says why it is closed");
+            Assert.That((setup.RulesJson, setup.Rules, setup.EnvironmentId, setup.Operation, setup.Datacenter),
+                Is.EqualTo(((string?)null, (ClientDeployRules?)null, (int?)null, (ClientOperationDto?)null, (DatacenterRef?)null)));
+            Assert.That(allowed is { RulesJson: not null, Rules: not null, Datacenter: not null }, Is.True);
+            Assert.That(plan.StatusCode, Is.EqualTo(HttpStatusCode.Forbidden));
+        });
+    }
+
+    [Test]
+    public async Task Recovery_WhenTheDatacenterIsGoneAndTheRightIsMissing_ShouldAnswerLikeAMadeUpCode()
+    {
+        using (var pve = _Factory.CreateFakePveClient())
+            Assert.That((await pve.PostAsync("api2/json/pools", Form(("poolid", "tango")))).IsSuccessStatusCode, Is.True);
+        await SendAsync<ClientDto>(_Operator, HttpMethod.Post, "/api/clients-registry",
+            new ClientUpsertRequest { Code = "tango", Name = "Tango Musique", DatacenterId = _Metz.Id, Pool = "tango" });
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.Clients.Where(c => c.Code == "tango").ExecuteUpdateAsync(s => s.SetProperty(c => c.DatacenterId, "datacenter-gone"));
+        var (elsewhere, _) = await PersonAsync("omar.acme", Profiles.OperateurClient, ScopeType.Client, "acme");
+
+        using var hidden = await elsewhere.GetAsync("/api/clients-deploy/tango/recovery");
+        using var madeUp = await elsewhere.GetAsync("/api/clients-deploy/tangoo/recovery");
+        var (hiddenError, madeUpError) = (await ErrorAsync(hidden), await ErrorAsync(madeUp));
+        using var allowed = await _Operator.GetAsync("/api/clients-deploy/tango/recovery");
+        var allowedError = await ErrorAsync(allowed);
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.Clients.Where(c => c.Code == "tango").ExecuteDeleteAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hidden.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+            Assert.That(hiddenError!.Message, Is.EqualTo(madeUpError!.Message.Replace("tangoo", "tango", StringComparison.Ordinal)));
+            Assert.That(allowedError!.Message, Does.Contain("datacenter-gone"), "who may deploy everywhere learns what is missing");
+        });
+    }
+
     // ------------------------------------------------------------------------------------------- Environment kept up to date
 
     [Test]
@@ -406,12 +454,8 @@ public sealed class ClientsRepriseIntegrationTests
     [Test]
     public async Task Deploy_WhenSemaphoreRefusesTheTask_ShouldRemoveTheFicheAndTheEnvironmentAndFreeTheCode()
     {
-        // Same encryption key as the main host: the saved Semaphore token stays readable.
-        var masterKey = _Factory.Services.GetRequiredService<IConfiguration>()["Encryption:MasterKey"];
-        await using var refusing = _Factory.WithWebHostBuilder(builder => builder.UseSetting("Encryption:MasterKey", masterKey).ConfigureTestServices(services =>
-            services.AddSingleton<ISemaphoreClient>(sp => new RefusingStartSemaphore(sp.GetRequiredService<SemaphoreClient>()))));
-        using var deployer = refusing.CreateClient();
-        deployer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("user:" + _OperatorId, "marc.metz", []));
+        await using var refusing = HostWithStart(_ => throw ApiException.ConnectorUnavailable("Semaphore : tâche refusée (essai)"));
+        using var deployer = OperatorOf(refusing);
 
         var refused = await deployer.PostAsJsonAsync("/api/clients-deploy",
             new ClientDeployRequest { Code = "lima", Name = "Lima Industrie", Values = _DeployValues, ConfirmCode = "lima" }, ApiFactory.Json);
@@ -435,12 +479,180 @@ public sealed class ClientsRepriseIntegrationTests
     }
 
     [Test]
+    public async Task Deploy_WhenTheNumbersChangedSinceTheConfirmation_ShouldBeRefused()
+    {
+        var plan = await SendAsync<ClientDeployPlanDto>(_Operator, HttpMethod.Post, "/api/clients-deploy/plan",
+            new ClientDeployRequest { Code = "victor", Name = "Victor Optique", Values = _DeployValues });
+        // Another deployment takes the numbers that are on screen.
+        await DeployAndStopAsync("whisky", "Whisky Distribution");
+
+        using var refused = await _Operator.PostAsJsonAsync("/api/clients-deploy",
+            new { Code = "victor", Name = "Victor Optique", Values = _DeployValues, ConfirmCode = "victor", ShownPlan = plan.VariablesJson }, ApiFactory.Json);
+        var error = await ErrorAsync(refused);
+        var registry = await GetAsync<IReadOnlyList<ClientDto>>(_Operator, "/api/clients-registry");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "numbers never confirmed");
+            Assert.That(error?.Message, Does.Contain("victor-app-01"), "the new numbers are given");
+            Assert.That(registry.Select(c => c.Code), Does.Not.Contain("victor"));
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenTwoStartTogether_ShouldNeverTakeTheSameNumbers()
+    {
+        string[] codes = ["xray", "yankee", "zoulou"];
+
+        var results = await Task.WhenAll(codes.Select(code => _Operator.PostAsJsonAsync("/api/clients-deploy",
+            new ClientDeployRequest { Code = code, Name = "Client " + code, Values = _DeployValues, ConfirmCode = code }, ApiFactory.Json)));
+        var environments = (await Semaphore.GetEnvironmentsAsync(FakeSemaphoreState.MetzProject, CancellationToken.None)).Where(e => codes.Contains(e.Name)).ToList();
+        var vlans = environments.Select(e => JsonNode.Parse(e.ExtraVarsJson)!["vlan"]!.GetValue<int>()).ToList();
+        foreach (var (code, response) in codes.Zip(results))
+        {
+            var run = (await response.Content.ReadFromJsonAsync<ApiResponse<ClientDeployResultDto>>(ApiFactory.Json))!.Data!.Run;
+            await FollowAsync(_Operator, code, run.Id);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(results.Select(r => r.StatusCode), Is.All.EqualTo(HttpStatusCode.OK));
+            Assert.That(vlans, Has.Count.EqualTo(3).And.Unique);
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenTheAnswerOfTheLaunchIsLost_ShouldKeepTheFicheThenFindTheTaskAndFinish()
+    {
+        await using var lossy = HostWithStart(async start =>
+        {
+            await start();
+            throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)");
+        });
+        using var deployer = OperatorOf(lossy);
+
+        var result = await SendAsync<ClientDeployResultDto>(deployer, HttpMethod.Post, "/api/clients-deploy",
+            new ClientDeployRequest { Code = "oscar", Name = "Oscar Conseil", Values = _DeployValues, ConfirmCode = "oscar" });
+        var environments = await Semaphore.GetEnvironmentsAsync(FakeSemaphoreState.MetzProject, CancellationToken.None);
+        var done = await FollowAsync(_Operator, "oscar", result.Run.Id);
+        var after = await WaitForAsync(() => RegistryAsync("oscar"), c => c.Active);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Run is { TaskId: 0, EndedAt: null, Message: not null }, Is.True, "launch unknown, said as such");
+            Assert.That(environments.Select(e => e.Name), Does.Contain("oscar"));
+            Assert.That(done.Run is { Status: SemaphoreTaskStatus.Success, TaskId: > 0 }, Is.True, "task found in Semaphore, followed to its end");
+            Assert.That(after.Active, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task GetRun_WhenOnlyTheLogIsMissing_ShouldKeepFollowingTheTask()
+    {
+        await using var silent = HostWithStart(start => start(), noLog: true);
+        using var deployer = OperatorOf(silent);
+
+        var result = await SendAsync<ClientDeployResultDto>(deployer, HttpMethod.Post, "/api/clients-deploy",
+            new ClientDeployRequest { Code = "cobalt", Name = "Cobalt Transports", Values = _DeployValues, ConfirmCode = "cobalt" });
+        var early = await GetAsync<ClientRunDetailDto>(deployer, $"/api/clients/cobalt/runs/{result.Run.Id}");
+        var done = await FollowAsync(_Operator, "cobalt", result.Run.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(early.Run.Status, Is.Not.EqualTo(SemaphoreTaskStatus.Unknown), "la tâche répond encore : jamais close");
+            Assert.That(done.Run.Status, Is.EqualTo(SemaphoreTaskStatus.Success));
+        });
+    }
+
+    [Test]
+    public async Task Deploy_WhenTheTaskIsNeverFoundAfterALostAnswer_ShouldStayLockedThenBecomeFailed()
+    {
+        await using var lossy = HostWithStart(_ => throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)"));
+        using var deployer = OperatorOf(lossy);
+        var result = await SendAsync<ClientDeployResultDto>(deployer, HttpMethod.Post, "/api/clients-deploy",
+            new ClientDeployRequest { Code = "papa", Name = "Papa Services", Values = _DeployValues, ConfirmCode = "papa" });
+
+        var early = await GetAsync<ClientRunDetailDto>(_Operator, $"/api/clients/papa/runs/{result.Run.Id}");
+        var retry = await _Operator.PostAsJsonAsync("/api/clients-deploy/papa/retry", new ClientDeployRetryRequest { Values = _DeployValues, ConfirmCode = "papa" }, ApiFactory.Json);
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.ClientRuns.Where(r => r.Id == result.Run.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.StartedAt, DateTimeOffset.UtcNow.AddMinutes(-30)));
+        var late = await FollowAsync(_Operator, "papa", result.Run.Id);
+        var fiche = await RegistryAsync("papa");
+        var abandoned = await _Operator.PostAsJsonAsync("/api/clients-deploy/papa/abandon", new ClientDeployAbandonRequest { ConfirmCode = "papa" }, ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(early.Run.EndedAt, Is.Null, "the task may still appear");
+            Assert.That(retry.StatusCode, Is.EqualTo(HttpStatusCode.Conflict), "no second task while the first is unknown");
+            Assert.That(late.Run is { Status: SemaphoreTaskStatus.Unknown, EndedAt: not null }, Is.True);
+            Assert.That(fiche.DeployState, Is.EqualTo(ClientDeployState.Failed), "a person decides: launch again or abandon");
+            Assert.That(abandoned.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        });
+    }
+
+    [Test]
+    public async Task Launch_WhenTheAnswerIsLost_ShouldLockTheClientForASecondLaunch()
+    {
+        var restart = _Catalog.Single(o => o.TemplateName == "Redémarrer le service de l'application");
+        await using var lossy = HostWithStart(_ => throw new SemaphoreLaunchUnknownException("Semaphore : pas de réponse (essai)"));
+        using var launcher = OperatorOf(lossy);
+
+        var first = await launcher.PostAsJsonAsync($"/api/clients/fjord/operations/{restart.Id}", new ClientOperationLaunchRequest { ConfirmCode = "fjord" }, ApiFactory.Json);
+        var second = await _Operator.PostAsJsonAsync($"/api/clients/fjord/operations/{restart.Id}", new ClientOperationLaunchRequest { ConfirmCode = "fjord" }, ApiFactory.Json);
+        var launches = (await WaitForAsync(async () => (await AuditAsync(AuditActions.ClientRun)).Where(a => a.EntityId == "fjord").ToList(), l => l.Count >= 2)).ToList();
+        await using (var db = await _Factory.Services.GetRequiredService<IDbContextFactory<WilcoDbContext>>().CreateDbContextAsync())
+            await db.ClientRuns.Where(r => r.ClientCode == "fjord").ExecuteDeleteAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(second.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(launches.Any(a => a.Success), Is.False, "a launch without an answer is not recorded as a success");
+        });
+    }
+
+    [Test]
+    public async Task Retry_WhileTheDestructionIsRunning_ShouldBeRefusedAsLocked()
+    {
+        await DeployAndStopAsync("quebec", "Québec Négoce");
+        var destroy = await HeldAsync(() => SendAsync<ClientRunDto>(_Operator, HttpMethod.Post, "/api/clients/quebec/destroy",
+            new ClientDestroyRequest { ConfirmCode = "quebec", Reason = "Essai" }));
+        var retry = await _Operator.PostAsJsonAsync("/api/clients-deploy/quebec/retry", new ClientDeployRetryRequest { Values = _DeployValues, ConfirmCode = "quebec" }, ApiFactory.Json);
+        var runs = (await GetAsync<ClientOperationsDto>(_Operator, "/api/clients/quebec/operations")).Runs;
+        var refusals = (await AuditAsync(AuditActions.ClientDeployRetry)).Where(a => a.EntityId == "quebec").ToList();
+        await _Operator.PostAsync($"/api/clients/quebec/runs/{destroy.Id}/stop", null);
+        await FollowAsync(_Operator, "quebec", destroy.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(retry.StatusCode, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(runs.Count(r => r.Kind == ClientRunKind.Deploy), Is.EqualTo(1), "no deployment beside the destruction");
+            Assert.That(refusals.Single().Success, Is.False, "refusal recorded");
+        });
+    }
+
+    [Test]
+    public async Task Abandon_WhileAnotherLaunchIsStarting_ShouldBeRefused()
+    {
+        await DeployAndStopAsync("romeo", "Roméo Pièces");
+        var sequences = _Factory.Services.GetRequiredService<ClientSequenceStore>();
+        HttpResponseMessage during, retry;
+        using (sequences.TryReserve("romeo"))
+        {
+            during = await _Operator.PostAsJsonAsync("/api/clients-deploy/romeo/abandon", new ClientDeployAbandonRequest { ConfirmCode = "romeo" }, ApiFactory.Json);
+            retry = await _Operator.PostAsJsonAsync("/api/clients-deploy/romeo/retry", new ClientDeployRetryRequest { Values = _DeployValues, ConfirmCode = "romeo" }, ApiFactory.Json);
+        }
+
+        Assert.That((during.StatusCode, retry.StatusCode), Is.EqualTo((HttpStatusCode.Conflict, HttpStatusCode.Conflict)));
+    }
+
+    [Test]
     public async Task Destroy_WhileTheDeployIsRunning_ShouldBeRefusedAsLocked()
     {
         // Arming of the Metz datacenter (the same for all its clients) before deployment: destruction follows right after its launch.
         await ArmClientAsync(_Operator, "acme");
-        var deploy = await SendAsync<ClientDeployResultDto>(_Operator, HttpMethod.Post, "/api/clients-deploy",
-            new ClientDeployRequest { Code = "mike", Name = "Mike Logistique", Values = _DeployValues, ConfirmCode = "mike" });
+        var deploy = await HeldAsync(() => SendAsync<ClientDeployResultDto>(_Operator, HttpMethod.Post, "/api/clients-deploy",
+            new ClientDeployRequest { Code = "mike", Name = "Mike Logistique", Values = _DeployValues, ConfirmCode = "mike" }));
         var destroy = await _Operator.PostAsJsonAsync("/api/clients/mike/destroy", new ClientDestroyRequest { ConfirmCode = "mike", Reason = "Essai" },
             ApiFactory.Json);
         await SendAsync<ClientRunDto>(_Operator, HttpMethod.Post, $"/api/clients/mike/runs/{deploy.Run.Id}/stop", null);
@@ -456,8 +668,24 @@ public sealed class ClientsRepriseIntegrationTests
 
     // ------------------------------------------------------------------------------------------- Outils
 
-    /// <summary>Semaphore that refuses any task launch (the rest goes to the real connector, plugged into the fake Semaphore).</summary>
-    private sealed class RefusingStartSemaphore(ISemaphoreClient inner) : ISemaphoreClient
+    /// <summary>Second host on the same database, whose task launches go through <paramref name="start" /> (it receives the real launch).</summary>
+    private WebApplicationFactory<Program> HostWithStart(Func<Func<Task<SemaphoreTaskDto>>, Task<SemaphoreTaskDto>> start, bool noLog = false)
+    {
+        // Same encryption key as the main host: the saved Semaphore token stays readable.
+        var masterKey = _Factory.Services.GetRequiredService<IConfiguration>()["Encryption:MasterKey"];
+        return _Factory.WithWebHostBuilder(builder => builder.UseSetting("Encryption:MasterKey", masterKey).ConfigureTestServices(services =>
+            services.AddSingleton<ISemaphoreClient>(sp => new StartingSemaphore(sp.GetRequiredService<SemaphoreClient>(), start, noLog))));
+    }
+
+    private HttpClient OperatorOf(WebApplicationFactory<Program> host)
+    {
+        var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token("user:" + _OperatorId, "marc.metz", []));
+        return client;
+    }
+
+    /// <summary>Semaphore whose task launches are replaced (the rest goes to the real connector, plugged into the fake Semaphore).</summary>
+    private sealed class StartingSemaphore(ISemaphoreClient inner, Func<Func<Task<SemaphoreTaskDto>>, Task<SemaphoreTaskDto>> start, bool noLog) : ISemaphoreClient
     {
         public Task<bool> IsConfiguredAsync(CancellationToken ct) => inner.IsConfiguredAsync(ct);
         public Task<int?> GetDefaultProjectIdAsync(CancellationToken ct) => inner.GetDefaultProjectIdAsync(ct);
@@ -477,20 +705,36 @@ public sealed class ClientsRepriseIntegrationTests
             inner.GetTasksAsync(projectId, templateId, limit, ct);
 
         public Task<SemaphoreTaskDto> GetTaskAsync(int projectId, int taskId, CancellationToken ct) => inner.GetTaskAsync(projectId, taskId, ct);
-        public Task<IReadOnlyList<SemaphoreOutputLine>> GetTaskOutputAsync(int projectId, int taskId, CancellationToken ct) => inner.GetTaskOutputAsync(projectId, taskId, ct);
+        public Task<IReadOnlyList<SemaphoreOutputLine>> GetTaskOutputAsync(int projectId, int taskId, CancellationToken ct) =>
+            noLog ? throw ApiException.NotFound("Semaphore : journal introuvable (essai)") : inner.GetTaskOutputAsync(projectId, taskId, ct);
 
         public Task<SemaphoreTaskDto> StartTaskAsync(int projectId, int templateId, int? environmentId, string? extraVarsJson, CancellationToken ct,
             string? secretVarsJson = null) =>
-            Task.FromException<SemaphoreTaskDto>(ApiException.ConnectorUnavailable("Semaphore : tâche refusée (essai)"));
+            start(() => inner.StartTaskAsync(projectId, templateId, environmentId, extraVarsJson, ct, secretVarsJson));
 
         public Task StopTaskAsync(int projectId, int taskId, CancellationToken ct) => inner.StopTaskAsync(projectId, taskId, ct);
     }
 
-    /// <summary>Deploys a new client through the wizard, immediately stops the task, and follows it until its end (stopped).</summary>
+    /// <summary>The task that <paramref name="launch" /> starts runs until it is stopped: under load, it finished before the stop.</summary>
+    private async Task<T> HeldAsync<T>(Func<Task<T>> launch)
+    {
+        var semaphore = _Services.Services.GetRequiredService<FakeSemaphoreState>();
+        semaphore.HoldLaunchedTasks = true;
+        try
+        {
+            return await launch();
+        }
+        finally
+        {
+            semaphore.HoldLaunchedTasks = false;
+        }
+    }
+
+    /// <summary>Deploys a new client through the wizard, stops the task, and follows it until its end (stopped).</summary>
     private async Task<ClientRunDto> DeployAndStopAsync(string code, string name)
     {
-        var result = await SendAsync<ClientDeployResultDto>(_Operator, HttpMethod.Post, "/api/clients-deploy",
-            new ClientDeployRequest { Code = code, Name = name, Values = _DeployValues, ConfirmCode = code });
+        var result = await HeldAsync(() => SendAsync<ClientDeployResultDto>(_Operator, HttpMethod.Post, "/api/clients-deploy",
+            new ClientDeployRequest { Code = code, Name = name, Values = _DeployValues, ConfirmCode = code }));
         // Stopping a deployment requires the Metz datacenter armed (the same for all its clients).
         await ArmClientAsync(_Operator, "acme");
         await SendAsync<ClientRunDto>(_Operator, HttpMethod.Post, $"/api/clients/{code}/runs/{result.Run.Id}/stop", null);

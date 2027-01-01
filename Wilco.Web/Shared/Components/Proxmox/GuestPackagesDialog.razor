@@ -13,6 +13,30 @@
 *@
 <DetailDialog @ref="_Dialog" Title="@Title" CssClass="@($"vm-dialog pk-dialog {(Multi ? "pk-wide" : "")}")" CloseLabel="@T("Annuler")">
     <ChildContent>
+        @if (_Hosts.Count > 0)
+        {
+            @* Hosts touched too: their update is another window, where the maintenance that moves their VMs away is recommended when a restart waits. *@
+            <div class="alert alert-warning pk-hosts" role="alert">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <div>
+                    <strong>@(_Hosts.Count == 1 ? T("{0} est un hôte Proxmox, pas une VM", _Hosts[0].Node) : T("{0} hôtes Proxmox, pas des VM", _Hosts.Count))</strong>
+                    <p>@T("Cette fenêtre met à jour les VM. Un hôte se met à jour à part, un à la fois.")</p>
+                    <ul class="pk-hosts-list">
+                        @foreach (var host in _Hosts)
+                        {
+                            <li>
+                                <b>@host.Node</b>
+                                @if (_Access.CanMaintain(host.DatacenterId, host.Node))
+                                {
+                                    <a class="btn btn-cmd btn-sm act-navy" href="@MaintenancePlanner.WizardPath(host.DatacenterId, host.Node!, MaintenancePlanner.PresetUpdate)"><i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Maintenance")</a>
+                                    <button type="button" class="btn btn-cmd btn-sm act-blue" disabled="@_Busy" @onclick="() => OpenHostAsync(host)"><i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @T("Mettre à jour l'hôte")</button>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            </div>
+        }
         @if (_Plan is null)
         {
             @if (_Error is not null)
@@ -24,9 +48,8 @@
                 <LoadingSpinner/>
             }
         }
-        else
+        else if (_Plan is { } plan)
         {
-            var plan = _Plan;
             var single = Multi ? null : plan.Guests.FirstOrDefault();
             @if (single is not null)
             {
@@ -45,7 +68,7 @@
                 @if (_Focus is { } focus)
                 {
                     <PickSquare Icon="bi-box-seam" Name="@T("Seulement {0}", focus.Package)" Selected="@(_Mode == PackageUpdateMode.Package)"
-                                Hint="@FocusHint(focus)" Detail="@FocusDetail(focus)"
+                                Hint="@focus.Hint" Detail="@focus.Detail"
                                 OnClick="() => _Mode = PackageUpdateMode.Package"/>
                     <PickSquare Icon="bi-shield-check" Name="@T("Sécurité seulement")" Hint="@SecurityHint" Detail="@SecurityDetail"
                                 Selected="@(_Mode == PackageUpdateMode.Security)" OnClick="() => _Mode = PackageUpdateMode.Security"/>
@@ -230,14 +253,17 @@
         </DisabledReason>
     </Footer>
 </DetailDialog>
+<HostPackagesDialog @ref="_HostDialog"/>
 
 @code {
-    /// <summary>Package opened from a vulnerability: its name, the fixing version, the packages of the same source, the fixed vulnerabilities.</summary>
-    private sealed record PackageFocus(string Package, string? Version, IReadOnlyList<string> Packages, int Fixes);
-
     private DetailDialog? _Dialog;
     private GuestPackagesPlanDto? _Plan;
     private IReadOnlyList<GuestTarget> _Targets = [];
+
+    /// <summary>Proxmox hosts among the chosen machines: named in an alert, updated by their own window (<see cref="HostPackagesDialog" />).</summary>
+    private IReadOnlyList<GuestRefDto> _Hosts = [];
+
+    private HostPackagesDialog? _HostDialog;
     private PackageFocus? _Focus;
     private PackageUpdateMode _Mode = PackageUpdateMode.All;
     private bool _Snapshot = true;
@@ -272,7 +298,7 @@
     ///     Opens the window on one VM (page) or on the checked VMs (inventory): "Update everything" by default, snapshot ticked,
     ///     restart unticked.
     /// </summary>
-    public Task OpenAsync(IReadOnlyList<GuestTarget> targets) => ShowAsync(targets, null);
+    public Task OpenAsync(IReadOnlyList<GuestTarget> targets, IReadOnlyList<GuestRefDto>? hosts = null) => ShowAsync(targets, null, hosts: hosts);
 
     /// <summary>
     ///     "Resume tracking" of a Windows update whose QEMU agent did not come back (operation page): the same window, snapshot
@@ -284,15 +310,24 @@
     ///     Entry point of a vulnerability's detail ("Update openssl"): the window in "one package" mode on these VMs, towards the fixing
     ///     version; <paramref name="packages" />: the installed packages of the same source (openssl, libssl1.1).
     /// </summary>
-    public Task OpenForPackageAsync(IReadOnlyList<GuestTarget> targets, string package, string? version, IReadOnlyList<string> packages, int fixes) =>
-        ShowAsync(targets, new PackageFocus(package, version, packages.Count == 0 ? [package] : packages, fixes));
+    public Task OpenForPackageAsync(IReadOnlyList<GuestTarget> targets, string package, string? version, IReadOnlyList<string> packages, int fixes, IReadOnlyList<GuestRefDto>? hosts = null) =>
+        ShowAsync(targets, new PackageFocus(package, version, packages.Count == 0 ? [package] : packages, fixes), hosts: hosts);
 
     // Opening in progress: closed then reopened on other VMs during a slow reading, the old response is discarded.
     private int _Opened;
 
-    private async Task ShowAsync(IReadOnlyList<GuestTarget> targets, PackageFocus? focus, bool snapshot = true)
+    private async Task ShowAsync(IReadOnlyList<GuestTarget> targets, PackageFocus? focus, bool snapshot = true, IReadOnlyList<GuestRefDto>? hosts = null)
     {
         var opening = ++_Opened;
+        _Hosts = hosts ?? [];
+        if (targets.Count == 0 && _Hosts.Count > 0)
+        {
+            // Only hosts: nothing for this window.
+            if (_HostDialog is not null)
+                await _HostDialog.ShowAsync(_Hosts, focus);
+            return;
+        }
+
         (_Targets, _Focus, _Plan, _Error, _Busy) = (targets, focus, null, null, false);
         _SnapshotPref = null;
         (_Mode, _Snapshot, _Reboot) = (focus is null ? PackageUpdateMode.All : PackageUpdateMode.Package, snapshot, false);
@@ -330,13 +365,22 @@
         StateHasChanged();
     }
 
+    /// <summary>"Update the host": its window in place of this one, the other hosts one line below.</summary>
+    private async Task OpenHostAsync(GuestRefDto host)
+    {
+        if (_Dialog is null || _HostDialog is null)
+            return;
+        await _Dialog.CloseAsync();
+        await _HostDialog.ShowAsync([host, .. _Hosts.Where(h => h != host)], _Focus);
+    }
+
     /// <summary>The box differs from the remembered choice: "Remembered for next time", done at launch (never in scheduling or in tracking resumption).</summary>
     private bool RememberNote => !ScheduleMode && !SnapshotOff && _SnapshotPref is { } kept && SnapshotBeforeUpdatePreference.ShouldRemember(kept, _Snapshot);
 
     private string Title =>
         _Plan?.Guests is { Count: > 0 } guests && guests.Any(g => g.Windows) && _Focus is null
             ? (Multi ? T("Mettre à jour {0} VM : paquets et Windows", _Targets.Count) : T("Mettre à jour Windows sur {0}", SingleName))
-        : _Focus is { } kb && IsKb(kb) ? (Multi ? T("Installer {0} sur {1} VM", kb.Package, _Targets.Count) : T("Installer {0} sur {1}", kb.Package, SingleName))
+        : _Focus is { IsKb: true } kb ? (Multi ? T("Installer {0} sur {1} VM", kb.Package, _Targets.Count) : T("Installer {0} sur {1}", kb.Package, SingleName))
         : _Focus is { } focus ? (Multi ? T("Mettre à jour {0} sur {1} VM", focus.Package, _Targets.Count) : T("Mettre à jour {0} sur {1}", focus.Package, SingleName))
         : Multi ? T("Mettre à jour les paquets de {0} VM", _Targets.Count)
         : T("Mettre à jour les paquets de {0}", SingleName);
@@ -354,7 +398,7 @@
     private string ActionLabel => _Mode switch
     {
         // A single VM kept out of several checked: "1 VM" in the singular (in English, no more "Update 1 VMs").
-        PackageUpdateMode.Package when _Focus is { } kb && IsKb(kb) => !Multi ? T("Installer {0}", kb.Package)
+        PackageUpdateMode.Package when _Focus is { IsKb: true } kb => !Multi ? T("Installer {0}", kb.Package)
             : Chosen.Count == 1 ? T("Installer {0} sur 1 VM", kb.Package) : T("Installer {0} sur {1} VM", kb.Package, Chosen.Count),
         PackageUpdateMode.Package when _Focus is { } focus => !Multi ? T("Mettre à jour {0}", focus.Package)
             : Chosen.Count == 1 ? T("Mettre à jour {0} sur 1 VM", focus.Package) : T("Mettre à jour {0} sur {1} VM", focus.Package, Chosen.Count),
@@ -458,23 +502,6 @@
                 : Multi ? Words.N(vulnerable, T("paquet avec faille par VM"), T("paquets avec faille par VM")) : Words.N(vulnerable, T("paquet avec faille connue"), T("paquets avec faille connue"));
         }
     }
-
-    private static string FocusDetail(PackageFocus focus)
-    {
-        var others = focus.Packages.Where(p => p != focus.Package).ToList();
-        // "Fix" of the checked VMs (report): their packages or KBs, without a common vulnerability count.
-        if (focus.Fixes == 0)
-            return ObjectList.Values(focus.Packages);
-        var fixes = focus.Fixes == 1 ? T("corrige 1 faille") : T("corrige {0} failles", focus.Fixes);
-        return others.Count == 0 ? fixes : IsKb(focus) ? T("{0}, avec {1}", fixes, ObjectList.Values(others)) : T("{0}, avec {1} (même source)", fixes, ObjectList.Values(others));
-    }
-
-    private static string FocusHint(PackageFocus focus) =>
-        IsKb(focus) ? (focus.Packages.Count == 1 ? T("la KB qui corrige, elle seule") : T("les {0} KB qui corrigent, elles seules", focus.Packages.Count))
-        : focus.Version is { } v ? T("vers {0}", v) : T("vers la version qui corrige");
-
-    /// <summary>Opened from a Windows vulnerability (MSRC): KBs, not packages.</summary>
-    private static bool IsKb(PackageFocus focus) => focus.Packages.All(p => p.StartsWith("KB", StringComparison.Ordinal));
 
     private string VmLine(GuestPackagesGuestDto g)
     {

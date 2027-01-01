@@ -256,9 +256,16 @@ public static class JobPhases
 
     /// <summary>
     ///     Displayed progress "X / Y": finished subtasks out of subtasks for a job that has some, finished steps out of steps otherwise.
+    ///     Once the job is finished, a failure or a step skipped by a person is no longer counted as done ("1/2 · 1 failed", never "2/2").
     /// </summary>
-    public static (int Done, int Total) Progress(JobDto job) =>
-        job.Phases.Count > 0 ? (DoneCount(job), job.Phases.Count) : (job.Done, job.StepTotal);
+    public static (int Done, int Total) Progress(JobDto job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.Phases.Count == 0)
+            return (job.Done - (job.IsFinished ? job.Failed + JobRules.Passed(job) : 0), job.StepTotal);
+        var failed = job.IsFinished ? job.Phases.Count(p => PhaseState(p, StepsOf(job, p.Index)) == JobState.Error) : 0;
+        return (DoneCount(job) - failed, job.Phases.Count);
+    }
 
     /// <summary>
     ///     Rank shown "X / Y" for a running job: finished subtasks, plus the one running (the 4th running after 3 finished reads "4 / 6",

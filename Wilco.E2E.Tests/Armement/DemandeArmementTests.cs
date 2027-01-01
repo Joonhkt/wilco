@@ -13,7 +13,7 @@ public sealed class DemandeArmementTests : Support.E2EPageTest
     [OneTimeSetUp]
     public async Task FindProductionAsync()
     {
-        _Dc = await _Api.ProductionAsync() ?? throw new IgnoreException("aucun datacenter de production sur la pile locale.");
+        _Dc = await ArmementApi.ProductionAsync();
     }
 
     [OneTimeTearDown]

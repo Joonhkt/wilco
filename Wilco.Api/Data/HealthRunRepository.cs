@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Wilco.Api.Data;
@@ -31,7 +32,7 @@ public interface IHealthRunRepository
 
 internal sealed class HealthRunRepository(IDbContextFactory<WilcoDbContext> contexts) : IHealthRunRepository
 {
-    private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web) { Converters = { new StorableTextConverter() } };
 
     public async Task<long> AddAsync(HealthRunDto run, IReadOnlyList<HealthSectionDto> sections, CancellationToken ct)
     {
@@ -134,5 +135,5 @@ internal sealed class HealthRunRepository(IDbContextFactory<WilcoDbContext> cont
         }
     }
 
-    private static string? Truncate(string? value, int max) => value is { Length: > 0 } text && text.Length > max ? text[..max] : value;
+    private static string? Truncate(string? value, int max) => TextRules.CutOrNull(TextRules.Storable(value), max);
 }

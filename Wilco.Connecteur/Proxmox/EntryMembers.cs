@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using Entities.Services;
 
@@ -8,23 +9,25 @@ namespace Wilco.Connecteur.Proxmox;
 ///     Cluster members of each datacenter, learned from the reads going through the transport (GET /cluster/status, and
 ///     GET /nodes/{node}/certificates/info for the fingerprint of each member): they automatically become fallback entry doors
 ///     (<see cref="EntryDoorRules.MemberUrls" />), so that wilco reads and writes (same veto) through another node when the entry node
-///     restarts. Nothing is learned from a response in error; a fingerprint is only learned through a door already verified by TLS. Thread-safe.
+///     restarts. They are only worth something for the addresses entered when they were learned: with others, it may be another cluster, and they are
+///     forgotten. Nothing is learned from a response in error; a fingerprint is only learned through a door already verified by TLS. Thread-safe.
 /// </summary>
 public sealed class EntryMembers
 {
     private readonly ConcurrentDictionary<string, State> _States = new();
 
-    /// <summary>Known members (name, address) and learned fingerprints (by address) of a datacenter.</summary>
-    public (IReadOnlyList<(string Name, string Ip)> Members, IReadOnlyDictionary<string, string> Fingerprints) Get(string datacenterId)
+    /// <summary>Known members (name, address) and learned fingerprints (by address) of a datacenter, for the addresses entered.</summary>
+    public (IReadOnlyList<(string Name, string Ip)> Members, IReadOnlyDictionary<string, string> Fingerprints) Get(string datacenterId,
+        IReadOnlyList<string> entered)
     {
-        if (!_States.TryGetValue(datacenterId, out var state))
+        if (!TryGet(datacenterId, entered, out var state))
             return ([], new Dictionary<string, string>());
         lock (state)
             return (state.Members.ToList(), new Dictionary<string, string>(state.Fingerprints));
     }
 
     /// <summary>Successful read response: learns the members or the fingerprint of a member; true if something changed.</summary>
-    public bool Observe(string datacenterId, string path, JsonElement envelope)
+    public bool Observe(string datacenterId, IReadOnlyList<string> entered, string path, JsonElement envelope)
     {
         var trimmed = path.Trim('/');
         if (trimmed == "cluster/status")
@@ -32,7 +35,7 @@ public sealed class EntryMembers
             var members = EntryDoorRules.ClusterMembers(envelope);
             if (members.Count == 0)
                 return false;
-            var state = _States.GetOrAdd(datacenterId, _ => new State());
+            var state = _States.AddOrUpdate(datacenterId, _ => new State(entered), (_, known) => known.IsFor(entered) ? known : new State(entered));
             lock (state)
             {
                 if (state.Members.SequenceEqual(members))
@@ -44,7 +47,7 @@ public sealed class EntryMembers
 
         var parts = trimmed.Split('/');
         if (parts is not ["nodes", var node, "certificates", "info"] || EntryDoorRules.ServedFingerprint(envelope) is not { } fingerprint
-            || !_States.TryGetValue(datacenterId, out var known))
+            || !TryGet(datacenterId, entered, out var known))
             return false;
         lock (known)
         {
@@ -59,9 +62,9 @@ public sealed class EntryMembers
     }
 
     /// <summary>Members whose fingerprint remains to be learned (at most one request per <paramref name="every" /> and per datacenter).</summary>
-    public IReadOnlyList<string> FingerprintsToLearn(string datacenterId, DateTimeOffset now, TimeSpan every)
+    public IReadOnlyList<string> FingerprintsToLearn(string datacenterId, IReadOnlyList<string> entered, DateTimeOffset now, TimeSpan every)
     {
-        if (!_States.TryGetValue(datacenterId, out var state))
+        if (!TryGet(datacenterId, entered, out var state))
             return [];
         lock (state)
         {
@@ -73,8 +76,12 @@ public sealed class EntryMembers
         }
     }
 
-    private sealed class State
+    private bool TryGet(string datacenterId, IReadOnlyList<string> entered, [NotNullWhen(true)] out State? state) =>
+        _States.TryGetValue(datacenterId, out state) && state.IsFor(entered);
+
+    private sealed class State(IReadOnlyList<string> entered)
     {
+        public bool IsFor(IReadOnlyList<string> addresses) => entered.SequenceEqual(addresses, StringComparer.Ordinal);
         public IReadOnlyList<(string Name, string Ip)> Members { get; set; } = [];
         public Dictionary<string, string> Fingerprints { get; } = new(StringComparer.Ordinal);
         public DateTimeOffset? LastAsked { get; set; }

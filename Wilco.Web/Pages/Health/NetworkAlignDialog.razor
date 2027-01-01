@@ -293,8 +293,13 @@
         if (_Datacenter is not { } datacenter)
             return;
         _Busy = true;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplyNetworkAlignmentAsync(datacenter.Id, new NetworkAlignmentApplyRequest { Changes = Picks }),
+        // Choices taken before arming: closing the window empties them.
+        var (opening, request) = (_Reads.Token, new NetworkAlignmentApplyRequest { Changes = Picks });
+        var job = await _Runner.RunClientInFormAsync(() => _Api.ApplyNetworkAlignmentAsync(datacenter.Id, request),
             T("Aligner les noms"));
+        // Window opened on another datacenter meanwhile: it is neither freed nor closed by this answer.
+        if (opening.IsCancellationRequested)
+            return;
         _Busy = false;
         if (job is not null)
             await _Dialog.CloseAsync();
@@ -308,11 +313,15 @@
         if (_Datacenter is not { } datacenter)
             return;
         _Busy = true;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.PinNetworkCardsAsync(datacenter.Id, new NicPinRequest
-            {
-                Nodes = PinNodes, ArrivalStorages = new Dictionary<string, string>(_PinStorages, StringComparer.Ordinal)
-            }),
+        var (opening, request) = (_Reads.Token, new NicPinRequest
+        {
+            Nodes = PinNodes, ArrivalStorages = new Dictionary<string, string>(_PinStorages, StringComparer.Ordinal)
+        });
+        var job = await _Runner.RunClientInFormAsync(() => _Api.PinNetworkCardsAsync(datacenter.Id, request),
             T("Épingler et redémarrer"));
+        // Window opened on another datacenter meanwhile: it is neither freed nor closed by this answer.
+        if (opening.IsCancellationRequested)
+            return;
         _Busy = false;
         if (job is not null)
             await _Dialog.CloseAsync();

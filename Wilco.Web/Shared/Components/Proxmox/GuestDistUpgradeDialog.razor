@@ -129,11 +129,15 @@
     private bool _Ready;
     private bool _Busy;
 
+    // Each opening takes a number: what was read for the previous one is dropped.
+    private readonly RequestSequence _Openings = new();
+
     private bool Multi => _Targets.Count > 1;
 
     /// <summary>Opens the window on one VM (page) or on the checked VMs of a datacenter (inventory): checks read, third-party repositories accepted by default.</summary>
     public async Task OpenAsync(IReadOnlyList<GuestTarget> targets)
     {
+        var opening = _Openings.Next();
         _Busy = false;
         (_Targets, _States, _Datacenter, _Error, _ActionError, _Confirm, _Busy, _Ready) = (targets, [], null, null, null, null, false, false);
         _Keep.Clear();
@@ -149,12 +153,16 @@
 
         // Name and protection of the datacenter (target card), like the packages window.
         var plan = await _Api.PlanGuestPackagesAsync(new GuestPackagesPlanRequest { Targets = [.. targets.Take(1)] });
+        if (!_Openings.IsCurrent(opening))
+            return;
         if (plan is { Success: true, Data.Guests: [var g, ..] })
             _Datacenter = new DatacenterRef(g.DatacenterId, g.DatacenterName, g.Protection);
         var states = new List<DistUpgradeStateDto>();
         foreach (var target in targets)
         {
             var response = await _Api.GetDistUpgradeAsync(target.DatacenterId, target.VmId);
+            if (!_Openings.IsCurrent(opening))
+                return;
             states.Add(response is { Success: true, Data: { } state } ? state : DistUpgradeRules.Unreadable(target, response.Error?.Message ?? T("Lecture impossible")));
         }
 
@@ -220,7 +228,11 @@
         {
             Targets = [.. Ready.Select(s => new GuestTarget { DatacenterId = s.DatacenterId, VmId = s.VmId })], KeepRepos = [.. _Keep], Confirm = _Confirm?.Trim()
         };
-        var job = await _Runner.RunClientInFormAsync(() => _Api.StartDistUpgradeAsync(request), ActionLabel, null, error => _ActionError = error);
+        var opening = _Openings.Current;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartDistUpgradeAsync(request), ActionLabel, null,
+            error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Busy = false;
         if (job is not null && _Dialog is not null)
             await _Dialog.CloseAsync();

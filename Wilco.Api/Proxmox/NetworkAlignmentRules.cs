@@ -27,7 +27,8 @@ internal enum AlignmentExclusion
     Sdn,
     Ambiguous,
     NameTaken,
-    Pending
+    Pending,
+    WilcoGuest
 }
 
 /// <summary>Bridge to rename on a node; <see cref="Excluded" /> non-null: never touched automatically.</summary>
@@ -114,6 +115,13 @@ internal static partial class NetworkAlignmentRules
         }).ToList();
 
     /// <summary>
+    ///     Bridge that carries the VM of the application itself: never renamed automatically (once its card is cut, nobody could plug the
+    ///     cards back). Changes already completed by <see cref="WithGuests" />.
+    /// </summary>
+    public static IReadOnlyList<AlignmentChange> WithoutWilco(IReadOnlyList<AlignmentChange> changes, IReadOnlySet<int> wilcoGuests) =>
+        [.. changes.Select(c => c.Excluded is null && c.Guests.Any(g => wilcoGuests.Contains(g.VmId)) ? c with { Excluded = AlignmentExclusion.WilcoGuest } : c)];
+
+    /// <summary>
     ///     Ticked lines checked against the proposal read again: each one must be in it (same node, same old name), not excluded, with a valid
     ///     and free target name, and two bridges of a node never go to the same name. Returns the retained changes (target name edited) or the refusals.
     /// </summary>
@@ -151,6 +159,7 @@ internal static partial class NetworkAlignmentRules
         AlignmentExclusion.Sdn => Messages.NetworkAlign_Excluded_Sdn,
         AlignmentExclusion.Ambiguous => Messages.NetworkAlign_Excluded_Ambiguous,
         AlignmentExclusion.Pending => Messages.NetworkAlign_Excluded_Pending,
+        AlignmentExclusion.WilcoGuest => Messages.NetworkAlign_Excluded_Wilco,
         _ => F(Messages.NetworkAlign_Excluded_Taken, target)
     };
 
@@ -173,6 +182,18 @@ internal static partial class NetworkAlignmentRules
     /// <summary>Bridge of a card ("virtio=…,bridge=vmbr1,tag=20" → "vmbr1").</summary>
     public static string? BridgeOf(string net) =>
         net.Split(',').Select(p => p.Trim()).FirstOrDefault(p => p.StartsWith("bridge=", StringComparison.Ordinal))?["bridge=".Length..];
+
+    /// <summary>Cards ("net0"…) of a VM or container configuration plugged into this bridge or VNet, sorted.</summary>
+    public static IReadOnlyList<string> CardsOn(JsonElement config, string bridge) =>
+        config.ValueKind != JsonValueKind.Object
+            ? []
+            : [.. Nets(config).Where(n => BridgeOf(n.Value) == bridge).Select(n => n.Key).Order(StringComparer.Ordinal)];
+
+    /// <summary>Network cards of a configuration ("net0" → raw value).</summary>
+    public static IReadOnlyDictionary<string, string> Nets(JsonElement config) =>
+        config.EnumerateObject().Where(p => p.Name.StartsWith("net", StringComparison.Ordinal) && p.Name.Length > 3 && p.Name[3..].All(char.IsAsciiDigit)
+                                            && p.Value.ValueKind == JsonValueKind.String)
+            .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
 
     /// <summary>Card plugged back: only "bridge=old" becomes "bridge=new", the rest (MAC address, VLAN, firewall) unchanged.</summary>
     public static string Rewrite(string net, string from, string to) =>

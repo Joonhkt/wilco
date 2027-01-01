@@ -93,11 +93,15 @@ internal sealed class SnapshotExpiryService(
     IAuditService audit,
     TimeProvider time,
     ILogger<SnapshotExpiryService> logger,
+    ScheduleSeals seals,
     ISettingsService? settings = null,
     IPasskeyService? passkeys = null) : ISnapshotExpiryService
 {
     /// <summary>Row left "in progress" for longer (API stopped during the deletion): never relaunched, noted as failed.</summary>
     private static readonly TimeSpan _StaleAfter = TimeSpan.FromHours(2);
+
+    /// <summary>Job number of a snapshot taken by hand: there is no update behind it.</summary>
+    private const string ManualPrefix = "snap-";
 
     private static readonly JsonSerializerOptions _Json = new(JsonSerializerDefaults.Web);
 
@@ -126,6 +130,9 @@ internal sealed class SnapshotExpiryService(
             if (await db.SnapshotExpiries.AnyAsync(s => s.JobId == jobId && s.DatacenterId == datacenter.Id && s.VmId == guest.VmId, ct))
                 return;
             db.SnapshotExpiries.Add(row);
+            await db.SaveChangesAsync(ct);
+            // The operation that takes the snapshot was armed: this deletion was approved with it.
+            seals.Seal(row);
             await db.SaveChangesAsync(ct);
         }
 
@@ -162,7 +169,7 @@ internal sealed class SnapshotExpiryService(
             return;
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         var guest = new GuestPackagesGuestDto { DatacenterId = context.Datacenter.Id, VmId = vmId, Name = context.Guest.Name, Type = context.Guest.Type };
-        await PlanAsync("snap-" + Guid.NewGuid().ToString("N")[..16], context.Datacenter, guest, snapshot, mode, hours, time.GetUtcNow(), user, inputs, ct);
+        await PlanAsync(ManualPrefix + Guid.NewGuid().ToString("N")[..16], context.Datacenter, guest, snapshot, mode, hours, time.GetUtcNow(), user, inputs, ct);
     }
 
     public async Task<IReadOnlyList<(string Snapshot, DateTimeOffset DueAt)>> PlannedForGuestAsync(string datacenterId, int vmId, CancellationToken ct)
@@ -322,7 +329,26 @@ internal sealed class SnapshotExpiryService(
         }
 
         foreach (var row in due)
-            await RunAsync(row, ct);
+            if (await UpdateAllowsAsync(row, ct))
+                await RunAsync(row, ct);
+    }
+
+    /// <summary>
+    ///     The snapshot taken before an update only goes once this update is finished: still running, seen again on the next round;
+    ///     interrupted, failed or cancelled, the snapshot is kept (the only way back).
+    /// </summary>
+    private async Task<bool> UpdateAllowsAsync(SnapshotExpiryRow row, CancellationToken ct)
+    {
+        if (row.JobId.StartsWith(ManualPrefix, StringComparison.Ordinal))
+            return true;
+        JobState? state;
+        await using (var db = await contexts.CreateDbContextAsync(ct))
+            state = await db.Jobs.AsNoTracking().Where(j => j.Id == row.JobId).Select(j => (JobState?)j.State).FirstOrDefaultAsync(ct);
+        var finished = SnapshotExpiryRules.UpdateFinished(state);
+        if (finished == false)
+            await KeepAsync(row.JobId, row.DatacenterId, row.VmId, SnapshotKeepReason.UpdateInterrupted,
+                new AppUser(row.UserId, row.UserEmail, JsonSerializer.Deserialize<List<string>>(row.UserRolesJson, _Json) ?? [], null, null) { Automated = true }, ct);
+        return finished == true;
     }
 
     /// <summary>
@@ -363,12 +389,25 @@ internal sealed class SnapshotExpiryService(
             if (rights.Blocked || !AccessScope.Of(rights.Grants, Capabilities.VmSnapshotsDelete).CoversGuest(row.DatacenterId, row.VmId, pool))
                 throw ApiException.Forbidden(F(Messages.Packages_Auto_RightsWithdrawn, row.UserEmail));
             user = user with { Roles = inputs.RolesWith(rights.Roles, rights.Blocked) };
-            // Production under passkey: only a signed scope kept with this deletion arms it (checked again, counted by the connector).
+            var byPerson = inputs.KeyId is null;
+            if (byPerson && datacenter.Protection == DatacenterProtection.Production && seals.Read(row) is null)
+                throw ApiException.Locked(Messages.Packages_Auto_NotApproved, datacenter.Name);
+            // Production under passkey: what a person approved with the snapshot opens this deletion only; a key would need a signed scope kept with it.
             if (passkeys is not null && settings is not null && PasskeyScheduling.Required(datacenter, settings))
-                await PasskeyScheduling.RearmAsync(passkeys, arming, PasskeyScheduling.Owner("snapshot", row.Id), user, datacenter, flow,
-                    time.GetUtcNow() + TimeSpan.FromHours(1), ct);
+            {
+                var (owner, until) = (PasskeyScheduling.Owner("snapshot", row.Id), time.GetUtcNow() + TimeSpan.FromHours(1));
+                var isContainer = row.VmType == GuestType.Lxc;
+                if (!byPerson)
+                    await PasskeyScheduling.RearmAsync(passkeys, arming, owner, user, datacenter, flow, until, ct);
+                else if (!await PasskeyScheduling.OpenAsync(passkeys, arming, owner, ScheduleArmedBy.Code, user, [datacenter],
+                             [new OperationCode(isContainer ? OperationObjects.Lxc : OperationObjects.Vm, 43).ToString()], flow, until, ct,
+                             [$"{(isContainer ? "lxc" : "qemu")}/{row.VmId.ToString(CultureInfo.InvariantCulture)}"]))
+                    throw ApiException.Locked(F(Messages.Packages_Auto_RemotePasskey, datacenter.Name), datacenter.Name);
+            }
             else
                 arming.HoldForScheduledJob(flow, user.ArmingId, datacenter);
+            // No job behind this deletion: its order is numbered as it leaves.
+            OperationScope.Direct = new DirectNumbers();
             using (arming.EnterJob(flow))
                 await DeleteAsync(ToDto(row), user, ct);
         }
@@ -438,6 +477,7 @@ internal sealed class SnapshotExpiryService(
         SnapshotKeepReason.RebootPending => nameof(Messages.Packages_Auto_Kept_RebootPending),
         SnapshotKeepReason.NoAgent => nameof(Messages.Packages_Auto_Kept_NoAgent),
         SnapshotKeepReason.AgentSilent => nameof(Messages.Packages_Auto_Kept_AgentSilent),
+        SnapshotKeepReason.UpdateInterrupted => nameof(Messages.Packages_Auto_Kept_UpdateInterrupted),
         _ => nameof(Messages.Packages_Auto_Kept_ExecFailed)
     };
 

@@ -132,6 +132,9 @@ public sealed partial class InfraMcpIntegrationTests
     /// <summary>PBS backup of the VM that can be browsed (like page › Backups › Browse the files).</summary>
     private async Task<string> BrowsableVolumeAsync()
     {
+        // The two datacenters write on the same PBS: the uuid of the VM, kept in its backup, proves whose it is.
+        var node = (await _Client.GetDataAsync<GuestDetailDto>($"/api/datacenters/{_Test.Id}/guests/{BackupVm}")).Summary.Node;
+        _Factory.FakePveState.Guest(node, "qemu", BackupVm).Config["smbios1"] = "uuid=0f7c2f5e-1111-4a4a-8b8b-000000000101";
         var backups = (await _Client.GetFromJsonAsync<ApiResponse<GuestBackupsDto>>($"/api/datacenters/{_Test.Id}/guests/{BackupVm}/backups", ApiFactory.Json))!.Data!;
         return backups.Backups.First(BackupFileRules.IsBrowsable).VolId;
     }

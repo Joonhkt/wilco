@@ -29,4 +29,7 @@ public sealed record CoffreSecoursRestaureDto
 {
     public int Restored { get; init; }
     public bool ChainKeyRestored { get; init; }
+
+    /// <summary>Secrets of the copy not put back: their address changed since, they are to be typed again.</summary>
+    public int SetAside { get; init; }
 }

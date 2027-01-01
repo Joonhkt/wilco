@@ -140,5 +140,5 @@ internal sealed class NotificationLog(IDbContextFactory<WilcoDbContext> contexts
         return rows.Select(r => (r.Channel, r.Status, r.Count)).ToList();
     }
 
-    private static string? Truncate(string? value, int max) => value is null || value.Length <= max ? value : value[..(max - 1)] + "…";
+    private static string? Truncate(string? value, int max) => JobRows.Truncate(value, max);
 }

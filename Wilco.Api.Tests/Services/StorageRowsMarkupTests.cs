@@ -42,7 +42,10 @@ public sealed class StorageRowsMarkupTests
         // A template must also be able to eject a CD.
         var cdrom = Source("Pages", "Vms", "GuestCdromDialog.razor");
 
-        Assert.That(cdrom, Does.Not.Contain("IsTemplate").And.Contain("EjectAsync(cd)").And.Contain("OpenAsync"));
+        Assert.That(cdrom, Does.Not.Contain("IsTemplate").And.Contain("SetCdromAsync"));
+        Assert.That(Source("Pages", "Vms", "GuestVolumeRemoveDialog.razor"), Does.Not.Contain("IsTemplate").And.Contain("SetCdromAsync"));
+        var rows = Source("Pages", "Vms", "GuestDisksDialog.razor");
+        Assert.That(rows, Does.Match(@"IReadOnlyList<GuestDisk> Cds => !IsContainer && Guest\.Allows\(Capabilities\.VmConfig\) \?"), "the CDs of a template are listed too");
     }
 
     [Test]

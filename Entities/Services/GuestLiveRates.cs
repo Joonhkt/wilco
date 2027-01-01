@@ -14,8 +14,10 @@ public static partial class GuestLiveRates
 {
     /// <summary>Interface of a VM from its tap on the node: tap150011i0 → net0, tap100i2 → net2; null for another name (veth of a container…).</summary>
     public static string? NicKey(string? tap) =>
+        // A number too long is no interface of Proxmox: left out, the other VMs of the datacenter are still read.
         tap is not null && TapName().Match(tap) is { Success: true } match
-            ? "net" + int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+                        && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            ? "net" + index.ToString(CultureInfo.InvariantCulture)
             : null;
 
     /// <summary>Rate of each interface of <paramref name="current" />, in key order (net0, net1…).</summary>
@@ -95,7 +97,9 @@ public static partial class GuestLiveRates
         }
 
         private static (string Bus, int Index) Split(string key) =>
-            KeyParts().Match(key) is { Success: true } m ? (m.Groups[1].Value, int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)) : (key, -1);
+            KeyParts().Match(key) is { Success: true } m && int.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                ? (m.Groups[1].Value, index)
+                : (key, -1);
 
         [GeneratedRegex(@"^([a-z]+)(\d+)$", RegexOptions.CultureInvariant)]
         private static partial Regex KeyParts();

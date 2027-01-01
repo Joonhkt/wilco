@@ -121,7 +121,7 @@ public sealed class MaintenancePageGuardTests
         }
 
         void ClusterPower_Shutdown_Resumed_AfterHaDisarm_WaitAcceptsDisarmedState() =>
-            Assert.That(Api("ClusterPowerService.cs"), Does.Contain("new PowerRun(datacenter, user) { HaDisarmed = row?.HaDisarmed == true }"));
+            Assert.That(Api("ClusterPowerService.cs"), Does.Contain("new PowerRun(datacenter, user, Gate(read.Guests)) { HaDisarmed = row?.HaDisarmed == true }"));
 
         void MaintenanceCluster_Start_WhenNetworkAlignRunning_ShouldRefuse()
         {

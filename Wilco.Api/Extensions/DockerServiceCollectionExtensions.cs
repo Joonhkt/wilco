@@ -17,6 +17,7 @@ internal static class DockerServiceCollectionExtensions
             services.AddSingleton<DockerSessionStore>();
             // Web interface of the published ports: tried over https then http, kept for a few minutes.
             services.AddSingleton<DockerWebProbe>();
+            services.AddSingleton(OwnContainer.Read());
             services.AddSingleton<IDockerService, DockerService>();
             // compose.yaml read at an address: never an address that only targets wilco (loopback, link-local), nor the unlisted private
             // network, redirects included.

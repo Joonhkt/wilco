@@ -20,9 +20,9 @@ else if (_Plan is { } plan)
         <div class="vmx-section">
             <span class="vmx-label">@T("Bond")</span>
             <div class="nw-chips">
-                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.Lacp ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.Lacp)"
+                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.Lacp ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.Lacp ? "true" : "false")"
                         @onclick="() => ChooseAsync(mode: NodeBondMode.Lacp)" disabled="@Locked">@T("LACP (802.3ad)")</button>
-                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.ActiveBackup ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.ActiveBackup)"
+                <button type="button" class="nw-chip @(plan.Mode == NodeBondMode.ActiveBackup ? "on" : "")" aria-pressed="@(plan.Mode == NodeBondMode.ActiveBackup ? "true" : "false")"
                         @onclick="() => ChooseAsync(mode: NodeBondMode.ActiveBackup)" disabled="@Locked">@T("Actif / passif")</button>
                 <span class="nw-muted">@T("{0} : {1}", bond, string.Join(" + ", plan.Slaves))</span>
             </div>
@@ -35,7 +35,7 @@ else if (_Plan is { } plan)
             <div class="nw-chips">
                 @foreach (var vlan in plan.Vlans)
                 {
-                    <button type="button" class="nw-chip @(vlan.Selected ? "on" : "")" aria-pressed="@vlan.Selected" title="@(vlan.Cidr ?? vlan.Iface)"
+                    <button type="button" class="nw-chip @(vlan.Selected ? "on" : "")" aria-pressed="@(vlan.Selected ? "true" : "false")" title="@(vlan.Cidr ?? vlan.Iface)"
                             @onclick="() => ToggleVlanAsync(vlan)" disabled="@Locked">@vlan.Id · @vlan.Label</button>
                 }
                 <span class="nw-muted">@T("comme {0}", plan.Member ?? "")</span>
@@ -48,7 +48,7 @@ else if (_Plan is { } plan)
         <div class="vmx-section">
             <span class="vmx-label">@T("MTU")</span>
             <div class="nw-chips">
-                <button type="button" class="nw-chip @(plan.Jumbo ? "on" : "")" aria-pressed="@plan.Jumbo" @onclick="() => ChooseAsync(jumbo: !plan.Jumbo)"
+                <button type="button" class="nw-chip @(plan.Jumbo ? "on" : "")" aria-pressed="@(plan.Jumbo ? "true" : "false")" @onclick="() => ChooseAsync(jumbo: !plan.Jumbo)"
                         disabled="@Locked">@T("Jumbo {0}", plan.JumboMtu)</button>
             </div>
         </div>

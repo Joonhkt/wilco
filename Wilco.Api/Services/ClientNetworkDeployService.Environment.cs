@@ -7,6 +7,7 @@ using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
 using Entities.Validation;
+using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 
@@ -63,6 +64,8 @@ internal sealed partial class ClientNetworkDeployService
             var package = known.FirstOrDefault(p => p.Id == choice.PackageId) ?? throw ApiException.Validation(Messages.AppPackage_NotFound);
             if (package.Withdrawn)
                 throw ApiException.Validation(F(Messages.AppPackage_Withdrawn, package.Manifest.Name, package.Manifest.Version));
+            if (AppPackageRules.UrlError(package.Url) is { } badUrl)
+                throw ApiException.Validation(badUrl);
             if (!AppPackageRules.Fits(package.Manifest, machine.System))
                 throw ApiException.Validation(F(Messages.AppPackage_NotForSystem, package.Manifest.Name, ClientMachineRules.SystemLabel(machine.System)));
             var command = AppPackageRules.Render(package.Manifest, choice.Values, machine, out var error) ?? throw ApiException.Validation(error ?? "?");
@@ -146,6 +149,7 @@ internal sealed partial class ClientNetworkDeployService
         AppPackageDto? package = null;
         Dictionary<string, string> secrets = [];
         (int VmId, string Name, string Snapshot)? kept = null;
+        ClientAppInstallRow? row = null;
         try
         {
             package = await packages.EnsureIntactAsync(app.PackageId, run.User, ct);
@@ -165,17 +169,39 @@ internal sealed partial class ClientNetworkDeployService
                 ["package_command"] = command.Command
             };
             var secretJson = secrets.Count == 0 ? null : new JsonObject { ["package_secrets"] = JsonSerializer.SerializeToNode(secrets) }.ToJsonString();
-            var task = await semaphore.StartTaskAsync(project, template.Id, null, variables.ToJsonString(), ct, secretJson);
+            // Kept before the launch: once the task has started, the secrets drawn may already be in place on the machine, whatever follows.
+            row = await RecordInstallAsync(run, app, package, secrets, false, Messages.ClientEnv_InstallLaunched);
+            var launched = time.GetUtcNow();
+            SemaphoreTaskDto? task;
+            try
+            {
+                task = await semaphore.StartTaskAsync(project, template.Id, null, variables.ToJsonString(), ct, secretJson);
+            }
+            catch (SemaphoreLaunchUnknownException ex)
+            {
+                task = await FindLaunchedAsync(project, template.Id, launched,
+                           t => IsForClient(t, run) && string.Equals(ClientRules.Variable(t.ExtraVarsJson, "target_host"), machine.Name, StringComparison.OrdinalIgnoreCase), ct)
+                       ?? throw ApiException.ConnectorUnavailable(F(Messages.ClientEnv_InstallUnknown, ex.Message));
+            }
+
             while (!Finished(task.Status))
             {
                 await PauseAsync(ct);
-                task = await semaphore.GetTaskAsync(project, task.Id, ct);
+                var id = task.Id;
+                try
+                {
+                    task = await ReadLauncherAsync(() => semaphore.GetTaskAsync(project, id, ct), ct);
+                }
+                catch (Exception ex) when (IsUnread(ex))
+                {
+                    throw ApiException.ConnectorUnavailable(F(Messages.ClientEnv_InstallUnknown, ex.Message));
+                }
             }
 
             if (task.Status != SemaphoreTaskStatus.Success)
                 throw ApiException.Conflict(F(Messages.ClientNetwork_Run_Failed, $"Semaphore {task.Id}", task.Message ?? task.Status.ToString()));
             var done = F(Messages.ClientEnv_Installed, app.Package, app.Version, machine.Name, task.Id);
-            await RecordInstallAsync(run, app, package, secrets, true, done);
+            await CloseInstallAsync(row, true, done);
             if (kept is { } snapshot)
                 done += " " + await RemoveInstallSnapshotAsync(run, snapshot, ct);
             await audit.LogAsync(run.User, AuditActions.ClientAppInstall, AuditEntityTypes.Client, run.Plan.Code, new AuditContext
@@ -190,7 +216,10 @@ internal sealed partial class ClientNetworkDeployService
         {
             if (kept is { } snapshot)
                 await context.ReportAsync(F(Messages.ClientEnv_SnapshotKept, snapshot.Snapshot, snapshot.Name));
-            await RecordInstallAsync(run, app, package, secrets, false, ex.Message);
+            if (row is null)
+                await RecordInstallAsync(run, app, package, secrets, false, ex.Message);
+            else
+                await CloseInstallAsync(row, false, ex.Message);
             await audit.LogAsync(run.User, AuditActions.ClientAppInstall, AuditEntityTypes.Client, run.Plan.Code, new AuditContext
             {
                 EntityName = run.Plan.Name, Datacenter = run.Datacenter, Success = false,
@@ -201,15 +230,16 @@ internal sealed partial class ClientNetworkDeployService
     }
 
     /// <summary>
-    ///     "Snapshot before each installation": the machine found by its name in the inventory read again, snapshot taken by the VM
+    ///     "Snapshot before each installation": the machine found by its name in the client's pool, inventory read again, snapshot taken by the VM
     ///     service (arming veto, audit, task tracked); impossible (VM not found, task failed): the installation is not launched.
     /// </summary>
     private async Task<(int VmId, string Name, string Snapshot)> SnapshotBeforeInstallAsync(NetworkRun run, ClientMachinePlanDto machine, JobStepContext context,
         CancellationToken ct)
     {
         inventory.Invalidate(run.Datacenter.Id);
-        var guests = (await inventory.GetGuestsAsync(run.Datacenter, ct)).Where(g => !g.IsTemplate && string.Equals(g.Name, machine.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-        var guest = guests.FirstOrDefault(g => g.Pool == run.Plan.Pool) ?? guests.FirstOrDefault()
+        // Never a machine of the same name outside the client's pool: it is someone else's.
+        var guest = (await inventory.GetGuestsAsync(run.Datacenter, ct))
+                    .FirstOrDefault(g => !g.IsTemplate && g.Pool == run.Plan.Pool && string.Equals(g.Name, machine.Name, StringComparison.OrdinalIgnoreCase))
                     ?? throw ApiException.Conflict(F(Messages.ClientEnv_SnapshotNoVm, machine.Name));
         var name = ClientMachineRules.InstallSnapshotName(time.GetLocalNow());
         var started = await guestOps.CreateSnapshotAsync(run.Datacenter.Id, guest.VmId,
@@ -238,18 +268,31 @@ internal sealed partial class ClientNetworkDeployService
         }
     }
 
-    private async Task RecordInstallAsync(NetworkRun run, ClientAppPlanDto app, AppPackageDto? package, IReadOnlyDictionary<string, string> secrets, bool success,
+    private async Task<ClientAppInstallRow> RecordInstallAsync(NetworkRun run, ClientAppPlanDto app, AppPackageDto? package, IReadOnlyDictionary<string, string> secrets, bool success,
         string message)
     {
         await using var db = await contexts.CreateDbContextAsync(CancellationToken.None);
-        db.ClientAppInstalls.Add(new ClientAppInstallRow
+        var row = new ClientAppInstallRow
         {
             ClientCode = run.Plan.Code, Machine = app.Machine, PackageId = app.PackageId, Package = app.Package, Version = app.Version, Sha256 = package?.Sha256 ?? "",
             Secrets = secrets.Count == 0 ? null : encryption.Encrypt(JsonSerializer.Serialize(secrets)), Success = success,
-            Message = message.Length > 2000 ? message[..2000] : message, By = run.User.Email, At = time.GetUtcNow()
-        });
+            Message = Kept(message), By = run.User.Email, At = time.GetUtcNow()
+        };
+        db.ClientAppInstalls.Add(row);
         await db.SaveChangesAsync(CancellationToken.None);
+        return row;
     }
+
+    /// <summary>Outcome written on the installation kept before its launch.</summary>
+    private async Task CloseInstallAsync(ClientAppInstallRow row, bool success, string message)
+    {
+        await using var db = await contexts.CreateDbContextAsync(CancellationToken.None);
+        var (kept, now) = (Kept(message), time.GetUtcNow());
+        await db.ClientAppInstalls.Where(r => r.Id == row.Id)
+            .ExecuteUpdateAsync(u => u.SetProperty(r => r.Success, success).SetProperty(r => r.Message, kept).SetProperty(r => r.At, now), CancellationToken.None);
+    }
+
+    private static string Kept(string message) => message.Length > 2000 ? message[..2000] : message;
 
     /// <summary>Gatus probes of the plan (alert after 3 failures), client alerts (Teams, mail), then the client's page activated.</summary>
     /// <summary>The scheduled backup of the client's pool: by the datacenter's backup service (arming veto, audit).</summary>

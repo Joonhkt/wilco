@@ -50,14 +50,14 @@ internal sealed class HealthDecisionRepository(IDbContextFactory<WilcoDbContext>
             CheckId = decision.Check,
             AlertKey = decision.Key,
             SectionId = decision.SectionId,
-            SectionName = TextRules.CutOrNull(decision.SectionName, 100),
-            Category = TextRules.CutOrNull(decision.Category, 100) ?? "",
-            Title = TextRules.CutOrNull(decision.Title, 1000) ?? "",
+            SectionName = Text(decision.SectionName, 100),
+            Category = Text(decision.Category, 100) ?? "",
+            Title = Text(decision.Title, 1000) ?? "",
             Severity = decision.Severity,
-            Items = [.. decision.Items],
+            Items = [.. decision.Items.Select(i => TextRules.Storable(i))],
             Reason = decision.Reason,
-            Comment = decision.Comment,
-            CreatedBy = TextRules.CutOrNull(decision.CreatedBy, 256) ?? "",
+            Comment = TextRules.Storable(decision.Comment),
+            CreatedBy = Text(decision.CreatedBy, 256) ?? "",
             CreatedAt = decision.CreatedAt,
             ExpiresAt = decision.ExpiresAt
         };
@@ -69,14 +69,17 @@ internal sealed class HealthDecisionRepository(IDbContextFactory<WilcoDbContext>
 
     public async Task<bool> EndAsync(long id, HealthDecisionEnd end, string endedBy, string? note, DateTimeOffset at, CancellationToken ct)
     {
-        var by = TextRules.CutOrNull(endedBy, 256);
-        var text = TextRules.CutOrNull(note, 500);
+        var by = Text(endedBy, 256);
+        var text = Text(note, 500);
         await using var db = await contexts.CreateDbContextAsync(ct);
         var updated = await db.HealthDecisions.Where(d => d.Id == id && d.EndedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(d => d.EndedAt, (DateTimeOffset?)at).SetProperty(d => d.EndedBy, by).SetProperty(d => d.EndReason, (HealthDecisionEnd?)end)
                 .SetProperty(d => d.EndNote, text), ct);
         return updated == 1;
     }
+
+    /// <summary>Text the database accepts, at the size of its column.</summary>
+    private static string? Text(string? value, int max) => TextRules.CutOrNull(TextRules.Storable(value), max);
 
     private static HealthDecisionDto ToDto(HealthDecisionRow row) => new()
     {

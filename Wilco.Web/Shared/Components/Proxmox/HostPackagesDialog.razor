@@ -1,0 +1,217 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+
+@*
+    "Update packages" window of a Proxmox host, opened from a vulnerability: "Only <package>" or "Update everything", both by the in-place
+    update of the maintenance (its VMs stay, nothing restarts). A package that needs a restart (kernel, microcode): the maintenance is
+    recommended first, updating anyway stays possible. Several hosts: one line each, one host at a time, started by hand.
+*@
+<DetailDialog @ref="_Dialog" Title="@Title" CssClass="vm-dialog pk-dialog" CloseLabel="@(_Jobs.Count > 0 ? T("Fermer") : T("Annuler"))">
+    <ChildContent>
+        @if (_Host is { } host)
+        {
+            @if (_Hosts.Count > 1)
+            {
+                <span class="pk-label" id="hpk-host">@T("Quel hôte (un à la fois)")</span>
+                <div class="pk-vms" role="radiogroup" aria-labelledby="hpk-host">
+                    @foreach (var h in _Hosts)
+                    {
+                        <label class="pk-vm" @key="h">
+                            <input type="radio" class="form-check-input" name="hpk-host" checked="@(h == host)" disabled="@_Busy" @onchange="() => ReadAsync(h)"/>
+                            <b>@h.Node</b>
+                            <span class="pk-vm-sys">@h.DatacenterName</span>
+                            <span class="pk-vm-end">
+                                @if (_Jobs.TryGetValue(h, out var job))
+                                {
+                                    <a href="@($"/jobs/{job}")">@T("Lancée, voir l'opération")</a>
+                                }
+                                else if (h == host && _Plan is { } read)
+                                {
+                                    @Pending(read)
+                                }
+                            </span>
+                        </label>
+                    }
+                </div>
+            }
+            @if (_Plan is not { } plan)
+            {
+                @if (_Error is not null)
+                {
+                    <ApiErrorAlert Error="_Error" OnRetry="() => ReadAsync(host)"/>
+                }
+                else
+                {
+                    <LoadingSpinner/>
+                }
+            }
+            else
+            {
+                <span class="pk-label" id="hpk-what">@T("Quoi")</span>
+                <PickSquares LabelledBy="hpk-what" CssClass="pk-two">
+                    @if (_Focus is { } focus)
+                    {
+                        <PickSquare Icon="bi-box-seam" Name="@T("Seulement {0}", focus.Package)" Hint="@focus.Hint" Detail="@focus.Detail" Selected="@(!_All && OnlyBlocked is null)"
+                                    Disabled="@(OnlyBlocked is not null)" DisabledReason="@OnlyBlocked" ShowReason OnClick="() => _All = false"/>
+                    }
+                    <PickSquare Icon="@CommandIcons.UpdatePackages" Name="@T("Tout mettre à jour")" Hint="@Pending(plan)" Detail="@T("liste lue au lancement (apt-get dist-upgrade)")"
+                                Selected="_All" OnClick="() => _All = true"/>
+                </PickSquares>
+                @if (RestartPackage is { } restart)
+                {
+                    <div class="alert alert-warning pk-hosts" role="alert">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                        <div>
+                            <strong>@T("{0} demande un redémarrage de {1}", restart, host.Node)</strong>
+                            <p>@T("Mieux vaut passer par la maintenance : elle met ses VM à l'abri, puis redémarre.")</p>
+                            <p><a class="btn btn-primary btn-cmd" href="@MaintenancePlanner.WizardPath(host.DatacenterId, host.Node!, MaintenancePlanner.PresetUpdate)"><i class="bi bi-wrench-adjustable" aria-hidden="true"></i> @T("Passer par la maintenance")</a></p>
+                        </div>
+                    </div>
+                }
+                @if ((_Waiting ?? plan.Blocked) is { } why && !_Jobs.ContainsKey(host))
+                {
+                    <p class="pk-blocked" role="alert">
+                        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @why
+                        <button type="button" class="btn btn-link btn-sm" @onclick="() => ReadAsync(host)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> @T("Relire")</button>
+                    </p>
+                }
+                <p class="pk-note">
+                    <i class="bi bi-info-circle" aria-hidden="true"></i>
+                    <span>@T("Les VM restent sur l'hôte et rien ne redémarre. Un redémarrage nécessaire est dit à la fin de l'opération.")</span>
+                </p>
+                <ApiErrorAlert Error="_ActionError"/>
+                @if (Denied is null && !_Jobs.ContainsKey(host))
+                {
+                    <OperationTargetCard @key="host" Target="new OperationTarget(plan.Datacenter, host.Node!, Passkey: PasskeyPlan.ForMaintenance())" ReadyChanged="@(ready => _Ready = ready)"/>
+                }
+            }
+        }
+    </ChildContent>
+    <Footer>
+        <DisabledReason Reason="@Blocker" Above="true">
+            <button type="button" class="btn @(RestartPackage is null ? "btn-primary" : "btn-outline-primary") btn-cmd vm-dialog-primary" disabled="@(_Busy || Blocker is not null)" @onclick="StartAsync">
+                <i class="bi @CommandIcons.UpdatePackages" aria-hidden="true"></i> @ActionLabel
+            </button>
+        </DisabledReason>
+    </Footer>
+</DetailDialog>
+
+@code {
+    private DetailDialog? _Dialog;
+    private IReadOnlyList<GuestRefDto> _Hosts = [];
+    private PackageFocus? _Focus;
+
+    /// <summary>The chosen host, and what its in-place update would do; null plan: being read.</summary>
+    private GuestRefDto? _Host;
+
+    private MaintenancePreviewDto? _Plan;
+    private ErrorDetail? _Error;
+
+    /// <summary>"Update everything", otherwise the packages of <see cref="_Focus" /> alone.</summary>
+    private bool _All;
+
+    private bool _Ready;
+    private bool _Busy;
+
+    /// <summary>API refusal for the window's action: shown in the window, not as a toast under it.</summary>
+    private ErrorDetail? _ActionError;
+
+    /// <summary>Hosts whose update was started from this window, with its operation.</summary>
+    private readonly Dictionary<GuestRefDto, string> _Jobs = [];
+
+    /// <summary>Last host started from this window: the next one waits for its end, and is not offered after a failure.</summary>
+    private GuestRefDto? _Last;
+
+    private string? _Waiting;
+
+    // Another host chosen, or the window reopened, during a slow reading: the old response is discarded.
+    private int _Read;
+
+    /// <summary>Opens the window on these hosts, the first one chosen; <paramref name="focus" />: the package of a vulnerability, null: everything.</summary>
+    public async Task ShowAsync(IReadOnlyList<GuestRefDto> hosts, PackageFocus? focus)
+    {
+        ArgumentNullException.ThrowIfNull(hosts);
+        (_Hosts, _Focus, _Busy) = (hosts, focus, false);
+        _Jobs.Clear();
+        _Last = null;
+        if (_Dialog is not null)
+            await _Dialog.ShowAsync();
+        await ReadAsync(hosts[0]);
+    }
+
+    private async Task ReadAsync(GuestRefDto host)
+    {
+        var read = ++_Read;
+        (_Host, _Plan, _Error, _ActionError, _Ready) = (host, null, null, null, false);
+        StateHasChanged();
+        var waiting = _Last is { } last && last != host ? await WaitingAsync(last) : null;
+        var response = await _Api.PreviewMaintenanceAsync(host.DatacenterId, host.Node!, Request([]));
+        if (read != _Read)
+            return;
+        (_Plan, _Error, _Waiting) = (response.Data, response.Error, waiting);
+        // "Only" greyed out: the person asked for one package, everything is theirs to choose.
+        _All = _Focus is null;
+        StateHasChanged();
+    }
+
+    /// <summary>Why the next host cannot start: the update of <paramref name="last" /> is not over, or did not succeed (the API only watches its own datacenter).</summary>
+    private async Task<string?> WaitingAsync(GuestRefDto last) =>
+        (await _Api.GetJobAsync(_Jobs[last])).Data switch
+        {
+            { State: JobState.Ok or JobState.Warning, Failed: 0 } => null,
+            { IsFinished: true } => T("La mise à jour de {0} n'a pas abouti : voyez son opération d'abord", last.Node),
+            _ => T("Mise à jour de {0} en cours : attendez sa fin", last.Node)
+        };
+
+    /// <summary>The in-place update of the maintenance ("Update only"), of these packages or of everything.</summary>
+    private static MaintenanceRequest Request(IReadOnlyList<string> packages) => new()
+    {
+        Operations = MaintenancePlanner.UpdateOnly, UpdateInPlace = true, Packages = packages
+    };
+
+    private string Title => !_All && _Focus is { } focus ? T("Mettre à jour {0} sur {1}", focus.Package, HostsName) : T("Mettre à jour les paquets de {0}", HostsName);
+
+    private string HostsName => _Hosts.Count == 1 ? _Hosts[0].Node! : T("{0} hôtes", _Hosts.Count);
+
+    private string ActionLabel => RestartPackage is not null ? T("Mettre à jour quand même")
+        : _All || _Focus is not { } focus ? T("Tout mettre à jour") : T("Mettre à jour {0}", focus.Package);
+
+    private static string Pending(MaintenancePreviewDto plan) =>
+        plan.UpdatesError is not null ? T("paquets en attente illisibles") : Words.N(plan.PackagesPending, T("paquet en retard"), T("paquets en retard"));
+
+    /// <summary>First package about to be installed that needs a restart of the host; null: none.</summary>
+    private string? RestartPackage =>
+        (_All ? _Plan?.Packages.Select(p => p.Package) : _Focus?.Packages)?.FirstOrDefault(PackageListRules.NeedsRestart);
+
+    /// <summary>Why "Only" is greyed out: the SSH key script of the host, or too many packages; null: possible.</summary>
+    private string? OnlyBlocked =>
+        _Plan?.PackagesBlocked ?? (_Focus?.Packages.Count > NodeSshRules.PackagesMax ? T("Plus de {0} paquets : mettez tout à jour", NodeSshRules.PackagesMax) : null);
+
+    private string? Denied => _Access.IsViewingAs ? T("Lecture seule (voir comme)")
+        : _Host is { } host && !_Access.CanMaintain(host.DatacenterId, host.Node) ? T("Droit « Maintenance des nœuds » requis") : null;
+
+    /// <summary>What prevents launching, shown on hover; null when everything is ready.</summary>
+    private string? Blocker =>
+        _Host is not { } host || _Plan is null ? T("Lecture de l'hôte en cours")
+        : Denied ?? (_Jobs.ContainsKey(host) ? T("Déjà lancée sur {0}", host.Node) : null) ?? _Waiting ?? _Plan.Blocked ?? (_All || OnlyBlocked is null ? null : T("Choisissez quoi mettre à jour")) ?? (_Ready ? null : T("Armez le datacenter en bas de la fenêtre"));
+
+    private async Task StartAsync()
+    {
+        if (_Busy)
+            return;
+        if (_Host is not { } host || Blocker is not null)
+            return;
+        (_Busy, _ActionError) = (true, null);
+        var request = Request(_All ? [] : _Focus?.Packages ?? []);
+        var job = await _Runner.RunClientInFormAsync(() => _Api.StartMaintenanceAsync(host.DatacenterId, host.Node!, request), ActionLabel, null, error => _ActionError = error);
+        _Busy = false;
+        if (job is null)
+            return;
+        _Jobs[host] = job.Id;
+        _Last = host;
+        // Several hosts: the window stays for the next one, once this one has ended.
+        if (_Hosts.Count == 1 && _Dialog is not null)
+            await _Dialog.CloseAsync();
+    }
+}

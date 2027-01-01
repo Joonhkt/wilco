@@ -1,0 +1,31 @@
+@inject IProxmoxApiClient _Api
+@* A backup restored over a VM or a container: Proxmox deletes all its snapshots, named here before the click. *@
+@if (_Names is not { Count: 0 })
+{
+    <span class="d-block"><ObjectLines Text="@(_Names is null ? T("Ses snapshots, s'il y en a, sont supprimés aussi.") : T("Ses snapshots sont supprimés aussi : {0}", ObjectList.Below(_Names)))"/></span>
+}
+
+@code {
+    /// <summary>Names read; null: not read yet, or unreadable.</summary>
+    private IReadOnlyList<string>? _Names;
+
+    private (string, int) _Read;
+
+    [Parameter, EditorRequired]
+    public string DatacenterId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public int VmId { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var asked = (DatacenterId, VmId);
+        if (_Read == asked)
+            return;
+        (_Read, _Names) = (asked, null);
+        var response = await _Api.GetSnapshotsAsync(DatacenterId, VmId);
+        // Another VM asked meanwhile: these names are not its own.
+        if (_Read == asked && response is { Success: true, Data: { } snapshots })
+            _Names = [.. snapshots.Select(s => s.Name)];
+    }
+}

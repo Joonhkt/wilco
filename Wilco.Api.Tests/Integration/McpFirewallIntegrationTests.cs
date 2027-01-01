@@ -39,6 +39,7 @@ public sealed class McpFirewallIntegrationTests
         _Factory = new ApiFactory(settings: ApiFactory.NodeShell);
         await _Factory.InitializeFakePveAsync();
         _Client = _Factory.CreateClient();
+        await ArmingApproval.AddPasskeyAsync(_Factory);
         _Test = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
         _Production = await ApiFactory.CreateDatacenterAsync(_Client);
         var saved = await _Client.PutAsJsonAsync($"/api/settings/{ServicesSettings.LinksWilcoAddress.Key}", new SettingUpdateRequest { Value = "172.21.3.2" });
@@ -99,6 +100,60 @@ public sealed class McpFirewallIntegrationTests
         });
     }
 
+    private async Task<string> DigestAsync() => (await _Client.GetDataAsync<ClusterFirewallDto>($"/api/datacenters/{_Test.Id}/firewall")).Digest!;
+
+    [Test]
+    public async Task UpdateGroupRule_WhenTheListReadIsNotSaid_ShouldRefuseThenAcceptIt()
+    {
+        await using var mcp = await ConnectAsync(_Token);
+        await _Factory.JoinNodesAsync(_Client, _Test.Id);
+        (string, object?)[] change = [("group", "web"), ("pos", 0), ("comment", "mcp-groupe")];
+
+        var blind = await mcp.CallToolAsync("update_firewall_group_rule", On(_Test, change));
+        var stale = await mcp.CallToolAsync("update_firewall_group_rule", On(_Test, [.. change, ("digest", "ancienne")]));
+        var done = await TextAsync(mcp, "update_firewall_group_rule", On(_Test, [.. change, ("digest", await DigestAsync())]));
+
+        Assert.That((blind.IsError, stale.IsError), Is.EqualTo(((bool?)true, (bool?)true)));
+        Assert.That(done, Does.Contain(": fait."));
+    }
+
+    [Test]
+    public async Task UpdateRule_WhenAnotherRuleTookItsPlaceSinceTheApproval_ShouldLeaveItAsIs()
+    {
+        await using var mcp = await ConnectAsync(_Token);
+        await _Factory.JoinNodesAsync(_Client, _Production.Id);
+        // Both datacenters read the same fake cluster: a rule added through the test one also moves those of the production one.
+        Dictionary<string, object?> Added(string comment, string port) => On(_Test, ("proto", "tcp"), ("dport", port), ("source", "172.21.9.0/24"), ("comment", comment));
+        await TextAsync(mcp, "add_firewall_rule", Added("mcp-visee", "9201"));
+        var digest = await DigestAsync();
+        var wanted = On(_Production, ("digest", digest), ("pos", 0), ("type", "in"), ("action", "ACCEPT"), ("enabled", true), ("proto", "tcp"), ("dport", "9203"), ("source", "172.21.9.0/24"), ("comment", "mcp-changee"));
+        await TextAsync(mcp, "update_firewall_rule", wanted);
+        var request = await PendingAsync(_Production.Id);
+        await TextAsync(mcp, "add_firewall_rule", Added("mcp-arrivee", "9202"));
+        var granted = await ArmingApproval.GrantAsync(_Client, $"/api/datacenters/{_Production.Id}/arming-requests/{request.Id}/grant");
+
+        var again = await mcp.CallToolAsync("update_firewall_rule", wanted);
+        var rules = await CommentsAsync();
+        // The rule approved, back at its position: the approval applies to it.
+        await TextAsync(mcp, "delete_firewall_rule", On(_Test, ("pos", 0), ("confirmName", _Test.Name), ("digest", await DigestAsync())));
+        var listed = await TextAsync(mcp, "get_firewall", On(_Production));
+        var applied = await TextAsync(mcp, "update_firewall_rule", wanted);
+        var after = await CommentsAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(granted.State, Is.EqualTo(TokenArmingState.Granted));
+            Assert.That(request.VmNames, Does.Contain("mcp-visee").And.Contain("mcp-changee"), "règle remplacée et règle voulue nommées");
+            Assert.That(rules.Take(2), Is.EqualTo(new[] { "mcp-arrivee", "mcp-visee" }), string.Concat(again.Content.OfType<TextContentBlock>().Select(c => c.Text)));
+            Assert.That(listed, Does.Contain(digest), "version donnée par la lecture");
+            Assert.That(applied, Does.Contain(": fait."));
+            Assert.That(after[0], Is.EqualTo("mcp-changee"));
+        });
+    }
+
+    private async Task<IReadOnlyList<string?>> CommentsAsync() =>
+        [.. (await _Client.GetFromJsonAsync<ApiResponse<ClusterFirewallDto>>($"/api/datacenters/{_Test.Id}/firewall", ApiFactory.Json))!.Data!.Rules.Select(r => r.Comment)];
+
     [Test]
     public async Task ClusterFirewallDestructive_WhenConfirmNameIsWrongOrMissing_ShouldRefuseBeforeAnyCall()
     {
@@ -107,8 +162,8 @@ public sealed class McpFirewallIntegrationTests
         var requests = await RequestCountAsync();
 
         var wrongSet = await mcp.CallToolAsync("delete_firewall_ip_set", On(_Production, ("name", "mcp-ipset-del"), ("confirmName", "mcp-ipset")));
-        var wrongRule = await mcp.CallToolAsync("delete_firewall_rule", On(_Production, ("pos", 0), ("confirmName", "autre")));
-        var wrongGroup = await mcp.CallToolAsync("delete_firewall_group_rule", On(_Production, ("group", "web"), ("pos", 0), ("confirmName", "webs")));
+        var wrongRule = await mcp.CallToolAsync("delete_firewall_rule", On(_Production, ("pos", 0), ("confirmName", "autre"), ("digest", "d")));
+        var wrongGroup = await mcp.CallToolAsync("delete_firewall_group_rule", On(_Production, ("group", "web"), ("pos", 0), ("confirmName", "webs"), ("digest", "d")));
         var requestsAfter = await RequestCountAsync();
         var deleted = await TextAsync(mcp, "delete_firewall_ip_set", On(_Test, ("name", "mcp-ipset-del"), ("confirmName", "mcp-ipset-del")));
         var firewall = (await _Client.GetFromJsonAsync<ApiResponse<ClusterFirewallDto>>($"/api/datacenters/{_Test.Id}/firewall", ApiFactory.Json))!.Data!;

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Entities.Constants;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
@@ -87,7 +88,10 @@ internal sealed class AiExplainService(
     IAiKnownNames known,
     IAiConversationStore conversations,
     TimeProvider time,
-    ILogger<AiExplainService> logger) : IAiExplainService
+    ILogger<AiExplainService> logger,
+    IHttpContextAccessor? http = null,
+    IAccessContext? access = null,
+    IInventoryService? inventory = null) : IAiExplainService
 {
     /// <summary>Maximum conversations listed in the tab (the most recent ones).</summary>
     private const int MaxListed = 200;
@@ -153,8 +157,8 @@ internal sealed class AiExplainService(
         {
             OwnerId = user.Id, CreatedAt = now, UpdatedAt = now, Subject = Cut(request.Subject ?? request.Kind ?? request.Check, 200) ?? "", Kind = Cut(request.Kind, 100),
             DatacenterName = Cut(target?.DatacenterName, 200), TargetDatacenterId = Cut(target?.DatacenterId, 64), TargetVmId = target?.VmId,
-            TargetName = Cut(target?.Name, 200), TargetNode = Cut(target?.Node, 63), Sent = sent,
-            FullLog = AiFixRules.CutLog(request.FullLog is { } log ? AiExplainRules.Redact(log, names) : null),
+            TargetName = Cut(target?.Name, 200), TargetNode = Cut(target?.Node, 63), Sent = TextRules.Storable(sent),
+            FullLog = TextRules.Storable(AiFixRules.CutLog(request.FullLog is { } log ? AiExplainRules.Redact(log, names) : null)),
             Actions = string.Join(',', offered.Select(a => AiSolutionRules.Keys[a])), Rounds = JsonSerializer.Serialize(new[] { explanation }, _Json)
         };
         var id = await conversations.AddAsync(row, ct);
@@ -210,7 +214,7 @@ internal sealed class AiExplainService(
             throw ApiException.Validation(Messages.Ai_TextTooLong);
         var row = await RowAsync(id, user, ct);
         row.Gesture = AiSolutionRules.Keys[report.Action];
-        row.GestureOutcome = string.IsNullOrWhiteSpace(report.Outcome) ? null : AiExplainRules.Redact(report.Outcome.Trim(), await NamesAsync(row, ct));
+        row.GestureOutcome = string.IsNullOrWhiteSpace(report.Outcome) ? null : TextRules.Storable(AiExplainRules.Redact(report.Outcome.Trim(), await NamesAsync(row, ct)));
         row.UpdatedAt = time.GetUtcNow();
         await conversations.UpdateAsync(row, ct);
     }
@@ -235,7 +239,11 @@ internal sealed class AiExplainService(
     public async Task<IReadOnlyList<AiConversationSummaryDto>> ListConversationsAsync(AppUser user, CancellationToken ct)
     {
         await conversations.PurgeAsync(time.GetUtcNow().AddDays(-settings.GetInteger(AiSettings.ConversationDays)), ct);
-        return [.. (await conversations.ListAsync(user.Id, MaxListed, ct)).Select(Summary)];
+        var shown = new List<AiConversationSummaryDto>();
+        foreach (var row in await conversations.ListAsync(user.Id, MaxListed, ct))
+            if (await OpenToKeyAsync(row, ct))
+                shown.Add(Summary(row));
+        return shown;
     }
 
     public async Task<AiConversationDto> GetConversationAsync(long id, AppUser user, CancellationToken ct)
@@ -256,11 +264,20 @@ internal sealed class AiExplainService(
 
     public async Task DeleteConversationAsync(long id, AppUser user, CancellationToken ct)
     {
+        await RowAsync(id, user, ct);
         if (!await conversations.DeleteAsync(id, user.Id, ct))
             throw ApiException.NotFound(Messages.Ai_Conversation_NotFound);
     }
 
-    public Task<int> DeleteConversationsAsync(AppUser user, CancellationToken ct) => conversations.DeleteAllAsync(user.Id, ct);
+    public async Task<int> DeleteConversationsAsync(AppUser user, CancellationToken ct)
+    {
+        if (!KeyHasGroups)
+            return await conversations.DeleteAllAsync(user.Id, ct);
+        var deleted = 0;
+        foreach (var shown in await ListConversationsAsync(user, ct))
+            deleted += await conversations.DeleteAsync(shown.Id, user.Id, ct) ? 1 : 0;
+        return deleted;
+    }
 
     /// <summary>Interface language of the current request ("fr" or "en"), French by default.</summary>
     private static string Language => Languages.Normalize(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName) ?? Languages.French;
@@ -281,7 +298,36 @@ internal sealed class AiExplainService(
     }
 
     private async Task<AiConversationRow> RowAsync(long id, AppUser user, CancellationToken ct) =>
-        await conversations.GetAsync(id, user.Id, ct) ?? throw ApiException.NotFound(Messages.Ai_Conversation_NotFound);
+        await conversations.GetAsync(id, user.Id, ct) is { } row && await OpenToKeyAsync(row, ct)
+            ? row
+            : throw ApiException.NotFound(Messages.Ai_Conversation_NotFound);
+
+    /// <summary>Call made with a key restricted to object groups ("only here").</summary>
+    private bool KeyHasGroups => http?.HttpContext is { } context && WilcoClaimsTransformation.InputsOf(context)?.Key?.Groups() is not null;
+
+    /// <summary>
+    ///     The conversations are those of the person; a key restricted to object groups only reads those about an object of its groups. Without a
+    ///     target, or about a VM that is gone, it does not see them.
+    /// </summary>
+    private async Task<bool> OpenToKeyAsync(AiConversationRow row, CancellationToken ct)
+    {
+        if (!KeyHasGroups)
+            return true;
+        if (access is null || inventory is null || row.TargetDatacenterId is not { } datacenter)
+            return false;
+        if (row.TargetVmId is not { } vmId)
+            return access.Scope(Capabilities.Infrastructure).CoversDatacenter(datacenter);
+        try
+        {
+            // The pool is read in the inventory: a VM can be in the groups through it.
+            var guest = await inventory.FindGuestAsync(datacenter, vmId, ct);
+            return access.Scope(Capabilities.Infrastructure).CoversGuest(datacenter, vmId, guest.Guest.Pool);
+        }
+        catch (ApiException)
+        {
+            return false;
+        }
+    }
 
     private async Task<IReadOnlyList<string?>> NamesAsync(AiConversationRow row, CancellationToken ct) =>
         [.. AiExplainRules.NamesOf([row.DatacenterName, row.TargetName, row.TargetNode]), .. await known.GetAsync(ct)];
@@ -302,7 +348,7 @@ internal sealed class AiExplainService(
         Retries = row.Retries, Gesture = Gesture(row)
     };
 
-    private static string? Cut(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : value.Length <= max ? value : value[..max];
+    private static string? Cut(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : TextRules.CutOrNull(TextRules.Storable(value), max);
 
     public async Task<AiMailTemplateDto> ProposeMailTemplateAsync(AiMailTemplateRequest request, AppUser user, CancellationToken ct)
     {

@@ -50,7 +50,7 @@ internal sealed partial class MaintenanceService
                 await stop.CancelAsync();
                 await screen;
             }
-        }, step.OnSuccess) { Guard = step.Guard, Closing = step.Closing, Always = step.Always, WithPrevious = step.WithPrevious, MaxDuration = step.MaxDuration, Verify = step.Verify };
+        }, step.OnSuccess) { Guard = step.Guard, Closing = step.Closing, Always = step.Always, GivesBack = step.GivesBack, WithPrevious = step.WithPrevious, MaxDuration = step.MaxDuration, Verify = step.Verify };
     }
 
     private async Task<string?> WaitPingAsync(MaintenanceRun run, ReturnClock clock, JobStepContext context, CancellationToken ct)
@@ -171,7 +171,7 @@ internal sealed partial class MaintenanceService
 
             var hint = await HintAsync(context, view, NodeReturnStage.Proxmox, stageStart, MaintenanceSettings.ReturnHintProxmoxMinutes);
             var waiting = hint is { } text ? text
-                : node is { Online: true } && !back ? F(Messages.Maintenance_WaitDown_StillUp, run.Node, DisplayFormat.Uptime(node.UptimeSeconds))
+                : NodeRebootRules.StillRunning(run.StopConfirmed, node?.Online, back) ? F(Messages.Maintenance_WaitDown_StillUp, run.Node, DisplayFormat.Uptime(node!.UptimeSeconds))
                 : F(Messages.Maintenance_WaitReturn_Waiting, run.Node);
             if (waiting != shown)
             {
@@ -342,10 +342,10 @@ internal sealed partial class MaintenanceService
     }
 
     /// <summary>
-    ///     Reference uptime: the one before the request; resume: the time elapsed since the sending (a node started since has a shorter
-    ///     uptime). 0: unknown.
+    ///     Reference uptime: the one before the request, never more than the time elapsed since then; resume: the time elapsed since the
+    ///     sending (a node started since has a shorter uptime). 0: unknown.
     /// </summary>
-    private long BeforeUptime(MaintenanceRun run) => run.PowerSentAt is { } sent ? (long)(time.GetUtcNow() - sent).TotalSeconds : run.UptimeBefore;
+    private long BeforeUptime(MaintenanceRun run) => run.PowerSentAt is { } sent ? (long)(time.GetUtcNow() - sent).TotalSeconds : run.Watch?.Reference(run.UptimeBefore) ?? run.UptimeBefore;
 
     /// <summary>Back in the cluster: online, uptime shorter than before (which also proves it stopped).</summary>
     private async Task<bool> BackAsync(MaintenanceRun run, CancellationToken ct) => (await ReadBackAsync(run, ct)).Back;

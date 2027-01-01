@@ -41,8 +41,8 @@ public sealed class ObservabiliteTests
         {
             Assert.That(block, Does.Contain("scheme: https").And.Contain("targets: [\"wilco.exemple.lan:8443\"]").And.Contain("credentials_file: /etc/prometheus/wilco.token"));
             Assert.That(block, Does.Not.Contain("wlc_"));
-            Assert.That(ObservabiliteRules.MetricsUrl("http", "wilco.lan"), Is.EqualTo("http://wilco.lan/metrics"));
-            Assert.That(ObservabiliteRules.MetricsUrl("https", " "), Is.Null);
+            Assert.That(ObservabiliteRules.MetricsUrl("http://api:8080/api"), Is.EqualTo("http://api:8080/metrics"));
+            Assert.That(ObservabiliteRules.MetricsUrl(" "), Is.Null);
         });
     }
 

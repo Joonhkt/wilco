@@ -106,6 +106,9 @@
     private DetailDialog _Dialog = null!;
     private NetworkFirewallDto? _Existing;
 
+    /// <summary>Changes at each opening: an answer asked for the access shown before never changes, frees or closes the window opened since.</summary>
+    private int _Opening;
+
     private string _Name = "";
     private string _GatewayIp = "";
     private FirewallKind _Kind = FirewallKind.PfSense;
@@ -133,6 +136,7 @@
     /// <summary>Opens the form: an access to edit, or a new one for the given gateway.</summary>
     public async Task ShowAsync(NetworkFirewallDto? existing, string? gatewayIp, string? gatewayName)
     {
+        _Opening++;
         _Busy = false;
         _Existing = existing;
         _Name = existing?.Name ?? gatewayName ?? "";
@@ -187,7 +191,17 @@
             return;
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.SaveNetworkFirewallAsync(_Existing?.Id, request);
+        if (opening != _Opening)
+        {
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, T("Enregistrement impossible."), request.Name);
+            return;
+        }
+
         _Busy = false;
         if (!response.Success || response.Data is null)
         {
@@ -210,7 +224,10 @@
             return;
         _Busy = true;
         _Result = null;
+        var opening = _Opening;
         var response = await _Api.ReadNetworkFirewallAsync(firewall.Id);
+        if (opening != _Opening)
+            return;
         _Busy = false;
         _Result = response.Data ?? new NetworkAccessTestDto { Success = false, Message = response.Error?.Message ?? T("Lecture impossible.") };
         await OnSaved.InvokeAsync();
@@ -231,7 +248,17 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.DeleteNetworkFirewallAsync(firewall.Id);
+        if (opening != _Opening)
+        {
+            if (response.Success)
+                await OnSaved.InvokeAsync();
+            else
+                _Toasts.ShowError(response.Error, T("Suppression impossible."), firewall.Name);
+            return;
+        }
+
         _Busy = false;
         if (!response.Success)
         {

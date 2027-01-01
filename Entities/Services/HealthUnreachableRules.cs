@@ -19,6 +19,17 @@ public static class HealthUnreachableRules
 
     public static bool IsUnreachable(HealthFindingDto finding) => finding.Check is DatacenterCheck or PbsCheck;
 
+    /// <summary>
+    ///     The datacenter stopped answering while it was being checked: its checks say "unreachable", but the overview, read or kept from just
+    ///     before, did not. Without this, the outage only shows in "Checks not done", with no critical.
+    /// </summary>
+    public static bool LostDuring(IReadOnlyList<HealthFindingDto> findings, IEnumerable<string> skipped, string name)
+    {
+        ArgumentNullException.ThrowIfNull(findings);
+        var unreachable = string.Format(CultureInfo.CurrentCulture, Messages.Error_Proxmox_Unreachable, name);
+        return !findings.Any(IsUnreachable) && skipped.Any(line => line.Contains(unreachable, StringComparison.Ordinal));
+    }
+
     /// <summary>Start of the outage: that of the previous block if it was already unreachable, otherwise now.</summary>
     public static DateTimeOffset Since(HealthSectionDto? previous, DateTimeOffset now) =>
         previous?.Findings.FirstOrDefault(IsUnreachable) is { } down ? down.Since ?? previous.StartedAt : now;

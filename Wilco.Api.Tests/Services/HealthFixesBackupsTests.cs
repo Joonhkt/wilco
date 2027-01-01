@@ -6,6 +6,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -31,6 +32,7 @@ public sealed class HealthFixesBackupsTests
     {
         await Scenarios.RunAsync(
             ("Replication_WhenAJobHasAnExtraSnapshot_ShouldOfferTheSeparateDeletionByHandOnly", Replication_WhenAJobHasAnExtraSnapshot_ShouldOfferTheSeparateDeletionByHandOnly),
+            ("Replication_WhenTheJobIsBeingRemoved_ShouldNeverRunItNorTouchItsSnapshot", Replication_WhenTheJobIsBeingRemoved_ShouldNeverRunItNorTouchItsSnapshot),
             ("Replication_WhenFailedOrLate_ShouldRelaunchOnlyTheJobsOfThePointAndSkipStaleSnapshots", Replication_WhenFailedOrLate_ShouldRelaunchOnlyTheJobsOfThePointAndSkipStaleSnapshots),
             ("BackupsLate_WhenOneVmIsLockedAndOneFailedFull_ShouldBackUpOnlyTheThird", BackupsLate_WhenOneVmIsLockedAndOneFailedFull_ShouldBackUpOnlyTheThird),
             ("Registry_WhenScanned_ShouldGiveEachCheckOfTheFamilyItsOwnGesture", () => { Registry_WhenScanned_ShouldGiveEachCheckOfTheFamilyItsOwnGesture(); return Task.CompletedTask; }),
@@ -84,6 +86,23 @@ public sealed class HealthFixesBackupsTests
                 CancellationToken.None), Throws.InstanceOf<ApiException>(), "seul le nom montré se supprime");
         }
 
+        async Task Replication_WhenTheJobIsBeingRemoved_ShouldNeverRunItNorTouchItsSnapshot()
+        {
+            var guests = Substitute.For<IGuestOperationsService>();
+            guests.GetReplicationIssuesAsync("dc1", Arg.Any<int>(), Arg.Any<CancellationToken>()).Returns([
+                new ReplicationJobState("101-0", 101, "n2", true,
+                    "cannot create snapshot 'rpool/data/vm-101-disk-0@__replicate_101-0_1700000000__': dataset already exists", 1, Removing: true)
+            ]);
+            var fix = new ReplicationRunFix(guests, Substitute.For<ISettingsService>(), null!, null!);
+
+            var diagnosis = await fix.DiagnoseAsync(Context(HealthCheckIds.ReplicationFailed), CancellationToken.None);
+
+            Assert.That((diagnosis.Gesture, diagnosis.Deletion), Is.EqualTo(((string?)null, false)));
+            Assert.That(diagnosis.Blocker, Does.Contain("101-0"));
+            Assert.That(async () => await fix.ApplyAsync(Context(HealthCheckIds.ReplicationFailed) with { Auto = true }, CancellationToken.None), Throws.InstanceOf<ApiException>());
+            await guests.DidNotReceiveWithAnyArgs().ReplicateNowAsync(default!, default, default!, default!, default);
+        }
+
         async Task Replication_WhenFailedOrLate_ShouldRelaunchOnlyTheJobsOfThePointAndSkipStaleSnapshots()
         {
             var guests = Substitute.For<IGuestOperationsService>();
@@ -97,8 +116,8 @@ public sealed class HealthFixesBackupsTests
             var fix = new ReplicationRunFix(guests, settings, null!, null!);
 
             var failed = await fix.DiagnoseAsync(Context(HealthCheckIds.ReplicationFailed), CancellationToken.None);
-            await fix.ApplyAsync(Context(HealthCheckIds.ReplicationFailed), CancellationToken.None);
-            await fix.ApplyAsync(Context(HealthCheckIds.ReplicationLate), CancellationToken.None);
+            await fix.ApplyShownAsync(Context(HealthCheckIds.ReplicationFailed));
+            await fix.ApplyShownAsync(Context(HealthCheckIds.ReplicationLate));
 
             Assert.Multiple(() =>
             {
@@ -123,7 +142,7 @@ public sealed class HealthFixesBackupsTests
             var context = Context(HealthCheckIds.BackupsLate, items: [new() { Label = "vm1 (1)" }, new() { Label = "vm2 (2)" }, new() { Label = "vm3 (3)" }]);
 
             var diagnosis = await fix.DiagnoseAsync(context, CancellationToken.None);
-            await fix.ApplyAsync(context, CancellationToken.None);
+            await fix.ApplyShownAsync(context);
 
             Assert.Multiple(() =>
             {
@@ -170,7 +189,7 @@ public sealed class HealthFixesBackupsTests
             {
                 Card = new ManagementCardDto { DatacenterId = "dc1", Node = "n1", Address = "10.0.0.1", Username = "u" }, Read = true, CanPowerOn = true
             });
-            await fix.ApplyAsync(Context(HealthCheckIds.HaError, "vm:100"), CancellationToken.None);
+            await fix.ApplyShownAsync(Context(HealthCheckIds.HaError, "vm:100"));
 
             await hardware.Received(1).PowerOnAsync("dc1", "n1", AppUser.System, Arg.Any<CancellationToken>());
             await guests.DidNotReceiveWithAnyArgs().RepairHaAsync(default!, default, default!, default);
@@ -188,7 +207,7 @@ public sealed class HealthFixesBackupsTests
             var fix = new BackupFleecingFix(inventory, config);
 
             var diagnosis = await fix.DiagnoseAsync(Context(HealthCheckIds.BackupFleecing, "j1"), CancellationToken.None);
-            await fix.ApplyAsync(Context(HealthCheckIds.BackupFleecing, "j1"), CancellationToken.None);
+            await fix.ApplyShownAsync(Context(HealthCheckIds.BackupFleecing, "j1"));
 
             Assert.That(diagnosis.Cause, Does.Contain("local-zfs"));
             await config.Received(1).SaveBackupJobAsync("dc1", "j1",
@@ -234,7 +253,7 @@ public sealed class HealthFixesBackupsTests
             var fix = new HaErrorFix(inventory, guests, hardware);
 
             var diagnosis = await fix.DiagnoseAsync(Context(HealthCheckIds.HaError, "vm:100"), CancellationToken.None);
-            await fix.ApplyAsync(Context(HealthCheckIds.HaError, "vm:100"), CancellationToken.None);
+            await fix.ApplyShownAsync(Context(HealthCheckIds.HaError, "vm:100"));
 
             Assert.That(diagnosis.Gesture, Is.Not.Null);
             await guests.Received(1).RepairHaAsync("dc1", 100, AppUser.System, Arg.Any<CancellationToken>());

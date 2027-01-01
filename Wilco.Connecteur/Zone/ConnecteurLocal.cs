@@ -8,6 +8,7 @@ using Entities.Services;
 using Entities.Settings;
 using Microsoft.Extensions.Logging;
 using Wilco.Connecteur.Coffre;
+using Wilco.Connecteur.Flux;
 using Wilco.Connecteur.Identite;
 using Wilco.Connecteur.Bmc;
 using Wilco.Connecteur.Proxmox;
@@ -39,10 +40,12 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     private readonly ILogger _Logger;
     private readonly Veto _Veto;
     private readonly IArmementZone _Armement;
+    private readonly InvitesCrees _Crees;
     private readonly SshNodeShell _Ssh;
     private readonly ICoffreSecrets? _Coffre;
     private readonly MiseAJour.DossierMiseAJour? _MiseAJour;
     private readonly ICiblesZone? _Cibles;
+    private readonly Func<string, IReadOnlyCollection<string>>? _PoolsClients;
 
     /// <param name="id">Connector identifier (recipient of the orders).</param>
     /// <param name="trousseau">Accepted public keys of the core.</param>
@@ -67,10 +70,16 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     /// </param>
     /// <param name="miseAJour">Exchange folder with the VM's update tool; null in the app: the order is refused.</param>
     /// <param name="scriptsAuto">Consent of docker compose to updating the scripts at startup (app only; never in the VM).</param>
+    /// <param name="poolsClients">
+    ///     Pools that the client portal may act on, per datacenter, kept on the connector's machine (<see cref="PoolPermisAsync" />); null in the app,
+    ///     which holds the list of the clients itself.
+    /// </param>
     public ConnecteurLocal(string id, TrousseauCles trousseau, IProxmoxHttpHandlerFactory handlers, IArmementZone armement, IConnecteurSettings settings,
         TimeProvider temps, ILogger logger, EntryAvoidance? evitement = null, IHttpClientFactory? http = null,
-        ICoffreSecrets? coffre = null, ICiblesZone? cibles = null, bool distant = false, MiseAJour.DossierMiseAJour? miseAJour = null, bool scriptsAuto = false)
+        ICoffreSecrets? coffre = null, ICiblesZone? cibles = null, bool distant = false, MiseAJour.DossierMiseAJour? miseAJour = null, bool scriptsAuto = false,
+        Func<string, IReadOnlyCollection<string>>? poolsClients = null)
     {
+        _PoolsClients = poolsClients;
         _MiseAJour = miseAJour;
         _Coffre = coffre;
         _Cibles = cibles;
@@ -85,6 +94,7 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         _Evitement = evitement;
         _Logger = logger;
         _Armement = armement;
+        _Crees = new InvitesCrees(temps);
         _Veto = new Veto(new VerificateurOrdres(id, trousseau, Options(settings, distant), temps), armement, settings, logger, scriptsAuto);
     }
 
@@ -158,8 +168,10 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         // Guard re-evaluated before each attempt (the arming may expire between two entry nodes); a refusal stops the sending.
         var transport = new HttpProxmoxTransport(connexion, client.Http, client.Entrees, async (w, t) =>
         {
-            if (await _Veto.EcritureAsync(ordre, w, t) is { } refus)
-                throw new RefusVetoException(refus);
+            if (await _Veto.EcritureAsync(ordre, await SituerAsync(ordre, w, LectureDe(client), t), t, client.Connexion.Protection) is not { } refus)
+                return;
+            _Crees.Rendre(ordre);
+            throw new RefusVetoException(refus);
         }, _Logger, AppelLent);
         try
         {
@@ -168,6 +180,7 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
             var upid = donnees.ValueKind == JsonValueKind.String && donnees.GetString() is { } texte && texte.StartsWith("UPID:", StringComparison.Ordinal)
                 ? texte
                 : null;
+            _Crees.Acceptee(ordre, upid);
             _Logger.LogDebug("Ordre {Id} exécuté : {Method} {Path} sur {Datacenter} ({Token})", ordre.Id, methode, ecriture.Chemin, ordre.Datacenter, jeton);
             return new Resultat(ordre.Id, StatutResultat.Ok, null, null, null, donnees.ValueKind == JsonValueKind.Undefined ? null : donnees.Clone(), upid,
                 chrono.ElapsedMilliseconds) { Jeton = jeton.ToString() };
@@ -175,6 +188,80 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         catch (RefusVetoException refus)
         {
             return Refus(ordre.Id, refus.Refus.Code, refus.Refus.Cible, chrono);
+        }
+    }
+
+    /// <summary>The write with what its operation did before: whether it created the guest, whether it already sent such an order.</summary>
+    private async Task<ProxmoxWrite> SituerAsync(Ordre ordre, ProxmoxWrite ecriture, IProxmoxTransport lecture, CancellationToken ct) => ecriture with
+    {
+        Origine = await _Crees.OrigineAsync(ordre, ecriture, upid => FinTacheAsync(lecture, upid, ct)),
+        DejaEnvoyee = _Crees.DejaEnvoyee(ordre, ecriture)
+    };
+
+    private TransportLecture LectureDe(ClientDatacenter client) =>
+        new(new HttpProxmoxTransport(client.Connexion, client.Http, client.Entrees, RefusEcriture, _Logger, AppelLent));
+
+    /// <summary>
+    ///     Judges an order that a connector elsewhere carries out on the word of the core, with the rules of an order carried out here. Null: allowed; <c>Fin</c>:
+    ///     end of the signature of a screen. <paramref name="lecture" />: reads of its datacenter.
+    /// </summary>
+    internal async Task<(RefusArmement? Refus, DateTimeOffset? Fin)> JugerAsync(Ordre ordre, DatacenterProtection protection, IProxmoxTransport lecture,
+        CancellationToken ct)
+    {
+        if (ordre.Corps is OuvrirFlux flux)
+            return await _Veto.FluxAsync(ordre, flux.Nature, protection, ct);
+        var refus = await RefusAsync();
+        if (refus is not null)
+            _Crees.Rendre(ordre);
+        return (refus, null);
+
+        async Task<RefusArmement?> RefusAsync()
+        {
+            switch (ordre.Corps)
+            {
+                case Ecriture e:
+                    var ecriture = new ProxmoxWrite(new HttpMethod(e.Methode.ToUpperInvariant()), e.Chemin,
+                        e.Formulaire.Select(c => new KeyValuePair<string, string?>(c.Nom, c.Valeur))) { StreamedBody = e.Contenu is not null };
+                    return await _Veto.EcritureAsync(ordre, await SituerAsync(ordre, ecriture, lecture, ct), ct, protection);
+                // The path does not depend on what the connector reads itself (system, age of the guest): it judges the real request again.
+                case Geste geste when CatalogueVm.EstGesteVm(geste) && CatalogueVm.Ecriture(geste, false, ServicesVm.Lire(_Settings.GetText(ZoneSettings.VmServices)),
+                    DateTimeOffset.UnixEpoch, TimeSpan.FromSeconds(_Settings.GetInteger(PbsSettings.EarlierGuestMarginSeconds))) is { } traduite:
+                    return await _Veto.GesteVmAsync(ordre, traduite, ct);
+                case Geste geste when geste.Nom == GestesVeto.Armement || Catalogue.GesteBmc(geste):
+                    return await _Veto.CommandeAsync(ordre, null, ct);
+                case CommandeNoeud corps when Catalogue.Commande(corps) is { } commande:
+                    return await _Veto.CommandeAsync(ordre, commande, ct,
+                        CatalogueVm.Nettoyage(ordre) is { } brut ? await SituerAsync(ordre, brut, lecture, ct) : null);
+                default:
+                    return new RefusArmement(CodesVeto.HorsCatalogue, ordre.Datacenter ?? "");
+            }
+        }
+    }
+
+    /// <summary>What became of an order that <see cref="JugerAsync" /> allowed.</summary>
+    internal void Suivre(Ordre ordre, Resultat resultat)
+    {
+        if (resultat.Statut == StatutResultat.Ok)
+            _Crees.Acceptee(ordre, resultat.Upid);
+        else if (resultat.Statut == StatutResultat.Refuse)
+            _Crees.Rendre(ordre);
+    }
+
+    /// <summary>Exit status of a finished task, read from Proxmox; null while it runs or if it cannot be read (the write that waits for it is refused).</summary>
+    private async Task<string?> FinTacheAsync(IProxmoxTransport lecture, string upid, CancellationToken ct)
+    {
+        if (upid.Split(':') is not ["UPID", var noeud, ..])
+            return null;
+        try
+        {
+            var etat = HttpProxmoxTransport.DataOf(await lecture.SendAsync(HttpMethod.Get, $"nodes/{noeud}/tasks/{Uri.EscapeDataString(upid)}/status", null, null,
+                Delai(null, _Settings.GetInteger(ProxmoxSettings.CallTimeoutSeconds)), ct));
+            return etat.ValueKind == JsonValueKind.Object && etat.TryGetProperty("exitstatus", out var fin) && fin.ValueKind == JsonValueKind.String ? fin.GetString() : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _Logger.LogWarning("Fin de la tâche {Upid} illisible ({Message})", upid, ex.Message);
+            return null;
         }
     }
 
@@ -191,6 +278,12 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
 
         var (noeud, vmid) = cible;
         var delai = TimeSpan.FromSeconds(Math.Max(1, _Settings.GetInteger(ProxmoxSettings.CallTimeoutSeconds)));
+        if (_PoolsClients is not null && PortailZone.EstPortail(ordre.Emetteur) && !await PoolPermisAsync(client, _PoolsClients(ordre.Datacenter), geste, vmid, delai, ct))
+        {
+            _Logger.LogWarning("Geste {Id} du portail refusé : la VM {VmId} n'est pas dans un pool client de ce connecteur (PoolsClients)", ordre.Id, vmid);
+            return Refus(ordre.Id, CodesVeto.PortailRefuse, ordre.Datacenter, chrono);
+        }
+
         var windows = false;
         if (geste.Nom == GestesVm.RedemarrerService)
         {
@@ -249,6 +342,7 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
                 return Refus(ordre.Id, refusLecture.Code, refusLecture.Cible, chrono);
             var donnees = HttpProxmoxTransport.DataOf(await transport.SendAsync(ecriture.Method, ecriture.Path, ecriture.Form, null, delai, ct));
             _Logger.LogDebug("Geste {Geste} exécuté sur la VM {VmId} de {Datacenter}", geste.Nom, vmid, ordre.Datacenter);
+            _Crees.Acceptee(ordre, null);
             var upid = donnees.ValueKind == JsonValueKind.String && donnees.GetString() is { } texte && texte.StartsWith("UPID:", StringComparison.Ordinal)
                 ? texte
                 : null;
@@ -259,6 +353,30 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         {
             return Refus(ordre.Id, refus.Refus.Code, refus.Refus.Cible, chrono);
         }
+    }
+
+    /// <summary>
+    ///     Portal action on a remote connector: the VM (and the one a backup comes from) is in a pool written in the configuration of this machine. The
+    ///     pool is read from Proxmox now, never taken from the order; a VM not found is only accepted for a copy placed in one of these pools.
+    /// </summary>
+    private async Task<bool> PoolPermisAsync(ClientDatacenter client, IReadOnlyCollection<string> permis, Geste geste, int vmid, TimeSpan delai, CancellationToken ct)
+    {
+        if (permis.Count == 0)
+            return false;
+        var lecture = new TransportLecture(new HttpProxmoxTransport(client.Connexion, client.Http, client.Entrees, RefusEcriture, _Logger, AppelLent));
+        var donnees = HttpProxmoxTransport.DataOf(await lecture.SendAsync(HttpMethod.Get, "cluster/resources?type=vm", null, null, delai, ct));
+        if (donnees.ValueKind != JsonValueKind.Array)
+            return false;
+        var pools = new Dictionary<int, string?>();
+        foreach (var vm in donnees.EnumerateArray())
+            if (vm.TryGetProperty("vmid", out var numero) && numero.TryGetInt32(out var n))
+                pools[n] = vm.TryGetProperty("pool", out var pool) && pool.ValueKind == JsonValueKind.String ? pool.GetString() : null;
+        bool Permis(string? pool) => pool is not null && permis.Contains(pool, StringComparer.Ordinal);
+        if (geste.Nom != GestesVm.Restaurer)
+            return pools.TryGetValue(vmid, out var sien) && Permis(sien);
+        return int.TryParse(CatalogueVm.Argument(geste, GestesVm.Origine), NumberStyles.None, CultureInfo.InvariantCulture, out var origine)
+               && pools.TryGetValue(origine, out var source) && Permis(source)
+               && (pools.TryGetValue(vmid, out var cible) ? Permis(cible) : Permis(CatalogueVm.Argument(geste, GestesVm.Pool)));
     }
 
     /// <summary>Longest timeout a received order may request (the core already caps it under 1 h; the connector does not rely on that).</summary>
@@ -323,7 +441,9 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         {
             SourceJeton.Datacenter => (choix, connexion),
             SourceJeton.Refus => (choix, null),
-            _ when choix.TokenId is { } id && secret is { Length: > 0 } => (choix, connexion with { TokenId = id, TokenSecret = secret }),
+            // Checked after the secret was read: made for other addresses than those of this connection, it does not leave.
+            _ when choix.TokenId is { } id && secret is { Length: > 0 }
+                   && AdressesJetons.Permises(_Coffre!, connexion.DatacenterId, connexion.EnteredUrls) => (choix, connexion with { TokenId = id, TokenSecret = secret }),
             _ => (choix with { Source = SourceJeton.Refus }, null)
         };
     }
@@ -369,6 +489,9 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
             return new FluxOuvert(Refus(ordre.Id, CodesVeto.FluxRefuse, ordre.Datacenter ?? "", chrono));
         if (ordre.Datacenter is null || !_Clients.TryGetValue(ordre.Datacenter, out var client))
             return new FluxOuvert(Refus(ordre.Id, CodesVeto.DatacenterInconnu, ordre.Datacenter ?? "", chrono));
+        var (refus, fin) = await _Veto.FluxAsync(ordre, flux.Nature, client.Connexion.Protection, ct);
+        if (refus is not null)
+            return new FluxOuvert(Refus(ordre.Id, refus.Code, refus.Cible, chrono));
 
         var ok = new Resultat(ordre.Id, StatutResultat.Ok, null, null, null, null, null, chrono.ElapsedMilliseconds);
         if (ReglesFlux.EstSocket(flux.Nature))
@@ -386,7 +509,8 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
             var uri = new Uri(ProxmoxConnection.BaseAddressOf(client.Entrees.ActiveUrl), flux.Cible);
             uri = new UriBuilder(uri) { Scheme = uri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws" }.Uri;
             _Logger.LogDebug("Flux {Id} ouvert sur {Datacenter} ({Token})", ordre.Id, ordre.Datacenter, jeton);
-            return new FluxOuvert(ok with { Jeton = jeton.ToString() }, await _Handlers.ConnectWebSocketAsync(connexion, uri, ct));
+            var socket = await _Handlers.ConnectWebSocketAsync(connexion, uri, ct);
+            return new FluxOuvert(ok with { Jeton = jeton.ToString() }, fin is { } limite ? new SocketSigne(socket, limite, _Temps) : socket);
         }
 
         var delai = Delai(flux.DelaiSecondes, _Settings.GetInteger(ProxmoxSettings.CallTimeoutSeconds));
@@ -415,8 +539,21 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         // "shell": only through OuvrirShellAsync (pseudo-terminal), never as a command.
         if (ordre.Corps is not CommandeNoeud corps || corps.Noeud.Length == 0 || Catalogue.Commande(corps) is not { } commande || commande == NodeSshCommand.Shell)
             return (Refus(ordre.Id, CodesVeto.HorsCatalogue, ordre.Datacenter ?? "", chrono), null);
-        if (await _Veto.CommandeAsync(ordre, commande, ct) is { } refus)
+        var nettoyage = CatalogueVm.Nettoyage(ordre) is { } brut && ordre.Datacenter is { } datacenter && _Clients.TryGetValue(datacenter, out var client)
+            ? await SituerAsync(ordre, brut, LectureDe(client), ct)
+            : null;
+        if (await _Veto.CommandeAsync(ordre, commande, ct, nettoyage) is { } refus)
+        {
+            _Crees.Rendre(ordre);
             return (Refus(ordre.Id, refus.Code, refus.Cible, chrono), null);
+        }
+
+        // A command that modifies is never the first contact with a node: a reading keeps its host key first.
+        if (cible.ExpectedHostKey is null && NodeSshRules.Modifies(commande))
+        {
+            _Crees.Rendre(ordre);
+            return (Refus(ordre.Id, CodesTunnel.PremierContact, corps.Noeud, chrono), null);
+        }
 
         var sortie = await _Ssh.ExecuteAsync(cible, Catalogue.Ligne(corps), onLines, ct, cleVm);
         return (Ok(ordre.Id, chrono), sortie);
@@ -518,15 +655,20 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
                 if (commande.Entree is not null || flux is not null)
                 {
                     if (commande.Entree is null || flux is null || Catalogue.Commande(commande) is not { } nature || !Catalogue.PrendEntree(nature)
-                        || await EntreeAsync(flux, commande.Entree, ct) is not { } entree)
+                        || await EntreeAsync(flux, commande.Entree, EntreeMax(nature), ct) is not { } entree)
                         return Refus(ordre.Id, CodesVeto.HorsCatalogue, datacenter, chrono);
                     cibleSsh = cibleSsh with { Input = entree };
                 }
 
+                // Only the end goes back to the core: the lines before it are dropped as they come, an endless output never fills the memory.
                 var lignes = new List<string>();
+                var total = 0L;
                 var (resultat, sortie) = await CommandeAsync(ordre, cibleSsh, recues =>
                 {
                     lignes.AddRange(recues);
+                    total += recues.Sum(l => (long)l.Length + 1);
+                    if (total > 4L * SortiesGestes.MaxCaracteres)
+                        total = SortiesGestes.Alleger(lignes);
                     return Task.CompletedTask;
                 }, chrono, ct, ssh.Cle);
                 return sortie is null ? resultat : resultat with { Donnees = SortiesGestes.Commande(sortie, lignes) };
@@ -546,13 +688,13 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
         }
     }
 
-    /// <summary>Maximum size of a standard input received through the tunnel (a node configuration file, a password).</summary>
-    internal const int EntreeMaxOctets = 256 * 1024;
+    /// <summary>Maximum size in bytes of a standard input received through the tunnel: a node configuration file, a password; more for the maintenance script.</summary>
+    internal static int EntreeMax(NodeSshCommand commande) => commande == NodeSshCommand.SelfUpdate ? 1024 * 1024 : 256 * 1024;
 
     /// <summary>Input read on its channel: the signed length must be the one received, otherwise null (nothing is executed).</summary>
-    internal static async Task<string?> EntreeAsync(Func<HttpContent> flux, ContenuEnvoye annonce, CancellationToken ct)
+    internal static async Task<string?> EntreeAsync(Func<HttpContent> flux, ContenuEnvoye annonce, int max, CancellationToken ct)
     {
-        if (annonce.Longueur is not { } attendue || attendue is < 0 or > EntreeMaxOctets)
+        if (annonce.Longueur is not { } attendue || attendue < 0 || attendue > max)
             return null;
         using var contenu = flux();
         await using var lecture = await contenu.ReadAsStreamAsync(ct);
@@ -672,13 +814,25 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     }
 
     /// <summary>
+    ///     Reads of a datacenter on a connection of their own, to be disposed (<c>Connexion</c>): a new firewall rule lets the connections already
+    ///     open go on, only a new one proves that the access still works.
+    /// </summary>
+    internal (IProxmoxTransport Lecture, EntryFailover Entrees, IDisposable Connexion) OuvrirNeuf(ProxmoxConnection saisie)
+    {
+        var (connexion, _) = AvecMembres(saisie);
+        var http = new HttpClient(_Handlers.Create(connexion), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        var entrees = NouvellesEntrees(connexion);
+        return (new TransportLecture(new HttpProxmoxTransport(connexion, http, entrees, RefusEcriture, _Logger, AppelLent)), entrees, http);
+    }
+
+    /// <summary>
     ///     Accounts of a datacenter with the provisioning token (<paramref name="jeton" />: identifier and secret), on the datacenter's HTTP
     ///     client. The token is only used for the paths of <see cref="ProvisionnementPaths" />; the connection retained for
     ///     signed writes remains the datacenter's one, never this one.
     /// </summary>
     internal IProxmoxAccess OuvrirProvisionnement(ProxmoxConnection connexion, (string Id, string Secret) jeton, TimeSpan delai)
     {
-        var client = Client(connexion);
+        var client = ClientProvisionnement(connexion);
         var provisionnement = connexion with { TokenId = jeton.Id, TokenSecret = jeton.Secret };
         var http = new HttpProxmoxTransport(provisionnement, client.Http, client.Entrees,
             (ecriture, _) => ProvisionnementPaths.Autorise(ecriture.Method, ecriture.Path, ecriture.Form)
@@ -693,13 +847,26 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     /// </summary>
     internal IPbsIdentityAccess OuvrirProvisionnementPbs(ProxmoxConnection connexion, string secret, TimeSpan delai)
     {
-        var client = Client(connexion);
+        var client = ClientProvisionnement(connexion);
         var provisionnement = connexion with { TokenId = PbsIdentityRules.ProvisioningTokenId, TokenSecret = secret };
         var http = new HttpProxmoxTransport(provisionnement, client.Http, client.Entrees,
             (ecriture, _) => PbsProvisionnementPaths.Autorise(ecriture.Method, ecriture.Path, ecriture.Form)
                 ? Task.CompletedTask
                 : throw new InvalidOperationException("Le jeton de création PBS n'a pas ce droit."), _Logger, AppelLent);
         return new PbsIdentityAccess(new TransportProvisionnementPbs(http), delai);
+    }
+
+    /// <summary>
+    ///     Client of a pass over the accounts. Its token was typed, or kept, for the addresses of <paramref name="connexion" />: refused if the datacenter is
+    ///     now reached at another one (record read before the change).
+    /// </summary>
+    private ClientDatacenter ClientProvisionnement(ProxmoxConnection connexion)
+    {
+        var client = Client(connexion);
+        return AdressesJetons.Contenues(client.Connexion.EnteredUrls, connexion.EnteredUrls)
+               && (_Coffre is null || AdressesJetons.Permises(_Coffre, connexion.DatacenterId, connexion.EnteredUrls))
+            ? client
+            : throw new InvalidOperationException("Adresse du datacenter changée : passage à relancer.");
     }
 
     /// <summary>
@@ -813,6 +980,7 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
             if (_Clients.TryGetValue(connexion.DatacenterId, out client) && Sert(client, cle, saisie))
                 return client;
 
+            LierJetons(saisie);
             // The old client (stale configuration) is not released here: a request may still be using it. The garbage
             // collector will do it; its connections expire with PooledConnectionLifetime. No base address nor own timeout: each
             // request targets the chosen entry URL, with the timeout of its call.
@@ -820,6 +988,26 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
                 new HttpClient(_Handlers.Create(connexion), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan }, NouvellesEntrees(connexion));
             _Clients[connexion.DatacenterId] = client;
             return client;
+        }
+    }
+
+    /// <summary>
+    ///     Before the first request to these addresses: the tokens of the people made for others are erased. In the core, a mark then refuses the writes
+    ///     until the creation token is typed again; on a VM, its administrator changes the address and types the token there.
+    /// </summary>
+    private void LierJetons(ProxmoxConnection saisie)
+    {
+        if (_Coffre is null)
+            return;
+        try
+        {
+            if (AdressesJetons.Lier(_Coffre, saisie.DatacenterId, saisie.EnteredUrls, Ticks(saisie.CacheKey) ?? 0, marquer: _Cibles is null))
+                _Logger.LogWarning("Proxmox {Datacenter} : adresse changée, jetons des personnes et jeton de création effacés", saisie.DatacenterName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Not erased, but the note still names the former addresses: these tokens do not leave for the new ones.
+            _Logger.LogError(ex, "Proxmox {Datacenter} : adresses des jetons non notées dans le coffre", saisie.DatacenterName);
         }
     }
 
@@ -856,18 +1044,21 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     /// </summary>
     private (ProxmoxConnection Connexion, string Cle) AvecMembres(ProxmoxConnection connexion)
     {
-        var (membres, empreintes) = _Membres.Get(connexion.DatacenterId);
+        var (membres, empreintes) = _Membres.Get(connexion.DatacenterId, connexion.EnteredUrls);
         if (membres.Count == 0 || connexion.Kind != EndpointKind.Pve)
             return (connexion, connexion.CacheKey);
         var portes = EntryDoorRules.MemberUrls(connexion.ApiUrl, connexion.EntryUrls, membres, !string.IsNullOrWhiteSpace(connexion.TlsCaCertificate),
-            !string.IsNullOrEmpty(connexion.TlsFingerprint), connexion.VerifyTls, empreintes);
+            !string.IsNullOrEmpty(connexion.TlsFingerprint), empreintes);
         if (portes.Count == 0)
             return (connexion, connexion.CacheKey);
         // Only the fingerprints of members added automatically: the main door and the typed URLs keep the pinned fingerprint.
         var hotes = portes.Select(p => EntryDoorRules.BareHost(EntryDoorRules.HostOf(p) ?? "")).ToHashSet(StringComparer.Ordinal);
         var utiles = empreintes.Where(e => hotes.Contains(e.Key)).ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal);
         var cle = string.Join('|', [connexion.CacheKey, .. portes, .. utiles.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => e.Key + "=" + e.Value)]);
-        return (connexion with { FallbackUrls = [.. connexion.FallbackUrls, .. portes], MemberFingerprints = utiles }, cle);
+        return (connexion with
+        {
+            EnteredUrls = connexion.EnteredUrls, FallbackUrls = [.. connexion.FallbackUrls, .. portes], MemberFingerprints = utiles
+        }, cle);
     }
 
     /// <summary>
@@ -876,12 +1067,12 @@ internal sealed class ConnecteurLocal : IConnecteurZone, IDisposable
     /// </summary>
     private void Observer(ProxmoxConnection connexion, string chemin, JsonElement reponse)
     {
-        if (_Membres.Observe(connexion.DatacenterId, chemin, reponse))
+        if (_Membres.Observe(connexion.DatacenterId, connexion.EnteredUrls, chemin, reponse))
             _Logger.LogInformation("Proxmox {Datacenter} : membres du cluster appris ({Chemin}) : portes d'entrée de secours mises à jour",
                 connexion.DatacenterName, chemin);
         if (string.IsNullOrEmpty(connexion.TlsFingerprint) || chemin.Trim('/') != "cluster/status")
             return;
-        var noms = _Membres.FingerprintsToLearn(connexion.DatacenterId, _Temps.GetUtcNow(),
+        var noms = _Membres.FingerprintsToLearn(connexion.DatacenterId, connexion.EnteredUrls, _Temps.GetUtcNow(),
             TimeSpan.FromSeconds(Math.Max(1, _Settings.GetInteger(ProxmoxSettings.EntryCooldownSeconds))));
         if (noms.Count == 0 || !_Clients.TryGetValue(connexion.DatacenterId, out var client))
             return;

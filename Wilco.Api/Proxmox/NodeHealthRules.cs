@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Entities.Models;
+using Entities.Services;
 using Entities.Settings;
 
 namespace Wilco.Api.Proxmox;
@@ -28,7 +29,7 @@ internal sealed record PveReplicationJob
     [JsonPropertyName("fail_count")]
     public int? FailCount { get; init; }
 
-    public string? Error { get; init; }
+    public string? Error { get; init => field = ErrorText.Short(value); }
 
     /// <summary>Maximum rate in MB/s (configuration).</summary>
     public double? Rate { get; init; }
@@ -40,6 +41,9 @@ internal sealed record PveReplicationJob
 
     /// <summary>Duration of the last run, in seconds.</summary>
     public double? Duration { get; init; }
+
+    /// <summary>Process of the run in progress; absent: none.</summary>
+    public int? Pid { get; init; }
 
     /// <summary>Removal requested ("local" or "full"): the job disappears at the next run.</summary>
     [JsonPropertyName("remove_job")]
@@ -197,14 +201,15 @@ internal sealed record DiskHealthThresholds(int WearoutWarning, int WearoutCriti
 /// </summary>
 internal static class NodeHealthRules
 {
-    /// <summary>Failed replications (consecutive failures or error), and active replications that are late (last sync too old).</summary>
+    /// <summary>Failed replications (consecutive failures or error), and active replications that are late (last sync too old); a job marked
+    /// for removal no longer has to sync.</summary>
     public static (IReadOnlyList<PveReplicationJob> Failed, IReadOnlyList<PveReplicationJob> Late) Replication(IEnumerable<PveReplicationJob> jobs,
         DateTimeOffset now, int lateHours)
     {
         var active = jobs.Where(j => j.Disabled != 1).ToList();
         var failed = active.Where(j => j.FailCount > 0 || !string.IsNullOrWhiteSpace(j.Error)).ToList();
         var cutoff = now.AddHours(-lateHours).ToUnixTimeSeconds();
-        var late = active.Except(failed).Where(j => j.LastSync is > 0 && j.LastSync < cutoff).ToList();
+        var late = active.Except(failed).Where(j => string.IsNullOrEmpty(j.RemoveJob) && j.LastSync is > 0 && j.LastSync < cutoff).ToList();
         return (failed, late);
     }
 

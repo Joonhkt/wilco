@@ -11,9 +11,9 @@ namespace Entities.Services;
 /// </summary>
 public static partial class InfraMcpRules
 {
-    /// <summary>Named object of an action on a stack or a container of the host VM: "stack web", "container web-db-1".</summary>
-    public static string DockerArmingName(DockerTargetKind kind, string name) =>
-        ArmingName((kind == DockerTargetKind.Stack ? "stack " : "container ") + (name ?? "").Trim());
+    /// <summary>Named object of an action on a stack or a container of the host VM: "stack web", "container web-db-1", "stack web + folder".</summary>
+    public static string DockerArmingName(DockerTargetKind kind, string name, bool withFolder = false) =>
+        ArmingName((kind == DockerTargetKind.Stack ? "stack " : "container ") + (name ?? "").Trim() + (withFolder ? " + folder" : ""));
 
     /// <summary>Named object of a bulk action: the action and the sorted containers ("stop a b c"); an approval only holds for those.</summary>
     public static string DockerBulkArmingName(DockerAction action, IEnumerable<string> names) =>
@@ -64,5 +64,27 @@ public static partial class InfraMcpRules
             TlsFingerprint = tlsFingerprint is null ? current.TlsFingerprint : TextRules.NullIfBlank(tlsFingerprint),
             Protection = protection ?? current.Protection, FallbackUrls = current.FallbackUrls, TlsCaCertificate = current.TlsCaCertificate
         };
+    }
+
+    /// <summary>
+    ///     What an edit changes in the connection of a datacenter or a PBS, named in the approval ("Paris : apiUrl https://… · tokenSecret"); null if the
+    ///     connection stays the same. A new secret is said, never shown.
+    /// </summary>
+    public static string? ConnectionChange(DatacenterDto current, DatacenterUpsertRequest wanted)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(wanted);
+        List<string> changes = [];
+        if (wanted.ApiUrl.TrimEnd('/') != current.ApiUrl.TrimEnd('/'))
+            changes.Add($"apiUrl {wanted.ApiUrl}");
+        if (wanted.TokenId != current.TokenId)
+            changes.Add($"apiAccount {wanted.TokenId}");
+        if (!string.IsNullOrWhiteSpace(wanted.TokenSecret))
+            changes.Add("tokenSecret");
+        if (wanted.VerifyTls != current.VerifyTls)
+            changes.Add($"verifyTls {(wanted.VerifyTls ? "true" : "false")}");
+        if (!string.Equals(wanted.TlsFingerprint ?? "", current.TlsFingerprint ?? "", StringComparison.OrdinalIgnoreCase))
+            changes.Add($"tlsFingerprint {(string.IsNullOrEmpty(wanted.TlsFingerprint) ? "-" : wanted.TlsFingerprint)}");
+        return changes.Count == 0 ? null : ArmingName($"{current.Name} : {string.Join(" · ", changes)}");
     }
 }

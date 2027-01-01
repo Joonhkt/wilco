@@ -1,6 +1,9 @@
+using Entities.Models;
 using Entities.Services;
 using Microsoft.JSInterop;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using static Entities.Localization.Text;
 
 namespace Wilco.Services;
 
@@ -23,6 +26,16 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
 {
     private IJSObjectReference? _Module;
     private DotNetObjectReference<VncConsoleSession>? _Self;
+
+    // Each opening and each closing takes a number: a marker that arrives for an opening left since is that of a session to cut.
+    private readonly RequestSequence _Openings = new();
+    private int _Connecting;
+    private bool _Disposed;
+
+    // "Paste": the latest click counts; nothing else is typed while a text is on its way.
+    private readonly RequestSequence _Pastes = new();
+    private bool _Typing;
+    private ConsoleKeyboard? _Keyboard;
 
     public ConsoleState State { get; private set; }
 
@@ -62,20 +75,54 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
 
     /// <summary>
     ///     Plugs the screen into the session opened by the API. <paramref name="render" /> is called once the "connecting" state is set,
-    ///     before the connection: the screen must be visible for noVNC.
+    ///     before the connection: the screen must be visible for noVNC. <paramref name="keyboard" />: what "Paste" types on.
     /// </summary>
-    public async Task ConnectAsync(ElementReference screen, string sessionId, string password, Action render)
+    public async Task ConnectAsync(ElementReference screen, string sessionId, string password, Action render, ConsoleKeyboard? keyboard = null)
     {
+        var opening = _Openings.Next();
         await LoadAsync();
+        // Left during the loading of the scripts: nothing is opened.
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Self ??= DotNetObjectReference.Create(this);
         State = ConsoleState.Connecting;
         render();
-        Handle = await _Module!.InvokeAsync<int>("connect", screen, sessionId, password, _Self, Handle);
+        var module = _Module!;
+        _Connecting++;
+        try
+        {
+            var handle = await module.InvokeAsync<int>("connect", screen, sessionId, password, _Self, Handle);
+            if (_Openings.IsCurrent(opening))
+                (Handle, _Keyboard) = (handle, keyboard);
+            else
+                await module.TryVoidAsync("disconnect", handle);
+        }
+        finally
+        {
+            _Connecting--;
+            if (_Disposed && _Connecting == 0)
+                await ReleaseAsync(module);
+        }
+    }
+
+    private static async Task ReleaseAsync(IJSObjectReference module)
+    {
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+            // Circuit closed: the browser has already released it.
+        }
     }
 
     [JSInvokable]
     public Task OnConsoleStatus(string status, string detail) => dispatch(() =>
     {
+        // Session over: a paste still waiting for the browser is given up.
+        if (status is not ("connected" or "name"))
+            _Pastes.Next();
         switch (status)
         {
             case "connected":
@@ -111,20 +158,103 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
             await _Module.TryVoidAsync("ctrlAltFn", Handle, n);
     }
 
-    /// <summary>
-    ///     "Type": the clipboard text is sent as keystrokes into the screen, without Enter at the end. False: clipboard empty or
-    ///     unreadable (browser refusal, application over HTTP).
-    /// </summary>
-    public async Task<bool> TypeClipboardAsync()
+    /// <summary>What "Paste" does, with the keyboard it types for: known before the click.</summary>
+    public string PasteHint => _Keyboard?.Layout is { } layout
+        ? T("Coller dans la VM le dernier texte copié (sans Entrée), pour un clavier {0}", layout)
+        : T("Coller dans la VM le dernier texte copié (sans Entrée)");
+
+    /// <summary>Clipboard given by the script: "text", "waiting" (the browser is still asking), "refused", "empty" or "long".</summary>
+    internal sealed record ClipboardReading(string State, string? Text = null)
     {
-        if (_Module is null)
-            return false;
-        var keys = ConsoleTypingRules.Keysyms(await _Module.InvokeAsync<string?>("readClipboard"));
-        if (keys.Count == 0)
-            return false;
-        await _Module.InvokeVoidAsync("typeKeys", Handle, keys);
-        return true;
+        /// <summary>The text may be a password: never shown.</summary>
+        public override string ToString() => $"{nameof(ClipboardReading)} {{ State = {State} }}";
     }
+
+    /// <summary>
+    ///     "Paste": the last copied text is pressed key by key into the screen, without Enter at the end. The browser is still asking: the
+    ///     person is told to click its own button; it refuses (or cannot, application over HTTP): Ctrl+V, which needs no permission. All or
+    ///     nothing: a character without a key on the keyboard of the VM, and nothing is typed. The messages never repeat the text.
+    /// </summary>
+    internal async Task TypeClipboardAsync(IToastService toasts, MouseEventArgs click)
+    {
+        // Second click of a double click: the text would be typed twice.
+        if (_Module is null || _Typing || click.Detail > 1)
+            return;
+        try
+        {
+            await PasteAsync(_Module, toasts);
+        }
+        catch (Exception ex) when (SafeJs.Ignorable(ex))
+        {
+            // Console closed on the way: nothing more to type, nor to say.
+        }
+    }
+
+    private async Task PasteAsync(IJSObjectReference module, IToastService toasts)
+    {
+        // Another click, or another session, replaces this wait: a text is typed once, and in the screen it was asked for.
+        var (turn, handle, keyboard) = (_Pastes.Next(), Handle, _Keyboard);
+        var read = await module.InvokeAsync<ClipboardReading>("readClipboard", 1500);
+        if (read.State == "waiting" && _Pastes.IsCurrent(turn))
+        {
+            toasts.ShowInfo(T("Cliquez sur « Coller », proposé par le navigateur."));
+            read = await module.InvokeAsync<ClipboardReading>("readClipboard", 45000);
+        }
+
+        if (read.State == "refused" && _Pastes.IsCurrent(turn))
+        {
+            toasts.ShowWarning(T("Le navigateur ne donne pas le texte copié : faites Ctrl+V."));
+            read = await module.InvokeAsync<ClipboardReading>("waitPaste", handle);
+        }
+
+        if (!_Pastes.IsCurrent(turn) || handle != Handle)
+            return;
+        if (read.State is "empty" or "long")
+            toasts.ShowWarning(read.State == "empty" ? T("Rien n'a été collé : aucun texte copié.") : T("Rien n'a été collé : texte trop long (4 000 caractères au plus)."));
+        else if (read is { State: "text", Text: { } text })
+            await TypeAsync(module, ConsoleTypingRules.Plan(text, keyboard), handle, keyboard, toasts);
+    }
+
+    private async Task TypeAsync(IJSObjectReference module, ConsoleTypingPlan plan, int handle, ConsoleKeyboard? keyboard, IToastService toasts)
+    {
+        if (Refusal(plan, keyboard) is { } refusal)
+        {
+            toasts.ShowWarning(refusal);
+            await module.InvokeVoidAsync("focus", handle);
+            return;
+        }
+
+        if (plan.Keys.Count == 0)
+        {
+            toasts.ShowWarning(T("Rien n'a été collé : aucun texte copié."));
+            await module.InvokeVoidAsync("focus", handle);
+            return;
+        }
+
+        var done = false;
+        _Typing = true;
+        try
+        {
+            // A long text follows the pace of the VM (60 ms at most per key). False: the session was cut on the way.
+            done = await module.InvokeAsync<bool>("typeKeys", TimeSpan.FromSeconds(30 + plan.Keys.Count * 0.1), handle, plan.Keys);
+            if (done && keyboard?.Layout is { } layout)
+                toasts.ShowSuccess(T("Collé pour un clavier {0}", layout));
+        }
+        finally
+        {
+            _Typing = false;
+            if (!done)
+                toasts.ShowWarning(T("Collage interrompu : une partie du texte a pu être tapée."));
+        }
+    }
+
+    private static string? Refusal(ConsoleTypingPlan plan, ConsoleKeyboard? keyboard) => plan.Refusal switch
+    {
+        ConsoleTypingRefusal.UnreadLayout => T("Rien n'a été collé : le clavier de la VM n'a pas pu être lu."),
+        ConsoleTypingRefusal.UnknownLayout => T("Rien n'a été collé : le clavier {0} n'est pas pris en charge.", keyboard?.Layout),
+        ConsoleTypingRefusal.MissingKeys => T("Rien n'a été collé : pas de touche sûre sur un clavier {0} pour {1}", keyboard?.Layout, string.Join(' ', plan.Missing)),
+        _ => null
+    };
 
     /// <summary>"Capture": the screen as PNG, downloaded as <paramref name="fileName" />. False: nothing to capture.</summary>
     public async Task<bool> CaptureAsync(string fileName) =>
@@ -139,6 +269,8 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
     /// <summary>"Disconnect": intended close.</summary>
     public async Task DisconnectAsync()
     {
+        _Openings.Next();
+        _Pastes.Next();
         Leaving = true;
         if (_Module is not null)
             await _Module.TryVoidAsync("disconnect", Handle);
@@ -148,6 +280,8 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
     /// <summary>Attempt abandoned (automatic console: another mode takes over): session cut silently, the screen is free.</summary>
     public async Task AbandonAsync()
     {
+        _Openings.Next();
+        _Pastes.Next();
         Leaving = true;
         if (_Module is not null)
             await _Module.TryVoidAsync("disconnect", Handle);
@@ -156,13 +290,17 @@ public sealed class VncConsoleSession(IJSRuntime js, Func<Action, Task> dispatch
 
     public async ValueTask DisposeAsync()
     {
-        Leaving = true;
+        _Openings.Next();
+        _Pastes.Next();
+        (_Disposed, Leaving) = (true, true);
         try
         {
             if (_Module is not null)
             {
                 await _Module.InvokeVoidAsync("disconnect", Handle);
-                await _Module.DisposeAsync();
+                // Connection still being opened: it cuts its session first, then releases the script (ConnectAsync).
+                if (_Connecting == 0)
+                    await _Module.DisposeAsync();
             }
         }
         catch (Exception ex) when (SafeJs.Ignorable(ex))

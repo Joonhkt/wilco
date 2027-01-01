@@ -1,4 +1,5 @@
 using System.Globalization;
+using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -30,7 +31,8 @@ internal sealed class DatacenterActionsService(
     IServicesDetectionService services,
     IDatacenterService datacenters,
     ITokenRightsService rights,
-    IAuditService audit) : IDatacenterActionsService
+    IAuditService audit,
+    IProxmoxClientFactory clients) : IDatacenterActionsService
 {
     public async Task<IReadOnlyList<int>> UncoveredAsync(DatacenterRecord datacenter, IReadOnlyList<GuestSummary> guests, CancellationToken ct)
     {
@@ -49,7 +51,15 @@ internal sealed class DatacenterActionsService(
             case ActionStepKind.BackupJobsCleanup:
                 var existing = (await inventory.GetGuestsAsync(datacenter, ct)).Select(g => g.VmId).ToHashSet();
                 var changed = false;
-                foreach (var job in (await JobsAsync(id, ct)).Jobs)
+                var backupJobs = (await JobsAsync(id, ct)).Jobs;
+                // A VM that the token no longer sees is missing from the inventory too: only a number that is free in the cluster leaves the jobs.
+                foreach (var vmId in backupJobs.SelectMany(j => j.VmIds.Concat(j.Excluded)).Distinct().Where(v => !existing.Contains(v)).ToList())
+                {
+                    if (!await VmIds.IsFreeAsync(clients.CreateReader(datacenter), vmId, ct))
+                        existing.Add(vmId);
+                }
+
+                foreach (var job in backupJobs)
                 {
                     if (BackupCoverageRules.Cleaned(job, existing) is not { } kept)
                         continue;
@@ -71,10 +81,13 @@ internal sealed class DatacenterActionsService(
                 }, user, ct);
                 return true;
             case ActionStepKind.ReportSend:
-                return await AuditedAsync(datacenter, user, AuditActions.ReportMailSend, () => reports.SendNowAsync(user, ct));
+                return await AuditedAsync(datacenter, user, AuditActions.ReportMailSend, async () => await reports.SendNowAsync(user, ct));
             case ActionStepKind.VulnerabilityScan:
                 return await AuditedAsync(datacenter, user, AuditActions.VulnerabilityScan, async () =>
-                    (await vulnerabilities.StartAsync(user, ct, id)).ToString());
+                {
+                    var started = await vulnerabilities.StartAsync(user, ct, id);
+                    return AuditDetail.Of(nameof(Messages.AuditText_VulnerabilityScan), started.Count, started.JobId);
+                });
             case ActionStepKind.ServicesDetect:
                 // Audited by the detection itself (9779).
                 await services.StartAsync(user, ct);
@@ -111,13 +124,13 @@ internal sealed class DatacenterActionsService(
     }
 
     /// <summary>Action audited on success and on failure, under its code (the targeted datacenter in the detail).</summary>
-    private async Task<bool> AuditedAsync(DatacenterRecord datacenter, AppUser user, string action, Func<Task<string>> run)
+    private async Task<bool> AuditedAsync(DatacenterRecord datacenter, AppUser user, string action, Func<Task<AuditDetail>> run)
     {
         try
         {
             var detail = await run();
             await audit.LogAsync(user, action, AuditEntityTypes.Datacenter, datacenter.Id,
-                new AuditContext { EntityName = datacenter.Name, Datacenter = datacenter, Details = detail });
+                new AuditContext { EntityName = datacenter.Name, Datacenter = datacenter, Detail = detail });
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

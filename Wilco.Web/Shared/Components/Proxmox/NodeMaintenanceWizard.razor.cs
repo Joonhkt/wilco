@@ -1,4 +1,5 @@
 using System.Globalization;
+using Entities.Constants;
 using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
@@ -89,17 +90,14 @@ public sealed partial class NodeMaintenanceWizard
     /// <summary>VMs whose local CD is removed before migration ("Remove the CD then migrate").</summary>
     private readonly List<int> _EjectCdVmIds = [];
 
+    /// <summary>VMs whose blocking snapshots are deleted before their migration, chosen one by one.</summary>
+    private readonly List<int> _DeleteSnapshotVmIds = [];
+
     /// <summary>"Update only" chosen: the request goes in place (no evacuation, no restart).</summary>
     private bool _InPlace;
 
     /// <summary>Running VMs left powered on on the node (partial maintenance).</summary>
     private readonly List<int> _RunningStayVmIds = [];
-
-    /// <summary>
-    ///     "Leave: blocks the maintenance" chosen for a VM that is offered the choice: the card then says "blocks", no longer the question.
-    ///     Only in the wizard: nothing chosen or "blocks", the request is the same (the launch is refused).
-    /// </summary>
-    private readonly HashSet<int> _BlockChosenVmIds = [];
 
     /// <summary>Evacuated VMs that "Bring back" does not bring back.</summary>
     private readonly List<int> _ReturnStayVmIds = [];
@@ -230,6 +228,7 @@ public sealed partial class NodeMaintenanceWizard
             return;
         _LoadedKey = key;
         _BackToChoice = false;
+        _PreviewError = null;
         _Operations = Preset is { } preset && preset != MaintenanceOperations.None ? preset : MaintenanceOperations.All;
         _Reboot = MaintenancePlanner.RebootModeFor(_Operations, MaintenanceRebootMode.IfRequired);
         _ShutdownVmIds.Clear();
@@ -237,7 +236,6 @@ public sealed partial class NodeMaintenanceWizard
         _FateAll.Clear();
         _DecideOpen = false;
         _RunningStayVmIds.Clear();
-        _BlockChosenVmIds.Clear();
         _ReturnStayVmIds.Clear();
         _StoppedStayVmIds.Clear();
         _MoveAnywayVmIds.Clear();
@@ -249,6 +247,7 @@ public sealed partial class NodeMaintenanceWizard
         // "In place" and CDs to remove: those of the reopened schedule, otherwise reset (other node, other datacenter, other preset).
         (_InPlace, var ejectCd) = MaintenanceWizardStepRules.OpeningInPlaceAndCd(Schedule?.Maintenance);
         _EjectCdVmIds.Clear();
+        _DeleteSnapshotVmIds.Clear();
         _EjectCdVmIds.AddRange(ejectCd);
         // Reopened schedule: its choices as they are; otherwise "Put in maintenance" unticks itself by default without a VM under HA.
         _HaDefaultPending = Schedule?.Maintenance is null;
@@ -262,6 +261,7 @@ public sealed partial class NodeMaintenanceWizard
                 scheduled.NonMigratable, scheduled.DeleteSnapshots, scheduled.Parallelism);
             _LocalParallelism = scheduled.LocalDiskParallelism;
             _ShutdownVmIds.AddRange(scheduled.ShutdownVmIds);
+            _DeleteSnapshotVmIds.AddRange(scheduled.DeleteSnapshotVmIds);
             _RunningStayVmIds.AddRange(scheduled.RunningStayVmIds);
             _ReturnStayVmIds.AddRange(scheduled.ReturnStayVmIds);
             _MoveAnywayVmIds.AddRange(scheduled.MoveAnywayVmIds);
@@ -369,8 +369,14 @@ public sealed partial class NodeMaintenanceWizard
         Parallelism = _Parallelism, LocalDiskParallelism = _LocalParallelism, ShutdownVmIds = [.. _ShutdownVmIds], MoveAnywayVmIds = [.. _MoveAnywayVmIds], StoppedStayVmIds = [.. _StoppedStayVmIds],
         RunningStayVmIds = [.. _RunningStayVmIds], ReturnStayVmIds = [.. _ReturnStayVmIds], ReturnAnywayVmIds = [.. _ReturnAnywayVmIds], ExcludedNodes = [.. _ExcludedNodes],
         ArrivalStorages = new Dictionary<string, string>(_Arrivals, StringComparer.Ordinal),
-        EjectCdVmIds = [.. _EjectCdVmIds], UpdateInPlace = _InPlace,
+        EjectCdVmIds = [.. _EjectCdVmIds], DeleteSnapshotVmIds = [.. _DeleteSnapshotVmIds], UpdateInPlace = _InPlace,
         ManualOperations = MaintenancePlanner.ManualSent(_ManualOperations, _Operations, Effective)
+    };
+
+    /// <summary>Launch or schedule: the snapshots named by the displayed preview go with the request, only these will be deleted.</summary>
+    private MaintenanceRequest LaunchRequest() => Request() with
+    {
+        SnapshotsSeen = MaintenanceSnapshotRules.AnyAsked(_DeleteSnapshots, _DeleteSnapshotVmIds) && _Preview is { } shown ? MaintenanceSnapshotRules.Seen(shown.Guests.Select(g => (g.VmId, g.Snapshots))) : null
     };
 
     /// <summary>Wizard step: prepare (choice), check (preview, refusals), run (ready).</summary>
@@ -394,38 +400,36 @@ public sealed partial class NodeMaintenanceWizard
     /// <summary>Choice for a non-migratable VM, applied to the request lists, preview read again.</summary>
     private async Task ChooseBlockerAsync(int vmId, string choice)
     {
-        MaintenanceBlockerRules.Apply(choice, vmId, _EjectCdVmIds, _MoveAnywayVmIds, _ShutdownVmIds, _RunningStayVmIds);
-        if (choice == MaintenanceBlockerRules.Block)
-            _BlockChosenVmIds.Add(vmId);
-        else
-            _BlockChosenVmIds.Remove(vmId);
+        MaintenanceBlockerRules.Apply(choice, vmId, _EjectCdVmIds, _MoveAnywayVmIds, _ShutdownVmIds, _RunningStayVmIds, _DeleteSnapshotVmIds);
         _Halted = false;
         await LoadAsync();
     }
 
     /// <summary>
     ///     The verb alone, its explanation (written under the button), icon, tone and state of a choice for a non-migratable VM (Move, Shut down and Leave only).
-    ///     "Remove the CD" is a "Move" (CD removed, the VM leaves); "Leave" running or
-    ///     blocking "Leave" are told apart by their explanation, icon and tone.
+    ///     "Remove the CD" is a "Move" (CD removed, the VM leaves); the deletion of the snapshots is always said: under the button, or once above when several VMs are held by theirs.
     /// </summary>
     private static (string Label, string Hint, string Icon, ActionTone Tone, bool On) BlockerChoice(MaintenanceGuestDto guest, string choice,
         MaintenanceBlockerOutcome outcome) => choice switch
     {
         MaintenanceBlockerRules.Eject => (T("Déplacer"), T("le CD retiré, puis migrée"), "bi-arrow-left-right", ActionTone.Violet, outcome == MaintenanceBlockerOutcome.EjectThenMigrate),
+        MaintenanceBlockerRules.DeleteSnapshots => (T("Déplacer"), SnapshotsHint(guest), "bi-arrow-left-right", ActionTone.Violet,
+            outcome == MaintenanceBlockerOutcome.DeleteSnapshotsThenMigrate),
         MaintenanceStuckRules.Move => (T("Déplacer"), T("vers {0}, même si la réserve est dépassée", guest.ForceTarget ?? ""), "bi-arrow-left-right", ActionTone.Violet,
             outcome == MaintenanceBlockerOutcome.MovedAnyway),
         MaintenanceStuckRules.Shutdown => (T("Éteindre"), T("pendant la maintenance, rallumée au retour"), "bi-power", ActionTone.Red, outcome == MaintenanceBlockerOutcome.ShutDown),
-        MaintenanceStuckRules.Ignore => (T("Laisser"), T("allumée sur le nœud, la maintenance continue sans elle"), "bi-skip-end-fill", ActionTone.Grey,
-            outcome == MaintenanceBlockerOutcome.StaysRunning),
-        _ => (T("Laisser"), T("sur le nœud : la maintenance ne part pas"), "bi-slash-circle", ActionTone.Grey, outcome == MaintenanceBlockerOutcome.Blocks)
+        _ => (T("Laisser"), T("allumée sur le nœud, la maintenance continue sans elle"), "bi-skip-end-fill", ActionTone.Grey,
+            outcome == MaintenanceBlockerOutcome.StaysRunning)
     };
+
+    private static string SnapshotsHint(MaintenanceGuestDto guest) => guest.Snapshots.Count == 1 ? T("supprime le snapshot") : T("supprime les snapshots");
 
     /// <summary>"3 choices made: a off · 23 HA VMs: tried, otherwise HA · stopped VMs left": the green line of "Nothing to decide".</summary>
     private string DecisionSummary(IReadOnlyList<MaintenanceGuestDto> blocked, IReadOnlyList<MaintenanceGuestDto> haRisk, IReadOnlyList<MaintenanceGuestDto> stopped)
     {
         var shutsAll = _NonMigratable == MaintenanceNonMigratable.Shutdown;
         var parts = blocked.Take(3)
-            .Select(g => $"{g.Name}{T(" : ")}{MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerRules.Outcome(g, shutsAll, _BlockChosenVmIds.Contains(g.VmId), NodeGoesDown))}").ToList();
+            .Select(g => $"{g.Name}{T(" : ")}{MaintenanceBlockerRules.OutcomeText(MaintenanceBlockerRules.Outcome(g, shutsAll, NodeGoesDown))}").ToList();
         if (blocked.Count > 3)
             parts.Add(blocked.Count == 4 ? T("+ 1 autre VM") : T("+ {0} autres VM", blocked.Count - 3));
         if (haRisk.Count > 0)
@@ -481,7 +485,7 @@ public sealed partial class NodeMaintenanceWizard
         MaintenanceFate.Migrated => guest.Target is null ? "—" : $"→ {guest.Target}",
         MaintenanceFate.Retried => guest is { Tried: true, ForceTarget: { } target } ? T("tentée → {0}", target) : T("tentée au moment voulu"),
         MaintenanceFate.ShutDown => T("éteinte"),
-        _ => guest.Status == "running" && MaintenanceBlockerRules.Outcome(guest, false, _BlockChosenVmIds.Contains(guest.VmId), NodeGoesDown) == MaintenanceBlockerOutcome.Asked ? T("à choisir")
+        _ => guest.Status == "running" && MaintenanceBlockerRules.Outcome(guest, false, NodeGoesDown) == MaintenanceBlockerOutcome.Asked ? T("à choisir")
             : guest.StayChosen ? T("reste allumée")
             : T("reste")
     };
@@ -812,8 +816,8 @@ public sealed partial class NodeMaintenanceWizard
         if (!preview.Operations.HasFlag(MaintenanceOperations.Evacuate))
             return 0;
         var shutsAll = _NonMigratable == MaintenanceNonMigratable.Shutdown;
-        var blockedVms = preview.Guests.Where(g => g is { Status: "running", HaMoved: false } && (g.Blocker != MaintenanceBlocker.None || g.EjectCd)).ToList();
-        return blockedVms.Count(g => MaintenanceFateRules.Pending(MaintenanceBlockerRules.Outcome(g, shutsAll, _BlockChosenVmIds.Contains(g.VmId), NodeGoesDown), _BlockChosenVmIds.Contains(g.VmId)))
+        var blockedVms = preview.Guests.Where(MaintenanceBlockerRules.Asks).ToList();
+        return blockedVms.Count(g => MaintenanceFateRules.Pending(MaintenanceBlockerRules.Outcome(g, shutsAll, NodeGoesDown)))
                + (preview.ShutdownSuggestion.Count > 0 ? 1 : 0);
     }
 
@@ -956,13 +960,14 @@ public sealed partial class NodeMaintenanceWizard
         _PlanLoading = false;
         _ClusterLoading = false;
         _ClusterError = response.Success ? null : response.Error;
+        _PreviewError = response.Success ? null : response.Error?.Message ?? T("Lecture impossible");
         if (response.Data is { } preview)
         {
             _Cluster = preview;
             _MigrationPlan = preview.Plan;
             _PlanError = null;
             // Order or choices changed: the preview's plan (suggested order, default choices) is redone with them.
-            if (_ClusterOrder is not null || _ClusterShutdown.Count > 0 || _ClusterKeepMoved || _DeleteSnapshots || ByZoneChosen
+            if (_ClusterOrder is not null || _ClusterShutdown.Count > 0 || _ClusterKeepMoved || MaintenanceSnapshotRules.AnyAsked(_DeleteSnapshots, _DeleteSnapshotVmIds) || ByZoneChosen
                 || _ClusterNonMigratable != MaintenanceNonMigratable.Cancel || _ClusterLocalDisks.Count > 0 || _ClusterLocalDiskStorages.Count > 0 || _ClusterStoppedStay.Count > 0)
                 await RecalculatePlanAsync();
         }
@@ -988,7 +993,7 @@ public sealed partial class NodeMaintenanceWizard
     /// <summary>Cluster update or restart: the launch window (same model as for a node), started right away.</summary>
     private async Task StartClusterAsync()
     {
-        if (_Cluster is not { } preview || Datacenter is null || _ClusterLaunch is null)
+        if (_Cluster is not { } preview || Datacenter is null || _ClusterLaunch is null || _PreviewError is not null)
             return;
         var action = _ClusterAction;
         var todo = preview.Nodes.Count(n => ClusterMaintenanceActions.ToDo(action, n));
@@ -1007,21 +1012,25 @@ public sealed partial class NodeMaintenanceWizard
     }
 
     /// <summary>
-    ///     Launch: "Zone by zone", the displayed groups go with the request; if the verdict differs at launch, nothing is started, the
-    ///     window states the new one and the displayed plan is redone.
+    ///     Launch: what the displayed plan says goes with the request ("Zone by zone": its groups; VMs on local disk; snapshots to delete); if it
+    ///     differs at launch, nothing is started, the window says why and the displayed plan is redone.
     /// </summary>
     private async Task<ApiResponse<JobDto>> ClusterCall()
     {
         var byZone = ByZoneChosen;
-        var response = await _Api.StartClusterUpdateAsync(Datacenter!.Id, ClusterRequest() with { ZonesSeen = byZone ? PlanZones : null });
-        if (!response.Success && byZone)
+        var response = await _Api.StartClusterUpdateAsync(Datacenter!.Id, ClusterRequest() with
+        {
+            ZonesSeen = byZone ? PlanZones : null, LocalDisksSeen = _MigrationPlan?.LocalDiskGuests,
+            SnapshotsSeen = MaintenanceSnapshotRules.AnyAsked(_DeleteSnapshots, _DeleteSnapshotVmIds) && _MigrationPlan is { } plan ? MaintenanceSnapshotRules.Seen(plan.Steps.SelectMany(s => s.Guests).Select(g => (g.VmId, g.Snapshots))) : null
+        });
+        if (!response.Success)
             await RecalculatePlanAsync();
         return response;
     }
 
     private ClusterUpdateRequest ClusterRequest() => new()
     {
-        UpdateMode = _ClusterMode, DeleteSnapshots = _DeleteSnapshots, Action = _ClusterAction, Order = _ClusterOrder,
+        UpdateMode = _ClusterMode, DeleteSnapshots = _DeleteSnapshots, DeleteSnapshotVmIds = [.. _DeleteSnapshotVmIds], Action = _ClusterAction, Order = _ClusterOrder,
         NonMigratable = _ClusterNonMigratable, ShutdownVmIds = [.. _ClusterShutdown], KeepMoved = _ClusterKeepMoved, LocalDisks = new Dictionary<int, MaintenanceLocalDisks>(_ClusterLocalDisks),
         LocalDiskStorages = new Dictionary<int, string>(_ClusterLocalDiskStorages), StoppedStayVmIds = [.. _ClusterStoppedStay],
         ArrivalStorages = new Dictionary<string, string>(_ClusterArrivals, StringComparer.Ordinal), ByZone = ByZoneChosen
@@ -1104,8 +1113,11 @@ public sealed partial class NodeMaintenanceWizard
     }
 
     /// <summary>Reason that greys out "Run": that of the preview, or an impossible migration plan.</summary>
-    private string? ClusterBlocked(ClusterUpdatePreviewDto cluster) =>
+    private string? ClusterBlocked(ClusterUpdatePreviewDto cluster) => _PreviewError ??
         MaintenanceWizardStepRules.ClusterBlocked(cluster.Blocked, _PlanError?.Message, _MigrationPlan, ClusterArrivalReason());
+
+    /// <summary>Last preview of the cluster failed: the servers shown are those of the previous action, "Run" stays greyed out until a good reading.</summary>
+    private string? _PreviewError;
 
     /// <summary>Last plan computation failed: the old plan is removed and "Run" greyed out until the next successful computation.</summary>
     private ErrorDetail? _PlanError;
@@ -1153,10 +1165,45 @@ public sealed partial class NodeMaintenanceWizard
         await RecalculatePlanAsync();
     }
 
-    private async Task SetClusterSnapshotsAsync(bool delete)
+    /// <summary>Running VMs of the plan that their snapshots keep on their server, each once, with that server: one question per line.</summary>
+    private IReadOnlyList<(string Node, MaintenanceGuestDto Guest)> SnapshotRows => _MigrationPlan is null
+        ? []
+        : [.. _MigrationPlan.Steps.SelectMany(s => s.Guests.Where(g => g is { Status: GuestStatuses.Running, Snapshots.Count: > 0 }).Select(g => (s.Node, g))).DistinctBy(r => r.g.VmId)];
+
+    /// <summary>VMs on a local disk without a snapshot that holds them: those have their own question, asked once.</summary>
+    private IReadOnlyList<ClusterLocalDiskGuestDto> LocalDiskRows(ClusterPlanDto plan)
     {
-        _DeleteSnapshots = delete;
-        await RecalculatePlanAsync();
+        var held = SnapshotRows.Select(r => r.Guest.VmId).ToHashSet();
+        return [.. plan.LocalDiskGuests.Where(g => !held.Contains(g.VmId))];
+    }
+
+    private Task SetSnapshotsAsync(int vmId, bool delete)
+    {
+        ChooseSnapshots(vmId, delete);
+        return RecalculatePlanAsync();
+    }
+
+    private Task SetAllSnapshotsAsync(IReadOnlyList<(string Node, MaintenanceGuestDto Guest)> held, bool delete)
+    {
+        foreach (var (_, guest) in held)
+            ChooseSnapshots(guest.VmId, delete);
+        return RecalculatePlanAsync();
+    }
+
+    /// <summary>Servers only emptied then filled again: a VM left on its server stays on.</summary>
+    private bool StaysOn => _ClusterAction == ClusterMaintenanceAction.MoveOnly;
+
+    private bool KeepsSnapshots(MaintenanceGuestDto guest) =>
+        !guest.DeleteSnapshots && (guest.ShutdownChosen || (_ClusterLocalDisks.TryGetValue(guest.VmId, out var choice) && choice == MaintenanceLocalDisks.Shutdown));
+
+    /// <summary>Deleted, the VM leaves with its disks; kept, it stays with them on its server, shut down only if that server goes down.</summary>
+    private void ChooseSnapshots(int vmId, bool delete)
+    {
+        _DeleteSnapshotVmIds.Remove(vmId);
+        _ClusterShutdown.Remove(vmId);
+        if (delete)
+            _DeleteSnapshotVmIds.Add(vmId);
+        _ClusterLocalDisks[vmId] = delete ? MaintenanceLocalDisks.Migrate : MaintenanceLocalDisks.Shutdown;
     }
 
     private async Task SetClusterNonMigratableAsync(MaintenanceNonMigratable choice)
@@ -1194,9 +1241,9 @@ public sealed partial class NodeMaintenanceWizard
         await RecalculatePlanAsync();
     }
 
-    private async Task SetAllLocalDisksAsync(ClusterPlanDto plan, MaintenanceLocalDisks choice)
+    private async Task SetAllLocalDisksAsync(IReadOnlyList<ClusterLocalDiskGuestDto> guests, MaintenanceLocalDisks choice)
     {
-        foreach (var guest in plan.LocalDiskGuests)
+        foreach (var guest in guests)
         {
             _ClusterLocalDisks[guest.VmId] = choice;
             _ClusterLocalDiskStorages.Remove(guest.VmId);

@@ -82,6 +82,7 @@ public static class NodeMaintenanceRules
         {
             ExcludedNodes = [.. request.ExcludedNodes.Concat(limit.Excluded.Where(n => n != node)).Distinct(StringComparer.Ordinal)],
             ShutdownVmIds = Seen(request.ShutdownVmIds), MoveAnywayVmIds = Seen(request.MoveAnywayVmIds), EjectCdVmIds = Seen(request.EjectCdVmIds),
+            DeleteSnapshotVmIds = Seen(request.DeleteSnapshotVmIds),
             StoppedStayVmIds = Seen(request.StoppedStayVmIds), RunningStayVmIds = Seen(request.RunningStayVmIds), ReturnStayVmIds = Seen(request.ReturnStayVmIds),
             ReturnAnywayVmIds = Seen(request.ReturnAnywayVmIds), LocalDiskShutdownVmIds = Seen(request.LocalDiskShutdownVmIds),
             LocalDiskMoves = request.LocalDiskMoves.Where(m => !mask.Hides(m.Key)).ToDictionary(m => m.Key, m => m.Value)

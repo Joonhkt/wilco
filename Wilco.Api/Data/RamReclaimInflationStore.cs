@@ -1,3 +1,4 @@
+using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Wilco.Api.Data;
@@ -26,7 +27,7 @@ internal sealed class RamReclaimInflationStore(IDbContextFactory<WilcoDbContext>
             db.RamReclaimInflations.Add(row);
         }
 
-        row.Name = inflation.Name.Length > 128 ? inflation.Name[..128] : inflation.Name;
+        row.Name = TextRules.Cut(inflation.Name, 128);
         row.MemoryMb = inflation.MemoryMb;
         row.JobId = inflation.JobId;
         row.UserEmail = inflation.UserEmail;

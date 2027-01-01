@@ -47,6 +47,88 @@ public sealed class SmtpMailSenderTests
         server.Dispose();
     }
 
+    /// <summary>Server that refuses one recipient and, if asked, never answers QUIT; gives the recipients accepted and whether the message came.</summary>
+    private static async Task<(List<string> Accepted, bool Received)> ServeAsync(TcpListener listener, string refused, bool silentQuit, CancellationToken ct)
+    {
+        using var client = await listener.AcceptTcpClientAsync(ct);
+        using var reader = new StreamReader(client.GetStream());
+        await using var writer = new StreamWriter(client.GetStream()) { NewLine = "\r\n", AutoFlush = true };
+        var (accepted, received) = (new List<string>(), false);
+        await writer.WriteLineAsync("220 test");
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.StartsWith("RCPT", StringComparison.Ordinal) && !line.Contains(refused, StringComparison.Ordinal))
+                accepted.Add(line);
+            if (line == "DATA")
+            {
+                await writer.WriteLineAsync("354 go");
+                while (await reader.ReadLineAsync(ct) is { } text && text != ".")
+                    received = true;
+                await writer.WriteLineAsync("250 ok");
+                continue;
+            }
+
+            if (line == "QUIT" && silentQuit)
+            {
+                // Nothing is answered: the connection stays open until the client leaves.
+                await reader.ReadToEndAsync(ct);
+                break;
+            }
+
+            await writer.WriteLineAsync(line.StartsWith("RCPT", StringComparison.Ordinal) && line.Contains(refused, StringComparison.Ordinal) ? "550 unknown user" : "250 ok");
+            if (line == "QUIT")
+                break;
+        }
+
+        return (accepted, received);
+    }
+
+    [Test]
+    public async Task SendAsync_WhenOneRecipientIsRefused_ShouldStillDeliverToTheOthers()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var served = ServeAsync(listener, "parti@", false, limit.Token);
+
+        await _Sender.SendAsync(Smtp(((IPEndPoint)listener.LocalEndpoint).Port), Mail() with { To = ["parti@example.com", "julie@example.com"] }, limit.Token);
+
+        var (accepted, received) = await served;
+        Assert.Multiple(() =>
+        {
+            Assert.That(accepted, Has.Count.EqualTo(1));
+            Assert.That(received, Is.True);
+        });
+    }
+
+    [Test]
+    public async Task SendAsync_WhenEveryRecipientIsRefused_ShouldFailWithoutSendingTheMessage()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var served = ServeAsync(listener, "@", false, limit.Token);
+
+        var error = await Assert.ThrowsAsync<IntegrationException>(() => _Sender.SendAsync(Smtp(((IPEndPoint)listener.LocalEndpoint).Port), Mail(), limit.Token));
+
+        Assert.That(error!.Message, Does.Contain("julie@example.com"));
+        Assert.That((await served).Received, Is.False);
+    }
+
+    [Test]
+    public async Task SendAsync_WhenTheServerNeverAnswersTheGoodbye_ShouldStillCountAsSent()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var sending = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var served = ServeAsync(listener, "personne@", true, limit.Token);
+
+        await _Sender.SendAsync(Smtp(((IPEndPoint)listener.LocalEndpoint).Port), Mail(), sending.Token);
+
+        Assert.That((await served).Received, Is.True);
+    }
+
     [Test]
     public async Task AllRules()
     {

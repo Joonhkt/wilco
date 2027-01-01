@@ -2,13 +2,15 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
 @inject AccessState _Access
+@inject IToastService _Toasts
 
 @*
     "Full shutdown" of the cluster (power cut) or, after it, "Bringing back up after shutdown" (name distinct from the rolling restart):
     a single window per action. What will be done in three lines (VMs, Ceph, nodes), what prevents acting, then the target and arming at the
     bottom (OperationTargetCard). The window chooses by itself: cluster shut down by wilco, it offers to bring it back up; shutdown
     interrupted
-    or failed, it offers to resume it, to bring back up or to forget the shutdown. Rules: ClusterPowerRules.
+    or failed, it offers to resume it, to bring back up or to forget the shutdown; cluster back without all its VMs, the same three choices.
+    Rules: ClusterPowerRules.
 *@
 <ArmedDialog @ref="_Dialog" CssClass="cpw" Title="@Title" OnClose="OnClosed">
     <ChildContent>
@@ -24,11 +26,18 @@
             }
             else
             {
-                @if (state.Interrupted)
+                @if (Chooses(state))
                 {
-                    <p class="cpw-intro">@T("Arrêt du {0} par {1} : pas allé au bout.", Date(state.StoppedAt!.Value), state.StoppedBy)</p>
+                    @if (state.Remaining)
+                    {
+                        <p class="cpw-intro">@T("Arrêt du {0} : {1} encore à relancer.", Date(state.StoppedAt!.Value), Words.N(state.Guests.Count, T("VM"), T("VM@@pluriel")))</p>
+                    }
+                    else
+                    {
+                        <p class="cpw-intro">@T("Arrêt du {0} par {1} : pas allé au bout.", Date(state.StoppedAt!.Value), state.StoppedBy)</p>
+                    }
                     <div class="cpw-steps" role="radiogroup" aria-label="@T("Que faire ?")">
-                        @foreach (var (choice, icon, label, hint) in _Choices)
+                        @foreach (var (choice, icon, label, hint) in Choices(state))
                         {
                             <label class="cpw-step cpw-option @(_Choice == choice ? "cpw-option-on" : "")">
                                 <input type="radio" class="visually-hidden" name="cpw-choice" checked="@(_Choice == choice)" @onchange="() => Choose(choice)"/>
@@ -120,7 +129,7 @@
     </ChildContent>
     <Footer>
         <button type="button" class="btn @(Chosen == PowerChoice.Start ? ActionTones.ConfirmButton(ActionTone.Green) : ActionTones.ConfirmButton(ActionTone.Red))"
-                disabled="@(_Busy || (!_Ready && (Chosen != PowerChoice.Forget || ForgetWrites)) || _State is null || Refusal(_State) is not null || _Access.IsViewingAs)"
+                disabled="@(_Busy || !CanRun)"
                 @onclick="RunAsync">
             <i class="bi @ActionIcon" aria-hidden="true"></i> @ActionLabel
         </button>
@@ -140,9 +149,12 @@
         Forget
     }
 
-    private static (PowerChoice Choice, string Icon, string Label, string Hint)[] _Choices =>
+    /// <summary>A shutdown that did not complete, or a cluster back without all its VMs: the person chooses.</summary>
+    private static bool Chooses(ClusterPowerDto? state) => state is { Interrupted: true } or { Remaining: true };
+
+    private static (PowerChoice Choice, string Icon, string Label, string Hint)[] Choices(ClusterPowerDto state) =>
     [
-        (PowerChoice.Shutdown, "bi-power", T("Reprendre l'arrêt"), T("arrête ce qui tourne encore, puis éteint les nœuds")),
+        (PowerChoice.Shutdown, "bi-power", ShutdownLabel(state), T("arrête ce qui tourne encore, puis éteint les nœuds")),
         (PowerChoice.Start, "bi-play-circle", T("Remettre en route"), T("quorum attendu, maintenance Ceph terminée, VM relancées")),
         (PowerChoice.Forget, "bi-eraser", T("Oublier l'arrêt"), T("plus rien à relancer ; flags Ceph de l'arrêt retirés, HA réarmée"))
     ];
@@ -151,6 +163,9 @@
 
     /// <summary>Forgetting removes Ceph flags set by the shutdown: a write, hence target and arming.</summary>
     private bool ForgetWrites => Chosen == PowerChoice.Forget && (_State is { CephFlags.Count: > 0 } || _State is { HaDisarmed: true });
+
+    /// <summary>State read, no refusal shown and target ready (nothing to arm for forgetting without a write): the button, checked again at the click.</summary>
+    private bool CanRun => _State is { } state && Refusal(state) is null && (_Ready || (Chosen == PowerChoice.Forget && !ForgetWrites)) && !_Access.IsViewingAs;
     private OperationTargetCard? _TargetCard;
     private ClusterPowerDto? _State;
     private ErrorDetail? _Error;
@@ -158,6 +173,9 @@
     private bool _Open;
     private bool _Ready;
     private bool _Busy;
+
+    /// <summary>Datacenter of the state shown: another one under the open window reads its own.</summary>
+    private string? _ReadFor;
 
     [Parameter, EditorRequired]
     public DatacenterRef Datacenter { get; set; } = null!;
@@ -169,7 +187,7 @@
     /// <summary>Action of the button: chosen for an interrupted shutdown, otherwise imposed by the state.</summary>
     private PowerChoice Chosen => _State switch
     {
-        { Interrupted: true } => _Choice,
+        { Interrupted: true } or { Remaining: true } => _Choice,
         { StoppedAt: not null } => PowerChoice.Start,
         _ => PowerChoice.Shutdown
     };
@@ -192,8 +210,10 @@
     {
         PowerChoice.Start => T("Remettre en route"),
         PowerChoice.Forget => T("Oublier l'arrêt"),
-        _ => _State?.Interrupted == true ? T("Reprendre l'arrêt") : T("Tout arrêter")
+        _ => ShutdownLabel(_State)
     };
+
+    private static string ShutdownLabel(ClusterPowerDto? state) => state?.Interrupted == true ? T("Reprendre l'arrêt") : T("Tout arrêter");
 
     /// <summary>Reason not to act, depending on the action (shutdown, bringing back up; forgetting waits for the end of any operation in progress,
     /// like the API).</summary>
@@ -209,10 +229,19 @@
         : state.EntryKnown ? T("l'un après l'autre, {0} en dernier", last)
         : T("l'un après l'autre, {0} en dernier : nœud de l'API non reconnu", last);
 
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_Open || _ReadFor is null || _ReadFor == Datacenter.Id)
+            return;
+        (_Ready, _Busy, _State, _Error, _Choice) = (false, false, null, null, PowerChoice.Shutdown);
+        await LoadAsync();
+    }
+
     public async Task ShowAsync()
     {
         _Busy = false;
         var ct = _Reads.Renew();
+        _ReadFor = Datacenter.Id;
         (_Open, _Ready, _Busy, _State, _Error, _Choice) = (true, false, false, null, null, PowerChoice.Shutdown);
         StateHasChanged();
         await _Dialog.ShowAsync();
@@ -224,10 +253,13 @@
     private async Task ReadAsync(CancellationToken ct)
     {
         _Error = null;
+        _ReadFor = Datacenter.Id;
         var response = await _Api.GetClusterPowerAsync(Datacenter.Id);
         if (ct.IsCancellationRequested)
             return;
         (_State, _Error) = (response.Data, response.Error);
+        if (_State is { Remaining: true })
+            _Choice = PowerChoice.Start;
         StateHasChanged();
         if (_TargetCard is not null)
             await _TargetCard.ResetAsync();
@@ -240,28 +272,31 @@
         if (_Busy)
             return;
 
-        if (_State is null)
+        if (!CanRun)
             return;
         _Busy = true;
-        if (Chosen == PowerChoice.Forget)
+        // Cluster, action and window taken now: arming comes first, and the page can move to another datacenter meanwhile.
+        var (id, choice, title, opening) = (Datacenter.Id, Chosen, Title, _Reads.Token);
+        void Refused(ErrorDetail? error)
         {
-            var state = await _Runner.RunClientInFormAsync(() => _Api.ForgetClusterPowerAsync(Datacenter.Id), Title, T("Arrêt oublié."), error => _Error = error);
-            _Busy = false;
-            if (state is null)
-                return;
-            await CloseAsync();
-            await OnDone.InvokeAsync();
-            return;
+            if (opening.IsCancellationRequested)
+                _Toasts.ShowError(error, title);
+            else
+                _Error = error;
         }
 
-        var start = Chosen == PowerChoice.Start;
-        var job = await _Runner.RunClientInFormAsync(() => start ? _Api.StartClusterAsync(Datacenter.Id) : _Api.ShutdownClusterAsync(Datacenter.Id), Title, null,
-            error => _Error = error);
-        _Busy = false;
-        if (job is null)
-            return;
-        await CloseAsync();
-        await OnDone.InvokeAsync();
+        var done = choice == PowerChoice.Forget
+            ? await _Runner.RunClientInFormAsync(() => _Api.ForgetClusterPowerAsync(id), title, T("Arrêt oublié."), Refused) is not null
+            : await _Runner.RunClientInFormAsync(() => choice == PowerChoice.Start ? _Api.StartClusterAsync(id) : _Api.ShutdownClusterAsync(id), title, null, Refused) is not null;
+        if (!opening.IsCancellationRequested)
+        {
+            _Busy = false;
+            if (done)
+                await CloseAsync();
+        }
+
+        if (done)
+            await OnDone.InvokeAsync();
     }
 
     private Task CloseAsync() => _Dialog.CloseAsync();

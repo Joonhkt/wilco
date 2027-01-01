@@ -410,7 +410,8 @@
 
     private ClientDeployRequest Request(string? confirmCode = null) => new()
     {
-        Code = _Code.Trim(), Name = _Name.Trim(), Values = new Dictionary<string, string?>(_Values), ConfirmCode = confirmCode
+        Code = _Code.Trim(), Name = _Name.Trim(), Values = new Dictionary<string, string?>(_Values), ConfirmCode = confirmCode,
+        ShownPlan = _Plan?.VariablesJson
     };
 
     private async Task PlanAsync()
@@ -444,7 +445,7 @@
     /// <summary>Common confirmation (datacenter recalled, code to type again depending on the deployment operation), then launch.</summary>
     private async Task DeployAsync()
     {
-        if (_Setup?.Operation is not { } operation || _Plan is not { CanDeploy: true, Datacenter: { } datacenter } plan || _Access.IsViewingAs)
+        if (_Busy || _Setup?.Operation is not { } operation || _Plan is not { CanDeploy: true, Datacenter: { } datacenter } plan || _Access.IsViewingAs)
             return;
         var retype = ClientOperationRules.RequiresRetype(operation.Confirmation);
         var confirm = new ConfirmDialogRequest(T("Déployer {0}", plan.Name),
@@ -456,7 +457,15 @@
         _Result = await _Runner.RunClientAsync(confirm, () => _Api.DeployClientAsync(Request(retype ? plan.Code : null)), T("Déploiement de {0}", plan.Name));
         _Busy = false;
         if (_Result is null)
+        {
             await PlanAsync();
+            return;
+        }
+
+        // Launched: the secrets typed do not stay in the page.
+        var secrets = ClientOperationRules.SecretNames(operation.Parameters);
+        foreach (var name in _Values.Keys.Where(secrets.Contains).ToList())
+            _Values[name] = null;
     }
 
     private void OnFinished(ClientRunDto run) => _Finished = run;

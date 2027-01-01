@@ -132,7 +132,7 @@ internal sealed class ClientLocks(
             await audit.LogAsync(AppUser.System, AuditActions.ClientRun, AuditEntityTypes.Client, client.Code, new AuditContext
             {
                 EntityName = client.Name, Success = false,
-                Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_Unfollowed), run.Label, run.TaskId, run.UserEmail)
+                Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_Unfollowed), run.Label, run.ShownTaskId, run.UserEmail)
             });
         }
     }
@@ -148,7 +148,7 @@ internal sealed class ClientLocks(
                 .Select(g => g.VmId.ToString(CultureInfo.InvariantCulture)).ToHashSet(StringComparer.Ordinal);
             if (ids.Count == 0)
                 return [];
-            var tracked = tracker.GetRecent().ToDictionary(t => t.Upid, StringComparer.Ordinal);
+            var tracked = tracker.GetRecent().Where(t => t.DatacenterId == datacenter.Id).ToDictionary(t => t.Upid, StringComparer.Ordinal);
             var items = await proxmox.CreateReader(datacenter).GetAsync<List<PveTaskListItem>>("cluster/tasks", ct: ct);
             return
             [

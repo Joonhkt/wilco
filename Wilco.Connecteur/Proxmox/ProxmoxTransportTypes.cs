@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
+using Wilco.Connecteur.Zone.Passkeys;
 
 namespace Wilco.Connecteur.Proxmox;
 
@@ -14,22 +16,25 @@ public static partial class ProxmoxPaths
     ///     API path without a segment made of dots (".", "..", "%2E%2E"), nor "#", "\" or control character before the query:
     ///     the URL sent is indeed the one built (pure core, tested). An encoded slash, backslash or "%" outside the query
     ///     is refused (no. 40: "agent%2Fexec" would be a single segment for the judges that split then decode), except in three
-    ///     identifiers in their place (closed list): a volume (segment following <c>content</c>, "local%3Aiso%2Fa.iso") carries slashes
+    ///     identifiers in their place (closed list): a volume (<c>nodes/_/storage/_/content/{volume}</c>, "local%3Aiso%2Fa.iso") carries slashes
     ///     without a part made of dots; an IPSet address (segment following <c>ipset/{nom}</c>) is a CIDR, "172.22.0.0%2F24"; a UPID
     ///     (segment following <c>tasks</c>) keeps the "\" of PBS escaping ("store1\x3avm-100"), without slash or "%".
+    ///     Query included, nothing <see cref="Uri" /> would remove or cut from the address (outer spaces, "#", control
+    ///     characters): the address sent is the one judged.
     /// </summary>
     public static bool IsSafePath(string? path)
     {
-        var bare = (path ?? "").Split('?', 2)[0];
+        path ??= "";
+        if (path.Any(c => c == '#' || char.IsControl(c)))
+            return false;
+        var bare = path.Split('?', 2)[0];
         // First segment with ":" ("http://hote/x"): the built URI would be absolute, and the token would go to another host.
         var first = bare.TrimStart('/').Split('/', 2)[0];
-        if (first.Contains(':', StringComparison.Ordinal) || bare.Any(c => c is '#' or '\\' || char.IsControl(c)))
+        if (first.Contains(':', StringComparison.Ordinal) || bare.Contains('\\', StringComparison.Ordinal))
             return false;
-        var segments = bare.Split('/');
+        var segments = bare.Split('/', StringSplitOptions.RemoveEmptyEntries);
         for (var i = 0; i < segments.Length; i++)
         {
-            if (segments[i].Length == 0)
-                continue;
             var decoded = Uri.UnescapeDataString(segments[i]);
             if (decoded.Any(char.IsControl) || (decoded.Any(c => c is '/' or '\\' or '%') && !IdentifiantEncodePermis(segments, i, decoded)))
                 return false;
@@ -37,12 +42,19 @@ public static partial class ProxmoxPaths
                 return false;
         }
 
-        return true;
+        return SentAsJudged(path.TrimStart('/'));
     }
+
+    private static readonly Uri _AnyBase = new("https://h/a/");
+
+    /// <summary>True if the address .NET builds from this path still says the same thing, query included.</summary>
+    private static bool SentAsJudged(string path) =>
+        path.Length == 0 || (Uri.TryCreate(_AnyBase, path, out var sent)
+                             && Uri.UnescapeDataString(sent.PathAndQuery) == "/a/" + Uri.UnescapeDataString(path));
 
     /// <summary>Identifier that carries, in its place only, an encoded slash or backslash (see <see cref="IsSafePath" />).</summary>
     private static bool IdentifiantEncodePermis(string[] segments, int i, string decoded) =>
-        (i > 0 && segments[i - 1] == "content" && !decoded.Any(c => c is '\\' or '%'))
+        (i == 5 && segments[0] == "nodes" && segments[2] == "storage" && segments[4] == "content" && !decoded.Any(c => c is '\\' or '%'))
         || (i > 1 && segments[i - 2] == "ipset" && CidrRegex().IsMatch(decoded))
         || (i > 0 && segments[i - 1] == "tasks" && decoded.StartsWith("UPID:", StringComparison.Ordinal) && !decoded.Any(c => c is '/' or '%'));
 
@@ -91,6 +103,9 @@ public sealed record EntryPointProbe(string Url, int Index, string? Error, TimeS
 
     /// <summary>Announced version ("version" field of GET /version), if readable.</summary>
     public string? Version { get; init; }
+
+    /// <summary>Read by the module that serves this server: what the client of the core knew of its addresses does not count.</summary>
+    public bool ByModule { get; init; }
 }
 
 internal enum TransportFailureKind
@@ -186,7 +201,7 @@ internal static class ProxmoxErrorParser
             }
         }
 
-        return parts.Count == 0 ? "?" : string.Join(" — ", parts);
+        return parts.Count == 0 ? "?" : ErrorText.Short(string.Join(" — ", parts));
     }
 }
 
@@ -209,5 +224,15 @@ public sealed class ProxmoxDownload(HttpRequestMessage request, HttpResponseMess
 }
 
 /// <summary>Write subject to the veto: method, path and form (for the <see cref="ArmingExemptions" /> allowlist).</summary>
-public sealed record ProxmoxWrite(HttpMethod Method, string Path, IEnumerable<KeyValuePair<string, string?>>? Form);
+public sealed record ProxmoxWrite(HttpMethod Method, string Path, IEnumerable<KeyValuePair<string, string?>>? Form)
+{
+    /// <summary>A streamed body goes out in place of the form: the form judged is not what Proxmox reads.</summary>
+    public bool StreamedBody { get; init; }
+
+    /// <summary>What the guest of the path is for the operation, set by the connector.</summary>
+    public OrigineInvite Origine { get; init; }
+
+    /// <summary>The operation already sent an order of this kind (<see cref="JugeGestes.SorteUnique" />), set by the connector.</summary>
+    public bool DejaEnvoyee { get; init; }
+}
 

@@ -97,7 +97,7 @@ public sealed partial class IsoMoveDialog
     private OperationTarget? CardTarget(IsoMovePlan plan) =>
         Datacenter is { } d
             ? new OperationTarget(new DatacenterRef(d.Id, d.Name, d.Protection), T("{0} vers {1}@@ISO", Isos(plan.Running.Count), plan.Target.Storage),
-                Passkey: PasskeyPlan.ForTool(ToolIds.IsoMove))
+                Passkey: _Copy ? PasskeyPlan.ForAudit(AuditActions.IsoCopy) : PasskeyPlan.ForTool(ToolIds.IsoMove))
             : null;
 
     /// <summary>Opens the window for these ISO copies (a row of the page, or the selection); proposed target: a shared storage other than theirs.</summary>

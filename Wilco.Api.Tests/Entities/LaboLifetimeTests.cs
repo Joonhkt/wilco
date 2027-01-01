@@ -63,6 +63,7 @@ public sealed class LaboLifetimeTests
             ("Due_WhenCreatedForLessThanTheReminderDelay_ShouldNotRemindRightAway", Due_WhenCreatedForLessThanTheReminderDelay_ShouldNotRemindRightAway),
             ("Due_WhenReminderDaysIsZero_ShouldNotRemindBeforeExpiry", Due_WhenReminderDaysIsZero_ShouldNotRemindBeforeExpiry),
             ("Due_WhenSchedulerMissedTheExpiryMail_ShouldSendOnlyTheDeletionNotice", Due_WhenSchedulerMissedTheExpiryMail_ShouldSendOnlyTheDeletionNotice),
+            ("Due_WhenAFailedEnvironmentIsPastItsDate_ShouldTellItsOwnerLikeAnExpiredOne", Due_WhenAFailedEnvironmentIsPastItsDate_ShouldTellItsOwnerLikeAnExpiredOne),
             ("Due_WhenNotUsable_ShouldNeverRemind (LaboState.Creating)", () => Due_WhenNotUsable_ShouldNeverRemind(LaboState.Creating)),
             ("Due_WhenNotUsable_ShouldNeverRemind (LaboState.Deleting)", () => Due_WhenNotUsable_ShouldNeverRemind(LaboState.Deleting)),
             ("Due_WhenNotUsable_ShouldNeverRemind (LaboState.Failed)", () => Due_WhenNotUsable_ShouldNeverRemind(LaboState.Failed)),
@@ -220,8 +221,15 @@ public sealed class LaboLifetimeTests
         void Due_WhenReminderDaysIsZero_ShouldNotRemindBeforeExpiry() =>
             Assert.That(LaboLifetime.Due(At(10, 19), _Settings with { ReminderDays = 0 }, Env(LaboState.Ready, At(10, 20))), Is.EqualTo(LaboReminder.None));
 
+        void Due_WhenAFailedEnvironmentIsPastItsDate_ShouldTellItsOwnerLikeAnExpiredOne()
+        {
+            Assert.That(LaboLifetime.Due(At(10, 26, 13), _Settings, Env(LaboState.Failed, At(10, 20))), Is.EqualTo(LaboReminder.Expired));
+            Assert.That(LaboLifetime.Due(At(10, 26, 13), _Settings, Env(LaboState.Failed, At(10, 20), expiredNotice: At(10, 26, 12))), Is.EqualTo(LaboReminder.None));
+        }
+
         void Due_WhenSchedulerMissedTheExpiryMail_ShouldSendOnlyTheDeletionNotice() =>
-            Assert.That(LaboLifetime.Due(At(10, 26, 13), _Settings, Env(LaboState.Expired, At(10, 20))), Is.EqualTo(LaboReminder.BeforeDeletion));
+            Assert.That(LaboLifetime.Due(At(10, 26, 13), _Settings, Env(LaboState.Expired, At(10, 20))), Is.EqualTo(LaboReminder.Expired),
+                "jamais prévenu : les jours de grâce commencent à cet avis");
 
         void Due_WhenNotUsable_ShouldNeverRemind(LaboState state) =>
             Assert.That(LaboLifetime.Due(At(10, 19), _Settings, Env(state, At(10, 20))), Is.EqualTo(LaboReminder.None));

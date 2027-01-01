@@ -269,8 +269,8 @@ else
         _EditScope = token.Scope ?? ApiTokenScopes.WriteAll;
         _EditIps = token.AllowedIps;
         // Object groups of the key: a lost group cannot be checked again, it is said under the list.
-        _EditTicked = ApiTokenPerimeterRules.InitialTicks(token.PerimeterGroups, _List?.Groups ?? []).ToHashSet(StringComparer.Ordinal);
-        _EditOnlyHere = token.PerimeterGroups.Count > 0;
+        _EditTicked = ApiTokenPerimeterRules.InitialTicks(ApiTokenPerimeterRules.Shown(token), _List?.Groups ?? []).ToHashSet(StringComparer.Ordinal);
+        _EditOnlyHere = ApiTokenPerimeterRules.IsNarrowed(token);
     }
 
     private static IReadOnlyList<string> LostNames(ApiTokenDto token) => [.. token.PerimeterGroups.Where(g => g.Lost).Select(g => g.Name)];

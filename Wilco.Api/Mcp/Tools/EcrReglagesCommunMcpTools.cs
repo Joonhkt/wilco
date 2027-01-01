@@ -19,7 +19,8 @@ namespace Wilco.Api.Mcp.Tools;
 /// <summary>
 ///     MCP tools "Writes: settings and common": notification rules and cut-off per datacenter, probes (pause, alerts,
 ///     writing of the file, migration), bin, webhooks and the list of my SSH keys. Each tool takes over the checks of its API action
-///     (<see cref="McpMirrorAttribute" />), its rate limit and its audited refusals, and calls the same service. Nothing there talks to Proxmox: no arming. The roles of each tool are those of its action, checked by the gate (refusals audited): the class requires none,
+///     (<see cref="McpMirrorAttribute" />), its rate limit and its audited refusals, and calls the same service. Nothing there talks to Proxmox: no arming, except cutting the notifications
+///     of a production, which asks a person first. The roles of each tool are those of its action, checked by the gate (refusals audited): the class requires none,
 ///     otherwise the SDK would refuse without a trace (and the list of my SSH keys is open to any signed-in person).
 ///     The address and the secret of a webhook are arguments that never come back out (response, audit, log); a deletion requires the name
 ///     retyped by the person, and "Empty the bin" goes through a preview then its identifier.
@@ -34,6 +35,7 @@ internal sealed partial class EcrReglagesCommunMcpTools(
     ITrashService trash,
     IWebhookService webhooks,
     ILaboService labo,
+    IInventoryService inventory,
     ILogger<EcrReglagesCommunMcpTools> logger)
 {
     private const string Dc = InfraMcpTools.DatacenterHelp;
@@ -72,14 +74,20 @@ internal sealed partial class EcrReglagesCommunMcpTools(
         }, ct);
 
     [McpServerTool(Name = "set_notification_silence", Title = "Silence the notifications of a datacenter", Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Cut the notifications of a datacenter for 1 hour, 4 hours or until the next 8 am (at most the duration of the settings). Audited.")]
+    [Description("Cut the notifications of a datacenter for 1 hour, 4 hours or until the next 8 am (at most the duration of the settings). Audited." + InfraMcpGestures.Arming)]
     [McpMirror(typeof(NotificationSilenceController), nameof(NotificationSilenceController.SetAsync))]
     public Task<string> SetNotificationSilenceAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description("How long.")] [AllowedValues(nameof(NotificationSilenceChoice.OneHour), nameof(NotificationSilenceChoice.FourHours), nameof(NotificationSilenceChoice.UntilEight))]
         string choice, [Description("Critical events (node offline, quorum lost, HA error, storage full or unreachable) are still sent during the silence. Default true.")]
         bool allowCritical = true, CancellationToken ct = default) =>
-        DatacenterWriteAsync(datacenter, async dc => InfraMcpRules.Done(F(Messages.Mcp_EcrReglages_Silence, dc.Name), InfraMcpRules.Describe(
-            await silences.SetAsync(dc.Id, new NotificationSilenceRequest { Choice = Enum.Parse<NotificationSilenceChoice>(choice), AllowCritical = allowCritical }, gate.User, ct), Shown)), ct);
+        DatacenterWriteAsync(datacenter, async dc =>
+        {
+            var name = InfraMcpRules.SilenceName(dc.Name, Enum.Parse<NotificationSilenceChoice>(choice), allowCritical);
+            return await gate.RunArmedAsync([new McpGesture(await inventory.GetDatacenterAsync(dc.Id, ct), TokenArmingRules.NotificationsSilence, null, name)], async () =>
+                InfraMcpRules.Done(F(Messages.Mcp_EcrReglages_Silence, dc.Name), InfraMcpRules.Describe(
+                    await silences.SetAsync(dc.Id, new NotificationSilenceRequest { Choice = Enum.Parse<NotificationSilenceChoice>(choice), AllowCritical = allowCritical }, gate.User, ct),
+                    Shown)), ct);
+        }, ct);
 
     [McpServerTool(Name = "clear_notification_silence", Title = "Restore the notifications of a datacenter", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("End the silence of the notifications of a datacenter: they are sent again. Audited.")]
@@ -189,7 +197,8 @@ internal sealed partial class EcrReglagesCommunMcpTools(
             var items = await trash.ListAsync(gate.User, ct);
             if (string.IsNullOrWhiteSpace(previewId) || !McpPreviewRules.Check(InfraMcpRules.TrashPreviewId(items), previewId))
                 return (string.IsNullOrWhiteSpace(previewId) ? "" : Messages.Mcp_EcrReglages_PreviewChanged + Environment.NewLine) + InfraMcpRules.TrashPreview(items, Shown);
-            return InfraMcpRules.Done(F(Messages.Mcp_EcrReglages_TrashEmptied, await trash.EmptyAsync(gate.User, ct)));
+            McpPreviewRules.StartCurrent();
+            return InfraMcpRules.Done(F(Messages.Mcp_EcrReglages_TrashEmptied, await trash.EmptyAsync(gate.User, ct, items.Max(i => (long?)i.Id) ?? 0)));
         }, ct);
 
     // ------------------------------------------------------------------ webhooks

@@ -71,7 +71,7 @@
             <span class="form-text text-danger">@refusal</span>
         }
         <ApiErrorAlert Error="_ActionError"/>
-        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.ContainerOptions))" ReadyChanged="@(ready => _Ready = ready)"/>
+        <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: PasskeyPlan.ForContainerOptions(Guest.Summary.VmId, Guest.Summary.Node, Raw(), Request))" ReadyChanged="@(ready => _Ready = ready)"/>
     </ChildContent>
     <Footer>
         <button type="button" class="btn btn-secondary vm-dialog-secondary" disabled="@(_Access.IsViewingAs || Locked)" @onclick="ConvertAsync">
@@ -93,6 +93,9 @@
     private string _Nameserver = "", _Searchdomain = "", _Ip6Mode = ContainerOptionsRules.IpNone, _Ip6Address = "", _Ip6Gateway = "", _Console = "tty";
     private IReadOnlySet<string> _Features = new HashSet<string>(StringComparer.Ordinal);
     private bool _Ready, _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
 
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
@@ -129,7 +132,7 @@
     private Dictionary<string, string> Raw()
     {
         var c = Container;
-        var raw = new Dictionary<string, string>(StringComparer.Ordinal) { ["swap"] = c.SwapMb.ToString(CultureInfo.InvariantCulture), ["cmode"] = c.Console };
+        var raw = new Dictionary<string, string>(StringComparer.Ordinal) { ["swap"] = c.SwapMb.ToString(CultureInfo.InvariantCulture), ["cmode"] = c.Console, ["unprivileged"] = c.Unprivileged ? "1" : "0" };
         if (c.Nameserver is not null)
             raw["nameserver"] = c.Nameserver;
         if (c.Searchdomain is not null)
@@ -156,6 +159,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         var c = Container;
         (_Swap, _Nameserver, _Searchdomain, _Console) = (c.SwapMb, c.Nameserver ?? "", c.Searchdomain ?? "", c.Console);
         (_Ip6Mode, _Ip6Address, _Ip6Gateway) = (c.Ip6Mode, c.Ip6Address ?? "", c.Ip6Gateway ?? "");
@@ -219,14 +223,16 @@
         var g = Guest.Summary;
         var request = Request;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var detail = ContainerOptionsRules.Detail(ContainerOptionsRules.Changes(Raw(), request));
         var result = await _Runner.RunInFormAsync(() => _Api.UpdateContainerOptionsAsync(Datacenter.Id, g.VmId, request), T("Options du conteneur — {0}", g.Name),
-            T("{0} : {1}", g.Name, detail), error => _ActionError = error);
-        _Busy = false;
+            T("{0} : {1}", g.Name, detail), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

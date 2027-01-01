@@ -21,6 +21,9 @@ internal static class LocalAuthentication
     public const string LoginPath = LocalLoginRules.LoginPath;
     public const string LogoutPath = "/auth/logout";
 
+    /// <summary>Longest wait of a sign-out for what the open pages still have to send.</summary>
+    private static readonly TimeSpan _ClosingPatience = TimeSpan.FromSeconds(3);
+
     /// <summary>Session read again from the API (after a change of password or name), then back to "returnUrl".</summary>
     public const string RefreshPath = "/auth/refresh";
 
@@ -268,8 +271,8 @@ internal static class LocalAuthentication
         // Sign-out by POST, antiforgery token checked (another site can no longer sign you out with a simple link); consoles and terminals
         // opened by the person closed, open pages too (back to sign-in), including in another tab. The token is checked here:
         // the middleware only checks it for a form, a POST without a body would get through.
-        app.MapPost(LogoutPath, async (HttpContext context, IAntiforgery antiforgery, OpenRelays relays, LocalSessions sessions, TimeProvider time,
-            ILogger<LoginPage> logger) =>
+        app.MapPost(LogoutPath, async (HttpContext context, IAntiforgery antiforgery, OpenRelays relays, LocalSessions sessions, LocalAccountClient accounts,
+            TimeProvider time, ILogger<LoginPage> logger) =>
         {
             if (!await antiforgery.IsRequestValidAsync(context))
             {
@@ -281,11 +284,18 @@ internal static class LocalAuthentication
             }
 
             // Sessions opened before this instant are closed: no more API token for them, even if a page has not been closed yet.
-            if (OpenRelays.SubjectOf(context.User) is { } subject)
-                sessions.LogOut(subject, time.GetUtcNow().ToUnixTimeMilliseconds());
-            var closed = relays.CloseAll(OpenRelays.SubjectOf(context.User));
+            var subject = OpenRelays.SubjectOf(context.User);
+            var now = time.GetUtcNow().ToUnixTimeMilliseconds();
+            // Before closing: what an open page still has to send (a token without a link to revoke) would find no session afterwards.
+            await relays.FinishAsync(subject, _ClosingPatience);
+            if (subject is not null)
+                sessions.LogOut(subject, now);
+            var closed = relays.CloseAll(subject);
             if (closed > 0)
                 logger.LogInformation("Déconnexion de {User} : {Count} page(s), console(s) ou terminal(aux) fermé(s)", context.User.Identity?.Name, closed);
+            // Kept by the API too, even if the browser is already gone: a restart of the interface does not reopen these sessions.
+            if (subject is not null)
+                await accounts.SignOutAsync(subject, now, CancellationToken.None);
             await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             return Results.Redirect(LoginPath);
         }).AllowAnonymous().DisableAntiforgery(); // checked in the body above, with a clean 400 response
@@ -348,6 +358,22 @@ internal static class LocalAuthentication
     }
 
     /// <summary>
+    ///     First request of a person since the interface started: their last sign-out is read from the API, the memory that held it is gone.
+    ///     API unreachable: the session continues, asked again at the next request.
+    /// </summary>
+    private static async Task ReadSignOutAsync(HttpContext context, ClaimsPrincipal principal)
+    {
+        var sessions = context.RequestServices.GetRequiredService<LocalSessions>();
+        if (OpenRelays.SubjectOf(principal) is not { } subject || sessions.SignOutKnown(subject))
+            return;
+
+        var access = await context.RequestServices.GetRequiredService<LocalAccountClient>().AccessAsync(subject,
+            principal.FindFirst("preferred_username")?.Value ?? subject, context.RequestAborted, principal.FindFirst(SignInRules.SourceClaim)?.Value);
+        if (access is not null)
+            sessions.RecordSignOut(subject, access);
+    }
+
+    /// <summary>
     ///     Accounts of the Permissions page: roles (and display name) read again every 5 minutes, adjustable ("securite.session.relecture-roles");
     ///     a right granted or removed applies without signing in again, a reset password removes every right; a disabled or deleted account loses its session. API unreachable:
     ///     the session continues with its roles.
@@ -355,6 +381,8 @@ internal static class LocalAuthentication
     private static async Task RefreshAccountRolesAsync(CookieValidatePrincipalContext context)
     {
         var principal = context.Principal;
+        if (principal is not null)
+            await ReadSignOutAsync(context.HttpContext, principal);
 
         // Person signed out since this sign-in (other tab, other computer): this cookie is no longer valid.
         if (principal is not null && context.HttpContext.RequestServices.GetRequiredService<LocalSessions>().IsLoggedOut(principal))

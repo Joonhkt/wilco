@@ -15,7 +15,8 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.ReadInventory)]
 [Function(Capabilities.Infrastructure, Check = FunctionCheck.Datacenter)]
-public sealed class NotificationSilenceController(INotificationSilenceService silences, ICurrentUserAccessor users) : ControllerBase
+public sealed class NotificationSilenceController(INotificationSilenceService silences, ICurrentUserAccessor users, IArmingService arming, IInventoryService inventory)
+    : ControllerBase
 {
     /// <summary>Current silence (end, author), or none.</summary>
     /// <param name="datacenterId">Datacenter.</param>
@@ -32,13 +33,17 @@ public sealed class NotificationSilenceController(INotificationSilenceService si
     /// <param name="request">Chosen duration.</param>
     /// <param name="ct">Cancellation.</param>
     /// <response code="200">Silence set.</response>
+    /// <response code="403">API key, and the production datacenter is not armed for it.</response>
     [HttpPut]
     [Function(Capabilities.NodesMaintenance, Check = FunctionCheck.Datacenter)]
     [Authorize(Roles = UserRoles.MaintainNodes)]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<NotificationSilenceDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<NotificationSilenceDto>>> SetAsync(string datacenterId, [FromBody] NotificationSilenceRequest request, CancellationToken ct) =>
-        Ok(ApiResponse<NotificationSilenceDto>.Ok(await silences.SetAsync(datacenterId, request, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<NotificationSilenceDto>>> SetAsync(string datacenterId, [FromBody] NotificationSilenceRequest request, CancellationToken ct)
+    {
+        arming.RequireForKey(users.Current, await inventory.GetDatacenterAsync(datacenterId, ct));
+        return Ok(ApiResponse<NotificationSilenceDto>.Ok(await silences.SetAsync(datacenterId, request, users.Current, ct)));
+    }
 
     /// <summary>Restores the datacenter's notifications. Audited.</summary>
     /// <param name="datacenterId">Datacenter.</param>

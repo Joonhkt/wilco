@@ -24,7 +24,7 @@ public sealed class AdministrationMenuTests
         PrincipalId = "user:julie", Spaces = [Spaces.Labo], Roles = [UserRoles.WilcoLabo]
     };
 
-    private static UiAccess Session(EffectiveAccessDto? rights, params string[] roles) => UiAccess.Of(role => roles.Contains(role), rights, viewingAs: false);
+    private static UiAccess Session(EffectiveAccessDto? rights, params string[] roles) => UiAccess.Of(role => roles.Contains(role), rights, viewingAs: false, modulesOpen: true);
 
     private static UiAccess Admin => Session(_AdminRights, UserRoles.DevOps);
 
@@ -48,6 +48,7 @@ public sealed class AdministrationMenuTests
             ("For_WhenViewAsGivenAlone_ShouldOfferTheRightsPage", For_WhenViewAsGivenAlone_ShouldOfferTheRightsPage),
             ("For_WhenReadOnlyInfrastructureRole_ShouldShowNothing", For_WhenReadOnlyInfrastructureRole_ShouldShowNothing),
             ("For_WhenAdmin_ShouldShowEveryGroupAndPageInOrder", For_WhenAdmin_ShouldShowEveryGroupAndPageInOrder),
+            ("For_WhenTheModulesAreClosed_ShouldLeaveOnlyTheirPageOut", For_WhenTheModulesAreClosed_ShouldLeaveOnlyTheirPageOut),
             ("For_WhenDeveloper_ShouldShowNothing", For_WhenDeveloper_ShouldShowNothing),
             ("PaletteAdministration_WhenViewingAsOrWithoutAdministration_ShouldBeEmpty", PaletteAdministration_WhenViewingAsOrWithoutAdministration_ShouldBeEmpty),
             ("Home_WhenAdmin_ShouldOpenTheAdministrationPage", Home_WhenAdmin_ShouldOpenTheAdministrationPage));
@@ -150,10 +151,10 @@ public sealed class AdministrationMenuTests
             Assert.Multiple(() =>
             {
                 Assert.That(AdministrationMenu.Groups.SelectMany(g => g.Entries).Select(e => e.Href), Is.Unique);
-                Assert.That(entries.Select(e => e.Label), Is.EqualTo(new[] { "Paramètres", "Intégrations", "Datacenters et PBS", "Certificats", "État de wilco", "Droits", "Exporter / Importer", "Journal d'audit", "Corbeille" }));
+                Assert.That(entries.Select(e => e.Label), Is.EqualTo(new[] { "Paramètres", "Intégrations", "Modules", "Datacenters et PBS", "Certificats", "État de wilco", "Droits", "Exporter / Importer", "Journal d'audit", "Corbeille" }));
                 Assert.That(entries.Select(e => e.Roles), Is.EqualTo(new[]
                 {
-                    UserRoles.OpenSettings, UserRoles.ManageIntegrations, UserRoles.ManageDatacenters, UserRoles.ManageCertificates, UserRoles.ReadWilcoState, UserRoles.ReadAccounts, UserRoles.TransferConfiguration, UserRoles.ReadAudit, UserRoles.OpenTrash
+                    UserRoles.OpenSettings, UserRoles.ManageIntegrations, UserRoles.ManageSettings, UserRoles.ManageDatacenters, UserRoles.ManageCertificates, UserRoles.ReadWilcoState, UserRoles.ReadAccounts, UserRoles.TransferConfiguration, UserRoles.ReadAudit, UserRoles.OpenTrash
                 }));
                 Assert.That(entries.All(e => e.Icon.StartsWith("bi-", StringComparison.Ordinal) && e.Hint.Length > 0), Is.True);
                 // A tab address stays on its page: the breadcrumb and the menu attach it to its entry.
@@ -171,7 +172,7 @@ public sealed class AdministrationMenuTests
                 var modules = global::Entities.Modules.ModuleCatalog.AdministrationPages.Select(p => p.Page.Href).ToHashSet(StringComparer.Ordinal);
                 Assert.That(AdministrationMenu.Groups.Select(g => g.Entries.Select(e => e.Href).Where(h => !modules.Contains(h)).ToArray()), Is.EqualTo(new[]
                 {
-                    new[] { "/settings", "/integrations" },
+                    new[] { "/settings", "/integrations", "/modules" },
                     new[] { "/infrastructure", "/certificates", "/wilco-state" },
                     new[] { "/rights" },
                     new[] { "/configuration" },
@@ -205,7 +206,7 @@ public sealed class AdministrationMenuTests
             {
                 Assert.That(entries.Select(e => e.Href).Where(h => !modules.Contains(h)), Is.EqualTo(new[] { "/administration", "/settings" }
                     .Concat(SettingGroups.All.Select(PaletteCatalog.SettingsGroupHref))
-                    .Concat(new[] { "/integrations", "/integrations?tab=journal", "/infrastructure", "/infrastructure?tab=pbs", "/infrastructure?tab=token", "/certificates", "/wilco-state", "/rights", "/configuration", "/audit", "/trash" })));
+                    .Concat(new[] { "/integrations", "/integrations?tab=journal", "/modules", "/infrastructure", "/infrastructure?tab=pbs", "/infrastructure?tab=token", "/certificates", "/wilco-state", "/rights", "/configuration", "/audit", "/trash" })));
                 Assert.That(entries.Select(e => e.Kind), Is.All.EqualTo("Administration"));
                 Assert.That(entries.All(e => e.Manage && (e.Roles is not null || e.Href == AdministrationMenu.BasePath)), Is.True);
                 Assert.That(entries[1].Label, Is.EqualTo("Paramètres"));
@@ -280,6 +281,19 @@ public sealed class AdministrationMenuTests
             {
                 Assert.That(menu.Select(g => g.Label), Is.EqualTo(AdministrationMenu.Groups.Select(g => g.Label)));
                 Assert.That(menu.SelectMany(g => g.Entries), Is.EqualTo(AdministrationMenu.Groups.SelectMany(g => g.Entries)));
+            });
+        }
+
+        void For_WhenTheModulesAreClosed_ShouldLeaveOnlyTheirPageOut()
+        {
+            // Closed is what an access says when nobody opened them.
+            var closed = UiAccess.Of(role => role == UserRoles.DevOps, _AdminRights, viewingAs: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(AdministrationMenu.For(Admin).SelectMany(g => g.Entries).Except(AdministrationMenu.For(closed).SelectMany(g => g.Entries)).Select(e => e.Href),
+                    Is.EqualTo(new[] { "/modules" }));
+                Assert.That(PaletteCatalog.For(closed).Select(e => e.Href), Has.None.StartsWith("/modules"));
             });
         }
 

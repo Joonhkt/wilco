@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Services;
 using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
@@ -187,6 +190,135 @@ public sealed class CephCreateIntegrationTests
         });
     }
 
+    // The Ceph of a cluster also serves another one, which declares it as an external storage: only the storages of the first one were looked at.
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task DestroyPool_WhenAnotherDatacenterUsesItOrCannotBeRead_ShouldRefuse(bool readable)
+    {
+        var dc = await SetUpAsync(ssh: true, two: true);
+        Assert.That((await WaitAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/pools",
+            new CephPoolCreateRequest { Name = "archives", Size = 3, MinSize = 2, PgNum = 64, Autoscale = "warn" })).Id)).State, Is.EqualTo(JobState.Ok));
+        var monitor = (await GetAsync<CephOverviewDto>($"/api/datacenters/{dc.Id}/ceph/overview?refresh=true")).Monitors[0].Address!.Split(':')[0];
+        await PostAsync<DatacenterDto>("/api/datacenters", ApiFactory.FakeDatacenter2());
+        var free = await GetAsync<CephDestroyPlanDto>($"/api/datacenters/{dc.Id}/ceph/pools/archives/destroy");
+        if (readable)
+            _Factory.FakePve2State.AddStorage(new Dictionary<string, string> { ["storage"] = "vm-distant", ["type"] = "rbd", ["pool"] = "archives", ["monhost"] = $"{monitor} 192.0.2.250" });
+        else
+            _Factory.Network.Kill("fake-pve2.test");
+
+        var plan = await GetAsync<CephDestroyPlanDto>($"/api/datacenters/{dc.Id}/ceph/pools/archives/destroy");
+        var refused = await _Client.PostAsJsonAsync($"/api/datacenters/{dc.Id}/ceph/pools/archives/destroy",
+            new CephDestroyRequest { Confirm = "archives", RemoveStorages = true }, ApiFactory.Json);
+        var after = await GetAsync<CephOverviewDto>($"/api/datacenters/{dc.Id}/ceph/overview?refresh=true");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(free.Refusal, Is.Null, "l'autre datacenter lu, sans stockage dessus : permis");
+            Assert.That(plan.Refusal, Does.Contain("Lab Lyon"));
+            Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(after.Pools.Select(p => p.Name), Does.Contain("archives"));
+        });
+    }
+
+    // Storage declared on the CephFS while its metadata servers are being stopped: destroyed all the same; refused, it stayed without a server.
+    [Test]
+    public async Task DestroyFs_WhenAStorageAppearsDuringTheJob_ShouldKeepItAndStartItsServersAgain()
+    {
+        var dc = await SetUpAsync(ssh: true);
+        Assert.That((await WaitAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/filesystems",
+            new CephFsCreateRequest { Name = "cephfs", MdsNodes = ["pve-node-01", "pve-node-02"] })).Id)).State, Is.EqualTo(JobState.Ok));
+        _Factory.FakePveState.DeleteStorage("cephfs");
+        _Factory.FakePveState.CephMdsStopped = () =>
+        {
+            _Factory.FakePveState.CephMdsStopped = null;
+            _Factory.FakePveState.AddStorage(new Dictionary<string, string> { ["storage"] = "partage", ["type"] = "cephfs", ["fs-name"] = "cephfs" });
+        };
+
+        var job = await WaitAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/fs/cephfs/destroy", new CephDestroyRequest { Confirm = "cephfs" })).Id);
+        var after = await GetAsync<CephCreatePlanDto>($"/api/datacenters/{dc.Id}/ceph/create");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(job.State, Is.Not.EqualTo(JobState.Ok), Steps(job));
+            Assert.That(after.FileSystems, Does.Contain("cephfs"), "un stockage s'en sert : pas détruit");
+            Assert.That(after.Mds.Select(m => m.State), Is.EquivalentTo(new[] { "up:active", "up:standby" }), "et toujours servi");
+            Assert.That(_Factory.FakePveState.CephPoolDeleteAllowed, Is.False);
+        });
+    }
+
+    // API restarted between "allowed" and "forbidden again": the closing steps never run.
+    [Test]
+    public async Task ClearInterruptedDestroy_WhenTheRestartCutTheJob_ShouldForbidAgainAndStartTheServers()
+    {
+        var dc = await SetUpAsync(ssh: true);
+        Assert.That((await WaitAsync((await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/filesystems",
+            new CephFsCreateRequest { Name = "cephfs", MdsNodes = ["pve-node-01", "pve-node-02"] })).Id)).State, Is.EqualTo(JobState.Ok));
+        var state = _Factory.FakePveState;
+        state.CephService("pve-node-01", "mds.pve-node-01", start: false);
+        state.CephPoolDeleteSsh("pve-node-01", "ceph-pool-delete 1");
+        for (var i = 0; i < 50 && (await MdsAsync()).All(m => m.State != "down:stopped"); i++)
+            await Task.Delay(100);
+        JobStepDto Step(int index, string label, JobState step) => new() { Index = index, Label = label, State = step };
+        var cut = new JobDto
+        {
+            Id = "coupe", Tool = ToolIds.CephFsDestroy, Title = "t", DatacenterId = dc.Id, DatacenterName = dc.Name, RequestedBy = "a@x", State = JobState.Interrupted,
+            Steps =
+            [
+                Step(0, string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.CephDestroy_MdsStep, "pve-node-01"), JobState.Ok), Step(1, string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.CephDestroy_MdsStep, "pve-node-02"), JobState.Skipped),
+                Step(2, Messages.CephDestroy_AllowStep, JobState.Error), Step(3, string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.CephDestroy_FsStep, "cephfs"), JobState.Skipped),
+                Step(4, Messages.CephDestroy_DisallowStep, JobState.Skipped)
+            ]
+        };
+
+        await _Factory.Services.GetRequiredService<ICephManageService>().ClearInterruptedDestroyAsync([cut], CancellationToken.None);
+        for (var i = 0; i < 50 && (await MdsAsync()).Any(m => m.State == "down:stopped"); i++)
+            await Task.Delay(100);
+        var after = await MdsAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.CephPoolDeleteAllowed, Is.False, "destruction de nouveau interdite");
+            Assert.That(after.Select(m => m.State), Has.None.EqualTo("down:stopped"), "serveur arrêté par la tâche coupée : relancé");
+        });
+
+        async Task<IReadOnlyList<CephMdsDto>> MdsAsync() => (await GetAsync<CephCreatePlanDto>($"/api/datacenters/{dc.Id}/ceph/create")).Mds;
+    }
+
+    // Production no longer armed after the restart: the permission stays, Health says it and its gesture closes it, armed.
+    [Test]
+    public async Task ClearInterruptedDestroy_WhenTheProductionIsNoLongerArmed_ShouldBeSaidByHealthAndClosedByItsGesture()
+    {
+        var dc = await SetUpAsync(ssh: true, protection: DatacenterProtection.Production);
+        var state = _Factory.FakePveState;
+        state.CephPoolDeleteSsh("pve-node-01", "ceph-pool-delete 1");
+        var cut = new JobDto
+        {
+            Id = "coupe", Tool = ToolIds.CephPoolDestroy, Title = "t", DatacenterId = dc.Id, DatacenterName = dc.Name, RequestedBy = "a@x", State = JobState.Interrupted,
+            Steps =
+            [
+                new() { Index = 0, Label = Messages.CephDestroy_AllowStep, State = JobState.Ok }, new() { Index = 1, Label = Messages.CephDestroy_DisallowStep, State = JobState.Skipped }
+            ]
+        };
+
+        await _Factory.Services.GetRequiredService<ICephManageService>().ClearInterruptedDestroyAsync([cut], CancellationToken.None);
+        var left = state.CephPoolDeleteAllowed;
+        await _Client.PostAsync("/api/health/refresh", null);
+        var said = (await GetAsync<HealthReportDto>("/api/health")).Sections.First(s => s.Id == dc.Id).Findings.Any(f => f.Check == "ceph-delete-allowed");
+        var url = $"/api/health/fix/ceph-delete-allowed?target={dc.Id}";
+        using var locked = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+        var untouched = state.CephPoolDeleteAllowed;
+        await _Client.ArmAsync(dc.Id);
+        using var done = await _Client.PostAsJsonAsync(url, new HealthFixRequest(), ApiFactory.Json);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(left, Is.True, "no exemption from arming");
+            Assert.That(said, Is.True);
+            Assert.That((locked.IsSuccessStatusCode, untouched), Is.EqualTo((false, true)));
+            Assert.That((done.StatusCode, state.CephPoolDeleteAllowed), Is.EqualTo((HttpStatusCode.OK, false)));
+        });
+    }
+
     private async Task<T> SendAsync<T>(HttpMethod method, string url, object body)
     {
         using var request = new HttpRequestMessage(method, url) { Content = JsonContent.Create(body, body.GetType(), options: ApiFactory.Json) };
@@ -196,14 +328,17 @@ public sealed class CephCreateIntegrationTests
         return content!.Data!;
     }
 
-    private async Task<DatacenterDto> SetUpAsync(bool ssh)
+    private async Task<DatacenterDto> SetUpAsync(bool ssh, bool two = false, DatacenterProtection protection = DatacenterProtection.Test)
     {
         _Factory = await _Hosts.GetAsync(settings: new Dictionary<string, string> { ["Wilco:SimulatedNodeShell"] = "true" });
-        await _Factory.InitializeFakePveAsync(o => o with { CephRecovery = TimeSpan.Zero, CephFlags = [] }, seed: 1);
+        if (two)
+            await _Factory.InitializeTwoFakePvesAsync(o => o with { CephRecovery = TimeSpan.Zero, CephFlags = [] });
+        else
+            await _Factory.InitializeFakePveAsync(o => o with { CephRecovery = TimeSpan.Zero, CephFlags = [] }, seed: 1);
         _Client = _Factory.CreateClient();
         var saved = await _Client.PutAsJsonAsync($"/api/settings/{MaintenanceSettings.PollSeconds.Key}", new SettingUpdateRequest { Value = "1" });
         Assert.That(saved.StatusCode, Is.EqualTo(HttpStatusCode.OK));
-        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, protection);
         if (!ssh)
             return dc;
         Assert.That((await _Client.PostAsync("/api/node-ssh/key", null)).StatusCode, Is.EqualTo(HttpStatusCode.OK));

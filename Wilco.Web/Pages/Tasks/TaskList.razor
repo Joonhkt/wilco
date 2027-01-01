@@ -149,7 +149,8 @@ else
                         aria-pressed="@(IsOnly(TaskState.Error) ? "true" : "false")"
                         title="@T("Afficher les tâches en erreur")" @onclick="() => ToggleStates(TaskState.Error)">
                     <span class="task-kpi-icon"><i class="bi bi-x-octagon-fill" aria-hidden="true"></i></span>
-                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Error)</b><span>@T("Erreurs")</span></span>
+                    <span class="task-kpi-text"><b>@DisplayFormat.Count(counts.Error)</b><span>@Words.Of(counts.Error, T("Erreur"), T("Erreurs"))</span>
+                        <span class="task-kpi-scope">@LoadedScope(_Tasks.Count, _OlderCursor is not null)</span></span>
                 </button>
                 <button type="button" class="task-kpi task-kpi-warning @(IsOnly(TaskState.Warning) ? "active" : "")"
                         aria-pressed="@(IsOnly(TaskState.Warning) ? "true" : "false")"
@@ -396,6 +397,14 @@ else
 
     private IReadOnlyList<TaskDto> Filtered => Apply(null).ToList();
 
+    /// <summary>What the errors are counted on: the loaded tasks only, the last ones as long as older ones exist (the home page counts 24 h).</summary>
+    internal static string LoadedScope(int loaded, bool older)
+    {
+        var count = DisplayFormat.Count(loaded);
+        return older ? Words.Of(loaded, T("sur la dernière tâche"), T("sur les {0} dernières tâches", count))
+            : Words.Of(loaded, T("sur {0} tâche", count), T("sur {0} tâches", count));
+    }
+
     /// <summary>Tasks kept by the search and filters, except <paramref name="except" /> (the values of a filter are counted without it).</summary>
     private IEnumerable<TaskDto> Apply(string? except) => (_Tasks ?? [])
         .Where(t => except == StateKey || SelectionRules.Matches(_States, t.State))
@@ -578,6 +587,7 @@ else
 
     private async Task LoadAsync()
     {
+        var read = _Reads.Next();
         _Loading = true;
         var tasks = _Api.GetTaskPageAsync();
         var jobs = _Api.GetJobsAsync();
@@ -586,10 +596,13 @@ else
         var choices = _Access.Has(Capabilities.ClientsView) ? _Api.GetVisibleClientsAsync() : null;
         var response = await tasks;
         var jobsResponse = await jobs;
-        if (runs is not null && (await runs).Data is { } mine)
-            _ClientRuns = mine;
-        if (choices is not null && (await choices).Data is { } visible)
-            _ClientChoices = visible;
+        var mine = runs is null ? null : (await runs).Data;
+        var visible = choices is null ? null : (await choices).Data;
+        // Read again meanwhile (timer, button, end of a task): the older answer does not replace the newer one.
+        if (!_Reads.IsCurrent(read))
+            return;
+        _ClientRuns = mine ?? _ClientRuns;
+        _ClientChoices = visible ?? _ClientChoices;
         _Loading = false;
         if (response is { Success: true, Data: { } page })
         {
@@ -604,6 +617,8 @@ else
             _Jobs = recentJobs;
         StateHasChanged();
     }
+
+    private readonly RequestSequence _Reads = new();
 
     /// <summary>"Show older tasks": the next slice is added below the list, and stays across refreshes.</summary>
     private async Task LoadOlderAsync()

@@ -139,6 +139,13 @@
     font-weight: 500;
 }
 
+/* "Errors" tile: the tasks they are counted on, in full. */
+.task-kpi-text > .task-kpi-scope {
+    color: var(--text-muted);
+    font-weight: 500;
+    white-space: normal;
+}
+
 /* White card of the list (and of the timeline filters). */
 .tasks-card, .tasks-jobs ::deep .tasks-card {
     margin-top: 1.25rem;
@@ -209,4 +216,10 @@
 /* Whole steps on one line: "1 failed · 3 not started", the column has room (TaskColumns). */
 .tasks-jobs ::deep .data-table.fit td.job-steps-cell { white-space: nowrap; text-overflow: clip; }
 .tasks-jobs ::deep .job-steps-part { display: inline; }
+
+/* Phone: result, start and duration under the title, the State column being hidden at that width (TaskColumns). */
+.tasks-jobs ::deep .job-phone-only { display: none; }
+@media (max-width: 767px) {
+    .tasks-jobs ::deep .job-phone-only { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.25rem; }
+}
 .tasks-jobs ::deep .job-steps-part + .job-steps-part::before { content: " · "; }

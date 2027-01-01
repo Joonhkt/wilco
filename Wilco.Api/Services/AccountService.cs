@@ -62,6 +62,7 @@ internal sealed class AccountService(
     IEnumerable<IVerificationCodeSender> senders,
     ISettingsService settings,
     IApiTokenService tokens,
+    AdminAlertService alerts,
     TimeProvider time) : IAccountService
 {
     /// <summary>
@@ -72,6 +73,9 @@ internal sealed class AccountService(
 
     /// <summary>One code request at a time per local account (the service is a single one for the whole API).</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _CodeGates = new(StringComparer.Ordinal);
+
+    /// <summary>One password change at a time per local account: attempts sent together would all be judged before the first failure is counted.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _PasswordGates = new(StringComparer.Ordinal);
 
     public async Task<string?> VerifiedMailAsync(EffectiveAccessDto? access, AppUser user, CancellationToken ct)
     {
@@ -124,6 +128,7 @@ internal sealed class AccountService(
         if (row.MustChangePassword)
             throw ApiException.InvalidState(Messages.Account_Error_ChangePasswordFirst);
 
+        var previous = row.Email;
         row.DisplayName = request.DisplayName;
         // Mandatory address: empty, it stays; a new one is to be verified by a code.
         if (!string.IsNullOrWhiteSpace(request.Email) && !string.Equals(request.Email.Trim(), row.Email, StringComparison.OrdinalIgnoreCase))
@@ -137,12 +142,27 @@ internal sealed class AccountService(
         resolver.Invalidate();
         await audit.LogAsync(user, AuditActions.AccountUpdate, AuditEntityTypes.User, row.Id,
             new AuditContext { EntityName = row.DisplayName, Detail = AuditDetail.Of(nameof(Messages.AuditText_Account_Updated), row.DisplayName, row.Email ?? "-") });
+        await alerts.TellPreviousAddressAsync(row, previous, user);
         return ToDto(row, access, await GroupNamesAsync(db, row.Id, ct));
     }
 
     public async Task ChangePasswordAsync(EffectiveAccessDto access, PasswordChangeRequest request, AppUser user, CancellationToken ct)
     {
         EnsureManagedHere(access);
+        var gate = _PasswordGates.GetOrAdd(access.PrincipalId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            await ChangePasswordCoreAsync(access, request, user, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task ChangePasswordCoreAsync(EffectiveAccessDto access, PasswordChangeRequest request, AppUser user, CancellationToken ct)
+    {
         var key = access.PrincipalId;
         _Throttle.Configure((int)settings.GetInteger(SecuritySettings.LoginMaxFailures), TimeSpan.FromMinutes(settings.GetInteger(SecuritySettings.LoginLockMinutes)));
         // Counter of the account only: no address here (the threshold of an address only applies to the sign-in page).
@@ -163,7 +183,7 @@ internal sealed class AccountService(
             throw ApiException.Forbidden(Messages.BreakGlass_Error_OwnPassword);
         }
 
-        if (!LocalPasswordHasher.Verify(request.CurrentPassword, row.PasswordHash))
+        if (!await PasswordHashGate.VerifyAsync(request.CurrentPassword, row.PasswordHash, ct))
         {
             _Throttle.RegisterFailure(key, null);
             await audit.LogAsync(user, AuditActions.PasswordChange, AuditEntityTypes.User, row.Id,
@@ -176,13 +196,13 @@ internal sealed class AccountService(
 
         var wasTemporary = row.MustChangePassword;
         var now = time.GetUtcNow();
+        // New password: its API tokens are revoked by the token service (one audit each), before it is saved: a failure in between never leaves
+        // the new password with the old tokens. Its other sessions close when they are read again (PasswordStamp).
+        var revoked = await tokens.RevokeAllAsync(access.PrincipalId, user, ct);
         row.PasswordHash = LocalPasswordHasher.Hash(request.NewPassword);
         row.MustChangePassword = false;
         row.PasswordChangedAt = now;
         await db.SaveChangesAsync(ct);
-        // New password: its API tokens are revoked by the token service (one audit each); its other sessions close
-        // when they are read again (PasswordStamp).
-        var revoked = await tokens.RevokeAllAsync(access.PrincipalId, user, ct);
         _Throttle.RegisterSuccess(key, null);
         // Rights given back right away (cache cleared): the interface reads its session again without asking for a new sign-in.
         resolver.Invalidate();
@@ -302,6 +322,7 @@ internal sealed class AccountService(
                 throw ApiException.Validation(message);
             }
 
+            var previous = row.Email;
             row.Email = pending!.Email;
             row.EmailVerifiedAt = time.GetUtcNow();
             db.EmailVerifications.Remove(pending);
@@ -310,6 +331,7 @@ internal sealed class AccountService(
             resolver.Invalidate();
             await audit.LogAsync(user, AuditActions.EmailVerification, AuditEntityTypes.User, row.Id,
                 new AuditContext { EntityName = row.DisplayName, Detail = AuditDetail.Of(nameof(Messages.AuditText_Account_EmailVerified), row.Email, pending.Channel) });
+            await alerts.TellPreviousAddressAsync(row, previous, user);
             return ToDto(row, access with { MailToVerify = false }, await GroupNamesAsync(db, row.Id, ct));
         }
         finally

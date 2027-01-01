@@ -46,9 +46,14 @@ public sealed partial class ReadyTemplateDialog
     private bool _KeyOpen;
     private IReadOnlyList<SelectOption<string>> _KeyOptions = [];
 
+    // Each opening takes a number: what was asked for the previous one is dropped.
+    private readonly RequestSequence _Openings = new();
+    private readonly RequestSequence _Reviews = new();
+
     /// <summary>Opens the wizard: from Templates (source to choose) or from a VM (<paramref name="vmId" />, opened at step ②).</summary>
     public async Task OpenAsync(DatacenterRef datacenter, int? vmId = null)
     {
+        var opening = _Openings.Next();
         _Busy = false;
         _Datacenter = datacenter;
         (_Options, _Review, _Job, _Step, _Name, _Confirm, _Password, _Key, _NoAgent, _Copy) = (null, null, null, 1, "", "", "", "", false, true);
@@ -57,6 +62,8 @@ public sealed partial class ReadyTemplateDialog
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
         var response = await _Api.GetReadyTemplateOptionsAsync(datacenter.Id);
+        if (!_Openings.IsCurrent(opening))
+            return;
         if (response.Data is not { } options)
         {
             // Refusal (account limited to its groups, API): said in a toast, the window does not stay on "Reading the choices".
@@ -70,6 +77,8 @@ public sealed partial class ReadyTemplateDialog
         _VmId = options.NextVmId;
         (_UndoConfirm, _Undone, _KeyOpen) = ("", false, false);
         await LoadKeysAsync();
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Image = ReadyTemplateRules.DefaultImage(options.Images)?.Id ?? "";
         _Node = options.Nodes.FirstOrDefault(n => n.Recommended)?.Name ?? (options.Nodes is [var firstNode, ..] ? firstNode.Name : "");
         // The source VM before the storage: the latter is chosen among those of the VM's node.
@@ -124,7 +133,8 @@ public sealed partial class ReadyTemplateDialog
     };
 
     private OperationTarget? Target =>
-        _Datacenter is { } d ? new OperationTarget(d, T("Modèle {0}", _Review?.Name ?? (_Name.Length > 0 ? _Name : "tpl-")), Passkey: PasskeyPlan.ForTool(ToolIds.ReadyTemplate)) : null;
+        _Datacenter is { } d ? new OperationTarget(d, T("Modèle {0}", _Review?.Name ?? (_Name.Length > 0 ? _Name : "tpl-")),
+            Passkey: PasskeyPlan.ForReadyTemplate(_Source == ReadyTemplateSource.Vm && !_Copy ? _SourceVm : null, Undoing ? _Review?.VmId : null)) : null;
 
     private JobStepDto? FailedStep => _Job?.Steps.OrderBy(s => s.Index).FirstOrDefault(s => s.State == JobState.Error);
 
@@ -162,6 +172,9 @@ public sealed partial class ReadyTemplateDialog
     /// <summary>"Undo": only after a failure, for a copy made by the wizard (not deleted yet).</summary>
     private bool CanUndo => !_Undone && _Source == ReadyTemplateSource.Vm && _Copy && _Job is { IsFinished: true } job && job.State != JobState.Ok
                             && job.Tool == ToolIds.ReadyTemplate && _Review is not null;
+
+    /// <summary>Name of the copy retyped: "Undo" is the next action, no longer "Retry".</summary>
+    private bool Undoing => CanUndo && _UndoConfirm.Trim() == _Review?.Name;
 
     private async Task UndoAsync()
     {
@@ -237,18 +250,23 @@ public sealed partial class ReadyTemplateDialog
 
     private async Task NextFromSourceAsync()
     {
-        await ReviewAsync();
-        if (_Review is not null)
+        if (await ReviewAsync() && _Review is not null)
             _Step = 2;
     }
 
-    private async Task ReviewAsync()
+    /// <summary>Reads the checks of the current choices; false if the choices or the window have changed meanwhile (answer dropped).</summary>
+    private async Task<bool> ReviewAsync()
     {
         if (_Datacenter is null)
-            return;
+            return false;
         _Busy = true;
-        var response = await _Api.ReviewReadyTemplateAsync(_Datacenter.Id, Request());
+        var (opening, reading, request) = (_Openings.Current, _Reviews.Next(), Request());
+        var response = await _Api.ReviewReadyTemplateAsync(_Datacenter.Id, request);
+        if (!_Openings.IsCurrent(opening) || !_Reviews.IsCurrent(reading))
+            return false;
         _Busy = false;
+        if (request != Request())
+            return false;
         if (response.Data is { } review)
         {
             _Review = review;
@@ -260,6 +278,7 @@ public sealed partial class ReadyTemplateDialog
         }
         else
             _Toasts.ShowError(response.Error?.Message ?? T("Contrôles illisibles"));
+        return true;
     }
 
     /// <summary>Storage where "Allow snippets" would add them for the chosen node (null: nothing to offer).</summary>
@@ -304,7 +323,10 @@ public sealed partial class ReadyTemplateDialog
         if (_Datacenter is null || _Review is null)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         var job = await _Runner.RunClientInFormAsync(() => _Api.StartReadyTemplateAsync(_Datacenter.Id, Request()), T("Modèle — {0} ({1})", _Review.Name, _Datacenter.Name));
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Busy = false;
         _Password = "";
         if (job is null)

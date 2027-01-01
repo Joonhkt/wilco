@@ -458,8 +458,9 @@ public static class ToolOptionIds
 /// <param name="Excluded">Node excluded from the rebalancing by the person: no VM leaves it or arrives on it.</param>
 public sealed record NodeProjectionDto(string Node, double RamBefore, double RamAfter, long MemTotal = 0, bool Excluded = false);
 
-/// <summary>A migration of a rebalancing: the VM leaves <paramref name="From" /> for <paramref name="To" /> with <paramref name="Mem" /> bytes of used RAM.</summary>
-public sealed record ToolMoveDto(int VmId, string Name, string From, string To, long Mem);
+/// <summary>A migration of a rebalancing: the VM leaves <paramref name="From" /> for <paramref name="To" /> with <paramref name="Mem" /> bytes of used RAM, and
+///     frees <paramref name="Freed" /> bytes on the node it leaves (null: as many).</summary>
+public sealed record ToolMoveDto(int VmId, string Name, string From, string To, long Mem, long? Freed = null);
 
 /// <summary>Launch of a tool on the selected items of the preview.</summary>
 public sealed record ToolApplyRequest

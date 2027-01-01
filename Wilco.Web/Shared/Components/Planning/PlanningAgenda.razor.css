@@ -45,6 +45,8 @@
 .pa-ticks { position: relative; height: 1rem; }
 .pa-ticks span { position: absolute; top: 0; transform: translateX(-50%); font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
 .pa-day { font-size: 0.8125rem; }
+.pa-nights { grid-template-columns: max-content 1fr; }
+.pa-nights .pa-day { padding-right: 0.5rem; white-space: nowrap; }
 .pa-date { font-weight: 500; color: var(--text-muted); }
 .pa-today-day .pa-date { color: var(--pill-active-text, var(--primary)); font-weight: 600; }
 .pa-row { position: relative; border-radius: var(--radius-8); background: var(--bg-secondary); }
@@ -143,7 +145,7 @@
 .pa-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0; font-size: 0.75rem; color: var(--text-muted); }
 
 @media (max-width: 640px) {
-    .pa-grid { grid-template-columns: 3rem 1fr; }
+    .pa-grid:not(.pa-nights) { grid-template-columns: 3rem 1fr; }
     .pa-cell { min-height: 5rem; padding: 0.25rem; }
     .pa-pastille { padding: 0 0.25rem; font-size: 0.75rem; }
 }

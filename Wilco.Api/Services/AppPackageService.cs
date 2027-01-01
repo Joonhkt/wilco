@@ -152,6 +152,9 @@ internal sealed class AppPackageService(
     /// </summary>
     private async Task<AppPackageCheck> DownloadAsync(string url, CancellationToken ct)
     {
+        // Package saved before this check: its address goes to the playbook too.
+        if (AppPackageRules.UrlError(url) is { } refused)
+            throw ApiException.Validation(refused);
         if (!await semaphore.IsConfiguredAsync(ct))
             throw ApiException.Validation(F(Messages.ClientNetwork_Launcher_NotConfigured, "Semaphore"));
         var name = settings.GetText(ClientsSettings.PackageCheckTemplate).Trim();
@@ -172,7 +175,7 @@ internal sealed class AppPackageService(
 
         if (task.Status != SemaphoreTaskStatus.Success)
             throw ApiException.Validation(F(Messages.AppPackage_Download_Failed, $"Semaphore {task.Id} : {task.Message ?? task.Status.ToString()}"));
-        var output = await semaphore.GetTaskOutputAsync(project, task.Id, ct);
+        var (output, _) = await semaphore.GetWholeOutputAsync(project, task, time, ct);
         return AppPackageRules.ReadCheck(output.Select(l => l.Output))
                ?? throw ApiException.Validation(F(Messages.AppPackage_Download_Failed, $"Semaphore {task.Id} : {AppPackageRules.ShaMarker} ?"));
     }
@@ -207,7 +210,7 @@ internal sealed class AppPackageService(
             stream.Load(new StringReader(text));
             root = stream.Documents.FirstOrDefault()?.RootNode as YamlMappingNode ?? throw ApiException.Validation(F(Messages.AppPackage_Manifest_Unreadable, "?"));
         }
-        catch (YamlException ex)
+        catch (Exception ex) when (ex is YamlException or InvalidOperationException)
         {
             throw ApiException.Validation(F(Messages.AppPackage_Manifest_Unreadable, ex.Message));
         }
@@ -252,8 +255,8 @@ internal sealed class AppPackageService(
 
     private static string Id(AppPackageRow row) => row.Id.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>Address without query or fragment (a token slipped into the address never goes to the log).</summary>
-    private static string Shorten(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.GetLeftPart(UriPartial.Path) : url.Length > 200 ? url[..200] : url;
+    /// <summary>Address without account, query or fragment (a secret slipped into the address never goes to the log).</summary>
+    private static string Shorten(string url) => TextRules.Cut(TextRules.ShownAddress(url), 200);
 
     private static string F(string format, params object?[] args) => string.Format(CultureInfo.CurrentCulture, format, args);
 }

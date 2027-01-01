@@ -77,4 +77,16 @@ public sealed class HealthGestures2RulesTests
     [TestCase("TLS certificate fingerprint mismatch", "fingerprint")]
     public void NomDeServeurAvecDnsNEstPasUneCauseDns(string error, string expected) =>
         Assert.That(PbsMuteRules.Classify(error), Is.EqualTo(expected));
+
+    [Test]
+    public void NotDone_WhenAVmAskedForGetsNoReplication_ShouldNameItWithItsReason()
+    {
+        ReplicationVmDto[] vms = [new(101, "web", "n1", 1, true, null), new(102, "sql", "n1", 1, false, "disque hors ZFS")];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ReplicationPlanRules.NotDone([101], vms), Is.Null);
+            Assert.That(ReplicationPlanRules.NotDone([101, 102, 103], vms), Does.Contain("sql (102)").And.Contain("disque hors ZFS").And.Contain("103").And.Not.Contain("web"));
+        });
+    }
 }

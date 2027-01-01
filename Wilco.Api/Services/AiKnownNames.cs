@@ -1,4 +1,6 @@
+using Entities.Resources;
 using Entities.Services;
+using Wilco.Api.Exceptions;
 
 namespace Wilco.Api.Services;
 
@@ -8,6 +10,7 @@ namespace Wilco.Api.Services;
 /// </summary>
 public interface IAiKnownNames
 {
+    /// <summary>The names; <see cref="ApiException" /> if the registry cannot be read (nothing must then be sent).</summary>
     Task<IReadOnlyList<string>> GetAsync(CancellationToken ct);
 }
 
@@ -22,8 +25,9 @@ internal sealed class AiKnownNames(IInventoryService inventory, IClientRegistry 
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Unreadable registry: the names from the inventory and the labels stay masked.
-            logger.LogDebug(ex, "IA : noms des clients illisibles");
+            // Unreadable registry: the names of the clients could not be masked, nothing leaves.
+            logger.LogWarning(ex, "IA : noms des clients illisibles, rien n'est envoyé");
+            throw ApiException.InvalidState(Messages.Ai_NamesUnreadable);
         }
 
         return AiExplainRules.KnownNames(names);

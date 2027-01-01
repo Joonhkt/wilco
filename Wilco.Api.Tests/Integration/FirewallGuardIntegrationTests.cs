@@ -1,7 +1,15 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using Entities.Models;
+using Entities.Resources;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
+using Wilco.Api.Data;
+using Wilco.Api.Exceptions;
+using Wilco.Api.Services;
+using Wilco.FakePve;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -57,6 +65,25 @@ public sealed class FirewallGuardIntegrationTests
 
     private bool AnyGuard() => _Factory.FakePveState.NodeStates().Any(n => _Factory.FakePveState.HasFwGuard(n.Name));
 
+    [TestCase("rules")]
+    [TestCase("nodes/pve-node-01/rules")]
+    [TestCase("groups/web/rules")]
+    [TestCase("vnets/vnet20/rules")]
+    public async Task RuleAtAPosition_WhenTheListReadIsNotSaid_ShouldRefuseAndChangeNothing(string rules)
+    {
+        var dc = await SetUpAsync();
+        var rule = _Harmless with { Type = rules.StartsWith("vnets", StringComparison.Ordinal) ? "forward" : "in" };
+        var added = await SendAsync(HttpMethod.Post, dc, rules, rule);
+        Assert.That(added.Status, Is.EqualTo(HttpStatusCode.OK), added.Error);
+
+        var update = await SendAsync(HttpMethod.Put, dc, $"{rules}/0", rule with { Comment = "à l'aveugle" });
+        var delete = await SendAsync(HttpMethod.Delete, dc, $"{rules}/0", null);
+        var known = await SendAsync(HttpMethod.Delete, dc, $"{rules}/0?digest={added.Data!.Digest}", null);
+
+        Assert.That((update.Status, delete.Status), Is.EqualTo((HttpStatusCode.BadRequest, HttpStatusCode.BadRequest)));
+        Assert.That(known.Status, Is.EqualTo(HttpStatusCode.OK), known.Error);
+    }
+
     [Test]
     public async Task NodeRule_WhenWilcoStillReachesTheNode_ShouldKeepTheChangeWithoutAClick()
     {
@@ -89,6 +116,36 @@ public sealed class FirewallGuardIntegrationTests
             Assert.That(HostRules(), Is.EqualTo(before), "ancien pare-feu remis tout de suite");
             Assert.That(AnyGuard(), Is.False);
         });
+    }
+
+    [TestCase(4, "", "des règles plus récentes sont en place")]
+    [TestCase(5, "une copie de l'ancien pare-feu a disparu sur pve-node-01 ; le reste est remis", "une copie a disparu")]
+    public async Task NodeRule_WhenTheNodeWillNotPutItsOldFirewallBack_ShouldNotAnnounceItsReturn(int exit, string answered, string said)
+    {
+        var dc = await SetUpAsync();
+        _Factory.FakePveState.FirewallCutsApi.Add(Node);
+        _Factory.FakePveState.SshAnswers[(Node, "fw-revert")] = () => new FakeShellAnswer(exit, []) { Errors = [answered] };
+
+        var added = await SendAsync(HttpMethod.Post, dc, $"nodes/{Node}/rules", _Harmless);
+
+        Assert.That(added.Status, Is.EqualTo(HttpStatusCode.Conflict));
+        Assert.That(added.Error, Does.Contain(said).And.Contain(Node).And.Not.Contain("remet seul").And.Not.Contain("Ancien pare-feu remis."));
+    }
+
+    [TestCase("waiting", "attend encore")]
+    [TestCase("retry", "réessaie seul")]
+    [TestCase("newer", "des règles plus récentes sont en place")]
+    public async Task NodeRule_WhenTheNodeStillHoldsAnOldFirewall_ShouldSayWhyAndChangeNothing(string why, string said)
+    {
+        var dc = await SetUpAsync();
+        var before = HostRules();
+        _Factory.FakePveState.SshAnswers[(Node, "fw-guard")] = () => new FakeShellAnswer(3, [$"held=1790000000 {why}"]) { Errors = ["ancien pare-feu encore garde"] };
+
+        var added = await SendAsync(HttpMethod.Post, dc, $"nodes/{Node}/rules", _Harmless);
+
+        Assert.That(added.Status, Is.EqualTo(HttpStatusCode.Conflict));
+        Assert.That(added.Error, Does.Contain(said).And.Contain(Node).And.Not.Contain("held=").And.Not.Contain("encore garde"));
+        Assert.That(HostRules(), Is.EqualTo(before));
     }
 
     [Test]
@@ -178,6 +235,78 @@ public sealed class FirewallGuardIntegrationTests
             Assert.That(AnyGuard(), Is.False, "les autres nœuds n'avaient plus rien à remettre");
         });
     }
+
+    [Test]
+    public async Task DatacenterRule_WhenTheConnectionBreaksDuringTheRollback_ShouldGoOnWithTheOtherNodes()
+    {
+        var dc = await SetUpAsync();
+        _Factory.FakePveState.FirewallCutsApi.Add("pve-node-02");
+        _Factory.FakePveState.LoseSshAnswer.Add(("pve-node-01", "fw-revert"));
+
+        var lost = await SendAsync(HttpMethod.Post, dc, "rules", _Harmless);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lost.Status, Is.EqualTo(HttpStatusCode.Conflict));
+            Assert.That(lost.Error, Does.Contain("pve-node-02").And.Contain("8006"), "la raison du retour reste dite");
+            Assert.That(AnyGuard(), Is.False, "les nœuds suivants sont remis tout de suite");
+        });
+    }
+
+    /// <summary>Somebody else changes the list between the read and the write: refused, and their rule stays, even though a copy was kept before it.</summary>
+    [Test]
+    public async Task DatacenterRule_WhenSomebodyElseChangesTheListMeanwhile_ShouldRefuseAndKeepTheirChange()
+    {
+        var dc = await SetUpAsync();
+        var added = await SendAsync(HttpMethod.Post, dc, "rules", _Harmless);
+        SomebodyElseChangesTheListOnTheLastNode();
+
+        var refused = await SendAsync(HttpMethod.Delete, dc, $"rules/0?digest={added.Data!.Digest}", null);
+        _Factory.FakePveState.SshAnswers.Clear();
+        var end = await SendAsync(HttpMethod.Get, dc, "", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Status, Is.EqualTo(HttpStatusCode.Conflict), refused.Error);
+            Assert.That(end.Data!.Rules.Select(r => r.Comment), Does.Contain("theirs").And.Contain("fw-retour"));
+            Assert.That(AnyGuard(), Is.False, "no timer left that would remove it later");
+        });
+    }
+
+    /// <summary>Same, once a rule of the change is in place: nothing is put back, both stay, and the refusal says it.</summary>
+    [Test]
+    public async Task RunAsync_WhenTheListChangesOnceARuleIsWritten_ShouldPutNothingBackAndSayIt()
+    {
+        var dc = await SetUpAsync();
+        var datacenter = (await _Factory.Services.GetRequiredService<IDatacenterRepository>().GetAsync(dc, CancellationToken.None))!;
+        using var scope = _Factory.Services.CreateScope();
+        var guard = scope.ServiceProvider.GetRequiredService<FirewallGuardService>();
+
+        var refused = await Assert.ThrowsAsync<ApiException>(() => guard.RunAsync(datacenter, AppUser.System, [Node], "test", async writer =>
+        {
+            await writer.PostAsync("cluster/firewall/rules", [new("type", "in"), new("action", "ACCEPT"), new("comment", "ours")], CancellationToken.None);
+            _Factory.FakePveState.AddFirewallRule(_Theirs);
+            throw ApiException.Conflict(Messages.Firewall_Changed);
+        }, CancellationToken.None));
+        var end = await SendAsync(HttpMethod.Get, dc, "", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Message, Is.EqualTo(string.Format(CultureInfo.InvariantCulture, Messages.FwGuard_Left, Messages.Firewall_Changed)));
+            Assert.That(end.Data!.Rules.Select(r => r.Comment), Does.Contain("theirs").And.Contain("ours"));
+            Assert.That(AnyGuard(), Is.False);
+        });
+    }
+
+    private static readonly Dictionary<string, string> _Theirs = new() { ["type"] = "in", ["action"] = "ACCEPT", ["proto"] = "tcp", ["dport"] = "9300", ["comment"] = "theirs" };
+
+    /// <summary>The other nodes hold their copy by then: it does not have the rule added here.</summary>
+    private void SomebodyElseChangesTheListOnTheLastNode() =>
+        _Factory.FakePveState.SshAnswers[(_Factory.FakePveState.NodeStates().Select(n => n.Name).Order(StringComparer.Ordinal).Last(), "fw-guard")] = () =>
+        {
+            _Factory.FakePveState.AddFirewallRule(_Theirs);
+            return new FakeShellAnswer(0, []);
+        };
 
     [Test]
     public async Task Firewall_WhenTheMaintenanceKeyIsMissing_ShouldGreyWritesAndRefuseBeforeSending()

@@ -66,6 +66,19 @@ public static class SortiesGestes
         return JsonSerializer.SerializeToElement(new SortieCommande(sortie.ExitCode, sortie.HostKey, sortie.Stderr, gardees, gardees.Count < lignes.Count));
     }
 
+    /// <summary>
+    ///     Drops the first lines while more than <see cref="MaxCaracteres" /> remain (the output is still seen as cut); gives the size left,
+    ///     line ends included.
+    /// </summary>
+    internal static long Alleger(List<string> lignes)
+    {
+        var (reste, premiere) = (0L, lignes.Count);
+        while (premiere > 0 && reste <= 2L * MaxCaracteres)
+            reste += lignes[--premiere].Length + 1;
+        lignes.RemoveRange(0, premiere);
+        return reste;
+    }
+
     /// <summary>Output of a command read from a result; error if the shape is unexpected.</summary>
     public static (NodeShellResult Sortie, IReadOnlyList<string> Lignes) LireCommande(JsonElement? donnees)
     {

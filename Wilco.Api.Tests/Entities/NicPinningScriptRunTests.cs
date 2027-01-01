@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using Entities.Services;
-
 namespace Wilco.Api.Tests.Entities;
 
 /// <summary>
@@ -21,7 +18,6 @@ public sealed class NicPinningScriptRunTests
     private const string InstallerLink = $"# setup by the Proxmox installer.\n[Match]\nMACAddress={OldMac}\nType=ether\n\n[Link]\nName=nic0\n";
 
     private string _Root = "";
-    private string _Harness = "";
 
     [SetUp]
     public void SetUp()
@@ -50,16 +46,6 @@ public sealed class NicPinningScriptRunTests
             foreach (var tool in new[] { "bin/pve-network-interface-pinning", "bin/ip" })
                 File.SetUnixFileMode(Path.Combine(_Root, tool), UnixFileMode.UserRead | UnixFileMode.UserExecute | UnixFileMode.UserWrite);
         }
-
-        var script = NodeSshRules.NodeScript().Replace("\r\n", "\n", StringComparison.Ordinal);
-        var helpers = script.Split('\n').Where(l => new[] { "refuse()", "no_arg()", "nic_name()", "nic_pair()", "nic_links()", "mac_present()", "nic_rename()", "nic_state()", "nic_master()", "nic_watch()" }
-            .Any(h => l.StartsWith(h, StringComparison.Ordinal)));
-        var body = script[script.IndexOf("  nic-pin) nic_pair", StringComparison.Ordinal)..script.IndexOf("  iperf-server) no_arg", StringComparison.Ordinal)];
-        var harness = "set -eu\nset -f\nnode=test\nnic_saved=/var/lib/wilco-maint/nic-pin\nset -- ${SSH_ORIGINAL_COMMAND:-}\ncmd=${1:-}\narg=${2:-}\n"
-            + string.Join('\n', helpers) + "\ncase \"$cmd\" in\n" + body + "  *) refuse ;;\nesac\n";
-        foreach (var path in new[] { "/usr/local/lib/systemd/network", "/etc/systemd/network", "/etc/network/interfaces", "/etc/pve/sdn", "/sys/class/net", "/var/lib/wilco-maint" })
-            harness = harness.Replace(path, _Root + path, StringComparison.Ordinal);
-        _Harness = harness;
     }
 
     [TearDown]
@@ -205,21 +191,8 @@ public sealed class NicPinningScriptRunTests
         }
     }
 
-    private (int Exit, string Output, string Error) Run(string command)
-    {
-        var info = new ProcessStartInfo("/bin/sh", ["-s"])
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
-            Environment = { ["SSH_ORIGINAL_COMMAND"] = command, ["PATH"] = $"{_Root}/bin:/usr/bin:/bin" }
-        };
-        using var process = Process.Start(info)!;
-        process.StandardInput.Write(_Harness);
-        process.StandardInput.Close();
-        var output = process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return (process.ExitCode, output, error);
-    }
+    private (int Exit, string Output, string Error) Run(string command) => NodeScriptParts.Run(_Root, command,
+        ["/usr/local/lib/systemd/network", "/etc/systemd/network", "/etc/network/interfaces", "/etc/pve/sdn", "/sys/class/net", "/var/lib/wilco-maint"]);
 
     private void Write(string path, string text) => File.WriteAllText(Path.Combine(_Root, path), text);
 

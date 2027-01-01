@@ -44,6 +44,8 @@ public sealed class GuestConfigEditTests
             ("PlanConfigChanges_WhenResizingCdrom_ShouldRefuse", PlanConfigChanges_WhenResizingCdrom_ShouldRefuse),
             ("PlanConfigChanges_WhenUnknownNetwork_ShouldRefuse", PlanConfigChanges_WhenUnknownNetwork_ShouldRefuse),
             ("PlanConfigChanges_WhenSocketsOnContainer_ShouldRefuse", PlanConfigChanges_WhenSocketsOnContainer_ShouldRefuse),
+            ("PlanConfigChanges_WhenCpuTypeAndDynamicRam_ShouldWriteThemWithTheRest", PlanConfigChanges_WhenCpuTypeAndDynamicRam_ShouldWriteThemWithTheRest),
+            ("PlanConfigChanges_WhenLimitAndWeights_ShouldWriteOnlyWhatDiffers", PlanConfigChanges_WhenLimitAndWeights_ShouldWriteOnlyWhatDiffers),
             ("Hotplug_WhenOptions_ShouldTellWhatAppliesLive (false, null, false, false, false)", () => Hotplug_WhenOptions_ShouldTellWhatAppliesLive(false, null, false, false, false)),
             ("""Hotplug_WhenOptions_ShouldTellWhatAppliesLive (false, "network,disk,cpu", false, false, false)""", () => Hotplug_WhenOptions_ShouldTellWhatAppliesLive(false, "network,disk,cpu", false, false, false)),
             ("""Hotplug_WhenOptions_ShouldTellWhatAppliesLive (false, "network,disk,cpu,memory", false, false, false)""", () => Hotplug_WhenOptions_ShouldTellWhatAppliesLive(false, "network,disk,cpu,memory", false, false, false)),
@@ -59,12 +61,50 @@ public sealed class GuestConfigEditTests
             ("""WithMemory_WhenCurrentValue_ShouldReplaceOnlyTheAmount ("current=4096", 2048, "current=2048")""", () => WithMemory_WhenCurrentValue_ShouldReplaceOnlyTheAmount("current=4096", 2048, "current=2048")),
             ("""WithMemory_WhenCurrentValue_ShouldReplaceOnlyTheAmount ("max=65536", 2048, "current=2048,max=65536")""", () => WithMemory_WhenCurrentValue_ShouldReplaceOnlyTheAmount("max=65536", 2048, "current=2048,max=65536")));
 
+        void PlanConfigChanges_WhenCpuTypeAndDynamicRam_ShouldWriteThemWithTheRest()
+        {
+            var raw = new Dictionary<string, string>(_Qemu) { ["cpu"] = "x86-64-v2-AES,flags=+aes", ["balloon"] = "4096" };
+            (Dictionary<string, string?> Form, IReadOnlyList<string> Changes, IReadOnlyList<DiskResize>) Plan(GuestConfigUpdateRequest request, GuestType type = GuestType.Qemu) =>
+                GuestOperationsService.PlanConfigChanges(type, raw, request);
+
+            var plan = Plan(new GuestConfigUpdateRequest { Cores = 2, CpuType = "host", MemoryMb = 2048, BalloonMb = 1024 });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(plan.Form, Is.EqualTo(new Dictionary<string, string?> { ["cores"] = "2", ["cpu"] = "host,flags=+aes", ["memory"] = "2048", ["balloon"] = "1024" }), "one write, the other CPU options kept");
+                Assert.That(Plan(new GuestConfigUpdateRequest { BalloonMb = 0 }).Form, Is.EqualTo(new Dictionary<string, string?> { ["balloon"] = "0" }), "dynamic RAM off");
+                Assert.That(Plan(new GuestConfigUpdateRequest { CpuType = "x86-64-v2-AES", BalloonMb = 4096 }).Form, Is.Empty, "nothing changes");
+                Assert.Throws<ApiException>(() => Plan(new GuestConfigUpdateRequest { BalloonMb = 16384 }), "a minimum above the RAM");
+                Assert.Throws<ApiException>(() => Plan(new GuestConfigUpdateRequest { MemoryMb = 2048 }), "a RAM below the minimum left as it is");
+                Assert.Throws<ApiException>(() => Plan(new GuestConfigUpdateRequest { CpuType = "host" }, GuestType.Lxc));
+                Assert.Throws<ApiException>(() => Plan(new GuestConfigUpdateRequest { BalloonMb = 1024 }, GuestType.Lxc));
+            });
+        }
+
+        void PlanConfigChanges_WhenLimitAndWeights_ShouldWriteOnlyWhatDiffers()
+        {
+            Dictionary<string, string?> Form(GuestConfigUpdateRequest request, GuestType type = GuestType.Qemu) => GuestOperationsService.PlanConfigChanges(type, _Qemu, request).Form;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Form(new GuestConfigUpdateRequest { CpuLimit = 1.5, CpuUnits = 200, MemoryShares = 0 }),
+                    Is.EqualTo(new Dictionary<string, string?> { ["cpulimit"] = "1.5", ["cpuunits"] = "200", ["shares"] = "0" }));
+                Assert.That(Form(new GuestConfigUpdateRequest { CpuLimit = 0, CpuUnits = 100, MemoryShares = 1000 }), Is.Empty, "the Proxmox defaults are not written");
+                Assert.That(GuestOperationsService.PlanConfigChanges(GuestType.Lxc, new Dictionary<string, string> { ["cores"] = "2", ["cpulimit"] = "0.5" }, new GuestConfigUpdateRequest { CpuLimit = 0 }).Form,
+                    Is.EqualTo(new Dictionary<string, string?> { ["delete"] = "cpulimit" }), "no limit: a running container refuses 0");
+                Assert.Throws<ApiException>(() => Form(new GuestConfigUpdateRequest { MemoryShares = 500 }, GuestType.Lxc), "a container has no dynamic RAM");
+            });
+        }
+
         void GuestConfig_WhenValuesOutOfRange_ShouldReturnError()
         {
             Assert.Multiple(() =>
             {
                 Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest { Sockets = 5 }), Is.Not.Null);
                 Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest { MemoryMb = 64 }), Is.Not.Null);
+                Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest { CpuLimit = double.NaN }), Is.Not.Null);
+                Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest { CpuUnits = 0 }), Is.Not.Null);
+                Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest { MemoryShares = 50001 }), Is.Not.Null);
                 Assert.That(ProxmoxValidator.GuestConfig(new GuestConfigUpdateRequest
                 {
                     Networks = [new NetworkUpdate { Key = "net0", Bridge = "vmbr0", VlanTag = 4095 }]

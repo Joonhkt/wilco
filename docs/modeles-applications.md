@@ -18,14 +18,14 @@ Cette partie s'adresse à celui qui prépare les installations. Il faut la fonct
 2. Donnez un nom et une clé (`application-web` : minuscules, chiffres, tirets).
 3. Choisissez la **source** :
    - **Ligne de commande** est jouée dans le dossier de travail (`git clone …`, `curl … -o …`).
-   - **Fichier à télécharger** demande une URL `https` et, de préférence, son SHA-256. Sans lui, la carte dit « non vérifié ».
+   - **Fichier à télécharger** demande une URL `https` et, de préférence, son SHA-256. Sans lui, la carte dit « non vérifié ». L'URL ne contient ni compte ni mot de passe : passez par un paramètre secret.
    - **Fichier sur le serveur** s'envoie une fois dans {app} (1 Gio au plus par défaut). La VM le récupère par un **lien à usage unique**, puis contrôle son SHA-256.
 4. Écrivez la ligne d'**installation**. `{{fichier}}` désigne le fichier téléchargé, et `{{version}}` ou `{{port}}` un paramètre déclaré.
 5. Déclarez les paramètres, 8 au plus : version, port, domaine, entier, choix, texte (avec son expression) ou secret.
 6. Choisissez **Qui** peut lancer (tout le monde, des groupes, des personnes) et **Où** : les environnements du labo, ceux-ci et les datacenters de test, ou toutes les VM.
 
 - Une source `curl … | sh` ou une URL sans SHA-256 donne la main sur la VM au site qui la sert : épinglez la version.
-- Un **secret** se saisit dans l'éditeur. Il est chiffré, jamais relu, et jamais montré au lanceur.
+- Un **secret** se saisit dans l'éditeur. Il est chiffré, jamais relu, et jamais montré au lanceur. Si vous changez la source ou la commande d'installation, ressaisissez-le : l'ancien est oublié.
 - Les « environnements du labo » sont les VM créées par l'espace Labo, quel que soit le nom du datacenter.
 - Chaque enregistrement monte la révision du modèle et il est audité.
 
@@ -66,6 +66,7 @@ Vous choisissez ici un modèle et ses valeurs, sans voir ni écrire de commande.
 
 ### Qui peut lancer {#qui-peut-lancer}
 
+- **Qui** contient le nom exact d'un groupe de la page Droits, ou le nom de connexion d'une personne (souvent son adresse mail pour OpenID ou l'annuaire), séparés par des virgules. Un nom inconnu n'ouvre le modèle à personne.
 - Sur **son environnement du labo**, une personne lance tout modèle « Environnements du labo » qui lui est ouvert, sans autre droit.
 - Ailleurs, le modèle doit lui être ouvert et être permis à cet endroit. Il lui faut aussi la fonction **Installer une application** sur la VM.
 - En production, l'armement est demandé.

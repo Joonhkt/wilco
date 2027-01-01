@@ -7,6 +7,15 @@ namespace Wilco.Api.Tests.Entities;
 [TestFixture]
 public sealed class DockerComposeRulesTests
 {
+    [TestCase("failed to read /srv/web/.env: line 3: unterminated quoted value \"canary", "failed to read /srv/web/.env: line 3: unterminated quoted value ••••")]
+    [TestCase("failed to read .env: line 2: unexpected character \"+\" in variable name \"canary+x\"", "failed to read .env: line 2: unexpected character \"+\" in variable name ••••")]
+    [TestCase("level=warning msg=\"The \\\"canary\\\" variable is not set. Defaulting to a blank string.\"", "level=warning msg=\"The \\\"••••\\\" variable is not set. Defaulting to a blank string.\"")]
+    [TestCase("invalid interpolation format for services.app.environment.X: \"canary${\". You may need to escape any $", "invalid interpolation format for services.app.environment.X: ••••")]
+    [TestCase("yaml: unmarshal errors: line 7: cannot unmarshal !!str `canary` into bool", "yaml: unmarshal errors: line 7: cannot unmarshal !!str ••••")]
+    [TestCase(" Container web-app-1  Started", " Container web-app-1  Started")]
+    public void HideFileText_WhenComposeQuotesAFile_ShouldHideTheValueAndKeepTheReason(string line, string shown) =>
+        Assert.That(DockerComposeRules.HideFileText(line), Is.EqualTo(shown));
+
     private const string Applied = "services:\n  redis:\n    image: redis:7-alpine\n  adminer:\n    image: adminer\n    ports:\n      - \"8082:8080\"\n";
     private const string OnHost = "services:\n  redis:\n    image: redis:7.4-alpine\n  adminer:\n    image: adminer\n    ports:\n      - \"8090:8080\"\n";
 

@@ -98,7 +98,7 @@ public sealed class PlannableActionsTests
             Assert.That(PlannableActions.All.Where(a => a.Code is { } code && (code.Length != 4 || !code.All(char.IsAsciiDigit))), Is.Empty);
 
         void Find_WhenNodeShutdown_ShouldReturnTheNodeLabel() =>
-            Assert.That(PlannableActions.Find(PlanTargetKind.Node, ActionStepKind.Shutdown)?.Label, Is.EqualTo("Arrêter les VM"));
+            Assert.That(PlannableActions.Find(PlanTargetKind.Node, ActionStepKind.Shutdown)?.Label, Is.EqualTo("Éteindre les VM"));
 
         void All_WhenShownInEnglish_ShouldHaveEveryLabelAndHintTranslated() =>
             Assert.That(PlannableActions.All.SelectMany(a => new[] { a.Label, a.Hint }).Distinct().Where(t => !Text.English.ContainsKey(t)), Is.Empty,

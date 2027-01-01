@@ -126,7 +126,8 @@ public sealed class RestaurationPortailTests
         await _Nav.GetAsync($"/serveur/{ServeurA}/restaurer/{SauvA1}");
 
         Assert.That(_Nav.Derniere, Does.Contain("Restaurer alpha-web-01").And.Contain("À côté (conseillé)").And.Contain("alpha-web-01-restauration")
-            .And.Contain("Sur place").And.Contain("Recopiez le nom du serveur pour confirmer").And.Contain("Démarrer la copie une fois restaurée"));
+            .And.Contain("Sur place").And.Contain("Recopiez le nom du serveur pour confirmer"));
+        Assert.That(_Nav.Derniere, Does.Not.Contain("Démarrer la copie").And.Not.Contain("type=\"checkbox\""), "une copie ne démarre pas à côté de son serveur");
     }
 
     [TestCase(ServeurB, SauvB1)]

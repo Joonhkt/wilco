@@ -28,7 +28,7 @@
                         }
                         else if (guest.Running)
                         {
-                            <div class="@(_StopFirst ? "text-muted small" : "gdd-refusal")">@T("{0} est {1}.", guest.Name, (guest.Paused ? T("en pause") : T("en marche")))</div>
+                            <div class="@(_StopFirst ? "text-muted small" : "gdd-refusal")">@T("{0} est {1}.", guest.Name, (guest.Paused ? T("en pause") : guest.HalfCopy ? T("une copie inachevée") : T("en marche")))</div>
                         }
                         else if (guest.Backups.Count > 0 || guest.FileBackups.Count > 0)
                         {
@@ -90,7 +90,7 @@
                 {
                     @foreach (var server in BackupServers)
                     {
-                        <OperationTargetCard Target="@(new OperationTarget(server, T("Sauvegardes"), EndpointKind.Pbs, Passkey: PasskeyPlan.ForTool(ToolIds.GuestDelete, kind: EndpointKind.Pbs)))"
+                        <OperationTargetCard Target="@(new OperationTarget(server, T("Sauvegardes"), EndpointKind.Pbs, Passkey: PasskeyPlan.ForPbsBackups(BackupGroups.Where(b => b.ServerId == server.Id).Sum(b => b.Count))))"
                                              ReadyChanged="@(ready => _Ready[server.Id] = ready)"/>
                     }
                 }
@@ -118,6 +118,9 @@
     private long _GraceSeconds = Entities.Settings.OperationsSettings.DeleteGracefulWaitSeconds.Default is { } d && long.TryParse(d, out var seconds) ? seconds : 30;
     private bool _Open;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
 
     /// <summary>Job launched: the page reads again (and leaves the page of a deleted VM).</summary>
     [Parameter]
@@ -151,6 +154,7 @@
 
     public async Task ShowAsync(DatacenterRef datacenter, IReadOnlyList<GuestTarget> targets)
     {
+        _Openings.Next();
         _Busy = false;
         (_Datacenter, _Targets, _Plan, _Error, _Backups, _Busy, _Open, _StopFirst, _ForceStop) = (datacenter, targets, null, null, false, false, true, true, false);
         _Ready.Clear();
@@ -166,6 +170,9 @@
 
     private async Task ResetReadyAsync()
     {
+        // The cards of the PBS servers leave or come back with the box: each one says again whether its server is armed.
+        foreach (var server in BackupServers)
+            _Ready.Remove(server.Id);
         if (_TargetCard is not null)
             await _TargetCard.ResetAsync();
     }
@@ -178,16 +185,19 @@
         if (_Plan is null)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         // The VMs shown (no. and name): the server refuses if another one has taken over a no. since the opening.
         var request = new GuestDeleteRequest { Targets = [.. _Plan.Guests.Select(g => new GuestTarget { DatacenterId = g.DatacenterId, VmId = g.VmId, Name = g.Name })], Confirm = _TargetCard?.Typed ?? "", Backups = _Backups,
             SeenBackups = _Backups ? GuestDeleteRules.BackupKeys(_Plan.Guests) : [], StopFirst = AnyRunning && _StopFirst, ForceStop = AnyRunning && _StopFirst && _ForceStop };
         // Label "Supprimer — eval-x": the toast names the VM ("Deletion of eval-x launched").
         var label = _Plan is { Guests: [var only] } ? T("Supprimer — {0}", only.Name) : Title;
-        var job = await _Runner.RunClientInFormAsync(() => _Api.DeleteGuestsAsync(request), label, null, error => _Error = error);
-        _Busy = false;
+        var job = await _Runner.RunClientInFormAsync(() => _Api.DeleteGuestsAsync(request), label, null, error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (job is null)
             return;
-        await CloseAsync();
+        if (_Openings.IsCurrent(opening))
+            await CloseAsync();
         await OnLaunched.InvokeAsync(job);
     }
 

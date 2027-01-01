@@ -130,7 +130,7 @@ public static partial class BackupCoverageRules
     public static BackupJobRequest Activated(BackupJobDto job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return WithGuests(job with { Enabled = true }, []);
+        return WithGuests(job with { Enabled = true }, []) with { Digest = BackupJobRules.Digest(job) };
     }
 
     /// <summary>
@@ -194,7 +194,8 @@ public static partial class BackupCoverageRules
             Pool = job.Pool, Node = job.Node, KeepLast = job.KeepLast, KeepDaily = job.KeepDaily, KeepWeekly = job.KeepWeekly,
             KeepMonthly = job.KeepMonthly, NotesTemplate = job.NotesTemplate, Comment = job.Comment,
             // Fleecing kept: when missing from the request, Proxmox removed it ("delete=fleecing").
-            FleecingStorage = job.FleecingStorage
+            FleecingStorage = job.FleecingStorage,
+            Digest = BackupJobRules.Digest(job)
         };
     }
 }

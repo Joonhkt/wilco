@@ -45,7 +45,7 @@ Un compte limité à des pools ou à des VM ([Droits](droits.md#perimetre-vm)) n
 
 ## Capacité en cas de panne {#capacite-et-n1}
 
-Ce rapport simule la perte d'un nœud et dit si ses VM repartent ailleurs. Chaque datacenter reçoit un verdict : **Tout repart**, **Partielle**, **Risques connus**, **Quorum fragile** (un nœud de plus le ferait perdre) ou **Quorum perdu**.
+Ce rapport simule la perte d'un nœud et dit si ses VM repartent ailleurs. Chaque datacenter reçoit un verdict : **Tout repart**, **Partielle**, **Risques connus**, **Quorum incertain** (quorum illisible : rien n'est affirmé), **Quorum fragile** (un nœud de plus le ferait perdre) ou **Quorum perdu**.
 
 1. Ouvrez la tuile **Capacité en cas de panne** : un bloc par datacenter, que son titre replie.
 
@@ -104,7 +104,8 @@ Ce rapport dit quel service tourne sur quelle VM, sur quel port, et qui l'utilis
 ### Lire la liste {#services-liste}
 
 - **Cartes / Liste** change la présentation. En liste, les services restent groupés par VM, même quand vous triez.
-- La pastille **Failles** donne la pire gravité du service. Un clic ouvre le rapport [Failles](#failles) filtré sur la VM.
+- La pastille **Faille haute** (ou critique, moyenne, basse, **Fin de support**) donne la pire faille du service. Un clic ouvre la fenêtre qui met à jour ce logiciel sur la VM. S'il n'y a rien à mettre à jour d'ici (pas encore de correctif, logiciel hors des paquets, droit manquant), il ouvre son détail dans l'onglet **Logiciels** de la VM.
+- **Gravité des failles**, en haut, affiche ou non la gravité : sans elle, la pastille dit seulement **Faille**. {app} retient le choix.
 - **Supervisé** indique qu'une sonde Uptime Kuma vise la VM. La sonde est reconnue par l'IP de la VM, ou par son nom exact dans le nom de la sonde ou dans son adresse.
 - Le filtre **Client** (`?client=acme`) ne garde que les VM du pool du client.
 - Le rapport [Réseau](reseau.md) croise ces services avec les ports ouverts du pare-feu.
@@ -220,13 +221,26 @@ Ce rapport liste les logiciels des VM en fin de support ou avec une faille connu
 
    ![Le rapport Failles](images/rapports-6.png)
 
-2. Choisissez **Par logiciel** (d'office) ou **Par VM**, un datacenter (onglets à côté du titre, avec le nombre de machines à faille), la liste **OS** (plusieurs possibles) ou une recherche (VM, logiciel, CVE). Les nœuds sont aussi lus (filtre « VM / Nœuds »).
+2. Choisissez **Par logiciel** (d'office) ou **Par VM**, un datacenter (onglets à côté du titre, avec le nombre de machines à faille), la liste **OS** (plusieurs possibles) ou une recherche (VM, logiciel, CVE). Les hôtes sont aussi lus : **Tout**, **VM** ou **Hôtes** les filtre d'un clic.
 
 3. Triez par **Gravité** (d'office) ou **Risque réel** : d'abord les failles aux **attaques connues** (liste KEV de la CISA), puis les logiciels **exposés**, puis le reste, par probabilité d'exploitation (EPSS).
 
 4. Cliquez une ligne : le détail s'ouvre dessous (attaques connues avec **Résoudre**, liste courte des CVE, **corrigé en**, liens OSV, NVD, avis de la distribution, puis **Que faire** avec la commande à copier).
 
-5. Corrigez : **Mettre à jour** sur une ligne, ou cochez des lignes (par logiciel) ou des VM (par VM) puis **Mettre à jour les paquets** : [la fenêtre](fiche-vm.md#mettre-a-jour-les-paquets), VM par VM, snapshot avant.
+5. Corrigez : **Mettre à jour** sur une ligne, ou cochez des lignes (par logiciel) ou des VM (par VM) puis **Mettre à jour les paquets** : [la fenêtre](fiche-vm.md#mettre-a-jour-les-paquets), VM par VM, snapshot avant. Un hôte a sa propre fenêtre ([ci-dessous](#failles-hote)), et les VM passent d'abord.
+
+### Mettre à jour un hôte {#failles-hote}
+
+Depuis ce rapport, ou depuis l'onglet **Failles** d'un nœud, **Mettre à jour** ouvre la fenêtre de l'hôte.
+
+1. Choisissez **Seulement** le paquet de la faille (avec ceux de la même source), ou **Tout mettre à jour**.
+2. Si un paquet demande un redémarrage (noyau, microcode), la fenêtre le nomme et conseille **Passer par la maintenance**, qui met les VM à l'abri avant. **Mettre à jour quand même** reste possible.
+3. Armez le datacenter, puis lancez. Les VM restent sur l'hôte et rien ne redémarre ; un redémarrage nécessaire est dit à la fin.
+
+- Avec plusieurs hôtes, chacun a sa ligne, et vous les lancez un à la fois : le suivant attend que le précédent ait réussi.
+- Si la mise à jour d'un seul paquet devait en supprimer un autre, rien n'est installé et l'opération le dit.
+- **Seulement** est grisé si le [script de la clé SSH](datacenters.md#script-de-la-cle-ssh) de l'hôte est ancien : rien n'est alors choisi d'avance. Mettez le script à jour, ou choisissez **Tout mettre à jour**.
+- Il faut le droit « Maintenance des nœuds » sur le datacenter.
 
 ### Lire le rapport {#failles-lire}
 

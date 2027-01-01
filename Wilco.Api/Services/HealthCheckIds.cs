@@ -68,8 +68,14 @@ internal static class HealthCheckIds
     /// <summary>Audit signing key changed: signed rows that no longer verify with the vault key; without a datacenter.</summary>
     public const string AuditKeyChanged = "audit-key-changed";
 
+    /// <summary>A line of the audit log could not be written; without a datacenter.</summary>
+    public const string AuditNotWritten = "audit-not-written";
+
     /// <summary>No recovery code for the vault: vault lost, its secrets and the audit key would be too.</summary>
     public const string VaultRescueMissing = "vault-rescue-missing";
+
+    /// <summary>Datacenter or PBS server whose automatic tasks nobody has allowed yet: one item in its own block.</summary>
+    public const string AutomaticTasksWaiting = "automatic-tasks-waiting";
 
     /// <summary>Portal view too big: clients trimmed or left out.</summary>
     public const string PortalPushTooBig = "portal-push-too-big";
@@ -140,6 +146,12 @@ internal static class HealthCheckIds
     /// <summary>VM taken out of HA by wilco, not put back (<c>ha_put_backs</c> registry); action "Put back under HA".</summary>
     public const string HaPutBack = "ha-put-back";
 
+    /// <summary>VM stopped by the application during a job and still off after it (<c>guest_stops</c>); action "Start"; never rename.</summary>
+    public const string GuestLeftOff = "guest-left-off";
+
+    /// <summary>Temporary storage without key ("wilco-tmp-N") that a cut restore left; action "Remove"; never rename.</summary>
+    public const string TempStorageLeft = "temp-storage-left";
+
     /// <summary>Cluster with VMs under HA with "basic" placement; never rename.</summary>
     public const string HaCrsBasic = "ha-crs-basic";
     public const string VmLocked = "vm-locked";
@@ -193,6 +205,10 @@ internal static class HealthCheckIds
 
     /// <summary>Size quota of a Ceph pool filled to the threshold of the ceph.quota.avertissement setting (one item per pool).</summary>
     public const string CephPoolQuota = "ceph-pool-quota";
+
+    /// <summary>"Destruction allowed" (mon_allow_pool_delete) left set in Ceph (one item per datacenter); action "Forbid again"; never rename.</summary>
+    public const string CephDeleteAllowed = "ceph-delete-allowed";
+
     public const string Governor = "governor";
 
     /// <summary>vhost max_mem_regions below the advised value (one information item per datacenter, command given, nothing applied).</summary>

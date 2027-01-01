@@ -26,18 +26,22 @@ public static class MaintenanceValidator
         // Lists set to null in the JSON ("excludedNodes": null): clean refusal (400), not an error at first access (500).
         if (request.ShutdownVmIds is null || request.ExcludedNodes is null || request.MoveAnywayVmIds is null
             || request.StoppedStayVmIds is null || request.RunningStayVmIds is null || request.ReturnStayVmIds is null
-            || request.ReturnAnywayVmIds is null)
+            || request.ReturnAnywayVmIds is null || request.DeleteSnapshotVmIds is null || request.Packages is null)
             return Messages.Maintenance_Validation_Unknown;
         if ((request.Operations & ~MaintenanceOperations.Known) != 0 || (request.ManualOperations & ~MaintenanceOperations.Known) != 0
             || request.ShutdownVmIds.Count > MaxShutdownVms || request.ShutdownVmIds.Any(id => id <= 0)
             || request.MoveAnywayVmIds.Count > MaxShutdownVms || request.MoveAnywayVmIds.Any(id => id <= 0)
             || !MaintenanceStoppedRules.IsValid(request.StoppedStayVmIds, MaxShutdownVms)
             || !MaintenanceStoppedRules.IsValid(request.RunningStayVmIds, MaxShutdownVms) || !MaintenanceStoppedRules.IsValid(request.ReturnStayVmIds, MaxShutdownVms)
-            || !MaintenanceStoppedRules.IsValid(request.ReturnAnywayVmIds, MaxShutdownVms)
+            || !MaintenanceStoppedRules.IsValid(request.ReturnAnywayVmIds, MaxShutdownVms) || !MaintenanceStoppedRules.IsValid(request.DeleteSnapshotVmIds, MaxShutdownVms)
             || request.ExcludedNodes.Count > MaxExcludedNodes || request.ExcludedNodes.Any(n => NodeValidator.Name(n) is not null)
             || !Enum.IsDefined(request.Reboot) || !Enum.IsDefined(request.NonMigratable)
             || (request.UpdateMode is { } mode && !Enum.IsDefined(mode)))
             return Messages.Maintenance_Validation_Unknown;
+        // Names that go into a root command: checked here, then by the script of the node. Never with another way of updating than the SSH key.
+        if (request.Packages.Count > 0 && (!request.UpdateInPlace || request.UpdateMode is not (null or MaintenanceUpdateMode.Ssh)
+                                           || NodeSshRules.UpgradeOnlyArgument(request.Packages) is null))
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Maintenance_Validation_Packages, NodeSshRules.PackagesMax);
         if (request.Operations == MaintenanceOperations.None)
             return Messages.Maintenance_NoOperation;
         if (request.Operations.HasFlag(MaintenanceOperations.Reboot) && request.Operations.HasFlag(MaintenanceOperations.Shutdown))

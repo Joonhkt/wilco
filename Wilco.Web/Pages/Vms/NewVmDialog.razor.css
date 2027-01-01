@@ -207,6 +207,9 @@
 /* Greyed out VNet (full, or without a known network): its reason below, never cut. */
 .nv-network ::deep .select-item.disabled .select-item-hint { display: block; margin-left: 0; white-space: normal; }
 .nv-network .nv-ip { justify-content: center; }
+/* Bridge of the node: VLAN, DHCP, address and gateway, as wide as the list. */
+.nv-bridge { width: min(100%, 26rem); align-items: end; text-align: left; }
+.nv-bridge .ci-field { font-size: 0.8125rem; }
 
 /* VM / LXC / stack choice at the top of the window, RAM of an LXC by 0.5 GB, path of a mount point. */
 .nv-kinds { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: var(--radius-pill); background: var(--bg-secondary); margin-bottom: 0.75rem; }

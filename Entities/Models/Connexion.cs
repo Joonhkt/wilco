@@ -446,6 +446,7 @@ public sealed record LinkedGroupChangePersonDto
 {
     public required string PrincipalId { get; init; }
     public required string DisplayName { get; init; }
+    public string? Login { get; init; }
     public string SourceLabel { get; init; } = "";
     public bool Local { get; init; }
     public RightsChangeKind Kind { get; init; }
@@ -469,6 +470,9 @@ public sealed record LinkGroupRequest
     public ScopeType ScopeType { get; init; } = ScopeType.All;
     public string? ScopeId { get; init; }
     public string? ScopeLabel { get; init; }
+
+    /// <summary>Change of a linked group: its assignments as shown; one given since then is not removed unseen (409). Null: not checked.</summary>
+    public IReadOnlyList<long>? SeenAssignmentIds { get; init; }
 }
 
 /// <summary>"Test an account": email address or AD user name.</summary>

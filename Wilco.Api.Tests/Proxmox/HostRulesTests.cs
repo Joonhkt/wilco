@@ -9,6 +9,20 @@ namespace Wilco.Api.Tests.Proxmox;
 [TestFixture]
 public sealed class HostRulesTests
 {
+    [TestCase("""{"cidr":"10.0.0.1/24"}""", false, true, "mtu=9000")]
+    [TestCase("""{"cidr":"10.0.0.1/24","cidr6":"fd00::1/64"}""", true, true, "mtu=9000 cidr=10.0.0.1/24 cidr6=fd00::1/64")]
+    [TestCase("""{"cidr6":"fd00::1/64"}""", true, true, "mtu=9000 cidr6=fd00::1/64")]
+    [TestCase("""{"cidr":"10.0.0.1/24","cidr6":"fd00::1/64"}""", false, false, "mtu=9000")]
+    [TestCase("""{"method6":"auto"}""", true, false, "mtu=9000")]
+    public void KeptAddresses_WhenAnUpdateIsSent_ShouldKeepTheIpv6OrSayItWouldBeLost(string item, bool accepted, bool kept, string sent)
+    {
+        List<KeyValuePair<string, string>> values = [new("mtu", "9000")];
+
+        var done = KeptAddresses.Of(JsonDocument.Parse(item).RootElement).Complete(values, new HashSet<string>(accepted ? ["cidr", "cidr6"] : ["cidr"]));
+
+        Assert.That((done, string.Join(' ', values.Select(v => $"{v.Key}={v.Value}"))), Is.EqualTo((kept, sent)));
+    }
+
     [Test]
     public void AllRules()
     {

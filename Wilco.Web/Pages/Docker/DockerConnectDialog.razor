@@ -1,6 +1,8 @@
 @inject IProxmoxApiClient _Api
 @inject GuestActionRunner _Runner
 @inject AccessState _Access
+@inject IDialogService _Dialogs
+@inject IToastService _Toasts
 
 @*
     Connection of a Docker host (a VM), in one window. 1 · address, port, stacks folder (VM IP suggested). 2 · level (like a
@@ -12,160 +14,202 @@
     VM): "Automatic" greyed out, light red frame that says why, "Manual" chosen by default. The buttons (Connect, Check,
     Save) are in the footer, next to "Close". The readable script (one "# n." step per stage) is the one the agent runs
     and the one you paste, byte for byte.
+    A host kept by its module has no block 3: its key is that of the module, given once the fingerprint is compared and the host saved.
 *@
-<DetailDialog @ref="_Dialog" Title="@(T("Connecter {0}", _VmName))" CssClass="dk-connect-dialog" OnClose="Forget">
+<DetailDialog @ref="_Dialog" Title="@(T("Connecter {0}", _VmName))" CssClass="dk-connect-dialog" OnClose="Closed">
     <ChildContent>
-        <span class="dk-label">@T("1 · Adresse")</span>
-        <div class="dk-form">
-            <label class="dk-field">
-                <span>@T("Adresse")</span>
-                <input class="form-control" @bind="_Address" @bind:event="oninput" @onblur="ProbeAgainAsync" placeholder="172.21.9.220" autocomplete="off" spellcheck="false"/>
-            </label>
-            <label class="dk-field dk-field-port">
-                <span>@T("Port")</span>
-                <input class="form-control" type="number" min="1" max="65535" @bind="_Port"/>
-            </label>
-            <label class="dk-field dk-field-full">
-                <span>@T("Dossier des piles")</span>
-                <input class="form-control" @bind="_Dir" @bind:event="oninput" placeholder="/opt/stacks" autocomplete="off" spellcheck="false"/>
-            </label>
-        </div>
-        @* Said as soon as a field is wrong: otherwise "Connect" or "Check" greyed out without a reason. *@
-        @* The empty address is not a mistake: the error comes with input (the button stays greyed out until then). *@
-        @if (Invalid is { } invalid && _Address.Trim().Length > 0)
+        @if (_Place.Step == PlaceStep.Form)
         {
-            <span class="text-danger small">@invalid</span>
-        }
-        <span class="dk-label">@T("2 · Niveau")</span>
-        <div class="dk-choice" role="radiogroup" aria-label="@T("Niveau")">
-            <button type="button" role="radio" aria-checked="@(_Write ? "false" : "true")" class="@(_Write ? "" : "active")" disabled="@_Busy" @onclick="() => Choose(false)">@T("Lecture seule")</button>
-            <button type="button" role="radio" aria-checked="@(_Write ? "true" : "false")" class="@(_Write ? "active" : "")" disabled="@_Busy" @onclick="() => Choose(true)">@T("Lecture et écriture")</button>
-        </div>
-        <span class="dk-hint">@(Step switch
-        {
-            DockerAccessStep.Read => T("Lu : {app} voit conteneurs, piles, journaux et fichiers ; le compte n'est pas dans le groupe docker, sa clé n'ouvre que le script de lecture."),
-            DockerAccessStep.RemoveWrite => T("Retirer l'écriture : le compte sort du groupe docker, sa clé n'ouvre plus que le script de lecture."),
-            _ => T("Lu et écrit : le compte entre dans le groupe docker (autant que root sur cet hôte).")
-        })</span>
-        @* "Deposit the key": Automatic (QEMU agent, after the target and arming) or Manual (command to paste as root, then "Check"); the account
-           is set there; the buttons are in the footer, next to "Close". *@
-        <span class="dk-label">@T("3 · Déposer la clé")</span>
-        <div class="dk-choice" role="radiogroup" aria-label="@T("Déposer la clé")">
-            <button type="button" role="radio" aria-checked="@(_Manual ? "false" : "true")" class="@(_Manual ? "" : "active")" disabled="@(!AgentReady || _Busy)" @onclick="() => ChooseDeposit(false)">@T("Automatique")</button>
-            <button type="button" role="radio" aria-checked="@(_Manual ? "true" : "false")" class="@(_Manual ? "active" : "")" disabled="@_Busy" @onclick="() => ChooseDeposit(true)">@T("Manuel")</button>
-        </div>
-        @if (_Agent is { Ready: false } missing)
-        {
-            @* Without QEMU agent: light red frame, clearly visible; the key is placed by hand. *@
-            <div class="dk-alert" role="alert">
-                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                <div>
-                    <strong>@(missing.AgentMissing ? T("Pas d'agent QEMU sur {0} : dépôt automatique impossible.", _VmName) : T("Dépôt automatique impossible."))</strong>
-                    @if (missing.Reason is { Length: > 0 } why)
-                    {
-                        <span>@why</span>
-                    }
-                    @if (missing.AgentMissing)
-                    {
-                        <span>@T("Pour l'automatique la prochaine fois : installez qemu-guest-agent dans la VM (apt install qemu-guest-agent) et activez l'option « Agent QEMU » de la VM dans Proxmox.")</span>
-                    }
-                </div>
+            <PlaceModuleField Place="_Place"/>
+            <span class="dk-label">@T("1 · Adresse")</span>
+            <div class="dk-form">
+                <label class="dk-field">
+                    <span>@T("Adresse")</span>
+                    <input class="form-control" @bind="_Address" @bind:event="oninput" @onblur="ProbeAgainAsync" placeholder="172.21.9.220" autocomplete="off" spellcheck="false"/>
+                </label>
+                <label class="dk-field dk-field-port">
+                    <span>@T("Port")</span>
+                    <input class="form-control" type="number" min="1" max="65535" @bind="_Port"/>
+                </label>
+                <label class="dk-field dk-field-full">
+                    <span>@T("Dossier des piles")</span>
+                    <input class="form-control" @bind="_Dir" @bind:event="oninput" placeholder="/opt/stacks" autocomplete="off" spellcheck="false"/>
+                </label>
             </div>
-        }
-        <label class="dk-field dk-field-account">
-            <span>@T("Compte")</span>
-            <input class="form-control" @bind="_User" @bind:event="oninput" autocomplete="off" spellcheck="false"/>
-        </label>
-        @if (!_Manual)
-        {
-            @if (_Agent is null)
+            @* Said as soon as a field is wrong: otherwise "Connect" or "Check" greyed out without a reason. *@
+            @* The empty address is not a mistake: the error comes with input (the button stays greyed out until then). *@
+            @if (Invalid is { } invalid && _Address.Trim().Length > 0)
             {
-                <div class="dk-try"><LoadingSpinner Inline/> @T("Lecture de l'agent QEMU")</div>
+                <span class="text-danger small">@invalid</span>
             }
-            else if (AgentReady && AgentTarget is { } agentTarget)
+            <span class="dk-label">@T("2 · Niveau")</span>
+            <div class="dk-choice" role="radiogroup" aria-label="@T("Niveau")">
+                <button type="button" role="radio" aria-checked="@(_Write ? "false" : "true")" class="@(_Write ? "" : "active")" disabled="@_Busy" @onclick="() => Choose(false)">@T("Lecture seule")</button>
+                <button type="button" role="radio" aria-checked="@(_Write ? "true" : "false")" class="@(_Write ? "active" : "")" disabled="@_Busy" @onclick="() => Choose(true)">@T("Lecture et écriture")</button>
+            </div>
+            <span class="dk-hint">@(Step switch
             {
-                <span class="dk-label">@T("{app} pose sa clé par l'agent QEMU, en root")</span>
-                @if (AgentCommand is { } script)
+                DockerAccessStep.Read => T("Lu : {app} voit conteneurs, piles, journaux et fichiers ; le compte n'est pas dans le groupe docker, sa clé n'ouvre que le script de lecture."),
+                DockerAccessStep.RemoveWrite => T("Retirer l'écriture : le compte sort du groupe docker, sa clé n'ouvre plus que le script de lecture."),
+                _ => T("Lu et écrit : le compte entre dans le groupe docker (autant que root sur cet hôte).")
+            })</span>
+            @if (IsDeposited)
+            {
+                @* "Deposit the key": Automatic (QEMU agent, after the target and arming) or Manual (command to paste as root, then "Check"); the account
+                   is set there; the buttons are in the footer, next to "Close". *@
+                <span class="dk-label">@T("3 · Déposer la clé")</span>
+                <div class="dk-choice" role="radiogroup" aria-label="@T("Déposer la clé")">
+                    <button type="button" role="radio" aria-checked="@(_Manual ? "false" : "true")" class="@(_Manual ? "" : "active")" disabled="@(!AgentReady || _Busy)" @onclick="() => ChooseDeposit(false)">@T("Automatique")</button>
+                    <button type="button" role="radio" aria-checked="@(_Manual ? "true" : "false")" class="@(_Manual ? "active" : "")" disabled="@_Busy" @onclick="() => ChooseDeposit(true)">@T("Manuel")</button>
+                </div>
+                @if (_Agent is { Ready: false } missing)
                 {
-                    <FoldedCommand Command="@script"/>
-                }
-                <OperationTargetCard Target="agentTarget" ReadyChanged="@(ready => _AgentReady = ready)" PhaseChanged="@(phase => _AgentPhase = phase)"/>
-                @if (_AgentError is { } agentError)
-                {
-                    <div class="alert alert-warning dk-failure mb-0" role="alert">@agentError.Message</div>
+                    @* Without QEMU agent: light red frame, clearly visible; the key is placed by hand. *@
+                    <div class="dk-alert" role="alert">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        <div>
+                            <strong>@(missing.AgentMissing ? T("Pas d'agent QEMU sur {0} : dépôt automatique impossible.", _VmName) : T("Dépôt automatique impossible."))</strong>
+                            @if (missing.Reason is { Length: > 0 } why)
+                            {
+                                <span>@why</span>
+                            }
+                            @if (missing.AgentMissing)
+                            {
+                                <span>@T("Pour l'automatique la prochaine fois : installez qemu-guest-agent dans la VM (apt install qemu-guest-agent) et activez l'option « Agent QEMU » de la VM dans Proxmox.")</span>
+                            }
+                        </div>
+                    </div>
                 }
             }
-            else if (_KeyError is not null && AgentReady)
+            <label class="dk-field dk-field-account">
+                <span>@T("Compte")</span>
+                <input class="form-control" @bind="_User" @bind:event="oninput" autocomplete="off" spellcheck="false"/>
+            </label>
+            <PlaceKeyRow Place="_Place"/>
+            @if (IsDeposited)
             {
-                @* Application key not created: the real reason, not the agent's. *@
-                <div class="dk-try dk-try-ko" role="status">
-                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                    <span class="dk-try-text">@_KeyError</span>
+                @if (!_Manual)
+                {
+                    @if (_Agent is null)
+                    {
+                        <div class="dk-try"><LoadingSpinner Inline/> @T("Lecture de l'agent QEMU")</div>
+                    }
+                    else if (AgentReady && AgentTarget is { } agentTarget)
+                    {
+                        <span class="dk-label">@T("{app} pose sa clé par l'agent QEMU, en root")</span>
+                        @if (AgentCommand is { } script)
+                        {
+                            <FoldedCommand Command="@script"/>
+                        }
+                        <OperationTargetCard Target="agentTarget" ReadyChanged="@(ready => _AgentReady = ready)" PhaseChanged="@(phase => _AgentPhase = phase)"/>
+                        @if (_AgentError is { } agentError)
+                        {
+                            <div class="alert alert-warning dk-failure mb-0" role="alert">@agentError.Message</div>
+                        }
+                    }
+                    else if (_KeyError is not null && AgentReady)
+                    {
+                        @* Application key not created: the real reason, not the agent's. *@
+                        <div class="dk-try dk-try-ko" role="status">
+                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                            <span class="dk-try-text">@_KeyError</span>
+                        </div>
+                    }
+                    else if (!AgentReady || Invalid is null)
+                    {
+                        <div class="dk-try dk-try-ko" role="status">
+                            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                            <span class="dk-try-text">@(_Agent.Reason ?? T("Pose par l'agent impossible."))</span>
+                        </div>
+                    }
+                }
+                else
+                {
+                    <span class="dk-label">@(_Agent is { Ready: false } ? T("Sans agent invité : collez cette commande sur {0} en root, puis « Vérifier »", _VmName) : T("Manuel : collez cette commande sur {0} en root, puis « Vérifier »", _VmName))</span>
+                    <div class="dk-command dk-command-script">
+                        @if (_Key.Length == 0 && _KeyError is not null)
+                        {
+                            <span class="dk-command-text">@_KeyError</span>
+                        }
+                        else if (_Key.Length == 0)
+                        {
+                            <LoadingSpinner Inline/>
+                        }
+                        else if (Command is { } command)
+                        {
+                            <pre class="dk-command-text">@command</pre>
+                            <CopyButton Text="@command" Title="@T("Copier la commande")"/>
+                        }
+                        else
+                        {
+                            <span class="dk-command-text">@T("Compte à corriger : la commande le reprend.")</span>
+                        }
+                    </div>
+                }
+            }
+            @if (_Trying)
+            {
+                <div class="dk-try"><LoadingSpinner Inline/> @T("Test de la connexion")</div>
+            }
+            else if (_Try is { } attempt && _TriedFor == Fields)
+            {
+                <div class="dk-try @(attempt.Success ? "dk-try-ok" : "dk-try-ko")" role="status">
+                    <i class="bi @(attempt.Success ? "bi-check-lg" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
+                    <span class="dk-try-text">
+                        @if (attempt.Success)
+                        {
+                            <strong>@T("Connexion réussie")</strong>
+                            @* Its module reads Docker by itself: nothing to say of it here. *@
+                            @(attempt.Version is null ? "" : $" · Docker {attempt.Version} · {Words.N(attempt.Stacks, T("pile"), T("piles"))}")
+                            @if (attempt.HostKey is { } key)
+                            {
+                                <span title="@key">@($" · {T("empreinte {0}", DockerViewRules.ShortFingerprint(key))}")</span>
+                            }
+                        }
+                        else
+                        {
+                            @attempt.Error
+                        }
+                    </span>
                 </div>
             }
-            else if (!AgentReady || Invalid is null)
+            @if (ToCompare is { } unknown)
             {
-                <div class="dk-try dk-try-ko" role="status">
-                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                    <span class="dk-try-text">@(_Agent.Reason ?? T("Pose par l'agent impossible."))</span>
-                </div>
+                <label class="dk-compare">
+                    <input type="checkbox" @bind="_Compared" disabled="@_Busy"/>
+                    @T("{0}, comparée sur {1} ({2})", unknown, _VmName, NodeJoinRules.HostKeyCommand)
+                </label>
+            }
+            @if (_Failure is not null)
+            {
+                <div class="alert alert-warning dk-failure mb-0">@_Failure</div>
             }
         }
         else
         {
-            <span class="dk-label">@(_Agent is { Ready: false } ? T("Sans agent invité : collez cette commande sur {0} en root, puis « Vérifier »", _VmName) : T("Manuel : collez cette commande sur {0} en root, puis « Vérifier »", _VmName))</span>
-            <div class="dk-command dk-command-script">
-                @if (_Key.Length == 0 && _KeyError is not null)
-                {
-                    <span class="dk-command-text">@_KeyError</span>
-                }
-                else if (_Key.Length == 0)
-                {
-                    <LoadingSpinner Inline/>
-                }
-                else if (Command is { } command)
-                {
-                    <pre class="dk-command-text">@command</pre>
-                    <CopyButton Text="@command" Title="@T("Copier la commande")"/>
-                }
-                else
-                {
-                    <span class="dk-command-text">@T("Compte à corriger : la commande le reprend.")</span>
-                }
-            </div>
-        }
-        @if (_Trying)
-        {
-            <div class="dk-try"><LoadingSpinner Inline/> @T("Test de la connexion")</div>
-        }
-        else if (_Try is { } attempt && _TriedFor == Fields)
-        {
-            <div class="dk-try @(attempt.Success ? "dk-try-ok" : "dk-try-ko")" role="status">
-                <i class="bi @(attempt.Success ? "bi-check-lg" : "bi-exclamation-triangle-fill")" aria-hidden="true"></i>
-                <span class="dk-try-text">
-                    @if (attempt.Success)
-                    {
-                        <strong>@T("Connexion réussie")</strong>
-                        @($" · Docker {attempt.Version} · {Words.N(attempt.Stacks, T("pile"), T("piles"))}")
-                        @if (attempt.HostKey is { } key)
-                        {
-                            <span title="@key">@($" · {T("empreinte {0}", DockerViewRules.ShortFingerprint(key))}")</span>
-                        }
-                    }
-                    else
-                    {
-                        @attempt.Error
-                    }
-                </span>
-            </div>
-        }
-        @if (_Failure is not null)
-        {
-            <div class="alert alert-warning dk-failure mb-0">@_Failure</div>
+            <PlaceStepBody Place="_Place" Host="@_VmName" Limit="@(_Write ? null : T("Cette clé n'ouvre que le script de lecture."))"/>
         }
     </ChildContent>
     <Footer>
-        @if (_Manual)
+        @if (_Place.Step != PlaceStep.Form)
+        {
+            <PlaceStepButtons Place="_Place" OnAgreed="AgreedAsync" OnEnd="CloseAsync"/>
+        }
+        else if (_Place.IsKept)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_Busy || _Place.IsBusy || Invalid is not null || _Access.IsViewingAs)" @onclick="SaveKeptAsync">
+                @if (_Busy || _Place.IsBusy)
+                {
+                    <LoadingSpinner Inline/>
+                }
+                else
+                {
+                    <i class="bi bi-check-lg" aria-hidden="true"></i>
+                }
+                @T("Enregistrer")
+            </button>
+        }
+        else if (_Manual || _Place.IsThere || ToCompare is not null)
         {
             <button type="button" class="btn btn-secondary" disabled="@(_Busy || _Trying || Invalid is not null || _Access.IsViewingAs)" @onclick="TryAsync">
                 @if (_Trying)
@@ -178,7 +222,7 @@
                 }
                 @T("Vérifier")
             </button>
-            <button type="button" class="btn btn-primary" disabled="@(_Busy || Invalid is not null || _Access.IsViewingAs)" @onclick="SaveAsync">
+            <button type="button" class="btn btn-primary" disabled="@(_Busy || _Trying || Invalid is not null || _Access.IsViewingAs)" @onclick="SaveAsync">
                 @if (_Busy)
                 {
                     <LoadingSpinner Inline/>
@@ -192,7 +236,7 @@
         }
         else if (AgentReady && _AgentPhase != ArmingPhase.ReadOnly)
         {
-            <button type="button" class="btn btn-primary" disabled="@(_Busy || !_AgentReady || Invalid is not null || _Access.IsViewingAs)" @onclick="ConnectByAgentAsync">
+            <button type="button" class="btn btn-primary" disabled="@(_Busy || _Trying || !_AgentReady || Invalid is not null || _Access.IsViewingAs)" @onclick="ConnectByAgentAsync">
                 @if (_Busy)
                 {
                     <LoadingSpinner Inline/>
@@ -201,7 +245,8 @@
                 {
                     <i class="bi bi-check-lg" aria-hidden="true"></i>
                 }
-                @(_AgentPhase == ArmingPhase.Code ? T("Confirmer : connecter") : Step switch
+                @* The footer of the window writes "Confirm:" before it while a code is asked for. *@
+                @(Step switch
                 {
                     DockerAccessStep.Read => T("Connecter en lecture seule"),
                     DockerAccessStep.RemoveWrite => T("Retirer l'écriture"),
@@ -217,6 +262,12 @@
     private const string DefaultUser = Entities.Constants.Product.Id;
 
     private DetailDialog? _Dialog;
+
+    /// <summary>The module that keeps this host, if one does.</summary>
+    private PlaceSession _Place = null!;
+
+    /// <summary>Changes at each opening and closing: an answer for a window closed since is not shown in the next one.</summary>
+    private int _Opening;
     private string _DatacenterId = "";
     private int _VmId;
     private string _VmName = "";
@@ -231,6 +282,12 @@
     private string? _KeyError;
     private DockerTryDto? _Try;
     private string? _TriedFor;
+
+    /// <summary>Saved connection: its fingerprint, confirmed or not.</summary>
+    private DockerHostDto? _Known;
+
+    /// <summary>The person compared the fingerprint that the test saw.</summary>
+    private bool _Compared;
     private bool _Busy;
     private bool _Trying;
 
@@ -248,6 +305,8 @@
     private ErrorDetail? _AgentError;
     private OperationTarget? _AgentTarget;
     private string? _AgentTargetFor;
+
+    protected override void OnInitialized() => _Place = new PlaceSession(_Api, _Dialogs, () => _ = InvokeAsync(StateHasChanged));
 
     [Parameter, EditorRequired]
     public string PublicKey { get; set; } = "";
@@ -277,6 +336,16 @@
     private void Choose(bool write) => (_Write, _Try, _TriedFor, _AgentError) = (write, write == _Write ? _Try : null, write == _Write ? _TriedFor : null, null);
 
     private string? Invalid => DockerValidator.Host(Request);
+
+    /// <summary>Its key is placed by this window: no module goes there.</summary>
+    private bool IsDeposited => _Place is { IsKept: false, IsThere: false };
+
+    /// <summary>Fingerprint already compared for the machine of these fields.</summary>
+    private string? Compared => _Known is { HostKeyUnconfirmed: false } known && known.Port == _Port
+                                && string.Equals(known.Address, _Address.Trim(), StringComparison.OrdinalIgnoreCase) ? known.HostKey : null;
+
+    /// <summary>Fingerprint that the test saw on these fields and that nobody compared yet: a box to tick, the actions wait for it.</summary>
+    private string? ToCompare => _Try is { Success: true, HostKey: { } seen } && _TriedFor == Fields && seen != Compared ? seen : null;
 
     /// <summary>Tested fields: a test banner only holds for them (once modified, test again).</summary>
     private string Fields => $"{_Address.Trim()}|{_Port}|{_User.Trim()}|{_Dir.Trim()}|{_Write}";
@@ -314,8 +383,9 @@
     public async Task OpenAsync(DockerHostDto? existing, string datacenterId, string datacenterName, DatacenterProtection protection, int vmId, string vmName,
         string address, string stacksDir, string? publicKey = null, bool? write = null)
     {
+        _Opening++;
         _Busy = false;
-        _Saved = existing?.Access;
+        (_Saved, _Known, _Compared) = (existing?.Access, existing, false);
         _Write = write ?? existing?.Access != DockerAccessLevel.Read;
         (_DatacenterId, _VmId, _VmName) = (datacenterId, vmId, vmName);
         (_Address, _User, _Dir, _Port) = existing is null
@@ -330,6 +400,10 @@
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
+        var opening = _Opening;
+        await _Place.OpenAsync(new PlaceForm(PlaceFormKind.Docker, datacenterId, vmId), null, vmName);
+        if (opening != _Opening || !IsDeposited)
+            return;
         // Key created at the first connection, by someone who can connect (merely reading the page does not create it).
         if (_Key.Length == 0)
         {
@@ -352,6 +426,8 @@
     private async Task ProbeAgainAsync()
     {
         var (datacenterId, vmId, address) = (_DatacenterId, _VmId, _Address.Trim());
+        if (!IsDeposited)
+            return;
         if (address == _ProbedFor)
             return;
         _ProbedFor = address;
@@ -366,10 +442,68 @@
 
     private void Forget() => (_AgentError, _Failure) = (null, null);
 
+    private void Closed()
+    {
+        _Opening++;
+        Forget();
+        _Place.Close();
+    }
+
+    private Task CloseAsync() => _Dialog?.CloseAsync() ?? Task.CompletedTask;
+
+    /// <summary>A host kept by its module: its fingerprint is compared first, unless this machine was already.</summary>
+    private async Task SaveKeptAsync()
+    {
+        if (_Busy || _Place.IsBusy || Invalid is not null)
+            return;
+        _Failure = _Place.Refusal;
+        if (_Failure is not null)
+            return;
+        if (Compared is { } known)
+            await SendKeptAsync(known);
+        else
+            await _Place.LookAsync(GuestServiceRules.Endpoint(_Address.Trim(), _Port), null);
+    }
+
+    private Task AgreedAsync(PlacePrintDto print) => SendKeptAsync(print.HostKey ?? "");
+
+    /// <summary>Saved, then the line of the key of its module to paste, if it is a new one.</summary>
+    private async Task SendKeptAsync(string hostKey)
+    {
+        if (_Busy)
+            return;
+        (_Busy, _Failure) = (true, null);
+        var (opening, datacenterId, vmId, label) = (_Opening, _DatacenterId, _VmId, T("Connecter {0}", _VmName));
+        var request = Request with { Module = _Place.Module, HostKey = hostKey, HostKeyConfirmed = true };
+        var host = await _Runner.RunClientInFormAsync(() => PlaceChanges.SendAsync(_Api, _Dialogs, label, () => _Api.SaveDockerHostAsync(datacenterId, vmId, request)), label,
+            T("{0} : connexion enregistrée.", _VmName), error =>
+            {
+                if (opening == _Opening)
+                    _Failure = error?.Message;
+                else
+                    _Toasts.ShowError(error, label);
+            });
+        if (host is not null)
+            await OnSaved.InvokeAsync(host);
+        if (opening != _Opening)
+            return;
+        _Busy = false;
+        if (host is null)
+        {
+            _Place.Back();
+            return;
+        }
+
+        (_Known, _Saved) = (host, host.Access);
+        if (!await _Place.SavedAsync("") && opening == _Opening)
+            await CloseAsync();
+    }
+
     /// <summary>"Connect": the key placed by the agent (target and arming of this window), then the test, then saving.</summary>
     private async Task ConnectByAgentAsync()
     {
-        if (_Busy)
+        // The test that follows the key counts too: no second key placed while it runs.
+        if (_Busy || _Trying)
             return;
 
         if (Invalid is not null || AgentCommand is null)
@@ -388,12 +522,12 @@
             return;
         await TryAsync();
         if (_Try is { Success: true })
-            await SaveAsync();
+            await SaveAsync(true);
     }
 
     private async Task TryAsync()
     {
-        if (Invalid is not null)
+        if (_Trying || Invalid is not null)
             return;
         _Trying = true;
         var fields = Fields;
@@ -401,11 +535,15 @@
         _Trying = false;
         _Try = response.Data ?? new DockerTryDto { Error = response.Error?.Message ?? "?" };
         _TriedFor = fields;
+        _Compared = false;
     }
 
-    private async Task SaveAsync()
+    private Task SaveAsync() => SaveAsync(false);
+
+    /// <summary>Saves the connection, then closes; after "Connect" by the agent, stays open as long as a fingerprint is to be compared.</summary>
+    private async Task SaveAsync(bool byAgent)
     {
-        if (_Busy)
+        if (_Busy || _Trying)
             return;
 
         if (Invalid is not null)
@@ -413,16 +551,18 @@
         _Busy = true;
         _Failure = null;
         // Fingerprint seen by "Test" on these same fields: retained, then required.
-        var request = Request with { HostKey = _Try is { Success: true } && _TriedFor == Fields ? _Try.HostKey : null };
+        var hostKey = _Try is { Success: true } && _TriedFor == Fields ? _Try.HostKey : null;
+        var request = Request with { HostKey = hostKey, HostKeyConfirmed = _Compared && hostKey is not null };
         var host = await _Runner.RunClientInFormAsync(() => _Api.SaveDockerHostAsync(_DatacenterId, _VmId, request), T("Connecter {0}", _VmName),
             T("{0} : connexion enregistrée.", _VmName));
         _Busy = false;
         if (host is null)
             return;
+        _Known = host;
         await OnSaved.InvokeAsync(host);
         if (host.State == DockerHostState.Connected)
         {
-            if (_Dialog is not null)
+            if (_Dialog is not null && !(byAgent && ToCompare is not null))
                 await _Dialog.CloseAsync();
             return;
         }

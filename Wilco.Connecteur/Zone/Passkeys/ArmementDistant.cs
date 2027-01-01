@@ -12,12 +12,16 @@ namespace Wilco.Connecteur.Zone.Passkeys;
 /// </summary>
 public static class PreuvesPasskey
 {
-    /// <summary>Challenge recomputed (base64url) from the nonce and the scope of the proof; null if <c>d</c> is unreadable.</summary>
+    /// <summary>Size of the nonce: fixed, otherwise its end could pass for the beginning of the scope.</summary>
+    private const int OctetsAlea = 32;
+
+    /// <summary>Challenge recomputed (base64url) from the nonce and the scope of the proof; null if <c>d</c> is unreadable or of another size.</summary>
     public static string? Defi(PreuvePortee preuve)
     {
         try
         {
-            return ReponsePasskey.B64(PorteePasskey.Defi(System.Buffers.Text.Base64Url.DecodeFromChars(preuve.D), preuve.Portee));
+            var alea = System.Buffers.Text.Base64Url.DecodeFromChars(preuve.D);
+            return alea.Length == OctetsAlea ? ReponsePasskey.B64(PorteePasskey.Defi(alea, preuve.Portee)) : null;
         }
         catch (FormatException)
         {
@@ -265,7 +269,8 @@ public sealed class ArmementDistant(
         if (ordre.Datacenter is not { } datacenter || !datacenters.Contains(datacenter))
             return new RefusArmement(CodesVeto.DatacenterInconnu, ordre.Datacenter ?? "");
         var sansPreuve = empreinte is null ? CodesVeto.NonArme : CodesVeto.CommandeNonSignee;
-        if (!settings.GetBoolean(ZoneSettings.ProductionPasskey) || ordre.Preuve is null)
+        // The word of the core never stands for a signature here.
+        if (!settings.GetBoolean(ZoneSettings.ProductionPasskey) || ordre.Preuve is null || ordre.Armement is not null)
             return new RefusArmement(sansPreuve, datacenter);
         var refus = await RefusAsync(ordre, PreuvePortee.De(ordre.Preuve), ecriture, empreinte, invite, ct);
         if (refus is not null)
@@ -305,17 +310,29 @@ public sealed class ArmementDistant(
             return CodesPasskey.SignatureRefusee;
         if (!(portee with { Job = null }).Couvre(ordre, ecriture, temps.GetUtcNow()))
             return CodesVeto.NonArme;
-        await _Revocations.VueAsync(id, portee.Fin, ct);
+        if (await CompteePerdueAsync(id, id, ct))
+            return CodesPasskey.PorteeDepassee;
         var plafond = OrdresParOperation(settings);
         var pris = jeton
             ? await _Jetons.PrendreAsync(portee, ordre.Emetteur.NumeroOperation, ordre.Id, plafond, ct)
             : await _Lancements.PrendreAsync(portee, ordre.Emetteur.Job, ordre.Id, plafond, ct);
-        return pris ? null : CodesPasskey.PorteeDepassee;
+        if (!pris)
+            return CodesPasskey.PorteeDepassee;
+        // Seen only once counted: an order arriving at the same time never finds it seen without a count.
+        await _Revocations.VueAsync(id, portee.Fin, ct);
+        return null;
     }
 
     /// <summary>Cap of orders per operation (setting), 200 when out of bounds.</summary>
     internal static int OrdresParOperation(IConnecteurSettings settings) =>
         settings.GetInteger(ZoneSettings.PasskeyOrdersPerOperation) is >= 1 and <= 10000 and var n ? (int)n : 200;
+
+    /// <summary>
+    ///     Scope <paramref name="id" /> already accepted, but whose count (<paramref name="cle" />) is gone: the file of the counts was lost, its
+    ///     number would start again from zero; to be signed again.
+    /// </summary>
+    private async Task<bool> CompteePerdueAsync(string id, string cle, CancellationToken ct) =>
+        await _Revocations.DejaVueAsync(id, ct) && !await compteur.ConnueAsync(cle, ct);
 
     /// <summary>
     ///     First sight of a signed scope in this startup: signature verified, then marked as seen on the connector counter (file); already
@@ -330,9 +347,10 @@ public sealed class ArmementDistant(
                 return null;
             if (await PreuvesPasskey.VerifierAsync(preuve, confiance, verificateur, p => p.Oid == preuve.Portee.Oid, ct) is null)
                 return CodesPasskey.SignatureRefusee;
-            if (!await compteur.PrendreAsync("vue:" + cle, 1, preuve.Portee.Fin, ct))
+            var id = CleCompteur.De(preuve.Portee);
+            if (await CompteePerdueAsync(id, "vue:" + cle, ct) || !await compteur.PrendreAsync("vue:" + cle, 1, preuve.Portee.Fin, ct))
                 return CodesPasskey.PorteeDepassee;
-            await _Revocations.VueAsync(CleCompteur.De(preuve.Portee), preuve.Portee.Fin, ct);
+            await _Revocations.VueAsync(id, preuve.Portee.Fin, ct);
             _Portees.EnregistrerSous(cle, preuve.Portee);
             logger.LogInformation("Portée signée par {Oid} sur {Datacenter} acceptée : {Gestes}, {Nombre} au plus, jusqu'à {Fin:O}", preuve.Portee.Oid,
                 preuve.Portee.Datacenter, string.Join(',', preuve.Portee.Gestes), preuve.Portee.NombreMax, preuve.Portee.Fin);

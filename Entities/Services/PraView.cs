@@ -20,6 +20,9 @@ public enum PraStatus
     /// <summary>VMs would stay stopped without a decision: to handle.</summary>
     Partial,
 
+    /// <summary>No VM to handle, but the quorum could not be read: nobody knows whether the VMs come back.</summary>
+    Unknown,
+
     /// <summary>Only ignored VMs (known risks) would stay stopped.</summary>
     KnownRisks,
 
@@ -88,15 +91,17 @@ public static class PraView
         var stopped = report.Nodes.Where(n => n.Online).SelectMany(n => Stopped(report.Datacenter.Id, n, decisions)).ToList();
         if (stopped.Any(g => g.Known is null))
             return PraStatus.Partial;
+        if (report.Quorum.HasQuorum is null || report.Quorum.NodeLossBreaksQuorum is null)
+            return PraStatus.Unknown;
         return stopped.Count > 0 ? PraStatus.KnownRisks : PraStatus.AllRestart;
     }
 
     /// <summary>
-    ///     To handle: quorum lost or at the mercy of one more host, or VMs would stay stopped without a decision ("Only items to
+    ///     To handle: quorum lost, unread or at the mercy of one more host, or VMs would stay stopped without a decision ("Only items to
     ///     handle" filter, sorting of the sections).
     /// </summary>
     public static bool ToTreat(CapacityReportDto report, IReadOnlyList<HealthDecisionDto> decisions) =>
-        Status(report, decisions) is PraStatus.QuorumLost or PraStatus.QuorumAtRisk or PraStatus.Partial;
+        Status(report, decisions) is PraStatus.QuorumLost or PraStatus.QuorumAtRisk or PraStatus.Partial or PraStatus.Unknown;
 
     /// <summary>
     ///     The last reading no longer tells the state of the hosts: a host turned off, turned back on, added or removed since (according to the

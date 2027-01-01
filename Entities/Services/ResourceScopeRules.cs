@@ -61,7 +61,7 @@ public static class ResourceScopeRules
     }
 
     /// <summary>
-    ///     "New VM" choices reduced to the resources of their groups: VNets (and unusable VNets) of their networks, storages, ISOs and
+    ///     "New VM" choices reduced to the resources of their groups: VNets (and unusable VNets) and bridges of their networks, storages, ISOs and
     ///     templates; nodes reduced to the name and free RAM (those where a VM can be born, "Automatic: the most free" ticked by default); names
     ///     taken reduced to the VMs they see; no container (LXC creation: whole datacenter). Whole datacenter: unchanged.
     /// </summary>
@@ -75,6 +75,7 @@ public static class ResourceScopeRules
         {
             Vnets = [.. options.Vnets.Where(v => Vnet(v.Name))],
             UnusableVnets = [.. options.UnusableVnets.Where(v => Vnet(v.Name))],
+            Bridges = [.. options.Bridges.Where(b => Vnet(b.Name))],
             Storages = [.. options.Storages.Where(s => scope.CoversStorage(datacenterId, s.Storage))],
             Isos = [.. options.Isos.Where(i => scope.CoversIso(datacenterId, i.VolId))],
             Templates = [.. options.Templates.Where(t => scope.CoversTemplate(datacenterId, t.VmId, templatePools.GetValueOrDefault(t.VmId)))],
@@ -98,7 +99,7 @@ public static class ResourceScopeRules
     public const string AutoNodeAlias = "(auto)";
 
     /// <summary>
-    ///     No node name outside their scope in their choices. With member nodes: storages, ISOs and nodes
+    ///     No node name outside their scope in their choices. With member nodes: bridges, storages, ISOs and nodes
     ///     lacking snippets reduced to theirs, the node of a template or an unreadable CPU elsewhere becomes "another node". Without a node:
     ///     the only start node (<see cref="AutomaticStartNode" />) under <see cref="AutoNodeAlias" />. The CPU host count is never told.
     /// </summary>
@@ -113,6 +114,7 @@ public static class ResourceScopeRules
         return options with
         {
             Nodes = [.. options.Nodes.Where(n => mine.Contains(n.Name)).Select(n => n with { Name = Name(n.Name) })],
+            Bridges = [.. options.Bridges.Where(b => mine.Contains(b.Node)).Select(b => b with { Node = Name(b.Node) })],
             Storages = [.. options.Storages.Where(s => mine.Contains(s.Node)).Select(s => s with { Node = Name(s.Node) })],
             Isos = [.. options.Isos.Where(i => mine.Contains(i.Node)).Select(i => i with { Node = Name(i.Node) })],
             Templates = [.. options.Templates.Select(t => t with { Node = Name(t.Node) })],
@@ -296,7 +298,16 @@ public static class ResourceScopeRules
         // never shown: masked, its node lists would still tell their number ("another node" repeated).
         return reduced with
         {
-            Candidates = [.. reduced.Candidates.Where(c => infrastructure.CoversNode(datacenterId, c.Node))],
+            Candidates =
+            [
+                .. reduced.Candidates.Where(c => infrastructure.CoversNode(datacenterId, c.Node)).Select(c => c with
+                {
+                    Move = c.Move with
+                    {
+                        Reasons = [.. c.Move.Reasons.Select(r => MoveTexts.WithHosts(r, n => infrastructure.CoversNode(datacenterId, n) ? n : Messages.Maintenance_Hidden_Node))]
+                    }
+                })
+            ],
             ProxmoxPrecondition = null,
             AutoTarget = !infrastructure.HasNodeIn(datacenterId)
         };

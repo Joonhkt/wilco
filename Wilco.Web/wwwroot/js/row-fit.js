@@ -39,6 +39,31 @@ window.rowFit = (function () {
         return !e.hasAttribute('data-rf-keep') && !e.classList.contains('search-wrapper') && !/^H[1-6]$/.test(e.tagName) && !e.hasAttribute('data-tab-fit') && !e.hasAttribute('data-row-fit');
     }
 
+    // Folding a button can shorten the page: its scroll bar goes, the row widens, the button comes back, the scroll bar too, without end.
+    // Seen by four widths in a row that alternate within a second: the row then keeps the narrower one, until its width really changes.
+    var SCROLLBAR = 24;
+
+    function steady(w, avail, now) {
+        if (w.held !== undefined && Math.abs(avail - w.held) <= SCROLLBAR) {
+            return Math.min(avail, w.held);
+        }
+        w.held = undefined;
+        var seen = w.seen || (w.seen = []);
+        if (seen.length === 0 || seen[seen.length - 1].avail !== avail) {
+            seen.push({ avail: avail, at: now });
+        }
+        if (seen.length > 4) {
+            seen.shift();
+        }
+        if (seen.length === 4 && now - seen[0].at < 1000 && seen[0].avail === seen[2].avail && seen[1].avail === seen[3].avail
+            && Math.abs(seen[0].avail - seen[1].avail) <= SCROLLBAR) {
+            w.held = Math.min(seen[0].avail, seen[1].avail);
+            w.seen = [];
+            return w.held;
+        }
+        return avail;
+    }
+
     function toggle(el, cls, on) {
         if (el.classList.contains(cls) !== on) {
             el.classList.toggle(cls, on);
@@ -274,7 +299,7 @@ window.rowFit = (function () {
         toggle(bar, 'rf-hosted', !!host);
         var more = host ? null : moreButton(bar);
         var list = entries(bar);
-        var avail = inner(bar);
+        var avail = steady(bars.get(bar) || {}, inner(bar), performance.now());
         var gap = parseFloat(getComputedStyle(bar).columnGap) || 0;
         // The counter of "Filters ▾" is measured filled: empty, the button was measured too narrow and stuck out of the bar once the number was set.
         var badge = more && more.querySelector('.rf-more-count');
@@ -422,5 +447,5 @@ window.rowFit = (function () {
         start();
     }
 
-    return { apply: apply, fit: fit };
+    return { apply: apply, fit: fit, steady: steady };
 })();

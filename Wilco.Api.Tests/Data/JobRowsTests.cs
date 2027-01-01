@@ -98,7 +98,7 @@ public sealed class JobRowsTests
             {
                 Assert.That(back with { Steps = [] }, Is.EqualTo(job with { Steps = [] }), "champs du job, dates comprises (même instant)");
                 Assert.That(back.Steps, Is.EqualTo(job.Steps));
-                Assert.That(back.Done, Is.EqualTo(3));
+                Assert.That(back.Done, Is.EqualTo(2), "la VM jamais lancée ne compte pas");
                 Assert.That(back.Failed, Is.EqualTo(1));
             });
         }

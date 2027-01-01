@@ -1,0 +1,17 @@
+@* Buttons at the foot of a step: back on the left, the next one on the right, and why it is greyed out. *@
+<div class="mdl-foot">
+    @Start
+    <span class="mdl-foot-why" role="status">@Why</span>
+    @ChildContent
+</div>
+
+@code {
+    [Parameter]
+    public RenderFragment? Start { get; set; }
+
+    [Parameter]
+    public string? Why { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

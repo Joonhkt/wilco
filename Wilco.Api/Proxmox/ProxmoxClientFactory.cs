@@ -1,4 +1,5 @@
 using System.Globalization;
+using Wilco.Api.Tunnel;
 using Wilco.Connecteur.Proxmox;
 using Entities.Localization;
 using Entities.Models;
@@ -7,6 +8,7 @@ using Entities.Settings;
 using Wilco.Api.Auth;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Data;
+using Wilco.Api.LinkedModules;
 using Wilco.Connecteur.Identite;
 using Wilco.Connecteur.Bmc;
 using Wilco.Connecteur.Ssh;
@@ -24,6 +26,18 @@ public interface IProxmoxClientFactory
     ProxmoxClient CreateReader(DatacenterRecord datacenter);
 
     /// <summary>
+    ///     <see cref="CreateReader" /> with the token of wilco itself, even for a PBS that a module serves: the accounts of the PBS, and what its nodes do with
+    ///     this token (restore without a key). Never for what the PBS holds.
+    /// </summary>
+    ProxmoxClient CreateOwnTokenReader(DatacenterRecord server);
+
+    /// <summary>
+    ///     Read made on a new connection, closed afterwards: proves an access after a firewall change, where a connection kept from before still
+    ///     answers. Datacenter of a remote connector: its own connections, as for <see cref="CreateReader" />.
+    /// </summary>
+    Task<T> ReadOnNewConnectionAsync<T>(DatacenterRecord datacenter, Func<ProxmoxClient, Task<T>> read);
+
+    /// <summary>
     ///     Client allowed to change the datacenter, subject to arming: the veto is evaluated at
     ///     each change request (arming may expire between two calls), on the protection recorded at that instant
     ///     (a datacenter switched from test to production during a long job is no longer armed by default).
@@ -32,9 +46,10 @@ public interface IProxmoxClientFactory
 
     /// <summary>
     ///     Arming veto of a change outside the Proxmox API (command of the maintenance SSH key on a node): the same as that
-    ///     of the write clients, evaluated just before the command.
+    ///     of the write clients, evaluated just before the command. <paramref name="action" />: the action asked, whose signature is the only one that
+    ///     counts under arming by passkey; null is refused there.
     /// </summary>
-    Task EnsureArmedAsync(DatacenterRecord datacenter, AppUser user, CancellationToken ct);
+    Task EnsureArmedAsync(DatacenterRecord datacenter, AppUser user, OperationCode? action, CancellationToken ct);
 
     /// <summary>
     ///     Arming veto of a command of the maintenance SSH key: exempted if the <see cref="ArmingExemptions" /> allow list
@@ -144,6 +159,9 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
     private readonly IPasskeyTokenScopes? _TokenScopes;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _Partages = new(StringComparer.Ordinal);
     private readonly Wilco.Api.Services.Connexion.MissingIdentitySignal? _MissingIdentity;
+    private readonly ParolesCoeur _Paroles;
+    private readonly ArmingService? _Desarmements;
+    private readonly PbsModules? _PbsModules;
 
     public ProxmoxClientFactory(
         IProxmoxHttpHandlerFactory handlerFactory,
@@ -165,8 +183,10 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         IPasskeyTokenScopes? tokenScopes = null,
         Wilco.Api.Services.Prefetch.PrefetchStore? prefetch = null,
         Wilco.Api.Services.Connexion.MissingIdentitySignal? missingIdentity = null,
-        Microsoft.Extensions.Options.IOptions<Wilco.Api.Configuration.WilcoOptions>? options = null)
+        Microsoft.Extensions.Options.IOptions<Wilco.Api.Configuration.WilcoOptions>? options = null,
+        PbsModules? pbsModules = null)
     {
+        _PbsModules = pbsModules;
         _MissingIdentity = missingIdentity;
         _Prefetch = prefetch;
         _Audit = audit;
@@ -189,6 +209,9 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         _Validite = () => ConnecteurLocal.Secondes(settings.GetInteger(ZoneSettings.OrderExpirySeconds), TimeSpan.FromSeconds(120));
         _Emetteur = new EmetteurOrdres(_Connecteur.Id, _Cles.Signataire, armement, _Validite, time, AuditerJetonAsync);
         _Cles.Renouvelee += Renouvelee;
+        _Paroles = new ParolesCoeur(arming, settings, time);
+        if (distants is not null && (_Desarmements = arming as ArmingService) is not null)
+            _Desarmements.Disarmed += RetirerParoles;
         if (portees is not null && distants is not null)
         {
             portees.Revoquees += Revoquees;
@@ -204,6 +227,8 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
     /// </summary>
     private void Revoquees(IReadOnlyList<PorteePasskey> portees)
     {
+        foreach (var portee in portees)
+            RetirerParoles(portee.Oid, portee.Datacenter);
         if (_Distants is null || !_Settings.GetBoolean(ZoneSettings.ProductionPasskey))
             return;
         foreach (var parConnecteur in portees.Where(p => p.Connecteur != _Connecteur.Id).GroupBy(p => p.Connecteur, StringComparer.Ordinal))
@@ -213,6 +238,13 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
                 lot => SignerRevocation(connecteur, lot));
             _Logger.LogWarning("Audit : {Nombre} portée(s) passkey révoquée(s) au connecteur {Connecteur}", parConnecteur.Count(), connecteur);
         }
+    }
+
+    /// <summary>The person disarmed: the connectors that heard of their arming take it back, like a revoked scope.</summary>
+    private void RetirerParoles(string qui, string datacenter)
+    {
+        foreach (var (connecteur, parole) in _Paroles.Retirer(qui, datacenter))
+            _Distants!.Obtenir(connecteur).Revoquer([parole], lot => SignerRevocation(connecteur, lot));
     }
 
     private EnveloppeSignee SignerRevocation(string connecteur, IReadOnlyList<PorteeRevoquee> portees)
@@ -252,14 +284,35 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
     ///     Order to a remote connector completed with its proof (<see cref="PreuveDistanteAsync" />). Child job of a scheduled job
     ///     (schedule → maintenance): the order carries the parent's launch, counted only once over there under the signed number.
     /// </summary>
-    internal async Task<Ordre> CompleterDistantAsync(DatacenterRecord datacenter, AppUser user, Ordre ordre, CancellationToken ct)
+    internal async Task<OrdreComplet> CompleterDistantAsync(DatacenterRecord datacenter, AppUser user, Ordre ordre, CancellationToken ct)
     {
+        if (_Distants?.Obtenir(ordre.Connecteur) is { Bonjour.Approbation: Approbations.Coeur } surParole)
+            return await SurParoleAsync(datacenter, user, ordre, surParole, ct);
         if (await PreuveDistanteAsync(datacenter, user, ordre, ct) is not { } preuve)
-            return ordre;
+            return new OrdreComplet(ordre);
         if (preuve.Job is { } reference && !reference.StartsWith(ArmementDistant.PrefixeJeton, StringComparison.Ordinal)
             && ordre.Emetteur.Job is { } job && _Portees?.LancementDe(job) is { } lancement && lancement != job)
             ordre = ordre with { Emetteur = ordre.Emetteur with { Job = lancement } };
-        return ordre with { Preuve = preuve };
+        return new OrdreComplet(ordre with { Preuve = preuve });
+    }
+
+    /// <summary>
+    ///     Order to a connector that takes the word of the core: judged here with the rules of the local connector, passkey included, then told that a person armed.
+    ///     Over there, a test datacenter, a read and what wilco does by itself are judged without it, and the portal by its own setting.
+    /// </summary>
+    private async Task<OrdreComplet> SurParoleAsync(DatacenterRecord datacenter, AppUser user, Ordre ordre, IConnecteurZone distant, CancellationToken ct)
+    {
+        datacenter = await _Armement.ActuelAsync(datacenter, ct);
+        if (datacenter.Protection == DatacenterProtection.Test || ordre.Emetteur.Nature == NatureEmetteur.Systeme || PortailZone.EstPortail(ordre.Emetteur)
+            || EmetteurOrdres.EstLecture(ordre.Corps))
+            return new OrdreComplet(ordre);
+        ordre = await _Armement.NumeroterAsync(user, datacenter, ordre, null, ct, surParole: true);
+        var lecture = new TransportDistant(datacenter, distant, new EmetteurOrdres(ordre.Connecteur, _Cles.Signataire, _Armement, _Validite, _Time));
+        var (refus, fin) = await _Connecteur.JugerAsync(ordre, datacenter.Protection, lecture, ct);
+        if (refus is not null)
+            return new OrdreComplet(ordre, new Resultat(ordre.Id, StatutResultat.Refuse, refus.Code, null, refus.Cible, null, null, 0));
+        return new OrdreComplet(_Armement.EstCouvert(user, datacenter, ordre) ? ordre with { Armement = _Paroles.Donner(user, datacenter, ordre) } : ordre, null, fin,
+            resultat => _Connecteur.Suivre(ordre, resultat));
     }
 
     /// <summary>
@@ -275,7 +328,7 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
             return _TokenScopes is null ? null : await _TokenScopes.ProofAsync(tokenId, datacenter.Id, ct);
         var ecriture = ordre.Corps is Ecriture e
             ? new ProxmoxWrite(new HttpMethod(e.Methode), e.Chemin, e.Formulaire.Select(c => new KeyValuePair<string, string?>(c.Nom, c.Valeur)))
-            : null;
+            : CatalogueVm.Nettoyage(ordre);
         return _Portees.PreuvePour(ordre, ecriture)?.Contrat();
     }
 
@@ -311,14 +364,34 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         }
     }
 
-    public ProxmoxClient CreateReader(DatacenterRecord datacenter)
+    public ProxmoxClient CreateReader(DatacenterRecord datacenter) => Reader(datacenter, transport => ByModule(datacenter, null, transport), Prefetched(datacenter));
+
+    public ProxmoxClient CreateOwnTokenReader(DatacenterRecord server) => Reader(server, transport => transport, null);
+
+    private ProxmoxClient Reader(DatacenterRecord datacenter, Func<IProxmoxTransport, IProxmoxTransport> before,
+        Func<string, Task<System.Text.Json.JsonElement>?>? prefetched)
     {
         var connection = ProxmoxConnection.From(datacenter);
         if (Distant(datacenter) is var (distant, emetteurDistant))
-            return new ProxmoxClient(connection, new TransportDistant(datacenter, distant, emetteurDistant), new EntryFailover([connection.ApiUrl], _Time),
-                _Logger, DefaultTimeout) { Prefetched = Prefetched(datacenter) };
+            return new ProxmoxClient(connection, before(new TransportDistant(datacenter, distant, emetteurDistant)), new EntryFailover([connection.ApiUrl], _Time),
+                _Logger, DefaultTimeout) { Prefetched = prefetched };
         var (lecture, entrees) = _Connecteur.Ouvrir(connection);
-        return new ProxmoxClient(connection, lecture, entrees, _Logger, DefaultTimeout) { Prefetched = Prefetched(datacenter) };
+        return new ProxmoxClient(connection, before(lecture), entrees, _Logger, DefaultTimeout) { Prefetched = prefetched };
+    }
+
+    /// <summary>A PBS that was given to a module is read and changed through it, whoever asks for a client.</summary>
+    private IProxmoxTransport ByModule(DatacenterRecord datacenter, AppUser? writer, IProxmoxTransport direct) =>
+        datacenter.Kind == EndpointKind.Pbs && _PbsModules is { } modules ? modules.Before(datacenter, writer, direct) : direct;
+
+    public async Task<T> ReadOnNewConnectionAsync<T>(DatacenterRecord datacenter, Func<ProxmoxClient, Task<T>> read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        if (Distant(datacenter) is not null)
+            return await read(CreateReader(datacenter));
+        var connection = ProxmoxConnection.From(datacenter);
+        var (lecture, entrees, opened) = _Connecteur.OuvrirNeuf(connection);
+        using (opened)
+            return await read(new ProxmoxClient(connection, ByModule(datacenter, null, lecture), entrees, _Logger, DefaultTimeout));
     }
 
     private Func<string, Task<System.Text.Json.JsonElement>?>? Prefetched(DatacenterRecord datacenter) =>
@@ -328,26 +401,26 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
     {
         var connection = ProxmoxConnection.From(datacenter);
         if (Distant(datacenter) is var (distant, emetteurDistant))
-            return new ProxmoxClient(connection, new ConnecteurTransport(datacenter, user, new TransportDistant(datacenter, distant, emetteurDistant), distant,
-                emetteurDistant), new EntryFailover([connection.ApiUrl], _Time), _Logger, DefaultTimeout) { Written = Written(datacenter) };
+            return new ProxmoxClient(connection, ByModule(datacenter, user, new ConnecteurTransport(datacenter, user, new TransportDistant(datacenter, distant, emetteurDistant),
+                distant, emetteurDistant)), new EntryFailover([connection.ApiUrl], _Time), _Logger, DefaultTimeout) { Written = Written(datacenter) };
         var (lecture, entrees) = _Connecteur.Ouvrir(connection);
-        return new ProxmoxClient(connection, new ConnecteurTransport(datacenter, user, lecture, _Connecteur, _Emetteur,
-            () => _Connecteur.Ouvrir(connection)), entrees, _Logger, DefaultTimeout) { Written = Written(datacenter) };
+        return new ProxmoxClient(connection, ByModule(datacenter, user, new ConnecteurTransport(datacenter, user, lecture, _Connecteur, _Emetteur,
+            () => _Connecteur.Ouvrir(connection))), entrees, _Logger, DefaultTimeout) { Written = Written(datacenter) };
     }
 
     private Action? Written(DatacenterRecord datacenter) => _Prefetch is { } store ? () => store.Forget(datacenter.Id) : null;
 
-    public Task EnsureArmedAsync(DatacenterRecord datacenter, AppUser user, CancellationToken ct) =>
-        AutoriserAsync(datacenter, user, new Geste(GestesVeto.Armement, []), ct);
+    public Task EnsureArmedAsync(DatacenterRecord datacenter, AppUser user, OperationCode? action, CancellationToken ct) =>
+        AutoriserAsync(datacenter, user, new Geste(GestesVeto.Armement, []), ct, action);
 
     public Task EnsureNodeCommandArmedAsync(DatacenterRecord datacenter, AppUser user, NodeSshCommand command, CancellationToken ct) =>
         AutoriserAsync(datacenter, user, new CommandeNoeud(NodeSshRules.Wire(command), "", []), ct);
 
     /// <summary>Veto only for a change outside the Proxmox API (SSH, IPMI, Redfish): signed order, judged by the connector.</summary>
-    private Task AutoriserAsync(DatacenterRecord datacenter, AppUser user, CorpsOrdre corps, CancellationToken ct) =>
+    private Task AutoriserAsync(DatacenterRecord datacenter, AppUser user, CorpsOrdre corps, CancellationToken ct, OperationCode? demande = null) =>
         Distant(datacenter) is var (distant, emetteurDistant)
-            ? emetteurDistant.EnvoyerAsync(datacenter, user, corps, distant.AutoriserAsync, ct)
-            : _Emetteur.EnvoyerAsync(datacenter, user, corps, _Connecteur.AutoriserAsync, ct);
+            ? emetteurDistant.EnvoyerAsync(datacenter, user, corps, distant.AutoriserAsync, ct, demande)
+            : _Emetteur.EnvoyerAsync(datacenter, user, corps, _Connecteur.AutoriserAsync, ct, demande);
 
     public async Task<System.Text.Json.JsonElement?> GesteVmAsync(DatacenterRecord datacenter, AppUser user, Geste geste, CancellationToken ct)
     {
@@ -429,7 +502,7 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         }
 
         RedfishEnvoi? reponse = null;
-        await _Emetteur.EnvoyerAsync(datacenter, user, new Geste(GestesBmc.RedfishAction, Catalogue.Redfish(cible.Root, uri, json)), async (enveloppe, token) =>
+        await _Emetteur.EnvoyerAsync(datacenter, user, new Geste(GestesBmc.RedfishAction, Catalogue.Redfish(cible.Root, uri, json), json), async (enveloppe, token) =>
         {
             var (resultat, envoi) = await _Connecteur.ExecuterRedfishAsync(enveloppe, cible, uri, json, token);
             reponse = envoi;
@@ -458,7 +531,12 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         if (Distant(datacenter) is var (distant, emetteurDistant))
         {
             // The command runs to completion on the node: the core waits for it for the duration of an update, not only its validity (no. 49).
-            corps = corps with { DelaiSecondes = CommandeDistanteSecondes(_Settings, parts[0]) };
+            corps = corps with
+            {
+                DelaiSecondes = CommandeDistanteSecondes(_Settings, parts[0]),
+                // Only a connector that takes the word of the core reads the key; the others refuse an order that carries one.
+                CleHote = distant is ConnecteurDistant { Bonjour.Approbation: Approbations.Coeur } ? ssh.ExpectedHostKey : null
+            };
             // Standard input (root password of "join", configuration file): on a tunnel channel, never in the order
             // ; only the channel, the type and the length are signed.
             Func<HttpContent>? entree = null;
@@ -566,6 +644,8 @@ internal sealed class ProxmoxClientFactory : IProxmoxClientFactory, IProvisionin
         _Connecteur.Dispose();
         _Trousseau.Dispose();
         _Cles.Renouvelee -= Renouvelee;
+        if (_Desarmements is not null)
+            _Desarmements.Disarmed -= RetirerParoles;
         if (_ClesANous)
             _Cles.Dispose();
     }

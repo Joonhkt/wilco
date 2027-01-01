@@ -47,7 +47,7 @@ public static partial class InfraMcpRules
     {
         ArgumentNullException.ThrowIfNull(entry);
         return LectFacts(LectAt(entry.Timestamp), entry.UserEmail, AuditDisplay.ActionLabel(entry.Action),
-            entry.Success ? Messages.Mcp_GuestAudit_Ok : Messages.Mcp_GuestAudit_Failed, entry.DatacenterName,
+            AuditOutcome(entry), entry.DatacenterName,
             string.IsNullOrEmpty(entry.EntityName) ? entry.EntityType : $"{entry.EntityType} {entry.EntityName}",
             entry.Details, entry.OperationNumber is { Length: > 0 } number ? Words.Labeled("N°", number) : null);
     }

@@ -34,7 +34,7 @@ public sealed class TaskFollowScopeTests
         var service = new TaskQueryService(Substitute.For<IDatacenterRepository>(), Substitute.For<IPbsServerRepository>(), Substitute.For<IPbsService>(), resolver,
             Substitute.For<IProxmoxClientFactory>(), tracker, Substitute.For<IAuditService>(), Substitute.For<IAuditRepository>(), Substitute.For<IAccessContext>(),
             scope, Substitute.For<IJobRunner>(), Substitute.For<IInventoryService>(), Substitute.For<ISettingsService>(), Substitute.For<ITaskArchiveStore>(),
-            Substitute.For<IGuestOperationsService>(), TimeProvider.System, NullLogger<TaskQueryService>.Instance);
+            Substitute.For<IGuestOperationsService>(), TimeProvider.System, NullLogger<TaskQueryService>.Instance, null!);
 
         Assert.That(() => service.FollowAsync("dc", Upid, _User, CancellationToken.None), Throws.InstanceOf<ApiException>());
     }

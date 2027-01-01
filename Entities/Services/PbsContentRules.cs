@@ -195,8 +195,9 @@ public static partial class PbsContentRules
     /// <param name="writers">PVE storages that write into this datastore.</param>
     /// <param name="repositoryServer">Address of the PBS for the command, when the storage definition gives none.</param>
     /// <param name="repositoryPort">Port of this address (null: 8007).</param>
+    /// <param name="unread">Datacenters whose inventory could not be read: the same number may exist there.</param>
     public static PbsOwnerAlertDto? OwnerAlert(string backupType, string backupId, string? ns, string? owner, PbsGuestMatchDto match,
-        IReadOnlyList<PbsWriterDto> writers, string repositoryServer, int? repositoryPort = null)
+        IReadOnlyList<PbsWriterDto> writers, string repositoryServer, int? repositoryPort = null, IReadOnlySet<string>? unread = null)
     {
         if (string.IsNullOrWhiteSpace(owner) || match.Kind is PbsMatchKind.Host or PbsMatchKind.Orphan or PbsMatchKind.Unread or PbsMatchKind.Probable)
             return null;
@@ -219,7 +220,37 @@ public static partial class PbsContentRules
                 ChangeOwnerCommand = string.IsNullOrEmpty(writer.Server)
                     ? ChangeOwnerCommand($"{backupType}/{backupId}", writer.Username!, ns, repositoryServer, writer.Datastore, repositoryPort)
                     : ChangeOwnerCommand($"{backupType}/{backupId}", writer.Username!, ns, writer.Server, writer.Datastore, writer.Port)
-            };
+            }.WithContested(Contested(backupType, backupId, ns, owner, writer.DatacenterId, match, writers, unread));
+    }
+
+    /// <summary>
+    ///     Why the group must not change owner (null: it may): several datacenters have this number in this space, another one that writes here could
+    ///     not be read, or the current owner is the account of another one (its VM may be gone, its backups are still there). Given to
+    ///     <paramref name="datacenterId" />, these backups would be erased by its retention.
+    /// </summary>
+    public static string? Contested(string backupType, string backupId, string? ns, string owner, string? datacenterId, PbsGuestMatchDto match,
+        IReadOnlyList<PbsWriterDto> writers, IReadOnlySet<string>? unread = null)
+    {
+        ArgumentNullException.ThrowIfNull(match);
+        ArgumentNullException.ThrowIfNull(writers);
+        ns = Namespace(ns);
+        // A disabled storage counts: what it wrote is still there.
+        var others = writers.Where(w => Namespace(w.Namespace) == ns && w.DatacenterId != datacenterId).ToList();
+        var rivals = match.Kind == PbsMatchKind.Ambiguous
+            ? match.Candidates
+            : [.. others.Where(w => unread?.Contains(w.DatacenterId) == true || (w.Username is { Length: > 0 } user && OwnerAccepts(owner, user)))
+                .Select(w => w.DatacenterName).Distinct(StringComparer.Ordinal)];
+        // No known storage writes here: a datacenter that could not be read may be the one that does.
+        return rivals.Count > 0 ? F(Messages.Pbs_Owner_Contested, $"{backupType}/{backupId}", ObjectList.Block(rivals))
+            : match.Kind == PbsMatchKind.Probable && unread is { Count: > 0 } ? F(Messages.Pbs_Match_UnreadAny, backupId)
+            : null;
+    }
+
+    /// <summary>The alert with the reason not to change the owner, and then without the command that would do it.</summary>
+    public static PbsOwnerAlertDto WithContested(this PbsOwnerAlertDto alert, string? contested)
+    {
+        ArgumentNullException.ThrowIfNull(alert);
+        return contested is null ? alert : alert with { Contested = contested, ChangeOwnerCommand = "" };
     }
 
     /// <summary>
@@ -259,7 +290,7 @@ public static partial class PbsContentRules
             var match = VzdumpFailureRegex().Match(line);
             if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var vmId))
             {
-                var message = match.Groups[2].Value.Trim();
+                var message = ErrorText.Short(match.Groups[2].Value.Trim());
                 failures[vmId] = vmId == current && refusal is not null && !OwnerCheckRegex().IsMatch(message) ? refusal : message;
                 continue;
             }

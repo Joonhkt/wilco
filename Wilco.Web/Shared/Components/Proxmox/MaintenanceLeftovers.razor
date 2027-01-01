@@ -1,0 +1,42 @@
+@* What a maintenance stopped before its end left in place (noout, HA maintenance, paused backups…): same reminder on the page of the job and on that of its operation. *@
+@if (MaintenanceCleanup.Pending(Job, NooutGone) is { Count: > 0 } leftovers)
+{
+    @* Maintenance stopped before "Check": what it set up stays in place, to be undone by hand. *@
+    <div class="job-page-alert job-cleanup op-alert">
+        <i class="bi bi-eraser"></i>
+        <div>
+            <strong>@T("Nettoyage à faire à la main")</strong> @T(": la maintenance s'est arrêtée (ou a arrêté le nœud) avant de retirer ce qu'elle avait posé.")
+            <ul class="job-cleanup-list">
+                @foreach (var leftover in leftovers)
+                {
+                    <li>
+                        @leftover.Instruction
+                        @if (leftover.Command is { } command)
+                        {
+                            <div class="copy-block"><pre>@command</pre><CopyButton Text="@command" Compact Title="@T("Copier la commande")"/></div>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public JobDto Job { get; set; } = null!;
+
+    /// <summary>noout read on the cluster, no longer set; unreadable: false, the reminder stays.</summary>
+    [Parameter]
+    public bool NooutGone { get; set; }
+
+    /// <summary>The noout left by this maintenance was removed since; nothing left, or unreadable: false.</summary>
+    public static async Task<bool> NooutGoneAsync(IProxmoxApiClient api, JobDto? job)
+    {
+        ArgumentNullException.ThrowIfNull(api);
+        if (job is null || !MaintenanceCleanup.LeftNoout(job))
+            return false;
+        var ceph = await api.GetCephPauseAsync(job.DatacenterId);
+        return ceph.Data is { Error: null } read && read.Flags.Any(f => f is { Name: "noout", Set: false });
+    }
+}

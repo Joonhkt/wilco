@@ -384,14 +384,12 @@ internal sealed partial class InfraMcpGestures(
     // ------------------------------------------------------------------ life cycle: create, clone, migrate, move, delete
 
     [McpServerTool(Name = "create_vm", Title = "Create a VM", Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Create a VM (New VM window): from a cloud-init template or an ISO, on a VNet with a fixed IP (octet). See get_new_vm_options. Starts a job (list_tasks)." + Arming)]
+    [Description("Create a VM (New VM window): from a cloud-init template or an ISO, on a VNet with a fixed IP (octet) or a bridge (vlan, ip, gateway). See get_new_vm_options. Starts a job (list_tasks)." + Arming)]
     [McpMirror(typeof(NewVmController), nameof(NewVmController.CreateAsync))]
     public Task<string> CreateVmAsync([Description(Dc)] [Required] [MaxLength(64)] string datacenter,
         [Description("VM name: letters, digits and '-'.")] [Required] [MaxLength(63)] string name,
         [Description("Node name.")] [Required] [MaxLength(64)] string node,
         [Description("Disk storage on that node.")] [Required] [MaxLength(64)] string storage,
-        [Description("VNet name.")] [Required] [MaxLength(64)] string vnet,
-        [Description("Last number of the fixed IP on the VNet (see get_new_vm_options for a free one).")] [Range(1, 254)] int octet,
         [Description("Number of vCPU.")] [Range(1, 512)] int cores,
         [Description("RAM in GiB.")] [Range(1, 4096)] int memoryGb,
         [Description("System disk in GiB.")] [Range(1, 65536)] int diskGb,
@@ -402,18 +400,26 @@ internal sealed partial class InfraMcpGestures(
         [Description("Start the VM once created (default true).")] bool start = true,
         [Description("Proxmox pool for the new VM (see get_new_vm_options). Omit for none.")] [MaxLength(64)] string? pool = null,
         [Description("Tags: lowercase letters, digits and - _ + . (see get_new_vm_options for the existing ones).")] string[]? tags = null,
+        [Description("VNet name. Give vnet (with octet) or bridge.")] [MaxLength(64)] string? vnet = null,
+        [Description("VNet only: last number of the fixed IP on the VNet (see get_new_vm_options for a free one).")] [Range(1, 254)] int? octet = null,
+        [Description("Bridge of the node (vmbr0...), instead of a VNet; the VMID is the next free one.")] [MaxLength(64)] string? bridge = null,
+        [Description("Bridge only: VLAN tag 1 to 4094; omit for none.")] [Range(1, 4094)] int? vlan = null,
+        [Description("Bridge only: 'dhcp' (default) or IPv4 in CIDR (10.0.0.5/24), with a ready template.")] [MaxLength(64)] string? ip = null,
+        [Description("Bridge only, with a fixed ip: IPv4 gateway.")] [MaxLength(64)] string? gateway = null,
         CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
             var dc = await gate.DatacenterAsync(datacenter, ct, Tool());
             await gate.CheckAsync(Mirror(), new McpTarget(dc.Id), Tool(), true, ct);
+            var onBridge = EnsureOneNetwork(vnet, octet, bridge, vlan, ip, gateway);
             // Neither template nor ISO: say so, instead of "ISO introuvable sur ce nœud" (after the scope: an out-of-scope refusal is traced).
             if (template is null && string.IsNullOrWhiteSpace(iso))
                 throw new McpException(Messages.Error_Mcp_VmSourceMissing);
             var record = await inventory.GetDatacenterAsync(dc.Id, ct);
             var request = new NewVmRequest
             {
-                Name = name.Trim(), Node = node.Trim(), Storage = storage.Trim(), Vnet = vnet.Trim(), Octet = octet, Cores = cores, MemoryGb = memoryGb,
+                Name = name.Trim(), Node = node.Trim(), Storage = storage.Trim(), Vnet = onBridge ? "" : vnet!.Trim(), Octet = octet ?? 0,
+                Bridge = onBridge ? bridge!.Trim() : null, VlanTag = vlan, Ip = ip?.Trim(), Gateway = gateway?.Trim(), Cores = cores, MemoryGb = memoryGb,
                 DiskGb = diskGb, Template = template, Iso = iso?.Trim() ?? "", CloudInitUser = cloudInitUser?.Trim() ?? "", CloudInitKeys = sshKeys ?? [],
                 Start = start, Pool = TextRules.NullIfBlank(pool), Tags = tags ?? []
             };

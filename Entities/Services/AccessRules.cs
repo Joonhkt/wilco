@@ -17,6 +17,18 @@ public static class AccessRules
     /// <summary>Identifier of a VM scope: "&lt;datacenterId&gt;/&lt;vmid&gt;".</summary>
     public static string VmScopeId(string datacenterId, int vmId) => $"{datacenterId}/{vmId}";
 
+    /// <summary>
+    ///     Identifier of a scope or a member of an object group whose VM or pool ended: "~&lt;datacenterId&gt;/&lt;vmid&gt;" names nothing, so the next
+    ///     VM of the number gets nothing from it.
+    /// </summary>
+    public static string Suspended(string scopeId) => "~" + scopeId;
+
+    public static bool IsSuspended(string scopeId)
+    {
+        ArgumentNullException.ThrowIfNull(scopeId);
+        return scopeId.StartsWith('~');
+    }
+
     /// <summary>Identifier of a node that is a member of an object group: "&lt;datacenterId&gt;/&lt;node&gt;".</summary>
     public static string NodeScopeId(string datacenterId, string node) => $"{datacenterId}/{node}";
 

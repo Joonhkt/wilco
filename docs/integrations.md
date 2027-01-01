@@ -110,7 +110,7 @@ Cette URL est un **secret**, car elle suffit pour publier dans le canal. Elle es
 
 ## Webhooks sortants {#webhooks-sortants}
 
-**Ajouter un webhook**, sous les canaux, demande un nom, une adresse, un format (**JSON**, **Slack**, **Mattermost** ou **Déclencheur GitLab**) et un secret facultatif.
+**Ajouter un webhook**, sous les canaux, demande un nom, une adresse, un format (**JSON**, **Slack**, **Mattermost** ou **Déclencheur GitLab**) et un secret facultatif. Changer l'adresse demande de retaper le secret.
 
 - Le webhook devient un choix de plus dans **Vers**, dans la Configuration des notifications. Il reçoit le même texte que le mail, avec un lien vers la page de l'objet.
 - Ces webhooks sont ceux des administrateurs. Chaque personne règle les siens dans [Mon compte](compte.md).
@@ -259,7 +259,8 @@ Tout se règle dans la section **Nœuds Proxmox** :
 1. Cliquez **Créer la clé**. Une seule clé sert à toute l'application.
 2. Cliquez **Copier la commande**, puis collez-la **en root sur chaque nœud et chaque PBS**. Elle installe le script `/usr/local/sbin/wilco-maint` et ajoute la clé, **limitée à ce script**.
 3. Cliquez **Vérifier**. {app} lit l'état de la clé et du script sur tous les nœuds en ligne et les PBS, sans rien modifier. Chaque machine a sa ligne : *clé en place*, *clé absente*, *injoignable* ou *script ancien : mettre à jour*.
-4. Cochez des nœuds ou des PBS, puis cliquez **Essayer**. L'**empreinte de la clé d'hôte** est retenue, puis exigée à chaque connexion. Si un nœud a été réinstallé, cliquez **Oublier**.
+4. Cochez des nœuds ou des PBS, puis cliquez **Essayer**. L'**empreinte de la clé d'hôte** est retenue, puis exigée à chaque connexion. Si un nœud a été réinstallé, cliquez **Oublier**, puis **Essayer**.
+5. Comparez l'empreinte affichée avec celle que la machine donne (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), puis cochez **Comparée sur …**. Cela se fait une seule fois par machine. D'ici là, {app} la lit mais n'y change rien. Une clé d'API ne peut pas cocher.
 
 Chaque commande qui modifie quelque chose passe par le **verrou production** et est auditée.
 
@@ -288,7 +289,7 @@ Chaque commande qui modifie quelque chose passe par le **verrou production** et 
 
 ### Garder le script à jour {#script-a-jour}
 
-- Chaque version de {app} a son script. **Mettre à jour le script** l'installe, et {app} le fait d'office avant une commande qui modifie. Un script plus récent n'est jamais ramené en arrière.
+- Le script a son propre numéro de version, distinct de celui de {app}. **Mettre à jour le script** installe celui que {app} contient, et {app} le fait d'office avant une commande qui modifie. Un script plus récent n'est jamais ramené en arrière.
 - Les outils qui manquent au nœud (iostat, traceroute) s'installent ensuite en arrière-plan.
 - Le tout premier script ne sait pas se mettre à jour : recollez la commande d'installation.
 - La fiche d'un nœud, la Santé et le menu **Administration ▾** d'un datacenter ouvrent aussi la [fenêtre du script](datacenters.md#script-de-la-cle-ssh), pour plusieurs nœuds à la fois.

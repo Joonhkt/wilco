@@ -18,10 +18,16 @@ public sealed partial class AssistantModelePretTests : Support.E2EPageTest
     private const string TemplateName = "tpl-e2e-u18";
     private (string Id, string Name) _Dc;
     private int _VmId;
+    private string? _Protection;
 
     [OneTimeSetUp]
-    public async Task FindProductionAsync() =>
-        _Dc = await _Api.ProductionAsync() ?? throw new IgnoreException("aucun datacenter de production sur la pile locale.");
+    public async Task FindProductionAsync()
+    {
+        // The wizard opens on the first datacenter of the list: in production for the time of these tests, then as it was.
+        var first = (await Support.StackApi.DataAsync("datacenters")).EnumerateArray().OrderBy(d => d.GetProperty("name").GetString(), StringComparer.Ordinal).First();
+        _Dc = (first.GetProperty("id").GetString()!, first.GetProperty("name").GetString()!);
+        _Protection = await Support.StackApi.SetProtectionAsync(_Dc.Id, "Production");
+    }
 
     [SetUp]
     public async Task ResetAsync()
@@ -53,6 +59,13 @@ public sealed partial class AssistantModelePretTests : Support.E2EPageTest
     [OneTimeTearDown]
     public async Task CleanAsync()
     {
+        // A datacenter only leaves production armed.
+        if (_Protection is not null && _Dc.Id is not null)
+        {
+            await Support.StackApi.ArmAsync(_Dc.Id);
+            await Support.StackApi.SetProtectionAsync(_Dc.Id, _Protection);
+        }
+
         if (_Dc.Id is not null)
             await _Api.DisarmAsync(_Dc.Id);
         _Api.Dispose();

@@ -1,0 +1,80 @@
+@* What replaces the fields of a server kept by its module: its fingerprint to compare, then the line of its key to paste. *@
+<div class="place">
+    @switch (Place.Step)
+    {
+        case PlaceStep.Print:
+            @if (Place.Print.HostKey is not null)
+            {
+                <p><PlaceText Text="@T("**{0}** présente cette empreinte :", Host)"/></p>
+            }
+            else
+            {
+                <p><PlaceText Text="@T("**{0}** présente un certificat interne.", Host)"/></p>
+                @if (Place.Print.NotAfter is { } end)
+                {
+                    <p><PlaceText Text="@T("Émis par **{0}**, valable jusqu'au **{1}**.", Place.Print.Issuer, end.ToLocalTime().ToString("d", CultureInfo.CurrentCulture))"/></p>
+                }
+            }
+            <p class="place-print">@(Place.Print.HostKey ?? Place.Print.Certificate)</p>
+            <p>@T("À comparer avec celle que donne le serveur :")</p>
+            <PlaceCopy Text="@Command"/>
+            <p class="form-text">@T("Différente ? Fermez : ce n'est pas le bon serveur.")</p>
+            break;
+        case PlaceStep.Key:
+            @if (Place.Key.Command is { } command)
+            {
+                <p><PlaceText Text="@T("À coller sur **{0}**, en root :", Host)"/></p>
+                <PlaceCopy Text="@command"/>
+            }
+            else
+            {
+                <PlaceLines Lines="Place.Key.Lines" Said="@(file => T("À coller sur **{0}**, dans `{1}` :", Host, file))"/>
+            }
+            @if (Limit is not null)
+            {
+                <p class="form-text"><PlaceText Text="@Limit"/></p>
+            }
+            <PlaceNote IsGood="@(Place.Trouble is null ? null : false)" Text="@(Refused ?? T("En attente de la clé."))"/>
+            break;
+        case PlaceStep.NewKey:
+            @if (Place.HasGoodOldKey)
+            {
+                <PlaceNote IsGood="true" Text="@T("L'ancienne clé marche encore.")"/>
+            }
+            <PlaceLines Lines="Place.Key.Next" Said="@(file => T("Ajoutez cette ligne sous l'ancienne, sur **{0}**, dans `{1}` :", Host, file))"/>
+            break;
+        case PlaceStep.OldLines:
+            <PlaceNote IsGood="true" Text="@T("La nouvelle clé marche.")"/>
+            <PlaceLines Lines="Place.Old.Lines" Said="@(file => T("Retirez l'ancienne ligne sur **{0}**, dans `{1}` :", Place.Old.Host, file))"/>
+            break;
+    }
+    <ApiErrorAlert Error="Place.Error"/>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public PlaceSession Place { get; set; } = null!;
+
+    /// <summary>The server, as the person knows it.</summary>
+    [Parameter, EditorRequired]
+    public string Host { get; set; } = "";
+
+    /// <summary>What its key may do at most.</summary>
+    [Parameter]
+    public string? Limit { get; set; }
+
+    private string? Refused => Place.Trouble is { } trouble && Place.Key.Lines is [var one] ? T("Refusée pour **{0}** : {1}", one.User, trouble) : Place.Trouble;
+
+    /// <summary>What prints the same fingerprint on the server.</summary>
+    private string Command
+    {
+        get
+        {
+            if (Place.Print.HostKey is not null)
+                return NodeJoinRules.HostKeyCommand;
+            var (name, port) = Uri.TryCreate(Place.Address, UriKind.Absolute, out var uri) ? (uri.Host, uri.Port) : (Host, 443);
+            return FormattableString.Invariant(
+                $"openssl s_client -connect localhost:{port} -servername {name} </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256");
+        }
+    }
+}

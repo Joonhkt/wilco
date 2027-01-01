@@ -78,12 +78,12 @@ public sealed class ClipboardTextTests
                 ]
             };
 
-            var text = ClipboardText.Job(job, "Vider un nœud", s => s.ToString(), _Now);
+            var text = ClipboardText.Job(job, "Vider un nœud", s => s.ToString(), s => s.State.ToString(), _Now);
 
             Assert.That(text, Is.EqualTo(
                 "Vider pve-node-01\n" +
                 $"Outil : Vider un nœud · Datacenter : Paris DC1 · Demandeur : alice@example.com · État : Warning · Début : {Started} · Durée : 3 min · Corrélation : corr-42\n" +
-                "Étapes terminées : 3 / 3, dont 1 en échec\n" +
+                "Étapes terminées : 2 / 3, dont 1 en échec\n" +
                 "\n" +
                 $"1. [Ok] Migrer web-01 · Début : {Started} · Durée : 42 s\n" +
                 "   Migrée vers pve-node-02\n" +
@@ -122,7 +122,7 @@ public sealed class ClipboardTextTests
                 ]
             };
 
-            var text = ClipboardText.Job(job, "Maintenance d'un nœud", s => s.ToString(), _Now);
+            var text = ClipboardText.Job(job, "Maintenance d'un nœud", s => s.ToString(), s => s.State.ToString(), _Now);
 
             Assert.That(text, Does.EndWith(
                 "\n\nSous-tâche 1 : Vérifications [Ok]\n" +
@@ -149,10 +149,12 @@ public sealed class ClipboardTextTests
                 Steps = [new JobStepDto { Index = 0, Label = "Migrer web-01", State = JobState.Running, StartedAt = _Started.AddMinutes(4) }]
             };
 
-            var text = ClipboardText.Job(job, "Vider un nœud", s => s.ToString(), _Now);
+            var text = ClipboardText.Job(job, "Vider un nœud", s => s.ToString(), s => s.State.ToString(), _Now);
+            var skipped = job with { State = JobState.Ok, Steps = [new JobStepDto { Index = 0, Label = "Migrer web-01", State = JobState.Skipped, Passed = true }] };
 
             Assert.Multiple(() =>
             {
+                Assert.That(ClipboardText.Job(skipped, "Vider un nœud", s => s.ToString(), s => s.State.ToString(), _Now), Does.Contain("Étapes terminées : 0 / 1\n"), "skipped by a person: not done");
                 Assert.That(text, Does.Contain("Durée : 5 min"));
                 Assert.That(text, Does.Not.Contain("Corrélation"));
                 Assert.That(text, Does.Contain("Étapes terminées : 0 / 1\n"));

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Wilco.FakePve;
@@ -302,6 +304,9 @@ public sealed partial class FakePveState
             network.Add(iface);
         }
 
+        // Like Proxmox: without "cidr6" in the update, the IPv6 address goes.
+        if (!parts.Any(p => p.StartsWith("cidr6=", StringComparison.Ordinal)))
+            iface.Remove("cidr6");
         foreach (var pair in parts.Skip(2))
         {
             var (key, value) = (pair[..pair.IndexOf('=', StringComparison.Ordinal)], pair[(pair.IndexOf('=', StringComparison.Ordinal) + 1)..].Replace(',', ' '));
@@ -399,10 +404,21 @@ public sealed partial class FakePveState
         }
     }
 
+    /// <summary>GET /nodes/{node}/firewall/rules: rules renumbered, one "digest" for the whole host.fw file, like Proxmox.</summary>
     public List<Dictionary<string, object?>> HostFirewallRules(string node)
     {
         lock (_Lock)
-            return HostFirewall(node).Rules.Select((r, i) => new Dictionary<string, object?>(r) { ["pos"] = i }).ToList();
+        {
+            var digest = HostFwDigest(node);
+            return HostFirewall(node).Rules.Select((r, i) => new Dictionary<string, object?>(r) { ["pos"] = i, ["digest"] = digest }).ToList();
+        }
+    }
+
+    /// <summary>Version of the host.fw file: content fingerprint, it changes on every modification (under the lock).</summary>
+    private string HostFwDigest(string node)
+    {
+        var (options, rules) = HostFirewall(node);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { options, rules }))))[..40];
     }
 
     /// <summary>
@@ -434,7 +450,8 @@ public sealed partial class FakePveState
         }
     }
 
-    internal void DeleteHostFirewallRule(string node, int pos)
+    /// <summary>DELETE …/firewall/rules/{pos} of a host; "digest" (query parameter): refused if the file has changed.</summary>
+    internal void DeleteHostFirewallRule(string node, int pos, string? digest = null)
     {
         lock (_Lock)
         {
@@ -442,6 +459,8 @@ public sealed partial class FakePveState
             var rules = HostFirewall(node).Rules;
             if (pos < 0 || pos >= rules.Count)
                 throw new FakePveException(500, $"no rule at position {pos}");
+            if (!string.IsNullOrEmpty(digest) && !string.Equals(digest, HostFwDigest(node), StringComparison.Ordinal))
+                throw new FakePveException(500, "detected modified configuration - file changed by other user? Try again.");
             rules.RemoveAt(pos);
         }
     }
@@ -465,9 +484,9 @@ internal static class FakePveNouvelHoteApi
             state.AddHostFirewallRule(node, await FakePveApp.FormAsync(request));
             return FakePveApp.Data(null);
         });
-        fw.MapDelete("/rules/{pos:int}", (string node, int pos) =>
+        fw.MapDelete("/rules/{pos:int}", (string node, int pos, string? digest) =>
         {
-            state.DeleteHostFirewallRule(node, pos);
+            state.DeleteHostFirewallRule(node, pos, digest);
             return FakePveApp.Data(null);
         });
     }

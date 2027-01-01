@@ -196,7 +196,8 @@ public sealed partial class FakePveState
             {
                 ["userid"] = u.Key, ["enable"] = u.Value.Enabled ? 1 : 0, ["expire"] = 0, ["realm-type"] = "openid", ["comment"] = u.Value.Comment,
                 ["groups"] = string.Join(',', u.Value.Groups),
-                ["tokens"] = u.Value.Tokens.OrderBy(t => t.Key, StringComparer.Ordinal)
+                // null, not an empty list: what Proxmox answers for an account without a token.
+                ["tokens"] = u.Value.Tokens.IsEmpty ? null : u.Value.Tokens.OrderBy(t => t.Key, StringComparer.Ordinal)
                     .Select(t => new Dictionary<string, object?> { ["tokenid"] = t.Key, ["expire"] = t.Value.Expire, ["privsep"] = 0 }).ToList()
             }).ToList();
     }

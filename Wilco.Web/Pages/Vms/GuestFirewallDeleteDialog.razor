@@ -35,6 +35,9 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private FirewallRuleDto? _Rule;
     private string? _Digest;
 
@@ -51,6 +54,7 @@
     /// <summary>Opens the window on <paramref name="rule" />; <paramref name="digest" />: version read with the list (refused if it has changed).</summary>
     public async Task ShowAsync(FirewallRuleDto rule, string? digest)
     {
+        _Openings.Next();
         _ActionError = null;
         _Busy = false;
         (_Rule, _Digest, _Busy) = (rule, digest, false);
@@ -69,13 +73,15 @@
         if (_Rule is not { } rule)
             return;
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var result = await _Runner.RunInFormAsync(() => _Api.DeleteGuestFirewallRuleAsync(Datacenter.Id, Guest.Summary.VmId, rule.Pos, _Digest),
-            T("Règle {0} supprimée — {1}", rule.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = error);
-        _Busy = false;
+            T("Règle {0} supprimée — {1}", rule.Pos + 1, Guest.Summary.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnDeleted.InvokeAsync();
     }

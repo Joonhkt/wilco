@@ -1,11 +1,11 @@
 using Entities.Constants;
 using Entities.Models;
-using Entities.Resources;
 using Entities.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
+using Wilco.Api.Data;
 using Wilco.Api.Services;
 
 namespace Wilco.Api.Controllers;
@@ -67,16 +67,16 @@ public sealed class CloudInitController(IGuestOperationsService guests, INewVmSe
     public async Task<ActionResult<ApiResponse<OperationResult>>> SetAsync(string datacenterId, int vmId, [FromBody] CloudInitUpdateRequest request,
         CancellationToken ct)
     {
-        if (request.UserData is not null)
-            await RequireGuestCommandAsync(datacenterId, vmId, ct);
+        await RequireAccessRightAsync(datacenterId, vmId, request, ct);
         await newVms.EnsureCloudInitIpsFreeAsync(datacenterId, vmId, request, ct);
         // VM locked: the save waits for it to be released, replayed with the account of the request.
         var user = users.Current;
         return Ok(ApiResponse<OperationResult>.Ok(await locks.RunAsync(datacenterId, vmId, user, AuditActions.CloudInit,
             async token =>
             {
-                await userData.ApplyAsync(datacenterId, vmId, request, user, token);
-                return await guests.SetCloudInitAsync(datacenterId, vmId, request, user, token);
+                var kept = await userData.ApplyAsync(datacenterId, vmId, request, user, token);
+                var result = await guests.SetCloudInitAsync(datacenterId, vmId, request, user, token);
+                return kept is null ? result : result with { Warning = kept };
             }, ApiHeaders.QueueAccepted(Request.Headers.ContainsKey), ct)));
     }
 
@@ -108,18 +108,14 @@ public sealed class CloudInitController(IGuestOperationsService guests, INewVmSe
         Ok(ApiResponse<CloudInitDumpDto>.Ok(await guests.DumpCloudInitAsync(datacenterId, vmId, ct)));
 
     /// <summary>
-    ///     Free user-data (runcmd, write_files…): code run as root in the guest at boot, like a free command; it requires the
-    ///     "VM command" function on the VM, in addition to "Configuration", and from a key the "commands" right. 403 refusal audited.
+    ///     What lets somebody into the VM (free user-data, run as root at boot; account, password, SSH keys) requires "VM command" on it, in addition to
+    ///     "Configuration", as the password set by the agent (<see cref="GuestCommandRight" />). 403 refusal audited.
     /// </summary>
-    private async Task RequireGuestCommandAsync(string datacenterId, int vmId, CancellationToken ct)
+    private async Task RequireAccessRightAsync(string datacenterId, int vmId, CloudInitUpdateRequest request, CancellationToken ct)
     {
-        if (!ApiTokenScopes.OpensCommands(PersonalTokenAuthenticationHandler.IsTokenRequest(HttpContext), ApiTokenScopeMap.Grants(HttpContext)))
-            throw Exceptions.ApiException.Forbidden(Messages.Error_ApiToken_Scope);
-        var guest = await inventory.FindGuestAsync(datacenterId, vmId, ct);
-        if (UserRoles.AnyOf(User, UserRoles.GuestCommand) && access.Scope(Capabilities.VmCommand).CoversGuest(datacenterId, vmId, guest.Guest.Pool))
-            return;
-        throw Exceptions.ApiException.Forbidden(string.Format(System.Globalization.CultureInfo.CurrentCulture, Messages.Roles_Error_FunctionMissing,
-            FunctionCatalog.Find(Capabilities.VmCommand)?.Label ?? Capabilities.VmCommand));
+        if (access.GuestCommandRefusal(HttpContext, await inventory.FindGuestAsync(datacenterId, vmId, ct)) is { } refusal
+            && (request.UserData is not null || CloudInitRules.ChangesAccess(await guests.GetCloudInitAsync(datacenterId, vmId, ct), request)))
+            throw refusal;
     }
 }
 
@@ -128,7 +124,8 @@ public sealed class CloudInitController(IGuestOperationsService guests, INewVmSe
 [Route("api/cloudinit/keys")]
 [EnableRateLimiting("standard")]
 [Produces("application/json")]
-public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentUserAccessor users) : ControllerBase
+public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentUserAccessor users, IArmingService arming, IDatacenterRepository datacenters)
+    : ControllerBase
 {
     /// <summary>Keys of the team.</summary>
     /// <response code="200">The keys, by name.</response>
@@ -139,7 +136,7 @@ public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentU
     public async Task<ActionResult<ApiResponse<IReadOnlyList<CloudInitTeamKeyDto>>>> GetAllAsync(CancellationToken ct) =>
         Ok(ApiResponse<IReadOnlyList<CloudInitTeamKeyDto>>.Ok(await keys.GetAllAsync(ct)));
 
-    /// <summary>Adds a key (OpenSSH line).</summary>
+    /// <summary>Adds a key (OpenSSH line). Ticked by default, it enters every new VM: an API key must be armed on a production.</summary>
     /// <response code="200">Key added.</response>
     /// <response code="400">Unreadable key.</response>
     /// <response code="409">Key already in the list.</response>
@@ -148,8 +145,12 @@ public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentU
     [Function(Capabilities.SettingsManage)]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<CloudInitTeamKeyDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<CloudInitTeamKeyDto>>> AddAsync([FromBody] CloudInitTeamKeyRequest request, CancellationToken ct) =>
-        Ok(ApiResponse<CloudInitTeamKeyDto>.Ok(await keys.AddAsync(request, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<CloudInitTeamKeyDto>>> AddAsync([FromBody] CloudInitTeamKeyRequest request, CancellationToken ct)
+    {
+        if (request.Default)
+            await arming.RequireOnProductionForKeyAsync(users.Current, datacenters, ct);
+        return Ok(ApiResponse<CloudInitTeamKeyDto>.Ok(await keys.AddAsync(request, users.Current, ct)));
+    }
 
     /// <summary>Key checked by default or not in the Cloud-init window.</summary>
     /// <response code="200">Key updated.</response>
@@ -158,8 +159,11 @@ public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentU
     [Function(Capabilities.SettingsManage)]
     [EnableRateLimiting("strict")]
     [ProducesResponseType(typeof(ApiResponse<CloudInitTeamKeyDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<ApiResponse<CloudInitTeamKeyDto>>> SetDefaultAsync(long id, [FromQuery] bool value, CancellationToken ct) =>
-        Ok(ApiResponse<CloudInitTeamKeyDto>.Ok(await keys.SetDefaultAsync(id, value, users.Current, ct)));
+    public async Task<ActionResult<ApiResponse<CloudInitTeamKeyDto>>> SetDefaultAsync(long id, [FromQuery] bool value, CancellationToken ct)
+    {
+        await arming.RequireOnProductionForKeyAsync(users.Current, datacenters, ct);
+        return Ok(ApiResponse<CloudInitTeamKeyDto>.Ok(await keys.SetDefaultAsync(id, value, users.Current, ct)));
+    }
 
     /// <summary>Removes a key.</summary>
     /// <response code="200">Key removed.</response>
@@ -170,6 +174,8 @@ public sealed class CloudInitKeysController(ICloudInitKeyService keys, ICurrentU
     [ProducesResponseType(typeof(ApiResponse<bool>), StatusCodes.Status200OK)]
     public async Task<ActionResult<ApiResponse<bool>>> DeleteAsync(long id, CancellationToken ct)
     {
+        if ((await keys.GetAllAsync(ct)).Any(k => k.Id == id && k.Default))
+            await arming.RequireOnProductionForKeyAsync(users.Current, datacenters, ct);
         await keys.DeleteAsync(id, users.Current, ct);
         return Ok(ApiResponse<bool>.Ok(true));
     }

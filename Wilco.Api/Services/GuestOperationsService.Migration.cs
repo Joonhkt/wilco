@@ -110,13 +110,29 @@ internal sealed partial class GuestOperationsService
         {
             throw new MigrationRamRefusedException(mask.Text(ex.Message));
         }
+        catch (MigrationSnapshotsRefusedException ex) when (!mask.IsEmpty)
+        {
+            throw new MigrationSnapshotsRefusedException(mask.Text(ex.Message));
+        }
         catch (ApiException ex) when (!mask.IsEmpty)
         {
             throw new ApiException(ex.Code, mask.Text(ex.Message), ex.StatusCode);
         }
     }
 
-    private async Task<OperationResult> MigrateToAsync(string datacenterId, int vmId, MigrateRequest request, AppUser user, bool returning, bool picked,
+    /// <summary>A migration that passed every check: nothing is left to refuse on the wilco side.</summary>
+    private sealed record PreparedMove(GuestContext Context, MigrationPlanDto Plan, MigrationCandidate Candidate, bool Running, bool SnapshotsBlock, string? TargetStorage,
+        string? Arrival);
+
+    /// <summary>
+    ///     The check of a migration, made again just before something that cannot be undone (deletion of a snapshot): the same refusals as the migration,
+    ///     and nothing is launched.
+    /// </summary>
+    public async Task CheckMigrationAsync(string datacenterId, int vmId, MigrateRequest request, AppUser user, CancellationToken ct) =>
+        await PrepareMoveAsync(datacenterId, vmId, request, user, false, false, ct);
+
+    /// <summary>Everything that can refuse a migration, in one place, before anything changes: node, RAM, storage, HA, lock, rights, room, replication.</summary>
+    private async Task<PreparedMove> PrepareMoveAsync(string datacenterId, int vmId, MigrateRequest request, AppUser user, bool returning, bool picked,
         CancellationToken ct)
     {
         if (ProxmoxValidator.NodeName(request.TargetNode) is { } error)
@@ -157,13 +173,12 @@ internal sealed partial class GuestOperationsService
         var (_, liveStatus) = await ReadLockAsync(clients.CreateReader(context.Datacenter), context, ct);
         var running = string.Equals(liveStatus, "running", StringComparison.Ordinal);
 
-        var asked = request;
-        var snapshotsBlock = context.Guest.Type == GuestType.Qemu
-                             && MigrationStorageRules.SnapshotsBlock(plan.Snapshots, running, request.SharedStorage, plan.SnapshotsStuck);
+        var snapshotsBlock = !candidate.KeepsSnapshots
+                             && MigrationStorageRules.SnapshotsBlock(plan.Snapshots, running, plan.SnapshotsStuck);
         // Blocking snapshots that the request does not accept to delete: refused, nothing is touched.
         if (snapshotsBlock && !MigrationStorageRules.CoversSnapshots(plan.Snapshots, request.DeleteSnapshots))
         {
-            throw await RefusedAsync(context, user, AuditActions.Migrate, ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture,
+            throw await RefusedAsync(context, user, AuditActions.Migrate, new MigrationSnapshotsRefusedException(string.Format(CultureInfo.CurrentCulture,
                 Messages.Error_Migration_Snapshots, ObjectList.Block(plan.Snapshots))));
         }
 
@@ -175,6 +190,15 @@ internal sealed partial class GuestOperationsService
         if (plan.LocalStorages.Count > 0)
         {
             var missing = MigrationStorageRules.Missing(request.TargetNode, plan.LocalStorages, await inventory.GetStoragesAsync(context.Datacenter, ct));
+            // Under HA the chosen storage would be ignored: said here, before any snapshot is deleted. An evacuation chose nothing by hand: the
+            // disks keep their storage.
+            var underHa = context.Guest.HaState is not null;
+            if (underHa && MigrationStorageRules.HaIgnoresChoice(plan.LocalStorages, missing, request.SharedStorage ? null : request.TargetStorage, request.StorageMap))
+            {
+                throw await RefusedAsync(context, user, AuditActions.Migrate,
+                    ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Error_Migration_HaStorage, context.Guest.Name)));
+            }
+
             request = request with
             {
                 TargetStorage = MigrationStorageRules.EvacuationArrival(request.TargetStorage, request.SharedStorage, candidate.TargetStorages, missing)
@@ -200,12 +224,83 @@ internal sealed partial class GuestOperationsService
                     Messages.Error_Migration_StorageRequired, ObjectList.Block(missing), request.TargetNode)));
             }
 
-            targetStorage = value;
+            targetStorage = underHa ? null : value;
         }
 
+        // Snapshots will be deleted: the lock first (the job would only find it at its first step).
+        if (snapshotsBlock)
+            await EnsureNotLockedAsync(context, user, AuditActions.Migrate, ct);
+        var check = await CheckMoveAsync(context, plan, request.TargetNode, targetStorage, running, snapshotsBlock, ct);
+        if (check.Verdict == MoveVerdict.No)
+        {
+            string Shown(string node) => ReadsNode(datacenterId, node) ? node : Messages.Maintenance_Hidden_Node;
+            var host = Shown(request.TargetNode);
+            // The nodes named by the reasons (copy elsewhere): only to someone who reads them.
+            check = check with { Reasons = [.. check.Reasons.Select(r => MoveTexts.WithHosts(r, Shown))] };
+            throw await RefusedAsync(context, user, AuditActions.Migrate, ApiException.InvalidState(MoveTexts.Refusal(context.Guest.Name, host, check)));
+        }
+
+        return new PreparedMove(context, plan, candidate, running, snapshotsBlock, targetStorage, MigrationStorageRules.ArrivalText(targetStorage, plan.LocalStorages));
+    }
+
+    /// <summary>What Proxmox will say of this move, read now (<see cref="ProxmoxMoveRules" />). The rights are only read when they can cost something.</summary>
+    private async Task<MoveCheck> CheckMoveAsync(GuestContext context, MigrationPlanDto plan, string target, string? targetStorage, bool running, bool deletes,
+        CancellationToken ct)
+    {
+        var reader = clients.CreateReader(context.Datacenter);
+        var reasons = new List<MoveReason>();
+        if (deletes || targetStorage is not null)
+        {
+            try
+            {
+                var missing = await TokenPrivileges.MissingAsync(reader, ProxmoxMoveRules.Rights(context.Guest.VmId, targetStorage, plan.LocalStorages, deletes), ct);
+                if (missing.Count > 0)
+                    reasons.Add(ProxmoxMoveRules.No(MoveCodes.RightMissing, ("rights", RestoreAccessRules.Describe(missing))));
+            }
+            catch (ProxmoxApiException ex)
+            {
+                // Only a deletion waits for an answer: otherwise Proxmox decides, and a refusal costs nothing.
+                if (deletes)
+                    reasons.Add(ProxmoxMoveRules.No(MoveCodes.RightsUnread, ("error", ex.Message)));
+            }
+        }
+
+        reasons.AddRange(ProxmoxMoveRules.Check(await ReadMoveFactsAsync(context, reader, running, ct), target, targetStorage, deletes));
+        return new MoveCheck { Reasons = reasons };
+    }
+
+    private async Task<MoveFacts> ReadMoveFactsAsync(GuestContext context, ProxmoxClient reader, bool running, CancellationToken ct)
+    {
+        IReadOnlyList<PveLocalDisk> disks = [];
+        if (context.Guest.Type == GuestType.Qemu)
+            disks = (await reader.GetAsync<PveMigratePrecondition>($"{context.Path}/migrate", ct: ct)).LocalDisks ?? [];
+        else
+            (disks, _) = await ReadContainerAsync(context, reader, ct);
+        return await ReadMoveFactsAsync(context, reader, running, disks, ct);
+    }
+
+    private async Task<(IReadOnlyList<PveLocalDisk> Disks, IReadOnlyList<string> Mounts)> ReadContainerAsync(GuestContext context, ProxmoxClient reader, CancellationToken ct) =>
+        await ProxmoxMoveRules.ReadContainerAsync(reader, context.Path, context.Guest.Node, await inventory.GetStoragesAsync(context.Datacenter, ct), ct);
+
+    private async Task<MoveFacts> ReadMoveFactsAsync(GuestContext context, ProxmoxClient reader, bool running, IReadOnlyList<PveLocalDisk> disks, CancellationToken ct)
+    {
+        var storages = await inventory.GetStoragesAsync(context.Datacenter, ct);
+        // The state of a job is kept by the node that runs it: the one of the machine.
+        var source = (await inventory.GetNodesAsync(context.Datacenter, ct)).Where(n => n.Name == context.Guest.Node).ToList();
+        var replication = await ClusterFacts.ReadReplicationAsync(reader, source, ct);
+        var jobs = replication.Jobs.Where(j => j.Guest == context.Guest.VmId).ToList();
+        return new MoveFacts(context.Guest.Type, context.Guest.VmId, context.Guest.Node, running, disks, storages, replication.Error is null ? jobs : null,
+            replication.Error?.ToString(), context.Guest.HaState is not null);
+    }
+
+    private async Task<OperationResult> MigrateToAsync(string datacenterId, int vmId, MigrateRequest request, AppUser user, bool returning, bool picked,
+        CancellationToken ct)
+    {
+        var (context, plan, candidate, running, snapshotsBlock, targetStorage, arrival) =
+            await PrepareMoveAsync(datacenterId, vmId, request, user, returning, picked, ct);
         // Blocking snapshots accepted for deletion (named and dated in the window): deleted first, the migration follows (job).
         if (snapshotsBlock)
-            return new OperationResult { Job = await StartSnapshotsThenMigrateAsync(context, plan.Snapshots, asked, user) };
+            return new OperationResult { Job = await StartSnapshotsThenMigrateAsync(context, plan.Snapshots, request, user) };
 
         var form = new Dictionary<string, string?> { ["target"] = request.TargetNode };
         if (context.Guest.Type == GuestType.Qemu)
@@ -225,7 +320,6 @@ internal sealed partial class GuestOperationsService
         var followUp = context.Guest.HaState is not null
             ? new HaMigrationFollowUp(context.Guest.VmId, HaSid(context), context.Guest.Node, request.TargetNode)
             : null;
-        var arrival = MigrationStorageRules.ArrivalText(targetStorage, plan.LocalStorages);
         return (await ExecuteAsync(context, user, AuditActions.Migrate,
             MigrationStorageRules.TaskLabel(context.Guest.Name, request.TargetNode, arrival),
             $"{NodePeakRules.MigrationFrom(context.Guest.Node)}{request.TargetNode}; online={form.GetValueOrDefault("online") == "1"}; " +
@@ -243,8 +337,7 @@ internal sealed partial class GuestOperationsService
         var (datacenterId, vmId, name) = (context.Datacenter.Id, context.Guest.VmId, context.Guest.Name);
         List<JobStep> steps =
         [
-            .. snapshots.Select(snapshot => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Task_SnapshotDelete, name, snapshot),
-                async token => (await DeleteSnapshotAsync(datacenterId, vmId, snapshot, name, user, token)).Upid) { Guard = true }),
+            .. snapshots.Select(snapshot => SnapshotBeforeMoveStep(context, snapshot, request, user)),
             new(string.Format(CultureInfo.CurrentCulture, Messages.Task_Migrate, name, request.TargetNode),
                 async token => (await MigrateAsync(datacenterId, vmId, request with { DeleteSnapshots = [] }, user, token)).Upid) { Guard = true }
         ];
@@ -252,6 +345,14 @@ internal sealed partial class GuestOperationsService
         return await jobs.StartAsync(ToolIds.Migration, title, context.Datacenter, user, steps, 1,
             $"/datacenters/{Uri.EscapeDataString(datacenterId)}/vms/{vmId.ToString(CultureInfo.InvariantCulture)}");
     }
+
+    /// <summary>Deletion of a snapshot that blocks the migration: the whole check of the migration again, right before.</summary>
+    private JobStep SnapshotBeforeMoveStep(GuestContext context, string snapshot, MigrateRequest request, AppUser user) =>
+        new(string.Format(CultureInfo.CurrentCulture, Messages.Task_SnapshotDelete, context.Guest.Name, snapshot), async token =>
+        {
+            await CheckMigrationAsync(context.Datacenter.Id, context.Guest.VmId, request, user, token);
+            return (await DeleteSnapshotAsync(context.Datacenter.Id, context.Guest.VmId, snapshot, context.Guest.Name, user, token)).Upid;
+        }) { Guard = true };
 
     public async Task<JobDto> MigrateAndMoveDisksAsync(string datacenterId, int vmId, MigrateRequest request, AppUser user, CancellationToken ct)
     {
@@ -290,25 +391,27 @@ internal sealed partial class GuestOperationsService
 
         var config = GuestConfigParser.Parse(context.Guest.Type,
             await clients.RawConfigAsync(context, ct));
+        var (_, liveStatus) = await ReadLockAsync(clients.CreateReader(context.Datacenter), context, ct);
+        var running = string.Equals(liveStatus, "running", StringComparison.Ordinal);
         if (MigrationStorageRules.SharedMovesRefusal(config.Disks, plan.LocalStorages, request.TargetNode, candidate.TargetStorages, request.MovesAfter,
-                candidate.StorageChoices, request.StorageMap) is { } refusal)
+                candidate.StorageChoices, request.StorageMap, running) is { } refusal)
             throw await RefusedAsync(context, user, AuditActions.Migrate, ApiException.Validation(refusal));
         await EnsureNotLockedAsync(context, user, AuditActions.Migrate, ct);
 
         // Blocking snapshots accepted for deletion: deleted in THIS job, before the migration (otherwise the migration would start another job).
-        var (_, liveStatus) = await ReadLockAsync(clients.CreateReader(context.Datacenter), context, ct);
-        var running = string.Equals(liveStatus, "running", StringComparison.Ordinal);
-        IReadOnlyList<string> toDelete = MigrationStorageRules.SnapshotsBlock(plan.Snapshots, running, request.SharedStorage, plan.SnapshotsStuck)
+        IReadOnlyList<string> toDelete = !candidate.KeepsSnapshots && MigrationStorageRules.SnapshotsBlock(plan.Snapshots, running, plan.SnapshotsStuck)
                                          && MigrationStorageRules.CoversSnapshots(plan.Snapshots, request.DeleteSnapshots)
             ? plan.Snapshots
             : [];
+        // Everything the migration would refuse, before the first deletion.
+        if (toDelete.Count > 0)
+            await CheckMigrationAsync(datacenterId, vmId, request with { MovesAfter = [] }, user, ct);
 
         // The migration alone first (its own checks, its audit); the shared disks afterwards, on the target node (inventory re-read).
         var name = context.Guest.Name;
         List<JobStep> steps =
         [
-            .. toDelete.Select(snapshot => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Task_SnapshotDelete, name, snapshot),
-                async token => (await DeleteSnapshotAsync(datacenterId, vmId, snapshot, name, user, token)).Upid) { Guard = true }),
+            .. toDelete.Select(snapshot => SnapshotBeforeMoveStep(context, snapshot, request with { MovesAfter = [] }, user)),
             new(string.Format(CultureInfo.CurrentCulture, Messages.Task_Migrate, name, request.TargetNode),
                 async token => (await MigrateAsync(datacenterId, vmId, request with { MovesAfter = [], DeleteSnapshots = [] }, user, token)).Upid) { Guard = true },
             .. request.MovesAfter.Select(move => new JobStep($"{move.Disk} → {move.TargetStorage}", async token =>
@@ -379,7 +482,8 @@ internal sealed partial class GuestOperationsService
         var reader = clients.CreateReader(context.Datacenter);
         var configTask = reader.GetAsync<JsonElement>($"{context.Path}/config", ct: ct);
         var status = await reader.GetAsync<PveGuestStatus>($"{context.Path}/status/current", ct: ct);
-        var config = GuestConfigParser.Parse(context.Guest.Type, PveJson.TextMap(await configTask));
+        var raw = PveJson.TextMap(await configTask);
+        var config = GuestConfigParser.Parse(context.Guest.Type, raw);
         var running = (status.Status ?? context.Guest.Status) == "running";
         var storages = await ReadDiskStoragesAsync(context, ct);
         if (DiskMovePlanner.Refusal(context.Guest.Type, running, context.DisplayName, config.Disks, storages, request) is { } refusal)
@@ -397,9 +501,12 @@ internal sealed partial class GuestOperationsService
                 ApiException.ConfirmationRequired(string.Format(CultureInfo.CurrentCulture, Messages.Error_Guest_ConfirmName, context.Guest.Name)));
         }
 
+        // Container to stop: the moves can take hours, its number is checked again before it is started.
+        var confirmed = request.StopAndRestart ? await IdentityOfAsync(context, vmId, raw, ct) : null;
         // One step per disk, one after the other; the stop (precondition) blocks the rest if it fails, the restart closes the job even
-        // after a failed move.
+        // after a failed move or an interruption: a container stopped by this job does not stay off.
         var name = context.Guest.Name;
+        var stopped = false;
         // Never a snapshot the person has not seen: the window's list must be that of the VM right now, no more, no less, before
         // any deletion and any move (refusal audited, nothing moves).
         if (!DiskMoveRules.SnapshotsSeen(request.DeleteSnapshots, request.Snapshots, current))
@@ -408,16 +515,67 @@ internal sealed partial class GuestOperationsService
                 ApiException.ConfirmationRequired(string.Format(CultureInfo.CurrentCulture, Messages.Disk_MoveSnapshotsChanged, name)));
         }
 
+        // Start refused, failed or its end lost: "still off" only if its status, read again, says so.
+        async Task<string?> StillOffAsync(string? reason, CancellationToken token) =>
+            SaidIfOff(await StatusNowAsync(datacenterId, vmId, token), Messages.Job_MoveDisks_StillOff, name, reason);
+
         IReadOnlyList<string> snapshots = DiskMoveRules.SnapshotsToDelete(request.DeleteSnapshots, hasSnapshots, current);
         var steps = DiskMovePlanner.Steps(context.Guest.Type, running, request).Select(step => step.Kind switch
         {
-            DiskMoveStepKind.Stop => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_Stop, name), async (_, token) =>
+            DiskMoveStepKind.Stop => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_Stop, name), async (at, token) =>
             {
-                await StopGuestAsync(context, user, Messages.Error_MoveDisks_StopFailed, token);
+                stopped = true;
+                if (await StopGuestAsync(context, user, Messages.Error_MoveDisks_StopFailed, at, token) is null)
+                {
+                    // Shut down by someone in the meantime: left off, as they chose.
+                    stopped = false;
+                    await StopSettledAsync(datacenterId, vmId);
+                }
+
                 return null;
             }) { Guard = true },
-            DiskMoveStepKind.Start => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_Start, name),
-                async token => (await PowerAsync(datacenterId, vmId, PowerAction.Start, user, token)).Upid) { Closing = true },
+            DiskMoveStepKind.Start => new JobStep(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_Start, name), async token =>
+            {
+                if (!stopped)
+                    throw new JobStepSkippedException(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_NotStopped, name));
+                try
+                {
+                    if (await EnsureKnownGuestAsync(confirmed, renamed: true, stopped: true, token) == GuestIdentityMatch.Gone)
+                        throw new GuestReplacedException(string.Format(CultureInfo.CurrentCulture, Messages.Lock_GuestGone, vmId, name));
+                }
+                // Another machine has the number, or none: nothing is started, and nothing recalls the container that was off.
+                catch (GuestReplacedException)
+                {
+                    await StopSettledAsync(datacenterId, vmId);
+                    throw;
+                }
+                catch (GuestIdentityUnprovenException ex)
+                {
+                    // Only the proof is missing: back to running, as after a refused restore.
+                    logger.LogWarning("Déplacement des volumes de {Guest} : identité non prouvée, redémarrage quand même : {Message}", name, ex.Message);
+                }
+
+                if (!await OffNowAsync(datacenterId, vmId, name, token))
+                    return null;
+                try
+                {
+                    // The start waits for a copy still running on Proxmox (lock or task of the container), then says it if it lasts too long.
+                    return await StartStoppedAsync(datacenterId, vmId, user, token);
+                }
+                catch (ApiException ex)
+                {
+                    throw ApiException.InvalidState(await StillOffAsync(ex.Message, token) ?? ex.Message);
+                }
+                // Interrupted job: the wait for a copy still running is not made, and nothing is started under it.
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Job_MoveDisks_StillOff, name, Messages.Container_StillBusy));
+                }
+            })
+            {
+                Closing = true, Always = true,
+                Explain = StillOffAsync
+            },
             _ => new JobStep($"{step.Disk} → {step.TargetStorage}", async (context, token) =>
             {
                 var moved = await MoveDiskAsync(datacenterId, vmId,
@@ -435,7 +593,7 @@ internal sealed partial class GuestOperationsService
 
     /// <summary>Migration constraints of a VM read on Proxmox (GET …/migrate): allowed nodes and refusals, local disks and resources.</summary>
     private sealed record MigrationConstraints(PlacementConstraints Placement, IReadOnlyList<string> LocalDisks, IReadOnlyList<string> LocalResources, string? Raw,
-        IReadOnlyList<string> LocalStorages, IReadOnlyList<string> Snapshots, bool SnapshotsStuck = false, long LocalBytes = 0);
+        IReadOnlyList<string> LocalStorages, IReadOnlyList<string> Snapshots, MoveFacts Move, bool SnapshotsStuck = false, long LocalBytes = 0);
 
     private async Task<MigrationPlanDto> BuildMigrationPlanAsync(GuestContext context, CancellationToken ct, string? returningTo = null,
         MigrateReserve reserve = MigrateReserve.Placement)
@@ -443,7 +601,7 @@ internal sealed partial class GuestOperationsService
         var nodes = await inventory.GetNodesAsync(context.Datacenter, ct);
         var storages = await inventory.GetStoragesAsync(context.Datacenter, ct);
         var content = context.Guest.Type == GuestType.Lxc ? "rootdir" : "images";
-        var (placement, localDisks, localResources, raw, localStorages, snapshots, snapshotsStuck, _) = await ReadMigrationConstraintsAsync(context, ct, returningTo);
+        var (placement, localDisks, localResources, raw, localStorages, snapshots, move, snapshotsStuck, _) = await ReadMigrationConstraintsAsync(context, ct, returningTo);
 
         var reservePercent = reserve switch
         {
@@ -505,6 +663,8 @@ internal sealed partial class GuestOperationsService
             {
                 TargetStorages = MigrationStorageRules.Targets(c.Node, storages, content, onlyTypes),
                 StorageChoices = MigrationStorageRules.Choices(c.Node, storages, content, onlyTypes),
+                Move = new MoveCheck { Reasons = [.. ProxmoxMoveRules.Check(move, c.Node, null, deletes: false)] },
+                KeepsSnapshots = ProxmoxMoveRules.KeepsSnapshots(move, c.Node),
                 DefaultTargetStorage = localStorages.Count == 0 ? null
                     : MigrationStorageRules.DefaultTarget(c.Node, localStorages, storages, content, context.Guest.IsRunning)
             }).ToList(),
@@ -530,6 +690,8 @@ internal sealed partial class GuestOperationsService
         IReadOnlyList<string> snapshots = [];
         var snapshotsStuck = false;
         string? raw = null;
+        var running = context.Guest.IsRunning;
+        IReadOnlyList<PveLocalDisk> disks = [];
 
         if (context.Guest.Type == GuestType.Qemu)
         {
@@ -546,10 +708,19 @@ internal sealed partial class GuestOperationsService
                 .Select(d => d.DriveName is null ? d.VolId! : $"{d.DriveName} ({d.VolId})")
                 .ToList() ?? [];
             localResources = precondition.LocalResources ?? [];
+            running = precondition.Running == 1;
+            disks = precondition.LocalDisks ?? [];
             localStorages = MigrationStorageRules.LocalStorageIds(precondition.LocalDisks);
             localBytes = MigrationStorageRules.LocalBytes(precondition.LocalDisks);
             snapshots = MigrationStorageRules.Snapshots(precondition.LocalDisks);
             snapshotsStuck = MigrationStorageRules.SnapshotsStuck(precondition.LocalDisks, context.Guest.Node, storages);
+        }
+        else
+        {
+            (disks, localResources) = await ReadContainerAsync(context, clients.CreateReader(context.Datacenter), ct);
+            // A container always stops to move: only the snapshots its storage cannot send hold it back.
+            snapshotsStuck = MigrationStorageRules.SnapshotsStuck(disks, context.Guest.Node, await inventory.GetStoragesAsync(context.Datacenter, ct));
+            snapshots = snapshotsStuck ? MigrationStorageRules.Snapshots(disks) : [];
         }
 
         // Node in maintenance (HA or application): never a target, with the reason (NodeReceiveRules).
@@ -559,7 +730,18 @@ internal sealed partial class GuestOperationsService
                      needsKvm: context.Guest.Type == GuestType.Qemu))
             refusals[node] = [.. refusals.GetValueOrDefault(node) ?? [], reason];
 
-        return new MigrationConstraints(new PlacementConstraints(allowed, refusals), localDisks, localResources, raw, localStorages, snapshots, snapshotsStuck,
+        // What closes a node as long as nothing changes (copy elsewhere, HA without the storage): said under the node, which is then never advised nor taken by "(auto)".
+        var move = await ReadMoveFactsAsync(context, clients.CreateReader(context.Datacenter), running, disks, ct);
+        foreach (var node in (await inventory.GetNodesAsync(context.Datacenter, ct)).Select(n => n.Name).Where(n => n != context.Guest.Node))
+        {
+            foreach (var reason in ProxmoxMoveRules.Closed(move, node))
+            {
+                refusals[node] = [.. refusals.GetValueOrDefault(node) ?? [],
+                    MoveTexts.Sentence(MoveTexts.WithHosts(reason, n => ReadsNode(context.Datacenter.Id, n) ? n : Messages.Maintenance_Hidden_Node))];
+            }
+        }
+
+        return new MigrationConstraints(new PlacementConstraints(allowed, refusals), localDisks, localResources, raw, localStorages, snapshots, move, snapshotsStuck,
             localBytes);
     }
 

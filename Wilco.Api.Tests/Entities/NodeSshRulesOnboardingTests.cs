@@ -95,8 +95,8 @@ public sealed class NodeSshRulesOnboardingTests
             {
                 Assert.That(script, Does.Contain("host-facts) pings=${arg%%/*}"));
                 Assert.That(script, Does.Contain("[ \"$arg\" -ge 30 ] && [ \"$arg\" -le 900 ] || refuse"), "délai du retour arrière borné");
-                Assert.That(script, Does.Contain("systemd-run --quiet --unit=wilco-net-revert --on-active=\"${arg}s\""), "retour posé avant d'appliquer");
-                Assert.That(script.IndexOf("--unit=wilco-net-revert", StringComparison.Ordinal),
+                Assert.That(script, Does.Contain("net_run wilco-net-revert timer --on-active="), "minuterie du retour");
+                Assert.That(script.IndexOf("net_hold \"$arg\"", StringComparison.Ordinal),
                     Is.LessThan(script.IndexOf("--unit=wilco-net-apply", StringComparison.Ordinal)), "minuterie d'abord, puis l'application");
                 Assert.That(script, Does.Contain("case \"$key\" in type|slaves|bond_mode"), "clés de l'API seulement");
                 Assert.That(script, Does.Not.Contain("post-up"), "aucune commande dans le plan");
@@ -139,7 +139,7 @@ public sealed class NodeSshRulesOnboardingTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(commands.Select(NodeSshRules.MinVersion), Is.All.EqualTo(20));
+                Assert.That(commands.Where(c => c != NodeSshCommand.NetApply).Select(NodeSshRules.MinVersion), Is.All.EqualTo(20));
                 Assert.That(commands.Where(c => !NodeSshRules.Modifies(c)), Is.EqualTo(new[] { NodeSshCommand.HostFacts }));
                 Assert.That(commands.Select(c => NodeSshRules.Wire(c)).Distinct().Count(), Is.EqualTo(commands.Length), "un mot par commande");
                 Assert.That(commands.Where(NodeSshRules.InputIsPublic), Is.EqualTo(new[] { NodeSshCommand.NetApply }), "jamais le TOTP vers la démo");
@@ -166,6 +166,14 @@ public sealed class NodeSshRulesOnboardingTests
 
         void NetPlanInput_WhenAKeyOrValueWouldBeRefused_ShouldSendNothing(string key, string value) =>
             Assert.That(NodeSshRules.NetPlanInput([new NetPlanLine(true, "vmbr1", [new("type", "bridge"), new(key, value)])]), Is.Null);
+    }
+
+    [Test]
+    public void NetPlanKeys_ShouldBeThoseTheScriptAccepts()
+    {
+        var accepted = NodeSshRules.NodeScript().Split('\n').Single(l => l.Contains("in type|slaves|", StringComparison.Ordinal));
+
+        Assert.That(accepted.Split("in ")[1].Split(')')[0].Split('|'), Is.EquivalentTo(NodeSshRules.NetPlanKeys));
     }
 
     [Test]

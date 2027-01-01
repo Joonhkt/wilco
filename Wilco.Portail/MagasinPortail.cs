@@ -33,7 +33,9 @@ public sealed class MagasinPortail
 
     public MagasinPortail(string chemin)
     {
-        _Connexion = new SqliteConnectionStringBuilder { DataSource = chemin, Pooling = false }.ToString();
+        Preparer(chemin);
+        // Never created by an opening: a file that disappears while the portal runs is an error, not a new empty database.
+        _Connexion = new SqliteConnectionStringBuilder { DataSource = chemin, Pooling = false, Mode = SqliteOpenMode.ReadWrite }.ToString();
         using var cnx = Ouvrir();
         Executer(cnx, """
             CREATE TABLE IF NOT EXISTS vues (client TEXT PRIMARY KEY, json BLOB NOT NULL, recue TEXT NOT NULL);
@@ -56,6 +58,41 @@ public sealed class MagasinPortail
         using (var info = Commande(cnx, "SELECT COUNT(*) FROM pragma_table_info('demandes') WHERE name = 'transmise'"))
             if (Convert.ToInt32(info.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
                 Executer(cnx, "ALTER TABLE demandes ADD COLUMN transmise TEXT");
+    }
+
+    /// <summary>
+    ///     File of the database, for the portal only (requests, people, closed sessions). Absent: created. Emptied (interrupted copy, full
+    ///     disk): refused, otherwise the portal would start over in silence without its closed sessions nor its pending requests.
+    /// </summary>
+    private static void Preparer(string chemin)
+    {
+        if (!File.Exists(chemin))
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            new FileStream(chemin, options).Dispose();
+            return;
+        }
+
+        if (new FileInfo(chemin).Length == 0)
+            throw new InvalidOperationException($"Base du portail vide ({chemin}) : restaurez-la, ou effacez ce fichier pour repartir de zéro.");
+        ReserverAuPortail(chemin, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    /// <summary>Rights of a file or folder that already exists brought back to the portal alone; a volume that refuses it changes nothing.</summary>
+    internal static void ReserverAuPortail(string chemin, UnixFileMode droits)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            File.SetUnixFileMode(chemin, droits);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // File of another owner, or file system without rights: read as before.
+        }
     }
 
     /// <summary>
@@ -96,7 +133,8 @@ public sealed class MagasinPortail
             using var cmd = Commande(cnx, "SELECT json, recue FROM vues WHERE client = $c");
             cmd.Parameters.AddWithValue("$c", client);
             using var lecteur = cmd.ExecuteReader();
-            if (!lecteur.Read() || SerialisationSync.Lire((byte[])lecteur[0]) is not PousseeVues { Vues: [var vue] })
+            if (!lecteur.Read() || SerialisationSync.Lire((byte[])lecteur[0]) is not PousseeVues { Vues: [var vue] }
+                                || !string.Equals(vue.Client, client, StringComparison.Ordinal))
                 return null;
             return new VueRecue(vue, Date(lecteur.GetString(1)));
         }
@@ -108,12 +146,13 @@ public sealed class MagasinPortail
         lock (_Verrou)
         {
             using var cnx = Ouvrir();
-            using var cmd = Commande(cnx, "SELECT json, recue FROM vues WHERE partenaire = $p");
+            using var cmd = Commande(cnx, "SELECT json, recue, client FROM vues WHERE partenaire = $p");
             cmd.Parameters.AddWithValue("$p", partenaire);
             using var lecteur = cmd.ExecuteReader();
             var liste = new List<VueRecue>();
             while (lecteur.Read())
-                if (SerialisationSync.Lire((byte[])lecteur[0]) is PousseeVues { Vues: [var vue] } && string.Equals(vue.Partenaire, partenaire, StringComparison.Ordinal))
+                if (SerialisationSync.Lire((byte[])lecteur[0]) is PousseeVues { Vues: [var vue] } && string.Equals(vue.Partenaire, partenaire, StringComparison.Ordinal)
+                                                                                                  && string.Equals(vue.Client, lecteur.GetString(2), StringComparison.Ordinal))
                     liste.Add(new VueRecue(vue, Date(lecteur.GetString(1))));
             return [.. liste.OrderBy(v => v.Vue.Nom, StringComparer.CurrentCulture)];
         }

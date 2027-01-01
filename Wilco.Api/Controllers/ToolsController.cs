@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Wilco.Api.Auth;
+using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
 using Wilco.Api.Services;
 
@@ -98,7 +99,7 @@ public sealed class ToolsController(IToolsService tools, IReportsService reports
 [Authorize(Roles = UserRoles.ReadInventory)]
 [Function(Capabilities.Infrastructure)]
 public sealed class JobsController(IJobRunner jobs, IInfraScope scope, IAuditService audit, ICurrentUserAccessor users, IMaintenanceService maintenance,
-    IMaintenanceViews views) : ControllerBase
+    IMaintenanceViews views, IArmingService arming, IEndpointResolver endpoints) : ControllerBase
 {
     /// <summary>
     ///     Recent jobs: running, and last finished ones (including those from before an API restart); for a restricted person, those
@@ -160,7 +161,7 @@ public sealed class JobsController(IJobRunner jobs, IInfraScope scope, IAuditSer
     ///     job, or job started by the caller (whoever started it can always stop it, even without the function). Refusal logged in the audit.
     /// </summary>
     /// <response code="200">Request taken into account.</response>
-    /// <response code="403">Neither the function on the job's datacenter, nor the person who started it.</response>
+    /// <response code="403">Neither the function on the job's datacenter, nor the person who started it; API key, and the production is not armed for it.</response>
     [HttpPost("{id}/cancel")]
     [EnableRateLimiting("strict")]
     [Authorize(Roles = UserRoles.CancelJobs)]
@@ -181,6 +182,7 @@ public sealed class JobsController(IJobRunner jobs, IInfraScope scope, IAuditSer
             throw;
         }
 
+        await arming.RequireForKeyAsync(users.Current, job, endpoints, ct);
         return Ok(ApiResponse<bool>.Ok(await jobs.CancelAsync(id, users.Current)));
     }
 }

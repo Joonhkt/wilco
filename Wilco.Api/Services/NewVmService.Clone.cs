@@ -139,20 +139,19 @@ internal sealed partial class NewVmService
             };
             var result = await StartCloneJobAsync(context, datacenterId, request, name, steps, user);
             started = true;
-            if (addressNumber is { } held && result.Job is { } job)
-            {
-                _AfterNetworkRead[(context.Datacenter.Id, held)] = context.Datacenter;
-                HoldUntilFinished(job, context.Datacenter.Id, [held]);
-            }
+            if (result.Job is not null)
+                KeepUntilNetworkRead(context.Datacenter, addressNumber);
+            // Cut before its first step: the numbers are given back at the end of the job, not at the next restart.
+            if (result.Job is { } job)
+                HoldUntilFinished(job, context.Datacenter.Id, Numbers(reserved, addressNumber));
             return result;
         }
         finally
         {
             if (!started)
             {
-                _Reserved.TryRemove((context.Datacenter.Id, reserved), out _);
-                if (addressNumber is { } held)
-                    _Reserved.TryRemove((context.Datacenter.Id, held), out _);
+                foreach (var number in Numbers(reserved, addressNumber))
+                    _Reserved.TryRemove((context.Datacenter.Id, number), out _);
             }
         }
     }

@@ -52,7 +52,7 @@
         <ApiErrorAlert Error="_ActionError"/>
         @if (_Mode != Mode.Refused)
         {
-            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, _Mode == Mode.Delete ? AuditActions.BackupDelete : AuditActions.BackupVolumeEdit))"
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: _Mode == Mode.Edit && _Backup is { } edited ? PasskeyPlan.ForBackupVolumeEdit(edited.Storage) : VmDetail.Passkey(Guest.Summary, AuditActions.BackupDelete))"
                                  HeavyTargetName="@(_Mode == Mode.Delete ? Guest.Summary.Name : null)" ReadyChanged="@(ready => _Ready = ready)"/>
         }
     </ChildContent>
@@ -95,6 +95,9 @@
     private bool _Protected;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private (int Count, DateTimeOffset? Oldest) _Left;
 
     [Parameter, EditorRequired]
@@ -131,7 +134,8 @@
 
     private async Task OpenAsync(BackupDto backup, Mode mode)
     {
-        (_Backup, _Mode, _Busy, _Ready, _ActionError) = (backup, mode, false, false, null);
+        _Openings.Next();
+        (_Backup, _Mode, _Busy, _Sending, _Ready, _ActionError) = (backup, mode, false, false, false, null);
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
@@ -165,15 +169,17 @@
             if (_Backup is not { } backup)
                 return;
             _Busy = true;
+            var opening = _Openings.Current;
             _ActionError = null;
             var result = await _Runner.RunInFormAsync(() => _Api.UpdateBackupVolumeAsync(Datacenter.Id, Guest.Summary.VmId,
                     new BackupVolumeRequest { VolId = backup.VolId, Notes = _Notes.Trim(), Protected = _Protected }),
-                T("Sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = error);
-            await DoneAsync(result);
+                T("Sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+            await DoneAsync(result, opening);
         }
         finally
         {
-            _Sending = false;
+            if (!_Busy)
+                _Sending = false;
         }
     }
 
@@ -188,23 +194,26 @@
             if (_Backup is not { } backup)
                 return;
             _Busy = true;
+            var opening = _Openings.Current;
             _ActionError = null;
             var result = await _Runner.RunInFormAsync(() => _Api.DeleteBackupVolumeAsync(Datacenter.Id, Guest.Summary.VmId, backup.VolId, _TargetCard?.Typed ?? ""),
-                T("Suppression de la sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = error);
-            await DoneAsync(result);
+                T("Suppression de la sauvegarde du {0} — {1}", DisplayFormat.ShortDateTime(backup.Created), Guest.Summary.Name), onError: error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+            await DoneAsync(result, opening);
         }
         finally
         {
-            _Sending = false;
+            if (!_Busy)
+                _Sending = false;
         }
     }
 
-    private async Task DoneAsync(OperationResult? result)
+    private async Task DoneAsync(OperationResult? result, long opening)
     {
-        _Busy = false;
+        if (_Openings.IsCurrent(opening))
+            (_Busy, _Sending) = (false, false);
         if (result is null)
             return;
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

@@ -44,6 +44,47 @@ public sealed class InfraMcpRulesLectJobsTests
         });
     }
 
+    /// <summary>"Skip" on a VM, or on a manual action: never "OK" nor "1 done", in the lists and on the page of the job.</summary>
+    [Test]
+    public void JobLine_WhenAPersonSkippedEverything_ShouldSaySkippedAndNothingDone([Values] bool manual)
+    {
+        var step = new JobStepDto { Index = 0, Label = "Migrer VM 100", State = JobState.Skipped, StartedAt = DateTimeOffset.UnixEpoch, EndedAt = DateTimeOffset.UnixEpoch };
+        var job = Job(0, JobState.Ok) with
+        {
+            Steps = [manual ? step with { Manual = new JobManualActionDto { Instruction = "x", Resolution = JobManualResolution.Skipped } } : step with { Passed = true }]
+        };
+
+        Assert.Multiple(() =>
+        {
+            foreach (var text in new[] { InfraMcpRules.JobLine(job), InfraMcpRules.JobLine(JobRules.Summary(job)), InfraMcpRules.JobSheet(job, 10) })
+            {
+                Assert.That(text, Does.Contain(Words.Labeled(Messages.Mcp_Prop_SkippedByPerson, "1")).And.Contain(Words.Labeled(Messages.Mcp_Prop_Done, "0")));
+                Assert.That(text, Does.Contain("État : Passé").And.Not.Contain(Messages.Mcp_Val_JobState_Skipped).And.Not.Contain(Messages.Mcp_Val_JobState_Ok));
+            }
+
+            Assert.That(InfraMcpRules.JobSheet(job, 10), Does.Contain(Words.Labeled(Messages.Mcp_Prop_SkippedByPerson, Messages.Mcp_Lect_Yes)), "the step says it too");
+        });
+    }
+
+    /// <summary>A step skipped by a person and one never started: two different words, for their subtasks too.</summary>
+    [Test]
+    public void JobSheet_WhenAStepWasSkippedAndAnotherNeverStarted_ShouldNotSayTheSame()
+    {
+        var job = Job(0, JobState.Cancelled) with
+        {
+            Phases = [.. Enumerable.Range(0, 2).Select(i => new JobPhaseDto { Index = i, Label = $"P{i}", Planned = true, State = JobState.Skipped })],
+            Steps =
+            [
+                new JobStepDto { Index = 0, Label = "a", State = JobState.Skipped, Passed = true, Phase = 0 }, new JobStepDto { Index = 1, Label = "b", State = JobState.Skipped, Phase = 1 }
+            ]
+        };
+
+        var states = InfraMcpRules.JobSheet(job, 10).Split(Environment.NewLine).Where(l => l.Contains("État : ", StringComparison.Ordinal))
+            .Select(l => l.Split("État : ")[1].Split(" · ")[0]);
+
+        Assert.That(states, Is.EqualTo(new[] { Messages.Mcp_Val_JobState_Cancelled, "Passé", "Non lancé", "Passé", "Non lancé" }), "the job, its subtasks, its steps");
+    }
+
     [Test]
     public void JobList_WhenEmptyOrOverTheLimit_ShouldSayNoneOrCutAtTheLimitNewestFirst()
     {

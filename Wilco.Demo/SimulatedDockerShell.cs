@@ -91,6 +91,7 @@ internal sealed class SimulatedDockerShell(TimeProvider time) : IDockerShell
             DockerVerb.SaveFiles => await SaveFilesAsync(host, command, input, onLines),
             DockerVerb.CreateStack or DockerVerb.CopyStack => await CreateStackAsync(host, command, input, onLines),
             DockerVerb.Logs => await LogsAsync(host, command, onLines, ct),
+            DockerVerb.EndTerminal => 0,
             _ => await Say(onLines, "commande inconnue", 2)
         };
         return new DockerShellResult(exit, hostKey);

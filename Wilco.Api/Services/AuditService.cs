@@ -5,6 +5,7 @@ using Entities.Resources;
 using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
+using Wilco.Api.Exceptions;
 using Wilco.Api.Middleware;
 using Wilco.Api.Proxmox;
 
@@ -18,7 +19,20 @@ public interface IAuditService
     /// </summary>
     Task<string?> LogAsync(AppUser user, string action, string entityType, string entityId, AuditContext? context = null);
 
-    /// <summary>Adds the outcome of a Proxmox task, joined on reading to the entry that launched it (append-only audit).</summary>
+    /// <summary>
+    ///     To call before a sensitive action: tries a write of the audit (rolled back, nothing stays in it) and throws
+    ///     <see cref="ApiErrorCodes.AuditUnavailable" /> (503) if it fails, so that the action is refused instead of leaving no trace. Single
+    ///     points of passage: <see cref="AuditWritableFilter" /> (API), the MCP tools and the orders to Proxmox.
+    /// </summary>
+    Task EnsureWritableAsync(CancellationToken ct);
+
+    /// <summary>Operation no. given to an action before its write (<see cref="DirectNumbers" />); null if it cannot be: the veto decides.</summary>
+    Task<string?> ReserveNumberAsync(OperationCode code, DatacenterRecord datacenter, CancellationToken ct);
+
+    /// <summary>
+    ///     Adds the outcome of a Proxmox task, joined on reading to the entry that launched it (append-only audit). Throws when it cannot be written: the
+    ///     task tracking tries again.
+    /// </summary>
     Task CompleteTaskAsync(string upid, TaskState state, string? exitStatus);
 }
 
@@ -68,7 +82,7 @@ public sealed record AuditContext
 }
 
 internal sealed class AuditService(IAuditRepository repository, TimeProvider time, IHttpContextAccessor http, ILogger<AuditService> logger,
-    AuditReadThrottle? readThrottle = null) : IAuditService
+    AuditReadThrottle? readThrottle = null, AuditChainVault? chainVault = null) : IAuditService
 {
     public async Task<string?> LogAsync(AppUser user, string action, string entityType, string entityId, AuditContext? context = null)
     {
@@ -80,6 +94,10 @@ internal sealed class AuditService(IAuditRepository repository, TimeProvider tim
         // A single reading of the time: the month of the no. is that of the timestamp, even at midnight on the last day of the month.
         var now = time.GetUtcNow();
         var (details, detailParts) = DetailOf(context, tokenId);
+        var code = context.Code ?? OperationCodes.ForAudit(action, entityType, context.Datacenter?.Kind ?? EndpointKind.Pve);
+        var number = string.IsNullOrEmpty(context.OperationNumber) ? OperationScope.Current : context.OperationNumber;
+        if (number is null && OperationScope.Direct is { } direct)
+            number = await direct.TakeAsync(context.Datacenter?.Number ?? 0, code);
         var record = new AuditRecord
         {
             Timestamp = now,
@@ -99,11 +117,11 @@ internal sealed class AuditService(IAuditRepository repository, TimeProvider tim
             CorrelationId = user.CorrelationId,
             Upid = context.Upid ?? context.SessionUpid,
             TaskStatus = context.Upid is not null ? nameof(TaskState.Running) : context.SessionUpid is not null ? nameof(TaskState.Ok) : null,
-            Code = context.Code ?? OperationCodes.ForAudit(action, entityType, context.Datacenter?.Kind ?? EndpointKind.Pve),
+            Code = code,
             DatacenterNumber = context.Datacenter?.Number ?? 0,
             LocalTime = OperationNumber.LocalOf(now, time.LocalTimeZone),
-            // No. already given: that of the operation itself, otherwise that of the job it is a step of.
-            OperationNumber = string.IsNullOrEmpty(context.OperationNumber) ? OperationScope.Current : context.OperationNumber,
+            // No. already given: that of the operation itself, otherwise that of the job it is a step of, otherwise the one reserved before the write.
+            OperationNumber = number,
             Origin = user.AuditOrigin ?? origin
         };
 
@@ -119,6 +137,42 @@ internal sealed class AuditService(IAuditRepository repository, TimeProvider tim
         catch (Exception ex)
         {
             logger.LogError(ex, "Ecriture de l'audit impossible pour {Action} {EntityId}", action, entityId);
+            // Shown by the state of the application: a lost line must not go unnoticed.
+            if (chainVault is not null)
+                chainVault.LastFailure = now;
+            return null;
+        }
+    }
+
+    public async Task EnsureWritableAsync(CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        try
+        {
+            // An operation with a code: its number and the counter are tried too.
+            await repository.ProbeAsync(new AuditRecord
+            {
+                Timestamp = now, UserId = AppUser.System.Id, UserEmail = AppUser.System.Email, Action = AuditActions.RightRevoke,
+                EntityType = AuditEntityTypes.User, EntityId = "probe", Success = true,
+                Code = OperationCodes.ForAudit(AuditActions.RightRevoke, AuditEntityTypes.User), LocalTime = OperationNumber.LocalOf(now, time.LocalTimeZone)
+            }, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "Audit impossible à écrire : action sensible refusée");
+            throw new ApiException(ApiErrorCodes.AuditUnavailable, Messages.Error_Audit_Unavailable, StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    public async Task<string?> ReserveNumberAsync(OperationCode code, DatacenterRecord datacenter, CancellationToken ct)
+    {
+        try
+        {
+            return await repository.ReserveNumberAsync(code, datacenter.Number, OperationNumber.LocalOf(time.GetUtcNow(), time.LocalTimeZone), ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Numéro d'opération {Code} impossible à réserver avant l'écriture", code);
             return null;
         }
     }
@@ -198,12 +252,13 @@ internal sealed class AuditService(IAuditRepository repository, TimeProvider tim
         {
             // Duration of the entry: that of the Proxmox task (from its start, read in the UPID, to its end seen by tracking), instead of that of the call.
             long? duration = Upid.TryParse(upid, out var parsed) ? (long)Math.Max(0, (time.GetUtcNow() - parsed.StartTime).TotalMilliseconds) : null;
-            await repository.CompleteTaskAsync(upid, state is TaskState.Ok or TaskState.Warning, exitStatus ?? state.ToString(), duration, time.GetUtcNow(),
+            await repository.CompleteTaskAsync(upid, TaskExitRules.Succeeded(state, exitStatus), exitStatus ?? state.ToString(), duration, time.GetUtcNow(),
                 CancellationToken.None);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Mise a jour de l'audit impossible pour la tache {Upid}", upid);
+            throw;
         }
     }
 }

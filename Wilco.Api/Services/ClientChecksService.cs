@@ -64,11 +64,35 @@ internal sealed class ClientChecksStore
 
     private readonly ConcurrentDictionary<string, ClientCheckTexts> _Texts = new(StringComparer.Ordinal);
 
-    /// <summary>Keeps the client's checks and the messages of their reading in each language.</summary>
-    public void Set(ClientChecksDto checks, ClientCheckTexts? texts = null)
+    private readonly ConcurrentDictionary<string, int> _Generations = new(StringComparer.Ordinal);
+    private readonly Lock _Writing = new();
+
+    /// <summary>To note before reading a client: what a reading started before a <see cref="Forget" /> brings back is not kept.</summary>
+    public int Generation(string code) => _Generations.GetValueOrDefault(code);
+
+    /// <summary><see cref="Generation" /> of every client, to note before reading the registry.</summary>
+    public IReadOnlyDictionary<string, int> Generations() => new Dictionary<string, int>(_Generations, StringComparer.Ordinal);
+
+    /// <summary>Keeps the client's checks and the messages of their reading in each language, with the first appearance of its problems.</summary>
+    /// <param name="checks">Checks read.</param>
+    /// <param name="texts">Their messages in each language.</param>
+    /// <param name="facts">Values of the client's Semaphore environment.</param>
+    /// <param name="seen">First appearance of each problem.</param>
+    /// <param name="generation"><see cref="Generation" /> noted before the reading; null: kept in any case.</param>
+    public void Set(ClientChecksDto checks, ClientCheckTexts? texts = null, ClientEnvironmentFacts? facts = null, IReadOnlyDictionary<string, DateTimeOffset>? seen = null,
+        int? generation = null)
     {
-        _Checks[checks.Code] = checks;
-        _Texts[checks.Code] = texts ?? new ClientCheckTexts();
+        lock (_Writing)
+        {
+            if (generation is { } noted && noted != Generation(checks.Code))
+                return;
+            _Checks[checks.Code] = checks;
+            _Texts[checks.Code] = texts ?? new ClientCheckTexts();
+            if (facts is not null)
+                _Environment[checks.Code] = facts;
+            if (seen is not null)
+                _Seen[checks.Code] = seen;
+        }
     }
 
     /// <summary>The checks with their messages in the given language (written in French at reading time).</summary>
@@ -88,12 +112,16 @@ internal sealed class ClientChecksStore
     /// <summary>Forgets everything kept about a client (page deleted): a page recreated under the same code starts from scratch.</summary>
     public void Forget(string code)
     {
-        _Checks.TryRemove(code, out _);
-        _Texts.TryRemove(code, out _);
-        _Checked.TryRemove(code, out _);
-        _Seen.TryRemove(code, out _);
-        _Environment.TryRemove(code, out _);
-        _Requested.TryRemove(code, out _);
+        lock (_Writing)
+        {
+            _Generations.AddOrUpdate(code, 1, (_, generation) => generation + 1);
+            _Checks.TryRemove(code, out _);
+            _Texts.TryRemove(code, out _);
+            _Checked.TryRemove(code, out _);
+            _Seen.TryRemove(code, out _);
+            _Environment.TryRemove(code, out _);
+            _Requested.TryRemove(code, out _);
+        }
     }
 
     /// <summary>Requests the reading of a client (only one pending request per client).</summary>
@@ -121,8 +149,6 @@ internal sealed class ClientChecksStore
     public IReadOnlyDictionary<string, DateTimeOffset> Seen(string code) =>
         _Seen.TryGetValue(code, out var seen) ? seen : new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
 
-    public void SetSeen(string code, IReadOnlyDictionary<string, DateTimeOffset> seen) => _Seen[code] = seen;
-
     private readonly ConcurrentDictionary<string, ClientEnvironmentFacts> _Environment = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -130,8 +156,6 @@ internal sealed class ClientChecksStore
     ///     does not give them. Kept apart so that the registry record, read again at each display, takes over at once.
     /// </summary>
     public ClientEnvironmentFacts Environment(string code) => _Environment.GetValueOrDefault(code) ?? ClientEnvironmentFacts.None;
-
-    public void SetEnvironment(string code, ClientEnvironmentFacts facts) => _Environment[code] = facts;
 }
 
 /// <summary>Maintenance window, contacts and application version read from a client's Semaphore environment (null: absent).</summary>
@@ -267,10 +291,16 @@ internal sealed class ClientChecksService(
             }
             catch (ApiException ex)
             {
+                // Without a clear answer, the task may be running: the tasks of the template are read again at the next reading.
+                var unknown = ex is SemaphoreLaunchUnknownException;
+                if (unknown)
+                    tasks.Forget(project, template.Id);
                 await audit.LogAsync(user, AuditActions.ClientCheck, AuditEntityTypes.Client, client.Code, new AuditContext
                 {
                     EntityName = client.Name, Datacenter = datacenter, Success = false,
-                    Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_CheckNotLaunched), what, template.Name, ex.Message)
+                    Detail = (unknown
+                                 ? AuditDetail.Of(nameof(Messages.AuditText_Client_RunUnknown), what, template.Name, ex.Message)
+                                 : AuditDetail.Of(nameof(Messages.AuditText_Client_CheckNotLaunched), what, template.Name, ex.Message))
                              + (launched.Count == 0 ? null : AuditDetail.Of(nameof(Messages.Words_Semicolon)) + AuditDetail.Of(nameof(Messages.AuditText_Client_CheckAlready), ObjectList.Block(launched)))
                 });
                 throw;
@@ -291,7 +321,6 @@ internal sealed class ClientChecksService(
         });
 
         var (checks, texts) = await ComputeAsync(client, null, ct);
-        store.Set(checks, texts);
         return Personal(texts.InLanguage(checks, HealthTexts.Current), CanCheck(client, access, datacenter));
     }
 
@@ -322,6 +351,8 @@ internal sealed class ClientChecksService(
 
     public async Task<int> RefreshAllAsync(CancellationToken ct)
     {
+        // Noted before the registry is read: a client forgotten since then is not put back by this reading.
+        var noted = store.Generations();
         var all = await registry.GetAllAsync(ct);
         var active = all.Where(c => c.Active && !c.IsDestroyed).ToList();
         store.Keep(active.Select(c => c.Code).ToHashSet(StringComparer.Ordinal));
@@ -332,8 +363,7 @@ internal sealed class ClientChecksService(
             ct.ThrowIfCancellationRequested();
             try
             {
-                var (checks, texts) = await ComputeAsync(client, versions, ct);
-                store.Set(checks, texts);
+                await ComputeAsync(client, versions, ct, noted.GetValueOrDefault(client.Code));
                 read++;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -349,11 +379,9 @@ internal sealed class ClientChecksService(
     {
         // Client disabled, being deployed or destroyed: outside the background reading, but read on request of their page (otherwise "first
         // reading in progress" without end).
+        var noted = store.Generation(code);
         if (await registry.FindAsync(code, ct) is { } client)
-        {
-            var (checks, texts) = await ComputeAsync(client, null, ct);
-            store.Set(checks, texts);
-        }
+            await ComputeAsync(client, null, ct, noted);
     }
 
     public async Task<int> WatchLaunchedAsync(CancellationToken ct)
@@ -390,12 +418,14 @@ internal sealed class ClientChecksService(
     // =========================================================================================== Calcul
 
     /// <summary>
-    ///     All the checks of a client; an unreadable source gives an "unknown" check with its reason, never an error. The messages
+    ///     All the checks of a client, read then kept (unless its page was deleted in the meantime); an unreadable source gives an "unknown" check with its reason, never an error. The messages
     ///     are written in French, their versions in the other languages beside them (<see cref="ClientCheckTexts" />): the kept reading serves
     ///     everyone, each reads it in their language.
     /// </summary>
-    private async Task<(ClientChecksDto Checks, ClientCheckTexts Texts)> ComputeAsync(ClientDto client, IReadOnlyList<string?>? registryVersions, CancellationToken ct)
+    private async Task<(ClientChecksDto Checks, ClientCheckTexts Texts)> ComputeAsync(ClientDto client, IReadOnlyList<string?>? registryVersions, CancellationToken ct,
+        int? noted = null)
     {
+        var generation = noted ?? store.Generation(client.Code);
         var texts = new ClientCheckTexts();
         var now = time.GetUtcNow();
         var datacenter = await datacenters.GetAsync(client.DatacenterId, ct);
@@ -413,7 +443,6 @@ internal sealed class ClientChecksService(
             ClientNetworkRules.Text(environments.Client?.ExtraVarsJson, settings.GetText(ClientChecksSettings.MaintenanceWindowVariable)),
             ClientNetworkRules.Text(environments.Client?.ExtraVarsJson, settings.GetText(ClientChecksSettings.ContactsVariable)),
             ClientNetworkRules.Text(environments.Client?.ExtraVarsJson, settings.GetText(ClientChecksSettings.VersionVariable)));
-        store.SetEnvironment(client.Code, facts);
         var installed = client.AppVersion ?? facts.Version;
         var availability = await AvailabilityAsync(client, monitors.Services, ct);
         var checks = new ClientChecksDto
@@ -438,8 +467,9 @@ internal sealed class ClientChecksService(
             Availability = availability
         };
         var (problems, seen) = ClientOperatorRules.Date(ClientOperatorRules.Problems(checks), store.Seen(client.Code), now);
-        store.SetSeen(client.Code, seen);
-        return (checks with { Lines = ClientCheckRules.Lines(checks), Problems = problems }, texts);
+        checks = checks with { Lines = ClientCheckRules.Lines(checks), Problems = problems };
+        store.Set(checks, texts, facts, seen, generation);
+        return (checks, texts);
     }
 
     /// <summary>

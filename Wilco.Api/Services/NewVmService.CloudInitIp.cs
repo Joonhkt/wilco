@@ -44,13 +44,6 @@ internal sealed partial class NewVmService
         var changed = CloudInitIpRules.ChangedAddresses(current.Nics, request.Nics);
         if (changed.Count == 0)
             return;
-        var datacenter = await inventory.GetDatacenterAsync(datacenterId, ct);
-        var all = await inventory.GetGuestsAsync(datacenter, ct);
-        var owners = await OwnersAsync(datacenter, await network.GetSureFactsAsync(datacenter, ct), all, ct, vmId);
-        foreach (var ip in changed)
-        {
-            if (owners.TryGetValue(ip, out var owner))
-                throw ApiException.Conflict($"{ip} : {owner}");
-        }
+        await EnsureAddressesFreeAsync(await inventory.GetDatacenterAsync(datacenterId, ct), changed, ct, vmId);
     }
 }

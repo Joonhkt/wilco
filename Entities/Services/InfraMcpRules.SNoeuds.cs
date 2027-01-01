@@ -54,6 +54,8 @@ public static partial class InfraMcpRules
         };
         if (preview.InstallCommand is { Length: > 0 } install)
             lines.Add(string.Format(C, Messages.Mcp_SNoeuds_Install, install));
+        if (preview.HostKey is { Length: > 0 } hostKey)
+            lines.Add(string.Format(C, Messages.Mcp_SNoeuds_HostKey, hostKey, NodeJoinRules.HostKeyCommand));
         lines.AddRange(preview.Checks.Select(c => string.Format(C, Messages.Mcp_SNoeuds_Check, c.Label, ValueText(c.Status), c.Message)));
         return string.Join(Environment.NewLine, lines);
     }

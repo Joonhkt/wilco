@@ -18,10 +18,16 @@ internal interface IReverseProxyStore
     Task<IReadOnlyList<ReverseProxyDto>> GetAllAsync(CancellationToken ct);
     Task<IReadOnlyList<ReverseProxyTarget>> GetTargetsAsync(CancellationToken ct);
 
-    /// <summary>Creates (<paramref name="id" /> null) or replaces a proxy; empty password: the saved one is kept; null if the proxy does not exist.</summary>
+    /// <summary>
+    ///     Creates (<paramref name="id" /> null) or replaces a proxy; empty password: the saved one is kept; null if the proxy does not exist. The host key of
+    ///     the request takes the place of the retained one: the service gives only one that was compared.
+    /// </summary>
     Task<ReverseProxyDto?> SaveAsync(string? id, ReverseProxyRequest request, string by, CancellationToken ct);
 
     Task<ReverseProxyDto?> DeleteAsync(string id, CancellationToken ct);
+
+    /// <summary>Its password leaves the vault and the database, the rest stays.</summary>
+    Task ForgetSecretAsync(string id, CancellationToken ct);
 
     /// <summary>Remembers the SSH host key seen at the first reading (never over another one).</summary>
     Task PinHostKeyAsync(string id, string fingerprint, CancellationToken ct);
@@ -62,6 +68,8 @@ internal sealed class ReverseProxyStore(IDbContextFactory<WilcoDbContext> contex
         // Other server (address, port, account or type changed): its host key will be retained again at the next reading.
         if (row.Address != address || row.Port != port || row.Username != username || row.Kind != request.Kind.ToString())
             (row.HostKey, row.HostKeyPinnedAt) = (null, null);
+        if (request.HostKey is { } compared)
+            (row.HostKey, row.HostKeyPinnedAt) = (compared, time.GetUtcNow());
         row.Name = request.Name.Trim();
         row.Kind = request.Kind.ToString();
         row.Address = address;
@@ -71,16 +79,20 @@ internal sealed class ReverseProxyStore(IDbContextFactory<WilcoDbContext> contex
         row.Note = TextRules.NullIfBlank(request.Note);
         row.SkipTlsVerification = !haProxy && request.SkipTlsVerification;
         // Password in the connector vault: empty column, except in rollback to a version without a vault.
+        Action? vault = null;
         if (haProxy || username is null)
         {
-            secrets.Effacer(SecretsIntegrations.ReverseProxies, row.Id);
+            vault = () => secrets.Effacer(SecretsIntegrations.ReverseProxies, row.Id);
             row.Secret = null;
         }
         else if (!string.IsNullOrEmpty(request.Secret))
-            row.Secret = secrets.Ranger(SecretsIntegrations.ReverseProxies, row.Id, request.Secret);
+        {
+            vault = () => secrets.Ecrire(SecretsIntegrations.ReverseProxies, row.Id, request.Secret);
+            row.Secret = secrets.Colonne(request.Secret);
+        }
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = by;
-        await db.SaveChangesAsync(ct);
+        await db.SaveWithVaultAsync(vault, ct);
         return ToDto(row);
     }
 
@@ -96,14 +108,20 @@ internal sealed class ReverseProxyStore(IDbContextFactory<WilcoDbContext> contex
         return ToDto(row);
     }
 
+    public async Task ForgetSecretAsync(string id, CancellationToken ct)
+    {
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        if (await db.ReverseProxies.Where(p => p.Id == id).ExecuteUpdateAsync(s => s.SetProperty(p => p.Secret, (string?)null), ct) > 0)
+            secrets.Effacer(SecretsIntegrations.ReverseProxies, id);
+    }
+
     public async Task PinHostKeyAsync(string id, string fingerprint, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
-        var row = await db.ReverseProxies.FindAsync([id], ct);
-        if (row is null || row.HostKey is not null)
-            return;
-        (row.HostKey, row.HostKeyPinnedAt) = (fingerprint, time.GetUtcNow());
-        await db.SaveChangesAsync(ct);
+        var now = time.GetUtcNow();
+        // Only while empty, in one statement: of two first connections at once, the first key stays.
+        await db.ReverseProxies.Where(r => r.Id == id && r.HostKey == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.HostKey, fingerprint).SetProperty(r => r.HostKeyPinnedAt, now), ct);
     }
 
     /// <summary>Traefik first, then HAProxy, each by name.</summary>

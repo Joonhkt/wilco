@@ -31,7 +31,10 @@ public enum SorteSecret
     ///     Secret of an integration: private Docker SSH key, URL and secret of a webhook, SMTP / Teams / Odoo secret, reverse proxy, firewall,
     ///     UniFi controller, AI API key.
     /// </summary>
-    Integration
+    Integration,
+
+    /// <summary>Mark of the Rust core (never a secret), the same as <see cref="CleSecret.DesIdentitesEffacees" />: read and erased here, never written.</summary>
+    IdentitesActives
 }
 
 /// <summary>
@@ -85,6 +88,11 @@ public readonly record struct CleSecret
     public static CleSecret DeLaCarte(string datacenter, string node) => new(SorteSecret.Carte, Valide(datacenter), Valide(node));
 
     /// <summary>
+    ///     Address (never a secret) that the password of a management card was typed for: the connector refuses to send it anywhere else.
+    /// </summary>
+    public static CleSecret DeLAdresseDeLaCarte(string datacenter, string node) => new(SorteSecret.Carte, Valide(datacenter), Valide(node) + "!adresse");
+
+    /// <summary>
     ///     Secret of an integration: <paramref name="colonne" /> names the table and column (e.g. "Webhooks.Secret"), <paramref name="id" />
     ///     the row.
     /// </summary>
@@ -97,10 +105,31 @@ public readonly record struct CleSecret
     public static CleSecret DuLien(string datacenter, string principal) =>
         new(SorteSecret.Identite, Valide(datacenter), Valide(Uri.EscapeDataString(principal.Trim().ToLowerInvariant())));
 
+    /// <summary>
+    ///     Addresses (never a secret) that the tokens of the people of a datacenter were made for (<see cref="AdressesJetons" />). Kept with the links:
+    ///     "!" cannot be in the name of one.
+    /// </summary>
+    internal static CleSecret DesAdresses(string datacenter) => new(SorteSecret.Identite, Valide(datacenter), "!adresses");
+
+    /// <summary>Mark (never a secret): the identities of a datacenter were active and were erased with its former address.</summary>
+    internal static CleSecret DesIdentitesEffacees(string datacenter) => new(SorteSecret.Identite, Valide(datacenter), "!effacees");
+
+    /// <summary>The same mark, left by the Rust core.</summary>
+    internal static CleSecret DesIdentitesEffaceesParLeRust(string datacenter) => new(SorteSecret.IdentitesActives, Valide(datacenter), null);
+
     /// <summary>Form written to the vault file (and to a log): "kind/point/person".</summary>
     public string Texte => Personne is null ? $"{Sorte}/{PointAcces}" : $"{Sorte}/{PointAcces}/{Personne}";
 
     public override string ToString() => Texte;
+
+    /// <summary>Address read back from <see cref="Texte" />; <c>null</c> for a text of another shape.</summary>
+    internal static CleSecret? DuTexte(string texte)
+    {
+        var parts = texte.Split('/');
+        return parts.Length is 2 or 3 && Enum.TryParse<SorteSecret>(parts[0], out var sorte) && Enum.IsDefined(sorte)
+            ? new CleSecret(sorte, parts[1], parts.Length == 3 ? parts[2] : null)
+            : null;
+    }
 
     private static string Valide(string valeur) =>
         string.IsNullOrWhiteSpace(valeur) || valeur.Contains('/', StringComparison.Ordinal) || valeur.Any(char.IsControl)

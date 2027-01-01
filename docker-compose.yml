@@ -7,7 +7,8 @@
 # deploy/build-images.sh) and WILCO_CONNECTEUR_IMAGE; an image set here wins over WILCO_VERSION. To update:
 # build (or pull) the new version with this script, then docker compose up -d.
 # Container limits (memory, processes): WILCO_API_MEMOIRE (2g), WILCO_API_PROCESSUS (1024), WILCO_WEB_MEMOIRE (1g),
-# WILCO_WEB_PROCESSUS (512), WILCO_PORTAIL_MEMOIRE (512m), WILCO_PORTAIL_PROCESSUS (256).
+# WILCO_WEB_PROCESSUS (512), WILCO_PORTAIL_MEMOIRE (512m), WILCO_PORTAIL_PROCESSUS (256), WILCO_POSTGRES_MEMOIRE (1g).
+# Container logs: WILCO_JOURNAUX_TAILLE (10m) per file, WILCO_JOURNAUX_FICHIERS (5) files kept per container; the oldest goes first.
 # WILCO_SCRIPTS_AUTO (false): true = at startup, scripts on nodes and PBS servers older than wilco are updated with the SSH key,
 # without arming, one server at a time (offline, in maintenance or with a running job: skipped); summary in the bell and in the SCRIPTS-AUTO: line of the log.
 # Several stacks on one host: one project name each (docker compose -p wilco-test up -d); volumes carry that name.
@@ -19,11 +20,18 @@
 # Volumes are prefixed with the name of the Compose project.
 name: wilco
 
+# Logs of every container that keeps running: bounded, otherwise a chatty one fills the disk of the host.
+x-journaux: &journaux
+  driver: json-file
+  options:
+    max-size: ${WILCO_JOURNAUX_TAILLE:-10m}
+    max-file: ${WILCO_JOURNAUX_FICHIERS:-5}
+
 services:
   # Once at startup: creates the missing keys (database password, master key, signing key, cookie certificate),
   # never overwrites, then stops. No network, read-only outside /cles, files 0400.
   cles:
-    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.4}}
     command: [ "cles" ]
     restart: "no"
     read_only: true
@@ -46,8 +54,10 @@ services:
   postgres:
     # Latest stable PostgreSQL (18.x) on the latest Alpine. Changing the major version requires a data migration
     # (pg_upgrade or dump / restore): never just a tag change.
-    image: postgres:18.6-alpine3.24
+    image: postgres:18.7-alpine3.25
     restart: unless-stopped
+    logging: *journaux
+    mem_limit: ${WILCO_POSTGRES_MEMOIRE:-1g}
     depends_on:
       cles:
         condition: service_completed_successfully
@@ -73,8 +83,9 @@ services:
       retries: 6
 
   api:
-    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    image: ${WILCO_API_IMAGE:-${WILCO_REGISTRY-}wilco-api${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.4}}
     restart: unless-stopped
+    logging: *journaux
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -102,7 +113,7 @@ services:
       # Administrator's consent to the update of server scripts only, at startup (see the header); false by default.
       Wilco__ScriptsAuto: ${WILCO_SCRIPTS_AUTO:-false}
       # Image named by the command of the "Add a production" wizard: the one the connecteur profile pulls.
-      Wilco__ConnecteurImage: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+      Wilco__ConnecteurImage: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
     ports:
       # Tunnel of the remote connectors: nothing listens on it until the wizard or Settings opens it; filter it in the firewall.
       - "${WILCO_BIND:-}${WILCO_TUNNEL_PORT:-7424}:7424"
@@ -112,8 +123,9 @@ services:
       - portail-sync
 
   web:
-    image: ${WILCO_WEB_IMAGE:-${WILCO_REGISTRY-}wilco-web${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.3}}
+    image: ${WILCO_WEB_IMAGE:-${WILCO_REGISTRY-}wilco-web${WILCO_EDITION:-}:${WILCO_VERSION:-1.0.0-beta.4}}
     restart: unless-stopped
+    logging: *journaux
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -155,8 +167,9 @@ services:
   #   environment: { Portail__Ecrans__Certificat: /ecrans/ecrans.crt, Portail__Ecrans__Cle: /ecrans/ecrans.key,
   #                  Portail__ProxysDeConfiance: <address of the reverse proxy> }
   portail:
-    image: ${WILCO_PORTAIL_IMAGE:-${WILCO_REGISTRY-}wilco-portail:${WILCO_VERSION:-1.0.0-beta.3}}
+    image: ${WILCO_PORTAIL_IMAGE:-${WILCO_REGISTRY-}wilco-portail:${WILCO_VERSION:-1.0.0-beta.4}}
     restart: unless-stopped
+    logging: *journaux
     depends_on:
       api:
         condition: service_healthy
@@ -188,8 +201,9 @@ services:
   #   docker compose --profile connecteur run --rm enroler --coeur … --jeton … --empreinte-ac …
   connecteur:
     profiles: [ "connecteur" ]
-    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
     restart: unless-stopped
+    logging: *journaux
     read_only: true
     cap_drop:
       - ALL
@@ -214,8 +228,8 @@ services:
   # Enrolment: the only one, with "datacenter", to write to /etc/wilco-connecteur; started by hand (run --rm), never by "up".
   enroler:
     profiles: [ "connecteur" ]
-    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
-    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "enroler" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
+    entrypoint: [ "/usr/bin/wilco-connecteur", "enroler" ]
     read_only: true
     cap_drop:
       - ALL
@@ -231,8 +245,8 @@ services:
   # Datacenters served (add: ajouter, remove: retirer); the token secret comes through stdin: run --rm -T datacenter ajouter <id> … < file.
   datacenter:
     profiles: [ "connecteur" ]
-    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
-    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "datacenter" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
+    entrypoint: [ "/usr/bin/wilco-connecteur", "datacenter" ]
     read_only: true
     network_mode: none
     cap_drop:
@@ -245,8 +259,8 @@ services:
   # Update settings (window, health delay, source) and pinned publishing key, at installation.
   maj:
     profiles: [ "connecteur" ]
-    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.3}}
-    entrypoint: [ "dotnet", "Wilco.Connecteur.Host.dll", "maj" ]
+    image: ${WILCO_CONNECTEUR_IMAGE:-${WILCO_REGISTRY-}wilco-connecteur:${WILCO_VERSION:-1.0.0-beta.4}}
+    entrypoint: [ "/usr/bin/wilco-connecteur", "maj" ]
     read_only: true
     network_mode: none
     cap_drop:
@@ -261,7 +275,7 @@ services:
   # and settings in the image). Three fake Proxmox clusters, a fake PBS and the fake services. Never expose it. ---
   fake-pve-paris:
     profiles: [ "demo" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     environment:
       FAKEPVE_CLUSTER: pve-paris
       FAKEPVE_PEERS: http://pve-lyon.example.com:8006,http://pve-metz.example.com:8006
@@ -286,7 +300,7 @@ services:
 
   fake-pve-lyon:
     profiles: [ "demo" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     depends_on:
       - fake-pve-paris
     environment:
@@ -318,7 +332,7 @@ services:
   # Fake cluster of the clients: one pool per client with an application server and a MariaDB database.
   fake-pve-metz:
     profiles: [ "demo" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     depends_on:
       - fake-pve-paris
     environment:
@@ -345,7 +359,7 @@ services:
 
   fake-pbs:
     profiles: [ "demo" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     depends_on:
       - fake-pve-paris
     environment:
@@ -367,7 +381,7 @@ services:
   # from this computer only: http://localhost:8090
   fake-services:
     profiles: [ "demo" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     depends_on:
       - fake-pve-paris
       - fake-pve-metz
@@ -409,7 +423,7 @@ services:
   # Active Directory (OpenLDAP, LDAPS 636) and fake OpenID provider "SSO Example" (accounts: see the development help). ---
   fake-ldap:
     profiles: [ "demo-connexion" ]
-    image: ${WILCO_REGISTRY-}wilco-fakeldap:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakeldap:${WILCO_VERSION:-1.0.0-beta.4}
     environment:
       DEMO_PASSWORD: demo
       LDAP_BIND_PASSWORD: demo-annuaire
@@ -422,7 +436,7 @@ services:
 
   fake-sso:
     profiles: [ "demo-connexion" ]
-    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.3}
+    image: ${WILCO_REGISTRY-}wilco-fakepve:${WILCO_VERSION:-1.0.0-beta.4}
     depends_on:
       fake-ldap:
         condition: service_healthy

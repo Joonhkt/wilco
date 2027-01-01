@@ -37,6 +37,9 @@ public interface IBackupFilesService
     Task<BackupFileDownload> DownloadAsync(string datacenterId, int vmId, string? volume, IReadOnlyList<string> paths, IReadOnlySet<string> folders, AppUser user,
         CancellationToken ct);
 
+    /// <summary>VM and files that a passkey is about to sign for a download, checked as on download: a backup of this VM, clean paths, returned as sent to Proxmox (base64).</summary>
+    Task<(GuestContext Guest, IReadOnlyList<string> Files)> ToSignAsync(string datacenterId, int vmId, BackupFilesPasskeyRequest request, CancellationToken ct);
+
     Task<BackupFileRestoreResult> RestoreAsync(string datacenterId, int vmId, BackupFileRestoreRequest request, AppUser user, CancellationToken ct);
 }
 
@@ -45,7 +48,7 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
 {
     public async Task<BackupFileListDto> ListAsync(string datacenterId, int vmId, string? volume, string? path, CancellationToken ct)
     {
-        var (context, storage, folder) = await ResolveAsync(datacenterId, vmId, volume, path, ct);
+        var (context, storage, folder) = await ResolveAsync(datacenterId, vmId, volume, path, AuditActions.BackupFileDownload, ct);
         var reader = clients.CreateReader(context.Datacenter);
         return new BackupFileListDto { Path = folder, Entries = await ReadFolderAsync(reader, context, storage, volume!, folder, ct) };
     }
@@ -56,7 +59,7 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
             throw ApiException.Validation(string.Format(CultureInfo.CurrentCulture, Messages.BackupFiles_QueryTooLong, BackupFileLimits.MaxQueryLength));
         if (string.IsNullOrWhiteSpace(query))
             throw ApiException.Validation(Messages.Error_Validation_Data);
-        var (context, storage, folder) = await ResolveAsync(datacenterId, vmId, volume, path, ct);
+        var (context, storage, folder) = await ResolveAsync(datacenterId, vmId, volume, path, AuditActions.BackupFileDownload, ct);
         var reader = clients.CreateReader(context.Datacenter);
         var maxFolders = (int)settings.GetInteger(FichiersSauvegardeSettings.SearchFolders);
         var maxResults = (int)settings.GetInteger(FichiersSauvegardeSettings.SearchResults);
@@ -122,11 +125,7 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
     public async Task<BackupFileDownload> DownloadAsync(string datacenterId, int vmId, string? volume, IReadOnlyList<string> paths, IReadOnlySet<string> folders,
         AppUser user, CancellationToken ct)
     {
-        if (paths.Count == 0)
-            throw ApiException.Validation(Messages.BackupFiles_Error_Path);
-        var (context, storage, _) = await ResolveAsync(datacenterId, vmId, volume, "/", ct);
-        var items = paths.Select(p => BackupFileRules.Normalize(p) is { } n && n != "/" ? n : throw ApiException.Validation(Messages.BackupFiles_Error_Path))
-            .Distinct(StringComparer.Ordinal).ToList();
+        var (context, storage, items) = await ResolveItemsAsync(datacenterId, vmId, volume, paths, ct);
         var selection = items.Select(p => new BackupFileEntry
         {
             Path = p, Name = BackupFileRules.Name(p), Kind = folders.Contains(p) ? BackupFileKind.Directory : BackupFileKind.File
@@ -176,6 +175,8 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
         var multi = await AuditAsync(user, AuditActions.BackupFileDownload, context, true, details, TimeSpan.Zero);
         return new BackupFileDownload(name, "application/zip", null, multi, async (target, token) =>
         {
+            // The next items belong to the same operation.
+            OperationScope.Current = multi;
             ProxmoxDownload? pending = first;
             var current = selection[0];
             try
@@ -207,7 +208,7 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
         ArgumentNullException.ThrowIfNull(request);
         if (BackupFileRules.TargetDirectoryError(request.TargetDirectory) is { } targetError)
             throw ApiException.Validation(targetError);
-        var (context, storage, path) = await ResolveAsync(datacenterId, vmId, request.Volume, request.Path, ct);
+        var (context, storage, path) = await ResolveAsync(datacenterId, vmId, request.Volume, request.Path, AuditActions.BackupFileRestore, ct);
         if (context.Guest.Type == GuestType.Lxc)
             throw ApiException.InvalidState(Messages.BackupFiles_Refusal_Container);
         if (path == "/" || BackupFileRules.InFileSystem(path) is not { Count: > 0 })
@@ -239,15 +240,22 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
             var writer = clients.CreateWriter(context.Datacenter, user);
             if (current is not null && request.Mode == BackupFileRestoreMode.Replace)
             {
-                kept = target + BackupFileRules.BeforeSuffix;
+                // A file already kept is never overwritten: the copy takes the next number.
+                for (var copy = 1; kept is null && copy <= BackupFileRules.MaxKeptCopies; copy++)
+                    if (await ReadAgentFileAsync(user, context, BackupFileRules.KeptName(target, copy), ct) is null)
+                        kept = BackupFileRules.KeptName(target, copy);
+                if (kept is null)
+                    throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.BackupFiles_Refusal_TooManyKept, BackupFileRules.BeforeSuffix));
                 // In bytes (the Proxmox limit): accented text takes more bytes than characters.
                 if (Encoding.UTF8.GetByteCount(current) > BackupFileRules.AgentWriteLimit)
                     throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.BackupFiles_Refusal_ReplaceTooBig, BackupFileRules.BeforeSuffix));
-                await WriteAgentFileAsync(user, context, kept, current, true, ct);
+                ct.ThrowIfCancellationRequested();
+                await WriteAgentFileAsync(user, context, kept, current, true, CancellationToken.None);
             }
 
-            await WriteAgentFileAsync(user, context, written, payload.Content, payload.Encode, ct);
-            var verified = BackupFileRules.SameContent(bytes, await ReadAgentFileAsync(user, context, written, ct));
+            // From the first write on, to the end even if the caller leaves: a file written in the VM is always read back and audited.
+            await WriteAgentFileAsync(user, context, written, payload.Content, payload.Encode, CancellationToken.None);
+            var verified = BackupFileRules.SameContent(bytes, await ReadAgentFileAsync(user, context, written, CancellationToken.None));
             var number = await AuditAsync(user, AuditActions.BackupFileRestore, context, true,
                 $"{details}; écrit : {written}{(kept is null ? "" : $"; gardé : {kept}")}; relu : {(verified ? "identique" : "différent")}", stopwatch.Elapsed);
             if (!verified)
@@ -263,9 +271,27 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
 
     private TimeSpan OpenTimeout => TimeSpan.FromSeconds(Math.Max(10, settings.GetInteger(FichiersSauvegardeSettings.OpenSeconds)));
 
+    public async Task<(GuestContext Guest, IReadOnlyList<string> Files)> ToSignAsync(string datacenterId, int vmId, BackupFilesPasskeyRequest request,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (context, _, items) = await ResolveItemsAsync(datacenterId, vmId, request.Volume, request.Paths, ct);
+        return (context, [.. items.Select(BackupFileRules.Encode)]);
+    }
+
+    private async Task<(GuestContext Context, string Storage, List<string> Items)> ResolveItemsAsync(string datacenterId, int vmId, string? volume,
+        IReadOnlyList<string> paths, CancellationToken ct)
+    {
+        if (paths.Count == 0)
+            throw ApiException.Validation(Messages.BackupFiles_Error_Path);
+        var (context, storage, _) = await ResolveAsync(datacenterId, vmId, volume, "/", AuditActions.BackupFileDownload, ct);
+        return (context, storage, paths.Select(p => BackupFileRules.Normalize(p) is { } n && n != "/" ? n : throw ApiException.Validation(Messages.BackupFiles_Error_Path))
+            .Distinct(StringComparer.Ordinal).ToList());
+    }
+
     /// <summary>Resolved VM (current node), backup of this VM (refused otherwise: permissions go VM by VM), clean path.</summary>
     private async Task<(GuestContext Context, string Storage, string Path)> ResolveAsync(string datacenterId, int vmId, string? volume, string? path,
-        CancellationToken ct)
+        string action, CancellationToken ct)
     {
         var context = await inventory.FindGuestAsync(datacenterId, vmId, ct);
         if (BackupFileRules.ParseVolume(volume) is not { } parsed)
@@ -274,6 +300,8 @@ internal sealed class BackupFilesService(IInventoryService inventory, IProxmoxCl
             throw ApiException.NotFound(string.Format(CultureInfo.CurrentCulture, Messages.Error_Restore_BackupNotFound, volume, context.Guest.Name));
         // Backup of an earlier VM with the same no.: hidden from the limited person, 404 recorded.
         await guests.EnsureBackupShownAsync(datacenterId, vmId, volume, ct);
+        // Storage shared with another datacenter: the number alone does not prove that the backup is that of this VM.
+        await guests.EnsureBackupOwnedAsync(datacenterId, vmId, parsed.Storage, volume!, action, ct);
         var normalized = BackupFileRules.Normalize(string.IsNullOrEmpty(path) ? "/" : path) ?? throw ApiException.Validation(Messages.BackupFiles_Error_Path);
         return (context, parsed.Storage, normalized);
     }

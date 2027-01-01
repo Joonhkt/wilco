@@ -56,8 +56,8 @@ You can publish a VM under a site name without opening the proxy's configuration
 
 ### What is written on the proxy {#fichiers-ecrits}
 
-- **Traefik**: each site has its own file, `wilco-site-<site>.yml`, in the folder of the `file` provider. {app} waits for Traefik to take the router. On error, the new file is removed, or the previous one put back.
-- **HAProxy**: the sites are blocks marked `# wilco begin <site>` … `# wilco end <site>` in `haproxy.cfg`. `haproxy -c` checks the file before any reload. The previous one is kept in `haproxy.cfg.wilco-prev`, and put back if the reload fails.
+- **Traefik**: each site has its own file, `wilco-site-<site>.yml`, in the folder of the `file` provider. {app} waits for Traefik to take the router, or to stop serving it after a removal. Otherwise, the new file is removed, or the previous one put back.
+- **HAProxy**: the sites are blocks marked `# wilco begin <site>` … `# wilco end <site>` in `haproxy.cfg`. `haproxy -c` checks the file before any reload. {app} then makes sure that HAProxy runs with the new file. The previous one is kept in `haproxy.cfg.wilco-prev`, and put back otherwise.
 
 ### Several sites at once {#plusieurs-sites}
 
@@ -78,19 +78,26 @@ wilco ALL=(root) NOPASSWD: /usr/local/lib/wilco/proxy-<tag>
 
 - The **tag** (12 hex digits) is specific to each {app} instance. Its key, its script and its `/etc/sudoers.d/wilco-proxy-<tag>` file never touch those of another instance.
 - The script only accepts to read, write and remove the sites of {app}. The proxy's paths are written in it.
+- The **key** only gives access to this script, without a shell or port forwarding. Its line in `authorized_keys` starts with `restrict,command="/usr/local/lib/wilco/proxy-<tag> gate"`.
 - **The proxy folder** and its parents must be owned by root, not writable by group or others (`chown root:root`, `chmod 755`). This is checked at installation and on every write.
 - **Traefik**: its API must answer {app}. Its static configuration must be in YAML and contain `providers.file.directory`, a folder under `/etc/traefik/`. TOML is not supported. If this folder changes, run **Connect** again.
 - **HAProxy**: the script only writes the lines of the {app} sites, after the hand-written `use_backend` lines. It refuses to touch or move the other lines.
-- A HAProxy connection made by an old version of {app} must be made again with **Connect**.
+- **Connection made by an old version of {app}**: reading goes on.
+  - **HAProxy**: writing waits until you run **Connect** › **Read and write** again.
+  - **Traefik**: writing goes on. To limit the key, use **Remove write access**, then **Read and write**.
+  - If you do it by hand, replace the script **before** the line of the key: the old script would refuse everything.
 
 When the script refuses, nothing is changed and the code says why:
 
 | Code | Reason |
 |---|---|
+| 2, 13 | The script does not know this order: run **Connect** again. |
 | 4 | `haproxy.cfg` is a link, is not owned by root, or is writable by group or others. |
 | 8 | The file exceeds the “Reverse proxy: size of a written file” setting. |
 | 9 | A line does not come from {app} or is out of its place, the name is already served by a hand-written line, or the address is forbidden (loopback, link-local, multicast). |
 | 10 | The configuration changed in the meantime: read it again. |
+| 11 | Another write is running: try again. |
+| 12 | HAProxy is stopped: start it first. |
 | 48 | At installation, the proxy folder is not closed as required. |
 
 **Protect the {app} key like an administration access to the proxy.** The write account can route any traffic, and writing `haproxy.cfg` amounts to full power on that server. Keep this account for {app} only.
@@ -125,7 +132,7 @@ This is where you give {app} access to a proxy, or reduce it. The frame of each 
 - **Read-only, Traefik**: there is nothing to install, {app} reads its API.
   - If the API does not answer, open it [by hand](#api-ouverte): {app} never touches the static configuration.
   - If it asks for an account, create a read account in Traefik (basicAuth), then save it in [the proxy declaration](#declarer).
-- **Read and write**: {app} adds the write account, its key and its sudo rule, then tries reading and writing. Another instance that used an old `wilco-maintenance` key must run **Connect** again.
+- **Read and write**: {app} adds the write account, its key and its sudo rule, then tries reading and writing, and checks that each key refuses any other order. Another instance that used an old `wilco-maintenance` key must run **Connect** again.
 - **Remove write access**: this action shows when you choose **Read-only** on a **Read and written** proxy. It removes the sudo rule, the script and the keys of this instance. The account and its other keys stay.
 
 If the window of a site is refused by the account, it also offers **Install the write account**.
@@ -177,5 +184,5 @@ These settings are in the [Settings](parametres.md) page. The default values sui
 | Reverse proxy: groups collapsed above | 12 | Beyond it, the sites of one application fold into a single line. |
 | Reverse proxy: write account | `wilco` | SSH account that writes the sites; empty: changes off. |
 | Reverse proxy: Traefik configuration | /etc/traefik/traefik.yml | Static file read to find the folder of files: a `.yml` or `.yaml` under `/etc/traefik/`. |
-| Reverse proxy: wait after a change | 20 s | Wait for the router after writing; beyond it, the previous file is put back. |
+| Reverse proxy: wait after a change | 20 s | Wait for the router after writing, or for its end after a removal; beyond it, the previous file is put back. |
 | Reverse proxy: size of a written file | 1024 KB | Beyond it, the script refuses to write; taken into account at the next **Connect**. |

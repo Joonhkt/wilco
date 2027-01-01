@@ -203,6 +203,9 @@ public static partial class HealthSolutionRules
         "replication-failed" or "replication-late" => (Messages.Sante_Fix_Replication_Gesture, "bi-arrow-repeat"),
         "ha-error" => (Messages.Sante_Fix_Ha_Gesture, "bi-play-circle"),
         "ha-put-back" => (Messages.Sante_Fix_HaPutBack_Gesture, "bi-shield-check"),
+        "guest-left-off" => (Messages.Sante_Fix_GuestLeftOff_Gesture, "bi-play-fill"),
+        "temp-storage-left" => (Messages.Sante_Fix_TempStorageLeft_Gesture, "bi-x-circle"),
+        "ceph-delete-allowed" => (Messages.Sante_Fix_CephDeleteAllowed_Gesture, "bi-lock"),
         "ha-crs-basic" => (Messages.Sante_Fix_Crs_Gesture, "bi-sliders"),
         "ram-reclaim-inflated" => (Messages.Sante_Fix_RamReclaimInflated_Gesture, "bi-arrow-counterclockwise"),
         "backup-fleecing" => (Messages.Sante_Fix_Fleecing_Gesture, "bi-hdd-stack"),
@@ -419,6 +422,8 @@ public static partial class HealthSolutionRules
         "report-history-failed" => ["Un passage non écrit laisse un trou dans l'historique des rapports."],
         "tasks-stopped-departure" => ["Une programmation sans auteur ne part plus : tant qu'elle n'est pas reprise, elle ne s'exécute pas."],
         "audit-chain-broken" => ["Une chaîne d'audit rompue signale un journal modifié : l'historique n'est plus fiable."],
+        "audit-not-written" => ["Une ligne d'audit perdue ne se retrouve pas : ces actions n'ont plus de preuve."],
+        "automatic-tasks-waiting" => ["Tant que personne ne les autorise, les hôtes n'ont pas de copie la nuit et les corrections sûres ne partent pas."],
         "vault-rescue-missing" => ["Sans code de secours, un coffre perdu emporte ses secrets et la clé qui prouve le journal d'audit."],
         "audit-key-changed" => ["Avec une autre clé, les lignes signées avant ne prouvent plus que le journal est intact."],
         "portal-silent" => ["Un portail muet garde sa dernière vue : les personnes des clients voient des états qui vieillissent."],
@@ -448,6 +453,8 @@ public static partial class HealthSolutionRules
         "storage-full" => ["Un stockage plein bloque les écritures : les VM qui y ont leurs disques peuvent se figer."],
         "ha-error" => ["Une ressource HA en erreur n'est plus protégée : elle ne repart plus seule ailleurs."],
         "ha-put-back" => ["VM sortie du HA pour une réparation ou une migration, pas remise : plus protégée."],
+        "temp-storage-left" => ["Resté d'une restauration coupée : il ne sert plus, et garde un jeton PBS dans Proxmox."],
+        "guest-left-off" => ["Éteinte par {app} pendant une opération qui ne l'a pas redémarrée : son service est coupé."],
         "ha-crs-basic" => ["En « basic », la HA répartit par nombre de VM, sans la RAM. « static » compte la RAM et le CPU réservés."],
         "ram-reclaim-inflated" => ["Ballon resté gonflé par « Libérer la RAM » : la VM n'a pas toute sa RAM tant qu'il n'est pas rendu."],
         "portal-accounts" => ["Un geste du portail ne part qu'avec le compte Proxmox de son client : sans lui, le geste est refusé."],
@@ -480,6 +487,7 @@ public static partial class HealthSolutionRules
         "ceph-status" => ["Ceph signale un problème : selon sa gravité, les données sont moins protégées."],
         "ceph-osd" or "ceph-slow-osd" or "ceph.bluestore_slow_op_alert" => ["Un OSD arrêté ou lent réduit la redondance et ralentit toutes les VM du pool."],
         "ceph-noout" or "ceph-noout-old" or "ceph-flags" => ["Un drapeau de pause resté posé empêche Ceph de rétablir la redondance."],
+        "ceph-delete-allowed" => ["Tant qu'elle est permise, un pool Ceph se détruit d'une seule commande, avec tous ses disques."],
         "ceph-pool-quota" => ["Quand le quota d'un pool est atteint, Ceph refuse ses écritures : les VM du pool se figent."],
         "ceph-capacity" or "ceph-pool-sites" => ["Un pool presque plein ou mal placé perd sa protection : Ceph peut passer en lecture seule."],
         "ceph.recent_crash" => ["Des événements Ceph passés restent affichés : ils masquent les nouvelles alertes."],
@@ -526,13 +534,13 @@ public static partial class HealthSolutionRules
         "network-bridge-mtu" or "network-port-mtu" or "network-names" or "corosync-missing-link" => GoPlace.NodeNetwork,
         "pbs-storage-inactive" => GoPlace.NodeStorage,
         "disk-zfs" or "disk-smart" or "disk-wearout" or "disk-lvmthin-metadata" => GoPlace.NodeDisks,
-        "storage-full" => GoPlace.Storages,
+        "storage-full" or "temp-storage-left" => GoPlace.Storages,
         "ha-error" or "ha-put-back" => GoPlace.Ha,
         "tasks-failed" => GoPlace.Tasks,
         "backups-late" or "backups-to-check" => GoPlace.Backups,
         "backup-job-disabled" => GoPlace.BackupEnable,
         "backup-fleecing" => GoPlace.BackupJob,
-        "vm-locked" or "replication-failed" or "replication-late" => GoPlace.Guest,
+        "guest-left-off" or "vm-locked" or "replication-failed" or "replication-late" => GoPlace.Guest,
         "vm-duplicate-name" or BalloonRules.HealthCheck => GoPlace.FirstGuest,
         "node-ram" or "node-swap" or "node-ram-assigned" or "capacity-n1" or "capacity-ram-imbalance" => GoPlace.Rebalance,
         "capacity-not-relocatable" => GoPlace.DiskMove,
@@ -540,13 +548,13 @@ public static partial class HealthSolutionRules
         "vm-qemu-outdated" => GoPlace.QemuRefresh,
         "ceph-status" => GoPlace.Ceph,
         "ceph-noout" or "ceph-flags" => GoPlace.CephResume,
-        "ceph-osd" or "ceph-slow-osd" or "ceph-capacity" or "ceph-pool-sites" or "ceph-pool-quota" => GoPlace.Ceph,
+        "ceph-osd" or "ceph-slow-osd" or "ceph-capacity" or "ceph-pool-sites" or "ceph-pool-quota" or "ceph-delete-allowed" => GoPlace.Ceph,
         "ceph.recent_crash" or "ceph.bluestore_slow_op_alert" => GoPlace.CephAlerts,
         not null when check.StartsWith("ceph.", StringComparison.Ordinal) => GoPlace.Ceph,
         "pbs-datastore-full" or "pbs-full-soon" => GoPlace.Pbs,
         "pbs-gc" or "pbs-job" => GoPlace.PbsJobs,
         "pbs-access" => GoPlace.PbsRights,
-        "pbs-owner" or "pbs-size-drop" => GoPlace.Link,
+        "pbs-owner" or "pbs-size-drop" or "automatic-tasks-waiting" => GoPlace.Link,
         _ => GoPlace.None
     };
 
@@ -568,6 +576,9 @@ public static partial class HealthSolutionRules
         string? Nodes(string tail) => node is null ? null : $"/datacenters/{node.Value.Dc}/nodes/{node.Value.Node}{tail}";
         (string? url, string hint) = place switch
         {
+            // Certificate never accepted: straight to the form that shows it.
+            GoPlace.Infrastructure when link is not null && link.StartsWith("/infrastructure?edit=", StringComparison.Ordinal) =>
+                (link, "Infrastructure : comparez l'empreinte du certificat, puis épinglez-la"),
             GoPlace.Infrastructure => (link is not null && link.StartsWith("/pbs/", StringComparison.Ordinal) ? "/infrastructure?tab=pbs" : "/infrastructure",
                 "Infrastructure : l'adresse et les URL de secours se corrigent là"),
             GoPlace.Maintenance => (node is null ? null : $"/tools?dc={node.Value.Dc}&tool={ToolIds.Maintenance}&choice={node.Value.Node}&ops={MaintenancePlanner.PresetReboot}",

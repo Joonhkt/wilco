@@ -151,6 +151,8 @@ else
 
     private async Task EraseAsync(TrashItemDto item)
     {
+        if (_Busy)
+            return;
         var request = new ConfirmDialogRequest(T("Effacer {0} ?", item.Name), T("Il sera effacé pour de bon : il ne pourra plus être restauré."), T("Effacer"),
             Danger: true, HeavyTargetName: item.Name, Icon: "bi-trash");
         if (!await _Dialogs.ConfirmAsync(request))
@@ -165,6 +167,11 @@ else
 
     private async Task EmptyAsync()
     {
+        if (_Busy)
+            return;
+        // What is on screen at the click: an item that arrives during the confirmation is not erased with it.
+        var shown = TrashRules.IdsToEmptyUnderFilter(_Items ?? [], _Kinds);
+        var last = (_Items ?? []).Max(i => (long?)i.Id) ?? 0;
         var request = new ConfirmDialogRequest(T("Vider la corbeille ?"),
             T("Les éléments que vous voyez seront effacés pour de bon ; ceux que vos droits ne montrent pas restent."), T("Vider"),
             Danger: true, HeavyTargetName: T("corbeille"), Icon: "bi-trash");
@@ -173,7 +180,7 @@ else
         _Busy = true;
         // Under a type filter, only the items seen go (the window says so): they are deleted one by one.
         ErrorDetail? failure = null;
-        if (TrashRules.IdsToEmptyUnderFilter(_Items ?? [], _Kinds) is { } shown)
+        if (shown is not null)
         {
             foreach (var id in shown)
             {
@@ -186,7 +193,7 @@ else
             }
         }
         else
-            failure = (await _Api.EmptyTrashAsync()) is { Success: false } emptied ? emptied.Error : null;
+            failure = (await _Api.EmptyTrashAsync(last)) is { Success: false } emptied ? emptied.Error : null;
         _Busy = false;
         if (failure is not null)
             _Toasts.ShowError(failure, T("Corbeille non vidée"));

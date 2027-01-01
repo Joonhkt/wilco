@@ -8,6 +8,25 @@ namespace Wilco.Api.Tests.Services;
 public sealed class ViewSnapshotTests
 {
     [Test]
+    public async Task GetAsync_WhenRefreshIsAskedTwiceAtOnce_ShouldReadOnce()
+    {
+        var snapshot = new ViewSnapshot<string>(new ManualTimeProvider(new DateTimeOffset(2026, 11, 4, 12, 0, 0, TimeSpan.Zero)));
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        Task<string> Refresh() => snapshot.GetAsync("dc1", "month", _ =>
+        {
+            Interlocked.Increment(ref reads);
+            return gate.Task;
+        }, TimeSpan.FromMinutes(5), true, CancellationToken.None);
+
+        var both = Task.WhenAll(Refresh(), Refresh());
+        gate.SetResult("relue");
+        await both;
+
+        Assert.That(reads, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task Forget_WhenReadInFlight_ShouldNotStoreStaleEntry()
     {
         var snapshot = new ViewSnapshot<string>(new ManualTimeProvider(new DateTimeOffset(2026, 11, 4, 12, 0, 0, TimeSpan.Zero)));

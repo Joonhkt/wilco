@@ -75,12 +75,18 @@
     private string? _Error;
     private string _Title = "";
 
+    /// <summary>Number of the last reading: the answer of a replaced one (another report, another run) shows nothing.</summary>
+    private int _Reads;
+
     /// <summary>Opens the history of a report.</summary>
     public async Task ShowAsync(ReportHistoryKind kind, string title)
     {
+        var read = ++_Reads;
         (_Title, _Runs, _Detail, _Error) = (title, null, null, null);
         await _Dialog.ShowAsync();
         var response = await _Api.GetReportRunsAsync(kind);
+        if (read != _Reads)
+            return;
         if (response.Success)
             _Runs = response.Data ?? [];
         else
@@ -90,8 +96,11 @@
 
     private async Task OpenAsync(long id)
     {
+        var read = ++_Reads;
         _Error = null;
         var response = await _Api.GetReportRunAsync(id);
+        if (read != _Reads)
+            return;
         if (response.Success)
             _Detail = response.Data;
         else

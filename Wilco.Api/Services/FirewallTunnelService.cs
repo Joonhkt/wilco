@@ -147,6 +147,12 @@ internal sealed class FirewallTunnelService(
             logger.LogInformation("Tunnels du pare-feu {Firewall} non lus : {Message}", target.Name, ex.Message);
             return reading with { ReadAt = time.GetUtcNow(), Error = ex.Message };
         }
+        catch (Exception ex) when (ex is OverflowException or FormatException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            // Answer of this firewall that cannot be used (counter out of range…): its own error, the others are still read.
+            logger.LogWarning(ex, "Tunnels du pare-feu {Firewall} : réponse inexploitable", target.Name);
+            return reading with { ReadAt = time.GetUtcNow(), Error = ex.Message };
+        }
     }
 
     // ============================================================================ pfSense

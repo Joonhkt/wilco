@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using Entities.Constants;
+using Entities.Models;
 using Wilco.Services.Auth;
 
 namespace Wilco.Services;
@@ -18,6 +20,18 @@ internal static class ViewAsFlow
     {
         get => _Target.Value;
         set => _Target.Value = value;
+    }
+}
+
+/// <summary>Signature of the order of a call in progress (<see cref="ModuleOrderSigner" />), as <see cref="ViewAsFlow" />.</summary>
+internal static class ModuleProofFlow
+{
+    private static readonly AsyncLocal<ModuleProofDto?> _Proof = new();
+
+    public static ModuleProofDto? Proof
+    {
+        get => _Proof.Value;
+        set => _Proof.Value = value;
     }
 }
 
@@ -61,6 +75,9 @@ internal sealed class ApiAuthorizationMessageHandler(
         // "Add after" accepted: the operation will wait for the end of the VM task instead of being refused.
         if (QueueConsent.Granted)
             request.Headers.TryAddWithoutValidation(ApiHeaders.QueueIfBusy, "1");
+
+        if (ModuleProofFlow.Proof is { } proof)
+            request.Headers.TryAddWithoutValidation(ApiHeaders.ModuleProof, JsonSerializer.Serialize(proof));
 
         request.Headers.Remove(ProxmoxApiClient.ViewAsHeader);
         if (ViewAsFlow.Target is { } target)

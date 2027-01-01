@@ -157,7 +157,7 @@ Un assistant vous demande l'adresse, le jeton, le certificat et la protection, p
 
    ![Certificat](images/premiers-pas-4.png)
 
-5. Étape **Protection** : choisissez **Production** (lecture seule tant qu'on ne l'arme pas) ou **Test** (armé d'office), puis **Enregistrer**.
+5. Étape **Protection** : choisissez **Production** (lecture seule tant qu'on ne l'arme pas) ou **Test** (armé d'office), puis **Enregistrer**. Si un autre {app} semble déjà gérer ce Proxmox, l'étape le dit ; s'il y a agi depuis moins de 24 h (`proxmox.ajout.autre-wilco`), l'ajout demande une confirmation : la passkey d'un administrateur si l'armement par passkey est activé ; sinon armer un datacenter de production, ou recopier un code s'il n'y en a pas encore.
 
    ![Protection](images/premiers-pas-5.png)
 
@@ -165,7 +165,9 @@ Un assistant vous demande l'adresse, le jeton, le certificat et la protection, p
 
    ![Tester la connexion](images/premiers-pas-6.png)
 
-Le secret est chiffré et n'est jamais réaffiché. En modification, laissez-le vide pour le garder. Il faut le ressaisir si une URL ou la politique TLS change.
+Le secret est chiffré et n'est jamais réaffiché. En modification, laissez-le vide pour le garder. Il faut le ressaisir si une URL ou la politique TLS change. Une URL qui mène à un autre cluster est refusée : déclarez un nouveau datacenter.
+
+L'avertissement sur un autre {app} n'est pas une protection : un compte au nom choisi à la main n'est pas reconnu. Il ne concerne ni un changement d'adresse, ni un import de configuration.
 
 ### Quand {app} crée le jeton {#jeton-cree-pour-vous}
 
@@ -248,6 +250,8 @@ Le datacenter apparaît maintenant dans le [Dashboard](dashboard.md), et la [San
 
 - Le menu **⋯** permet de modifier le datacenter, d'ouvrir son interface web, de voir les commandes du jeton ou de le supprimer.
 - La suppression est refusée pour le datacenter du labo, et pour un datacenter qui porte des environnements ou a un job en cours.
+- Une nouvelle adresse ou un nouveau jeton sont refusés s'ils mènent à un autre cluster, ou s'ils ne voient plus aucune VM : les droits, groupes et planifications sont gardés par numéro de VM. Pour un autre cluster, ajoutez un datacenter.
+- **Autoriser les tâches automatiques** : sur un datacenter ou un PBS qui vient d'être ajouté, {app} ne fait rien seul (comptes des personnes, sauvegarde de nuit des nœuds, corrections sûres de la Santé, modèles et scripts) tant que vous n'avez pas cliqué ce bouton, une fois pour chacun. Ce que vous demandez ou planifiez y marche. Ceux qui existaient avant la mise à jour continuent comme avant.
 
 ## 5. Une prod avec son propre connecteur {#connecteur-d-une-prod}
 
@@ -262,7 +266,7 @@ Une prod installée sur un autre site se relie à {app} par un connecteur, sur s
 | Dossier | `sudo install -d -o 1654 -g 1654 -m 750 /etc/wilco-connecteur` (utilisateur `app` de l'image) |
 
 1. Dans la page *Administration*, cliquez *Ajouter une prod*. Donnez un nom et les datacenters concernés, puis **copiez la commande** et lancez-la sur la VM.
-2. Comparez le **code à 6 chiffres** affiché sur la VM et à l'écran, puis liez avec votre passkey. Si la passkey est éteinte, armez les datacenters.
+2. Comparez le **code de 12 caractères** affiché sur la VM et à l'écran, puis liez avec votre passkey. Si un côté montre 6 chiffres, il est plus ancien : annulez et mettez-le d'abord à jour. Si la VM refuse le numéro reçu, mettez {app} à jour puis recommencez. Si la passkey est éteinte, armez les datacenters.
 3. Démarrez le connecteur. Sa clé, son certificat et l'AC sont dans `/etc/wilco-connecteur`.
    - Avec la [stack du connecteur](installation.md#connecteur-compose) : `docker compose --profile connecteur up -d connecteur`.
    - Avec Docker seul : `docker run -d --name wilco-connecteur --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp -v /etc/wilco-connecteur:/etc/wilco-connecteur:ro -v wilco-connecteur-coffre:/var/lib/wilco-connecteur <image>`.

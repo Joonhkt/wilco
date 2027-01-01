@@ -62,10 +62,10 @@ public static class DockerAgentRules
     ///     Script run by the agent (<c>/bin/sh -c</c>, as root), shown as is in "Connect" and pasted by hand
     ///     (<see cref="ManualCommand" />): a single text, one "# n. …" step per phase. Read and write (as before): Docker and sudo
     ///     checked, the account created if missing (without password: "*"), its key placed by itself (old wilco line replaced), the
-    ///     read-only access of this instance removed, the account added to the docker group. Read only: Docker, sudo and visudo checked, the
+    ///     read-only access of this instance removed, the account added to the docker group, the stacks folder given (<see cref="GiveStacks" />). Read only: Docker, sudo and visudo checked, the
     ///     scripts folder checked, the read script placed (<see cref="DockerReadRules.Helper" />), the account created if missing (removal
     ///     of write access: removed from the docker group), its key limited to the script (<see cref="DockerReadRules.KeyLine" />), the sudo rule checked
-    ///     by visudo. Null if the account, the key, the label or the folder (read) is not safe.
+    ///     by visudo. Null if the account, the key, the label or the folder is not safe.
     /// </summary>
     public static string? Command(DockerAccessStep step, string? user, string? publicKey, string? tag, string? stacksDir = null) =>
         Parts(step, user, publicKey, tag, stacksDir) is { } parts ? string.Join("\n", parts) : null;
@@ -82,14 +82,16 @@ public static class DockerAgentRules
         var login = user!.Trim();
         var product = Constants.Product.Id;
         var helper = DockerReadRules.HelperPath(tag!);
+        var stacks = (stacksDir ?? "").Trim().TrimEnd('/');
         if (step == DockerAccessStep.ReadWrite)
-            return Number([
+            return stacks.Length > 0 && DockerValidator.Directory(stacks) is not null ? null : Number([
             [
                 (Messages.DockerScript_Check, $"umask 022\ncommand -v docker >/dev/null 2>&1 || exit {NoDockerExit}\ncommand -v sudo >/dev/null 2>&1 || exit {NoSudoExit}"),
                 (F(Messages.DockerScript_Account, login), Account(login)),
                 (F(Messages.DockerScript_Key, product), $"sudo -H -u {login} sh -c {Quote(KeyScript(publicKey!, tag!, writeLine))} || exit 1"),
                 (Messages.DockerScript_DropRead, $"rm -f -- {DockerReadRules.SudoersFile(tag!)} {helper} || exit 1"),
-                (F(Messages.DockerScript_Group, login), $"usermod -aG docker {login}")
+                (F(Messages.DockerScript_Group, login), $"usermod -aG docker {login}{(stacks.Length > 0 ? " || exit 1" : "")}"),
+                .. stacks.Length > 0 ? [(F(Messages.DockerScript_StacksFolder, stacks, login), GiveStacks(login, stacks))] : Array.Empty<(string, string)>()
             ]]);
         if (DockerReadRules.Helper(login, stacksDir) is not { } lines || DockerReadRules.KeyLine(publicKey, tag!) is not { } readLine
             || DockerReadRules.Sudoers(login, tag) is not { } sudoers)
@@ -168,6 +170,15 @@ public static class DockerAgentRules
     private static string Account(string login) =>
         $"id -u {login} >/dev/null 2>&1 || {{\n  getent group {login} >/dev/null 2>&1 || groupadd {login} >/dev/null 2>&1\n" +
         $"  useradd -m -g {login} -s /bin/sh -p '*' {login} >/dev/null 2>&1\n}} || exit {NoAccountExit}";
+
+    /// <summary>
+    ///     Stacks folder made if missing, and given to the account if it belongs to root and holds nothing but stacks (never /etc, whatever the
+    ///     settings say). Otherwise left as it is: the connection is made, and a stack that cannot be created there says it.
+    /// </summary>
+    private static string GiveStacks(string login, string dir) =>
+        $"d={Quote(dir)}\n[ -e \"$d\" ] || mkdir -p -- \"$d\"\nsudo -u {login} test -w \"$d\" || {{\n  k=\n  for s in \"$d\"/* \"$d\"/.[!.]*; do\n" +
+        $"    [ ! -e \"$s\" ] || {string.Join(" || ", DockerOutput.ComposeFileNames.Select(f => $"[ -e \"$s/{f}\" ]"))} || k=1\n  done\n" +
+        $"  [ -z \"$k\" ] && [ \"$(stat -L -c %u -- \"$d\")\" = 0 ] && chown {login} \"$d\"\n}}\ntrue";
 
     /// <summary>
     ///     Key placed by the account itself (never root in its folder): ~/.ssh at 700, authorized_keys at 600, the lines of the current key

@@ -10,6 +10,7 @@ using Wilco.Api.Auth;
 using Wilco.Api.Connectors;
 using Wilco.Api.Data;
 using Wilco.Api.Exceptions;
+using Wilco.Api.LinkedModules;
 
 namespace Wilco.Api.Services;
 
@@ -191,20 +192,23 @@ internal sealed class SondesService(IDbContextFactory<WilcoDbContext> contexts, 
             throw ApiException.InvalidState(Messages.Error_Gatus_NoLocation);
         var count = (await ListAsync(null, ct)).Count;
         string? failure = null;
+        var isTried = true;
         try
         {
-            await docker.WriteHostFileAsync(datacenterId, vmId, path, config.Yaml, ct);
+            await docker.WriteHostFileAsync(datacenterId, vmId, path, config.Yaml, user, ct);
         }
         catch (Exception ex)
         {
             // Any error (SSH cut, request cancelled…): never audited as a success.
             failure = ex.Message;
+            isTried = !ModuleOrders.IsToSign(ex);
             throw;
         }
         finally
         {
-            // Success as well as failure audited; never the text of the file, only its fingerprint.
-            await audit.LogAsync(user, AuditActions.GatusConfigWrite, AuditEntityTypes.Integration, nameof(IntegrationType.Gatus),
+            // Success as well as failure audited; never the text of the file, only its fingerprint. Waiting for its signature: nothing was tried.
+            if (isTried)
+                await audit.LogAsync(user, AuditActions.GatusConfigWrite, AuditEntityTypes.Integration, nameof(IntegrationType.Gatus),
                 new AuditContext
                 {
                     EntityName = path, Success = failure is null,

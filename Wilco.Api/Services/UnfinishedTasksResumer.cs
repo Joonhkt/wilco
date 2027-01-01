@@ -42,12 +42,13 @@ internal sealed class UnfinishedTasksResumer(
         if (pending.Count == 0)
             return 0;
 
-        var tracked = tracker.GetRecent().Select(t => t.Upid).ToHashSet(StringComparer.Ordinal);
+        var tracked = tracker.GetRecent().Select(t => (t.DatacenterId, t.Upid)).ToHashSet();
         var endpoints = (await datacenters.GetAllAsync(ct)).Concat(await pbsServers.GetAllAsync(ct)).ToDictionary(d => d.Id, StringComparer.Ordinal);
         var resumed = 0;
-        foreach (var entry in pending.Where(e => e.Upid is not null && !tracked.Contains(e.Upid)).DistinctBy(e => e.Upid))
+        foreach (var entry in pending.Where(e => e is { Upid: not null, DatacenterId: not null } && !tracked.Contains((e.DatacenterId, e.Upid)))
+                     .DistinctBy(e => (e.DatacenterId, e.Upid)))
         {
-            if (entry.DatacenterId is null || !endpoints.TryGetValue(entry.DatacenterId, out var endpoint))
+            if (!endpoints.TryGetValue(entry.DatacenterId!, out var endpoint))
                 continue;
             var user = new AppUser(entry.UserId, entry.UserEmail, [], null, null) { Automated = true };
             var label = AuditDisplay.ActionLabel(entry.Action);

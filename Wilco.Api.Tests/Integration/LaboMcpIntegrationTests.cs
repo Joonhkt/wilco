@@ -58,9 +58,9 @@ public sealed class LaboMcpIntegrationTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(mcp.ServerInfo.Name, Is.EqualTo("wilco"));
+            Assert.That(mcp.ServerInfo?.Name, Is.EqualTo("wilco"));
             // Version and name never hard-coded: they follow the assembly and the configurable name.
-            Assert.That((mcp.ServerInfo.Title, mcp.ServerInfo.Version),
+            Assert.That((mcp.ServerInfo?.Title, mcp.ServerInfo?.Version),
                 Is.EqualTo((AppIdentity.Name, BuildVersion.Of(typeof(Wilco.Api.Mcp.LaboMcpExtensions).Assembly))));
             Assert.That(Wilco.Api.Mcp.LaboMcpExtensions.Slug("Wilco Ops · 2"), Is.EqualTo("wilco-ops-2"));
             // Lab tools unchanged; the infrastructure ones are added for whoever reads it (InfraMcpIntegrationTests).

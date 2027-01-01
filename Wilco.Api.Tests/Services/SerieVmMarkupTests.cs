@@ -22,7 +22,7 @@ public sealed class SerieVmMarkupTests
                 Assert.That(markup, Does.Contain("NewVmSeriesRules.OctetSuggestions(_Series"), "IP prise : la libre suivante d'un clic");
                 Assert.That(markup, Does.Contain("T(\"Reprendre la suite\")"));
                 Assert.That(markup, Does.Contain("T(\"Créer les {0} VM\", _Series.Count)"));
-                Assert.That(markup, Does.Contain("?? SeriesBlocker;"), "le bouton grisé dit combien de VM corriger");
+                Assert.That(markup, Does.Contain("?? SeriesBlocker ?? BridgeRefusal;"), "le bouton grisé dit combien de VM corriger");
                 Assert.That(markup, Does.Contain("Series = Series ? [.. _Series"), "un seul appel : l'API crée la série en un job");
             });
         }

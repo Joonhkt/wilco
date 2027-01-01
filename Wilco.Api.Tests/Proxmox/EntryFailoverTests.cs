@@ -48,9 +48,10 @@ public sealed class EntryFailoverTests
                 {"data":[{"type":"cluster","name":"lab"},{"type":"node","name":"pve1","ip":"10.0.0.1"},
                          {"type":"node","name":"pve2","ip":"10.0.0.2"},{"type":"node","name":"pve3","ip":"10.0.0.3"}]}
                 """);
-            var learned = members.Observe("dc", "/cluster/status", status.RootElement);
-            var doors = global::Entities.Services.EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members.Get("dc").Members,
-                caPinned: true, fingerprintPinned: false, verifyTls: true, members.Get("dc").Fingerprints);
+            string[] entered = ["https://10.0.0.1:8006"];
+            var learned = members.Observe("dc", entered, "/cluster/status", status.RootElement);
+            var doors = global::Entities.Services.EntryDoorRules.MemberUrls("https://10.0.0.1:8006", ["https://10.0.0.1:8006"], members.Get("dc", entered).Members,
+                caPinned: true, fingerprintPinned: false, members.Get("dc", entered).Fingerprints);
             string[] urls = ["https://10.0.0.1:8006", .. doors];
             var maintenance = true;
             var failover = new EntryFailover(urls, _Time, avoided: () => maintenance ? ["pve1", "10.0.0.1"] : []);

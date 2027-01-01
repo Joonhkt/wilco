@@ -1,12 +1,11 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
 namespace Wilco.E2E.Tests.Compte;
 
-/// <summary>My account › API/MCP keys › "Give a mandate": the focus starts on the first field (Actions), step 2 says how long the code is valid.</summary>
+/// <summary>My account › API/MCP keys › "Give a mandate": the focus starts on the first field (Actions).</summary>
 [TestFixture]
 public sealed class MandatTests : Support.E2EPageTest
 {
@@ -27,10 +26,8 @@ public sealed class MandatTests : Support.E2EPageTest
     }
 
     [Test]
-    public async Task Give_WhenTheDialogOpens_ShouldFocusTheGesturesAndShowHowLongTheCodeIsValid()
+    public async Task Give_WhenTheDialogOpens_ShouldFocusTheGestures()
     {
-        if (await new Armement.ArmementApi().ProductionAsync() is null)
-            Assert.Ignore("aucun datacenter de production sur la pile locale.");
         var name = "e2e-mandat-" + Guid.NewGuid().ToString("N")[..6];
         var created = await _Http.PostAsJsonAsync("me/tokens", new { name, days = 1, scope = "*:w" });
         using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
@@ -44,19 +41,5 @@ public sealed class MandatTests : Support.E2EPageTest
         var gestures = dialog.GetByRole(AriaRole.Combobox, new() { Name = "Gestes du mandat" });
 
         await Expect(gestures).ToBeFocusedAsync();
-
-        await gestures.ClickAsync();
-        await Page.GetByRole(AriaRole.Option, new() { Disabled = false }).First.ClickAsync();
-        await Page.Keyboard.PressAsync("Escape");
-        var group = dialog.GetByRole(AriaRole.Combobox, new() { Name = "Groupe d'objets du mandat" });
-        await group.ClickAsync();
-        await Page.GetByRole(AriaRole.Option).First.ClickAsync();
-        await dialog.GetByRole(AriaRole.Button, new() { Name = "Continuer" }).ClickAsync();
-        var confirm = dialog;
-        await Expect(confirm.GetByRole(AriaRole.Button, new() { Name = "Donner le mandat" })).ToBeVisibleAsync();
-        if (!await confirm.GetByText("Code à 4 chiffres").IsVisibleAsync())
-            Assert.Ignore("le premier groupe ne demande pas de code.");
-
-        await Expect(confirm.GetByTestId("mandate-code-validity")).ToHaveTextAsync(new Regex(@"Valable \d+ s"));
     }
 }

@@ -22,11 +22,11 @@ public partial interface IProxmoxApiClient
     Task<ApiResponse<OperationResult>> DeleteSdnAsync(string datacenterId, SdnKind kind, string name, string? vnet, SdnDeleteRequest request,
         CancellationToken ct = default);
 
-    /// <summary>"Apply": one job.</summary>
-    Task<ApiResponse<JobDto>> ApplySdnAsync(string datacenterId, CancellationToken ct = default);
+    /// <summary>"Apply": one job; <paramref name="shown" />: fingerprint of the pending changes confirmed (refused if they have changed).</summary>
+    Task<ApiResponse<JobDto>> ApplySdnAsync(string datacenterId, string shown, CancellationToken ct = default);
 
     /// <summary>"Discard the changes": the pending SDN configuration reset to the one in place (POST /cluster/sdn/rollback).</summary>
-    Task<ApiResponse<OperationResult>> RollbackSdnAsync(string datacenterId, CancellationToken ct = default);
+    Task<ApiResponse<OperationResult>> RollbackSdnAsync(string datacenterId, string shown, CancellationToken ct = default);
 
     /// <summary>"New VNet" (zone, VNet, subnet) applied to all nodes: one job.</summary>
     Task<ApiResponse<JobDto>> CreateSdnVnetAsync(string datacenterId, SdnNewVnetRequest request, CancellationToken ct = default);

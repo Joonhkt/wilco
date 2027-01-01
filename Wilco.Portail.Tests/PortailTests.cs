@@ -465,8 +465,21 @@ public sealed class ArchitecturePortailTests
     [Test]
     public void ReferencedAssemblies_WhenPortalBuilt_ShouldHaveNoOutgoingClient()
     {
-        Assert.That(_References, Has.None.EqualTo("System.Net.Http").And.None.EqualTo("System.Net.WebSockets.Client")
-            .And.None.EqualTo("System.Net.Sockets"));
+        Assert.That(_References, Has.None.EqualTo("System.Net.WebSockets.Client").And.None.EqualTo("System.Net.Sockets"));
+    }
+
+    /// <summary>The only HTTP types named by the portal: the handler that forbids redirects to the directory sign-in. No client, no request.</summary>
+    [Test]
+    public void ReferencedTypes_WhenPortalBuilt_ShouldNameNoHttpClient()
+    {
+        using var fichier = File.OpenRead(typeof(MagasinPortail).Assembly.Location);
+        using var pe = new System.Reflection.PortableExecutable.PEReader(fichier);
+        var lecteur = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+
+        var types = lecteur.TypeReferences.Select(lecteur.GetTypeReference)
+            .Where(t => lecteur.GetString(t.Namespace) == "System.Net.Http").Select(t => lecteur.GetString(t.Name));
+
+        Assert.That(types, Is.EquivalentTo(new[] { "HttpMessageHandler", "SocketsHttpHandler" }));
     }
 
     [Test]

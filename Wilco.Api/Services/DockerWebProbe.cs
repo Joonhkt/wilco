@@ -52,6 +52,9 @@ internal sealed class DockerWebProbe : IDisposable
         }) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
+    /// <summary>Ports of a host tried together: a range of a thousand ports does not open a thousand connections at once.</summary>
+    private const int ParallelProbes = 32;
+
     /// <summary>
     ///     Containers with the web interface of their published ports; <paramref name="probe" /> false (read before an action): only what
     ///     is already known, without any trial.
@@ -74,17 +77,17 @@ internal sealed class DockerWebProbe : IDisposable
                     _Seen.TryRemove(key, out _);
             var stale = ports.Where(p => !_Seen.TryGetValue((address, p), out var seen) || now - seen.At > keep).ToList();
             _Reads?.Begin(Messages.Reads_WebPorts, "", stale.Count);
-            await Task.WhenAll(stale.Select(async port =>
+            await Parallel.ForEachAsync(stale, new ParallelOptions { MaxDegreeOfParallelism = ParallelProbes, CancellationToken = ct }, async (port, token) =>
             {
                 try
                 {
-                    _Seen[(address, port)] = (await ProbeAsync(address, port, ct), _Time.GetUtcNow());
+                    _Seen[(address, port)] = (await ProbeAsync(address, port, token), _Time.GetUtcNow());
                 }
                 finally
                 {
                     _Reads?.Step(Messages.Reads_WebPorts);
                 }
-            }));
+            });
         }
 
         return [.. containers.Select(c => c with

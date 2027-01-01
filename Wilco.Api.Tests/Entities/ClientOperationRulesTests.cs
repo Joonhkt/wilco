@@ -36,7 +36,7 @@ public sealed class ClientOperationRulesTests
         {
             Assert.That(ClientOperationRules.MaskSecrets("{\"login\":\"jdoe\",\"MOT_DE_PASSE\":\"chut\"}", names), Does.Not.Contain("chut").And.Contain("jdoe"));
             Assert.That(ClientOperationRules.MaskSecrets("{\"login\":\"jdoe\"}", names), Is.EqualTo("{\"login\":\"jdoe\"}"));
-            Assert.That(ClientOperationRules.MaskSecrets("pas du json", names), Is.EqualTo("pas du json"));
+            Assert.That(ClientOperationRules.MaskSecrets("pas du json", names), Does.Not.Contain("json"));
             Assert.That(ClientOperationRules.MaskSecrets(null, names), Is.Null);
         });
     }

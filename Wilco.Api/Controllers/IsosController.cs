@@ -1,5 +1,6 @@
 using Entities.Constants;
 using Entities.Models;
+using Entities.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -20,8 +21,17 @@ namespace Wilco.Api.Controllers;
 [Produces("application/json")]
 [Authorize(Roles = UserRoles.ReadInventory)]
 [Function(Capabilities.Infrastructure, Check = FunctionCheck.Datacenter)]
-public sealed class IsosController(IIsoService isos, IIsoEjectService ejects, IIsoMoveService moves, ICurrentUserAccessor users) : ControllerBase
+public sealed class IsosController(IIsoService isos, IIsoEjectService ejects, IIsoMoveService moves, ICurrentUserAccessor users, IAccessResolver access) : ControllerBase
 {
+    /// <summary>Right of this request computed again now, with its own inputs (an upload can last hours).</summary>
+    private async Task<bool> StillAllowedAsync(string datacenterId, CancellationToken ct)
+    {
+        if (WilcoClaimsTransformation.InputsOf(HttpContext) is not { } inputs)
+            return true;
+        var rights = await access.ResolveAsync(inputs, ct);
+        return rights.Active && AccessRules.Allows(rights.Grants, Capabilities.VmCreate, ScopeType.Datacenter, datacenterId, datacenterId);
+    }
+
     /// <summary>Upload storage and all the ISOs of the datacenter.</summary>
     /// <param name="datacenterId">Datacenter.</param>
     /// <param name="fresh">True: storage content read again; false (page opening): reused if recent (setting).</param>
@@ -68,7 +78,15 @@ public sealed class IsosController(IIsoService isos, IIsoEjectService ejects, II
         CancellationToken ct)
     {
         var length = Request.ContentLength ?? throw ApiException.Validation(Entities.Resources.Messages.Iso_LengthRequired);
-        return Ok(ApiResponse<OperationResult>.Ok(await isos.UploadAsync(datacenterId, fileName, node, Request.Body, length, users.Current, ct)));
+        await using var body = new RecheckedUploadStream(Request.Body, length, token => StillAllowedAsync(datacenterId, token));
+        try
+        {
+            return Ok(ApiResponse<OperationResult>.Ok(await isos.UploadAsync(datacenterId, fileName, node, body, length, users.Current, ct)));
+        }
+        catch (Exception) when (body.Refused)
+        {
+            throw ApiException.Forbidden(string.Format(System.Globalization.CultureInfo.CurrentCulture, Entities.Resources.Messages.Iso_UploadRightLost, fileName));
+        }
     }
 
     /// <summary>Has Proxmox download an ISO from an http(s) address.</summary>

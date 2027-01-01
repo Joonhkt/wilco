@@ -77,6 +77,10 @@ internal sealed class ActionScheduleRow
     ///     older schedules and for any other target: they keep the previous behaviour.
     /// </summary>
     public bool PbsArmed { get; set; }
+
+    /// <summary>Its own arming (<see cref="Services.ScheduleSeals" />); null or unreadable: it waits to be saved again before it starts anything on production.</summary>
+    public string? Arming { get; set; }
+
     public required string StepsJson { get; set; }
     public required string WhenJson { get; set; }
     public bool Active { get; set; }
@@ -101,6 +105,19 @@ internal sealed class ActionScheduleRow
     public required string UserEmail { get; set; }
     public required string UserRolesJson { get; set; }
     public required string AccessJson { get; set; }
+
+    /// <summary>
+    ///     Paused by wilco, not by a person: refused, or left by its author. A person who switches it off clears both (<see cref="ForgetRefusal" />), so that a
+    ///     save never switches it on again.
+    /// </summary>
+    public bool IsStoppedByWilco() => !Active && (LastOutcome == ActionRunOutcome.Refused || StoppedByDeparture is not null);
+
+    /// <summary>The refusal shown on its line no longer applies: resumed, or switched off by a person.</summary>
+    public void ForgetRefusal()
+    {
+        if (LastOutcome == ActionRunOutcome.Refused)
+            (LastOutcome, LastMessage) = (null, null);
+    }
 }
 
 internal sealed class ActionScheduleRowConfiguration : IEntityTypeConfiguration<ActionScheduleRow>
@@ -115,6 +132,7 @@ internal sealed class ActionScheduleRowConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.TargetKind).HasConversion<string>().HasMaxLength(16);
         builder.Property(x => x.NodeNamesJson).HasMaxLength(4000);
         builder.Property(x => x.TargetId).HasMaxLength(128);
+        builder.Property(x => x.Arming).HasColumnType("text");
         builder.Property(x => x.StepsJson).HasMaxLength(8000);
         builder.Property(x => x.WhenJson).HasMaxLength(1000);
         builder.Property(x => x.LastOutcome).HasConversion<string>().HasMaxLength(16);

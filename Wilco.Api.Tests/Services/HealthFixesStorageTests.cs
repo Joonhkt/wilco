@@ -190,7 +190,7 @@ public sealed class HealthFixesStorageTests
             var diagnosis = await fix.DiagnoseAsync(Context("disk-smart", "pve1//dev/sdb"), CancellationToken.None);
             Assert.That(diagnosis.Gesture, Is.Not.Null);
             Assert.That(diagnosis.TargetLabel, Is.EqualTo("osd.3"));
-            var result = await fix.ApplyAsync(Context("disk-wearout", "pve1//dev/sdb"), CancellationToken.None);
+            var result = await fix.ApplyShownAsync(Context("disk-wearout", "pve1//dev/sdb"));
             Assert.That(result.OperationNumber, Is.EqualTo("3261-1"));
         }
 
@@ -227,7 +227,7 @@ public sealed class HealthFixesStorageTests
             IHealthFix[] fixes =
             [
                 new PbsStorageFingerprintFix(null!, null!, null!, null!, TimeProvider.System), new DiskReplacementFix(null!, null!, null!, null!, null!),
-                new ZfsPoolFix(null!, null!, null!), new LvmThinMetadataFix(null!, null!, null!), new StorageFullFix(null!, null!, null!, null!, null!)
+                new ZfsPoolFix(null!, null!, null!), new LvmThinMetadataFix(null!, null!, null!), new StorageFullFix(null!, null!, null!, null!, null!, null!)
             ];
             var registry = new HealthFixRegistry(fixes);
             foreach (var check in new[] { "pbs-storage-inactive", "disk-smart", "disk-wearout", "disk-zfs", "disk-lvmthin-metadata", "storage-full" })
@@ -304,7 +304,7 @@ public sealed class HealthFixesStorageTests
             var fix = PbsFix(Presenting(New, trusted: true), audit);
             var diagnosis = await fix.DiagnoseAsync(Context("pbs-storage-inactive", "pbs1"), CancellationToken.None);
             _Arming.Arm(User.Id, TestData.Datacenter());
-            await fix.ApplyAsync(Context("pbs-storage-inactive", "pbs1", New), CancellationToken.None);
+            await fix.ApplyShownAsync(Context("pbs-storage-inactive", "pbs1", New));
             var put = _Calls.Single(c => c.Method == "PUT");
 
             Assert.Multiple(() =>
@@ -482,7 +482,9 @@ public sealed class HealthFixesStorageTests
                 Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<global::Entities.Services.OperationCode?>())
             .Returns(new JobDto { Id = "job1", Title = "t", Tool = ToolIds.StorageReclaim, DatacenterId = "dc1", DatacenterName = "DC 1", RequestedBy = "jules" });
         _Routes["GET nodes/pve1/storage/local/content"] = Content;
-        return new StorageFullFix(inventory, Factory(), settings, _Jobs, _Audit);
+        var writers = Substitute.For<IPbsWriterService>();
+        writers.BackupStorageSharingAsync(default!, default!, default).ReturnsForAnyArgs(new StorageSharing(false, []));
+        return new StorageFullFix(inventory, Factory(), settings, _Jobs, _Audit, writers);
     }
 
     private void DeleteRoute(string volId)

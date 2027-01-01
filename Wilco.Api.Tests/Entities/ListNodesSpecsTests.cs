@@ -11,7 +11,7 @@ public sealed class ListNodesSpecsTests
 
     private static NodeHardwareSpecs Full(bool card) => new()
     {
-        Cpu = new NodeCpuSpecs { Model = "Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz", Sockets = 2, Cores = 10, Threads = 40, NominalMhz = 2200, CurrentMhz = 2194.8 },
+        Cpu = new NodeCpuSpecs { Model = "Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz", Sockets = 2, Cores = 20, Threads = 40, NominalMhz = 2200, CurrentMhz = 2194.8 },
         Ram = card
             ? new NodeRamSpecs { TotalBytes = 256L << 30, Type = "DDR5", SpeedMtPerSecond = 4800, Modules = 16 }
             : new NodeRamSpecs { TotalBytes = 256L << 30 },

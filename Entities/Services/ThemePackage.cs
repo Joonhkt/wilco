@@ -72,7 +72,8 @@ public static partial class ThemePackage
                 entries[name] = content;
             }
         }
-        catch (InvalidDataException)
+        // Impossible sizes or positions (zip64): .NET answers with several other exceptions.
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or IOException or NotSupportedException or OverflowException)
         {
             return Fail(Messages.Theme_Error_NotZip);
         }
@@ -439,6 +440,8 @@ public static partial class ThemePackage
 
     private static byte[]? ReadBounded(ZipArchiveEntry entry, long max)
     {
+        if (entry.Length < 0)
+            throw new InvalidDataException();
         if (entry.Length > max)
             return null;
         using var input = entry.Open();

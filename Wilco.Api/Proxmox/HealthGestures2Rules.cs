@@ -47,6 +47,18 @@ internal static class ReplicationPlanRules
         return string.Equals(guestNode, source, StringComparison.Ordinal) ? null
             : string.Format(CultureInfo.CurrentCulture, Messages.Sante_Gestes2_Repl_OtherNode, guestNode);
     }
+
+    /// <summary>
+    ///     VMs asked for that get no replication, each with its reason ("web (101) : …"), for the reservation of the result: no longer eligible since
+    ///     the window was opened, or no longer there. Null: all are done.
+    /// </summary>
+    public static string? NotDone(IReadOnlyList<int> asked, IReadOnlyList<ReplicationVmDto> vms)
+    {
+        var left = asked.Distinct().Select(id => vms.FirstOrDefault(v => v.VmId == id) is not { } vm ? id.ToString(CultureInfo.InvariantCulture)
+                : vm.Eligible ? null : Words.Labeled($"{vm.Name} ({vm.VmId})", vm.Reason ?? ""))
+            .OfType<string>().ToList();
+        return left.Count == 0 ? null : string.Format(CultureInfo.CurrentCulture, Messages.Sante_Gestes2_Repl_Partial, ObjectList.Block(left));
+    }
 }
 
 /// <summary>What the log of a failed migration says: target, mode, local disks, error.</summary>

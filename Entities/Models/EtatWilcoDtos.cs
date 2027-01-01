@@ -57,7 +57,10 @@ public enum EtatAlerteKind
     AuditKeyChanged,
 
     /// <summary>Startup option: administrator outbound calls allowed towards the loopback (test stack).</summary>
-    OutboundLoopbackAllowed
+    OutboundLoopbackAllowed,
+
+    /// <summary>A line of the audit log could not be written since the startup.</summary>
+    AuditNotWritten
 }
 
 /// <summary>Nature of a break in the audit chain.</summary>

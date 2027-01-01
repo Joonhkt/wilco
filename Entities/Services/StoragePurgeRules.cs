@@ -48,6 +48,23 @@ public static class StoragePurgeRules
         !string.IsNullOrWhiteSpace(rule) && !rule.Contains("keep-all=1", StringComparison.Ordinal)
         && Keeps(rule).Any(k => k.Value > 0);
 
+    /// <summary>
+    ///     Does the rule <paramref name="after" /> keep at least as many backups of each kind as <paramref name="before" />? A rule that removes nothing
+    ///     keeps them all. Longer in one kind and shorter in another: no.
+    /// </summary>
+    public static bool KeepsAtLeast(string? before, string? after)
+    {
+        if (!HasRule(after))
+            return true;
+        if (!HasRule(before))
+            return false;
+        var kept = Keeps(after!);
+        return Keeps(before!).All(k => kept.GetValueOrDefault(k.Key) >= k.Value);
+    }
+
+    /// <summary>The most backups of a VM, protected ones aside, that Proxmox accepts under this rule without pruning; null: no limit.</summary>
+    public static int? Limit(string? rule) => HasRule(rule) ? Keeps(rule!).Values.Sum(kept => Math.Max(0, kept)) : null;
+
     /// <summary>The rule in plain words: "keep 3 last, 7 per day"; none: "keep everything".</summary>
     public static string RuleText(string? rule)
     {

@@ -87,13 +87,23 @@ internal static class FakeVnc
 
             var protocol = context.WebSockets.WebSocketRequestedProtocols.Contains("binary") ? "binary" : null;
             using var socket = await context.WebSockets.AcceptWebSocketAsync(protocol);
-            await new RfbSession(socket, g.Config.GetValueOrDefault("name", $"VM {vmid}"), vmid).RunAsync(context.RequestAborted);
+            await new RfbSession(socket, g.Config.GetValueOrDefault("name", $"VM {vmid}"), vmid, state.ConsoleKeys).RunAsync(context.RequestAborted);
         });
     }
 
     /// <summary>Reduced RFB 3.8 server: handshake, "None" security, ServerInit, full updates in Raw encoding.</summary>
-    private sealed class RfbSession(WebSocket socket, string name, int vmId)
+    private sealed class RfbSession(WebSocket socket, string name, int vmId, ConcurrentQueue<(int VmId, string Key)> typed)
     {
+        private const int ExtendedKeyEvent = -258;
+
+        /// <summary>Keys of the en-us keymap of QEMU by scancode (from 0x02, 0x10, 0x1e and 0x2b), alone then with Shift.</summary>
+        private static readonly (int First, string Plain, string Shift)[] _Keymap =
+        [
+            (0x02, "1234567890-=", "!@#$%^&*()_+"), (0x10, "qwertyuiop[]", "QWERTYUIOP{}"), (0x1e, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
+            (0x2b, "\\zxcvbnm,./", "|ZXCVBNM<>?"), (0x39, " ", " ")
+        ];
+
+        private bool _Shift, _AltGr;
         private readonly byte[] _Buffer = new byte[64 * 1024];
         private readonly Queue<byte> _Pending = new();
 
@@ -125,7 +135,9 @@ internal static class FakeVnc
                             break;
                         case 2: // SetEncodings
                             var header = await ReadAsync(3, ct);
-                            await ReadAsync(BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1)) * 4, ct);
+                            var encodings = await ReadAsync(BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(1)) * 4, ct);
+                            if (encodings.Chunk(4).Any(e => BinaryPrimitives.ReadInt32BigEndian(e) == ExtendedKeyEvent))
+                                await SendAsync(ExtendedKeysAccepted(), ct);
                             break;
                         case 3: // FramebufferUpdateRequest: full image on a non-incremental request
                             var request = await ReadAsync(9, ct);
@@ -133,7 +145,12 @@ internal static class FakeVnc
                                 await SendAsync(Frame(), ct);
                             break;
                         case 4: // KeyEvent
-                            await ReadAsync(7, ct);
+                            var key = await ReadAsync(7, ct);
+                            Press(key[0] != 0, Scancode(BinaryPrimitives.ReadInt32BigEndian(key.AsSpan(3))));
+                            break;
+                        case 255: // QEMU: the key itself, with its place on the keyboard
+                            var extended = await ReadAsync(11, ct);
+                            Press(BinaryPrimitives.ReadUInt16BigEndian(extended.AsSpan(1)) != 0, BinaryPrimitives.ReadInt32BigEndian(extended.AsSpan(7)));
                             break;
                         case 5: // PointerEvent
                             await ReadAsync(5, ct);
@@ -151,6 +168,41 @@ internal static class FakeVnc
             {
                 // Client parti.
             }
+        }
+
+        /// <summary>
+        ///     Like QEMU without a "keyboard" option: a character sent alone is looked up in its en-us keymap, a capital as its small letter, and
+        ///     the Shift or AltGr it needs is not added.
+        /// </summary>
+        private static int Scancode(int keysym)
+        {
+            if (keysym is 0xffe1 or 0xfe03)
+                return keysym == 0xffe1 ? 0x2a : 0xe038;
+            var character = char.ToLowerInvariant((char)(keysym & 0xffff));
+            foreach (var (first, plain, shift) in _Keymap)
+                if (Math.Max(plain.IndexOf(character, StringComparison.Ordinal), shift.IndexOf(character, StringComparison.Ordinal)) is >= 0 and var place)
+                    return first + place;
+            return 0;
+        }
+
+        /// <summary>Notes the key that the VM receives, with what is held at that moment.</summary>
+        private void Press(bool down, int scancode)
+        {
+            if (scancode == 0x2a)
+                _Shift = down;
+            else if (scancode is 0xe038 or 0xb8)
+                _AltGr = down;
+            else if (down && scancode != 0)
+                typed.Enqueue((vmId, $"{(_Shift ? "Shift+" : "")}{(_AltGr ? "AltGr+" : "")}{scancode:x2}"));
+        }
+
+        /// <summary>Empty update that carries the pseudo-encoding: the client may send the place of the keys.</summary>
+        private static byte[] ExtendedKeysAccepted()
+        {
+            var update = new byte[16];
+            update[3] = 1;
+            BinaryPrimitives.WriteInt32BigEndian(update.AsSpan(12), ExtendedKeyEvent);
+            return update;
         }
 
         private byte[] ServerInit()

@@ -206,6 +206,45 @@ public sealed class QemuRefreshIntegrationTests
         });
     }
 
+    [Test]
+    public async Task Preview_WhenTheNumberOfADiskLeftAwayNowCarriesAnotherVm_ShouldNotOfferToPutItBackAndForgetIt()
+    {
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var vm = (await _Client.GetDataAsync<DashboardDto>($"/api/dashboard?datacenterId={dc.Id}")).Guests.Last(g => g.Type == GuestType.Qemu && g.IsRunning);
+        var fake = _Factory.FakePveState.Guest(vm.Node, "qemu", vm.VmId);
+        var (disk, meta) = (fake.Config.GetValueOrDefault("efidisk0"), fake.Config.GetValueOrDefault("meta"));
+        var store = _Factory.Services.GetRequiredService<IQemuDiskAwayStore>();
+        try
+        {
+            fake.Config["efidisk0"] = $"nfs-backup:{vm.VmId}/vm-{vm.VmId}-disk-9.raw,efitype=4m,size=1M";
+            await store.SaveAsync(dc.Id, vm.VmId, "efidisk0", "ceph-vm", "nfs-backup", CancellationToken.None);
+            // Another VM created since under the same number.
+            fake.Config["meta"] = $"creation-qemu=9.0.2,ctime={DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds()}";
+
+            var preview = await PreviewAsync(dc.Id);
+            var left = await store.ListAsync(dc.Id, CancellationToken.None);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(preview.Items.Select(i => i.Proposed), Has.None.EqualTo(string.Format(CultureInfo.CurrentCulture, Messages.Qemu_Item_PutBack, "ceph-vm")));
+                Assert.That(left, Is.Empty);
+            });
+        }
+        finally
+        {
+            Restore("efidisk0", disk);
+            Restore("meta", meta);
+        }
+
+        void Restore(string key, string? value)
+        {
+            if (value is null)
+                fake.Config.Remove(key);
+            else
+                fake.Config[key] = value;
+        }
+    }
+
     private static ToolApplyRequest Request(IEnumerable<ToolItemDto> items, bool ceph = false) =>
         new() { Items = [.. items.Select(i => new ToolTarget { VmId = i.VmId, Argument = i.Argument })], Parallelism = 1, Option = ceph };
 

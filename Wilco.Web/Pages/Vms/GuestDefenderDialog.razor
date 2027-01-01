@@ -44,6 +44,9 @@
     private OperationTargetCard? _TargetCard;
     private bool _Ready;
     private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
     private GuestDefenderDto? _State;
     private ErrorDetail? _Error;
 
@@ -73,6 +76,7 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _Busy = false;
         (_State, _Error, _Busy) = (null, null, false);
         if (_Dialog is not null)
@@ -84,7 +88,10 @@
 
     private async Task ReadAsync()
     {
+        var opening = _Openings.Current;
         var response = await _Api.GetGuestDefenderAsync(Datacenter.Id, Guest.Summary.VmId);
+        if (!_Openings.IsCurrent(opening))
+            return;
         _Error = response.Error;
         _State = response.Data ?? new GuestDefenderDto { DatacenterId = Datacenter.Id, VmId = Guest.Summary.VmId, Name = Guest.Summary.Name };
     }
@@ -96,11 +103,13 @@
 
         var name = Guest.Summary.Name;
         _Busy = true;
+        var opening = _Openings.Current;
         _Error = null;
         var result = await _Runner.RunInFormAsync(() => _Api.SetGuestDefenderAsync(Datacenter.Id, Guest.Summary.VmId, new GuestDefenderRequest { Enable = enable }),
-            T("Windows Defender — {0}", name), enable ? T("Defender réactivé dans {0}", name) : T("Defender désactivé dans {0}", name), error => _Error = error);
-        _Busy = false;
-        if (result is not null)
+            T("Windows Defender — {0}", name), enable ? T("Defender réactivé dans {0}", name) : T("Defender désactivé dans {0}", name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
+        if (result is not null && _Openings.IsCurrent(opening))
             await ReadAsync();
     }
 

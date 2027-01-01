@@ -104,7 +104,7 @@ strong.svr-tone-warn, strong.svr-tone-ok, strong.svr-tone-bad, strong.svr-tone-n
     background: var(--bg-secondary);
 }
 .svr-sq-warn { border-color: var(--warning); background: color-mix(in srgb, var(--warning-bg) 45%, var(--bg-card)); }
-.svr-sq-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.svr-sq-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .svr-sq-name { overflow: hidden; min-width: 0; color: var(--text-primary); font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 .svr-sq-name:hover { color: var(--primary); text-decoration: none; }
 .svr-sq-ok { flex: none; color: var(--success); font-size: 0.8125rem; }
@@ -204,8 +204,9 @@ strong.svr-tone-warn, strong.svr-tone-ok, strong.svr-tone-bad, strong.svr-tone-n
 .svr-list-node { display: block; color: var(--text-muted); font-size: 0.75rem; }
 ::deep .svr-list-open { padding: 0; border: none; background: none; color: var(--primary); font-size: 0.8125rem; cursor: pointer; text-decoration: none; }
 
-/* Versions and vulnerabilities: engine and version under the VM, severity badge to the right of the name. */
+/* Versions and vulnerabilities: engine and version under the VM, badge to the right of the name (under it when there is no room). */
 .svr-sq-risk { display: inline-flex; margin-left: auto; }
+.svr-sq-risk .risk-low { background: var(--bg-hover); }
 .svr-sq-engine { overflow: hidden; color: var(--text-secondary); font-size: 0.75rem; text-overflow: ellipsis; white-space: nowrap; }
 /* Run the detection, in the reports header: the Read again square (refresh-btn) widened to fit its label. */
 .svr-head-btn { width: auto; padding: 0 0.9rem; font-size: 0.8125rem; }

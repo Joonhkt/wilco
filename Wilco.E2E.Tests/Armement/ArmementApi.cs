@@ -17,23 +17,30 @@ internal sealed class ArmementApi : IDisposable
         Timeout = TimeSpan.FromSeconds(30),
     };
 
-    /// <summary>First production Proxmox datacenter (identifier, name), otherwise null.</summary>
-    public async Task<(string Id, string Name)?> ProductionAsync()
+    /// <summary>Production Proxmox datacenter that holds the VMs of the tests (identifier, name).</summary>
+    public static async Task<(string Id, string Name)> ProductionAsync()
     {
-        using var doc = JsonDocument.Parse(await _Http.GetStringAsync("datacenters"));
-        foreach (var dc in doc.RootElement.GetProperty("data").EnumerateArray())
-        {
-            if (dc.GetProperty("protection").GetString() == "Production" && dc.GetProperty("kind").GetString() == "Pve")
-                return (dc.GetProperty("id").GetString()!, dc.GetProperty("name").GetString()!);
-        }
-
-        return null;
+        var main = await Support.StackApi.MainAsync();
+        return (main.Id, main.Name);
     }
 
     public async Task DisarmAsync(string id) => (await _Http.DeleteAsync($"datacenters/{id}/arming")).EnsureSuccessStatusCode();
 
-    public async Task SetPasskeyArmingAsync(bool on) =>
-        (await _Http.PutAsJsonAsync($"settings/{PasskeySetting}", new { value = on ? "true" : "false" })).EnsureSuccessStatusCode();
+    /// <summary>"Production arming by passkey": turning it off is signed by a passkey of the stack's person, like on the screen.</summary>
+    public async Task SetPasskeyArmingAsync(bool on)
+    {
+        if (on)
+        {
+            (await _Http.PutAsJsonAsync($"settings/{PasskeySetting}", new { value = "true" })).EnsureSuccessStatusCode();
+            return;
+        }
+
+        if (!await HasActivePasskeyAsync())
+            await RegisterSimulatedAsync("E2E principale");
+        using var challenge = await _Http.PostAsync("settings/production-passkey/challenge", null);
+        var signature = await SignedAsync(challenge);
+        (await _Http.PutAsJsonAsync($"settings/{PasskeySetting}", new { value = "false", signature })).EnsureSuccessStatusCode();
+    }
 
     /// <summary>True if the stack's person has at least one active passkey.</summary>
     public async Task<bool> HasActivePasskeyAsync()
@@ -56,12 +63,20 @@ internal sealed class ArmementApi : IDisposable
     public async Task RegisterSimulatedAsync(string name)
     {
         using var challenge = await _Http.PostAsJsonAsync("me/passkeys/challenge", new { name });
+        (await _Http.PostAsJsonAsync("me/passkeys", await SignedAsync(challenge))).EnsureSuccessStatusCode();
+    }
+
+    /// <summary>Answer of the simulated passkey to a challenge: identifier of the challenge and response.</summary>
+    private static async Task<object> SignedAsync(HttpResponseMessage challenge)
+    {
         challenge.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await challenge.Content.ReadAsStringAsync());
         var data = doc.RootElement.GetProperty("data");
         using var options = JsonDocument.Parse(data.GetProperty("options").GetString()!);
-        var response = JsonSerializer.Serialize(new { simule = true, challenge = options.RootElement.GetProperty("challenge").GetString() });
-        (await _Http.PostAsJsonAsync("me/passkeys", new { challengeId = data.GetProperty("challengeId").GetString(), response })).EnsureSuccessStatusCode();
+        // Signature: the passkey that answers is one of those the challenge allows; creation: none yet.
+        var id = options.RootElement.TryGetProperty("allow", out var allow) && allow.GetArrayLength() > 0 ? allow[0].GetString() : null;
+        var response = JsonSerializer.Serialize(new { simule = true, id, challenge = options.RootElement.GetProperty("challenge").GetString() });
+        return new { challengeId = data.GetProperty("challengeId").GetString(), response };
     }
 
     /// <summary>Only one active passkey (created if needed), none pending any more.</summary>

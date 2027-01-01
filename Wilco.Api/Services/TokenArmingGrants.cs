@@ -22,6 +22,13 @@ public interface ITokenArmingGrants
     ///     by a current approval of this token on this datacenter? The job's writes then go through the veto again one by one.
     /// </summary>
     Task<bool> CoversAsync(AppUser user, DatacenterRecord datacenter, IReadOnlyCollection<TokenArmingWrite> writes, CancellationToken ct);
+
+    /// <summary>
+    ///     True if the call comes from an API key revoked since (or deleted): read again at each write, a job started by this key stops at its
+    ///     next one even if it still holds its arming. A renewed key is not a revoked one: the key that replaced it counts. An expired key
+    ///     lets its job end. False for the person in the interface.
+    /// </summary>
+    Task<bool> RevokedAsync(AppUser user, CancellationToken ct);
 }
 
 internal sealed class TokenArmingGrants(IDbContextFactory<WilcoDbContext> contexts, TimeProvider time, ILogger<TokenArmingGrants> logger,
@@ -70,9 +77,27 @@ internal sealed class TokenArmingGrants(IDbContextFactory<WilcoDbContext> contex
         return true;
     }
 
+    public async Task<bool> RevokedAsync(AppUser user, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (user.TokenId is not { } tokenId)
+            return false;
+        await using var db = await contexts.CreateDbContextAsync(ct);
+        while (true)
+        {
+            var key = await db.ApiTokens.AsNoTracking().Where(t => t.Id == tokenId).Select(t => new { t.RevokedAt, t.RenewedAs }).FirstOrDefaultAsync(ct);
+            if (key is { RevokedAt: null })
+                return false;
+            // A key is always replaced by a newer one: the chain ends.
+            if (key?.RenewedAs is not { } next || next <= tokenId)
+                return true;
+            tokenId = next;
+        }
+    }
+
     /// <summary>
     ///     Current approvals of this token on this Proxmox VE datacenter; none for the person in the interface. An approval on a client of this
-    ///     datacenter only holds in the tool that requested it, never for an API call.
+    ///     datacenter, or given to the call of an MCP tool, only holds in the tool that requested it, never for an API call.
     /// </summary>
     private async Task<IReadOnlyList<Grant>> GrantsAsync(AppUser user, DatacenterRecord datacenter, CancellationToken ct)
     {
@@ -83,7 +108,7 @@ internal sealed class TokenArmingGrants(IDbContextFactory<WilcoDbContext> contex
         await using var db = await contexts.CreateDbContextAsync(ct);
         var rows = await db.TokenArmingRequests.AsNoTracking()
             .Where(r => r.TokenId == tokenId && r.DatacenterId == datacenter.Id && r.TargetKind == TokenArmingTarget.Datacenter
-                        && r.State == TokenArmingState.Granted && r.GrantedUntil > now)
+                        && r.Content == null && r.State == TokenArmingState.Granted && r.GrantedUntil > now)
             .Select(r => new { r.Id, r.Gestures, r.VmIds, r.TargetNode })
             .ToListAsync(ct);
         return [.. rows.Select(r => new Grant(r.Id, TokenArmingRules.SplitText(r.Gestures), TokenArmingRules.SplitIds(r.VmIds), r.TargetNode))];

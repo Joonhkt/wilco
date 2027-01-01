@@ -56,7 +56,10 @@ public sealed partial class VulnerabilitiesReport
     /// <summary>Object ("?object=") and VM ("?vm=") filters, which the list also applies: the tiles follow them.</summary>
     private bool InScope(GuestRefDto guest) => VulnerabilitiesReportRules.InScope(Kind, _Vm, guest);
 
-    private static IReadOnlyList<SelectOption<string>> KindOptions => [new("", T("VM et nœuds")), new("vm", T("VM")), new("node", T("Nœuds"))];
+    private static IReadOnlyList<SelectOption<string>> KindOptions => [new("", T("Tout")), new("vm", T("VM")), new("node", T("Hôtes"))];
+
+    /// <summary>Hosts read in this report: without any, the VM or host buttons are not shown.</summary>
+    private bool HasHosts => _Report is { } report && (report.ReadNodes > 0 || report.Guests.Any(g => g.Guest.Node is not null));
 
     private IReadOnlyList<SelectOption<string>> OsOptions =>
         [.. OsChoices.Select(c => new SelectOption<string>(c.Value, c.Value == OsMajorRules.Unknown ? T("OS inconnu") : c.Value) { Count = c.Count })];
@@ -414,8 +417,9 @@ public sealed partial class VulnerabilitiesReport
     /// <summary>The right to update VM packages (Configure VMs).</summary>
     private bool CanUpdate => _Access.Has(Capabilities.VmConfig);
 
-    /// <summary>"Update" for a VM: "Configure VMs" on it, its pool or its datacenter.</summary>
-    private bool CanUpdateGuest(GuestRefDto guest) => CanUpdate && _Access.HoldsOnGuest(Capabilities.VmConfig, guest.DatacenterId, guest.VmId, guest.Pool);
+    /// <summary>"Update" for a VM: "Configure VMs" on it, its pool or its datacenter; for a host: its maintenance.</summary>
+    private bool CanUpdateGuest(GuestRefDto guest) => CanUpdate && (guest.Node is { } node ? _Access.HoldsMaintenance(guest.DatacenterId, node)
+        : _Access.HoldsOnGuest(Capabilities.VmConfig, guest.DatacenterId, guest.VmId, guest.Pool));
 
     /// <summary>"Update" for a software: the right on at least one of its VMs (the API sets aside the others), never offered just to be refused on click.</summary>
     private bool CanUpdateRow(VulnerableSoftwareDto row) => row.Guests.Any(CanUpdateGuest);
@@ -440,6 +444,9 @@ public sealed partial class VulnerabilitiesReport
     /// <summary>An open row: its VMs read by the window; if all are set aside (SSH key script, Windows, stopped), the first reason.</summary>
     private async Task LoadBlockedAsync(VulnerableSoftwareDto row)
     {
+        // Hosts only: nothing to ask, the window says what to do with them.
+        if (Targets(row.Guests).Count == 0)
+            return;
         var response = await _Api.PlanGuestPackagesAsync(new GuestPackagesPlanRequest { Targets = Targets(row.Guests), Packages = row.Fix?.Packages ?? [] });
         _Blocked[RowKey(row)] = response.Data is { Guests: { Count: > 0 } guests } && guests.All(g => g.Blocked is not null) ? guests[0].Blocked : null;
         StateHasChanged();
@@ -452,7 +459,7 @@ public sealed partial class VulnerabilitiesReport
     private async Task OpenPackageAsync(VulnerableSoftwareDto row, FixDto fix)
     {
         if (_PackagesDialog is not null && fix.Package is { } package)
-            await _PackagesDialog.OpenForPackageAsync(Targets(row.Guests), package, fix.Version, fix.Packages, fix.Fixed);
+            await _PackagesDialog.OpenForPackageAsync(Targets(row.Guests), package, fix.Version, fix.Packages, fix.Fixed, VulnerabilitiesReportRules.Hosts(row.Guests));
     }
 
     /// <summary>Checked rows of the view by software (<see cref="VulnerabilitiesReportRules.RowKey" />); those hidden by a filter no longer count.</summary>
@@ -466,12 +473,24 @@ public sealed partial class VulnerabilitiesReport
             _CheckedSoftware.Remove(key);
     }
 
+    /// <summary>Hosts that carry a software of these rows with a fix.</summary>
+    private static List<GuestRefDto> HostsOf(IEnumerable<VulnerableSoftwareDto> rows) =>
+        VulnerabilitiesReportRules.Hosts(rows.Where(VulnerabilitiesReportRules.HasUpdate).SelectMany(r => r.Guests));
+
+    /// <summary>What the window does for these rows: their VMs alone when there are some; only hosts, the window opens on their maintenance.</summary>
+    private SoftwareUpdateTargets SoftwarePlan(IReadOnlyList<VulnerableSoftwareDto> rows)
+    {
+        var onVms = rows.Where(r => r.Guests.Any(g => g.Node is null)).ToList();
+        var plan = VulnerabilitiesReportRules.SoftwareUpdatePlan(onVms.Count > 0 ? onVms : rows, _Access.IsViewingAs);
+        return plan.Guests.Count == 0 && plan.Packages.Count > 0 && !_Access.IsViewingAs ? plan with { Blocked = null } : plan;
+    }
+
     /// <summary>Update of rows by software (checkboxes, "Update everything"): the window on all their VMs and their packages or KBs.</summary>
     private async Task UpdateSoftwareAsync(IReadOnlyList<VulnerableSoftwareDto> rows)
     {
-        var plan = VulnerabilitiesReportRules.SoftwareUpdatePlan(rows, _Access.IsViewingAs);
+        var plan = SoftwarePlan(rows);
         if (_PackagesDialog is not null && plan.Blocked is null)
-            await _PackagesDialog.OpenForPackageAsync(Targets(plan.Guests), plan.Packages[0], null, plan.Packages, 0);
+            await _PackagesDialog.OpenForPackageAsync(Targets(plan.Guests), plan.Packages[0], null, plan.Packages, 0, HostsOf(rows));
     }
 
     private void Check((string, int) key, bool on)
@@ -486,19 +505,31 @@ public sealed partial class VulnerabilitiesReport
     private async Task OpenPackagesAsync(IReadOnlyList<VulnerableGuestDto> guests)
     {
         if (_PackagesDialog is not null && guests.Count > 0)
-            await _PackagesDialog.OpenAsync(Targets(guests.Select(g => g.Guest)));
+            await _PackagesDialog.OpenAsync(Targets(guests.Select(g => g.Guest)), VulnerabilitiesReportRules.Hosts(guests.Select(g => g.Guest)));
     }
 
     /// <summary>"Fix" of the bulk bar greyed out: view as, nothing fixable, Windows and Linux mixed, too many packages; null: enabled.</summary>
-    private string? ResolveBlocked(IReadOnlyList<VulnerableGuestDto> guests) => VulnerabilitiesReportRules.ResolveBlocked(guests, _Access.IsViewingAs);
+    private string? ResolveBlocked(IReadOnlyList<VulnerableGuestDto> guests) => VulnerabilitiesReportRules.ResolveBlocked(VmsFirst(guests), _Access.IsViewingAs);
+
+    /// <summary>What the bar counts: VMs, hosts, or both.</summary>
+    private static string CheckedNoun(IReadOnlyCollection<VulnerableGuestDto> rows) =>
+        rows.All(g => g.Guest.Node is null) ? T("VM") : rows.Any(g => g.Guest.Node is null) ? T("machines") : rows.Count == 1 ? T("hôte") : T("hôtes");
+
+    /// <summary>Tooltip of an update: <paramref name="onVms" />, or how the hosts are updated when there are only hosts.</summary>
+    private static string UpdateHint(IEnumerable<GuestRefDto> guests, string onVms) =>
+        guests.All(g => g.Node is not null) ? T("Un hôte à la fois, par la clé SSH ; les VM restent en place") : onVms;
+
+    /// <summary>The VMs when there are some with a fix, otherwise the hosts: the packages of a host are never asked from a VM.</summary>
+    private static IReadOnlyList<VulnerableGuestDto> VmsFirst(IReadOnlyList<VulnerableGuestDto> guests) =>
+        guests.Any(g => g.Guest.Node is null && g.Fixes.Count > 0) ? [.. guests.Where(g => g.Guest.Node is null)] : guests;
 
     /// <summary>"Fix" for the checked VMs: the updates window on the packages or KBs that fix their vulnerabilities.</summary>
     private async Task ResolveAsync(IReadOnlyList<VulnerableGuestDto> guests)
     {
-        var chosen = guests.Where(g => g.Fixes.Count > 0).ToList();
+        var chosen = VmsFirst(guests).Where(g => g.Fixes.Count > 0).ToList();
         var fixes = chosen.SelectMany(g => g.Fixes).Distinct(StringComparer.Ordinal).ToList();
         if (_PackagesDialog is not null && ResolveBlocked(guests) is null && fixes.Count > 0)
-            await _PackagesDialog.OpenForPackageAsync(Targets(chosen.Select(g => g.Guest)), fixes[0], null, fixes, 0);
+            await _PackagesDialog.OpenForPackageAsync(Targets(chosen.Select(g => g.Guest)), fixes[0], null, fixes, 0, VulnerabilitiesReportRules.Hosts(guests.Where(g => g.Fixes.Count > 0).Select(g => g.Guest)));
     }
 
     /// <summary>At-risk packages of a system, in their own rows ("openssl, sudo").</summary>

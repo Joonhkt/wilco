@@ -128,7 +128,8 @@ public sealed partial class AptProgressParser
             if (_HeaderTotal is not null)
                 _Stages.Add(stage.Groups["verb"].Value + " " + name);
             _Package = name;
-            _Phase = stage.Groups["verb"].Value == "Setting up" && IsKernelPackage(name) ? NodeUpgradePhase.Kernel
+            // A kernel generates the initramfs and the boot loader: long, with no further line.
+            _Phase = stage.Groups["verb"].Value == "Setting up" && PackageListRules.IsKernel(name) ? NodeUpgradePhase.Kernel
                 : stage.Groups["verb"].Value == "Setting up" ? NodeUpgradePhase.Configuring : NodeUpgradePhase.Unpacking;
             return;
         }
@@ -155,11 +156,6 @@ public sealed partial class AptProgressParser
         else if (DpkgProgress().Match(line) is { Success: true } progress)
             _DpkgPercent = int.Parse(progress.Groups[1].Value, CultureInfo.InvariantCulture);
     }
-
-    /// <summary>Kernel package: its configuration generates the initramfs and the boot loader (long, with no further line).</summary>
-    private static bool IsKernelPackage(string name) =>
-        name.StartsWith("proxmox-kernel-", StringComparison.Ordinal) || name.StartsWith("pve-kernel-", StringComparison.Ordinal)
-        || name.StartsWith("linux-image-", StringComparison.Ordinal);
 
     [GeneratedRegex(@"^(\d+) upgraded, (\d+) newly installed", RegexOptions.CultureInvariant)]
     private static partial Regex Header();

@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Entities.Interfaces;
+using Entities.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.Routing;
@@ -85,6 +86,26 @@ public sealed partial class ApiRoutesContractTests
         var decide = _Calls.Value.Where(c => c.Method == "DecideTokenArmingRequestByLinkAsync").ToList();
         Assert.That(decide, Is.Not.Empty, "No arming-request decision by link recorded.");
         Assert.That(decide.Select(c => string.Join('&', c.QueryNames)), Has.All.EqualTo("lien"));
+    }
+
+    // One method for three forms: the record is only in the address of a Docker host.
+    [Test]
+    public async Task ApiClient_WhenThePlaceOfEachFormIsAsked_ShouldReachItsAction([Values] PlaceFormKind kind)
+    {
+        var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var client = new ProxmoxApiClient(http, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ApiBaseUrl"] = "http://api.test/api" }).Build(),
+            new ViewAsState());
+        var form = new PlaceForm(kind, "dc1", 101);
+
+        await client.GetPlaceAsync(form, "r1");
+        await client.ProbePlaceAsync(form, new PlaceProbeRequest());
+        await client.AskPlaceKeyAsync(form, new PlaceKeyRequest(PlaceKeyStep.Read));
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(3));
+        foreach (var (verb, uri) in handler.Requests)
+            Assert.That(_Actions.Value.Any(a => a.Verb == verb && a.Path.IsMatch(uri.AbsolutePath[4..]) && (uri.Query.Length == 0 || a.Query.Contains("record"))), Is.True, uri.ToString());
+        Assert.That(handler.Requests[0].Uri.Query, Is.EqualTo(kind == PlaceFormKind.Docker ? "" : "?record=r1"));
     }
 
     private static IReadOnlyList<ApiAction> CollectActions()

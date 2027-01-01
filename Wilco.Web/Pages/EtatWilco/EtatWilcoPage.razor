@@ -447,6 +447,7 @@ else
         EtatAlerteKind.PortalSilent => "bi-globe2",
         EtatAlerteKind.CertificateExpiring => "bi-patch-exclamation",
         EtatAlerteKind.AuditKeyChanged => "bi-key",
+        EtatAlerteKind.AuditNotWritten => "bi-journal-x",
         EtatAlerteKind.OutboundLoopbackAllowed => "bi-arrow-repeat",
         _ => "bi-link-45deg"
     };
@@ -464,6 +465,7 @@ else
         EtatAlerteKind.PortalPushTooBig when alert.Severity == HealthSeverity.Critical => T("Vue du portail trop grosse : {0}", alert.Subject ?? ""),
         EtatAlerteKind.PortalPushTooBig => T("Vue du portail allégée : {0}", alert.Subject ?? ""),
         EtatAlerteKind.AuditKeyChanged => T("Clé de l'audit changée ou lignes modifiées"),
+        EtatAlerteKind.AuditNotWritten => T("Ligne d'audit non écrite"),
         EtatAlerteKind.OutboundLoopbackAllowed => T("Boucle locale permise aux sorties"),
         _ => T("Chaîne d'audit rompue")
     };
@@ -481,6 +483,8 @@ else
         EtatAlerteKind.AuditChainBroken when alert.Value is { } line => T("Un enregistrement ne correspond plus à son empreinte, ligne {0}.", line.ToString("N0", CultureInfo.CurrentCulture)),
         EtatAlerteKind.AuditChainBroken => T("Un enregistrement ne correspond plus à son empreinte."),
         EtatAlerteKind.AuditKeyChanged => T("Les lignes d'avant ne se vérifient plus avec la clé actuelle : clé changée (coffre perdu ou refait) ou lignes modifiées."),
+        EtatAlerteKind.AuditNotWritten when alert.At is { } at => T("La dernière fois le {0} : des actions n'ont pas laissé de trace. Voyez le journal technique, puis demandez la reprise (POST api/audit/chaine/reprise).",
+            DisplayFormat.DateTime(at)),
         EtatAlerteKind.PortalPushTooBig when alert.Severity == HealthSeverity.Critical => T("Ces clients ne reçoivent plus leur vue."),
         EtatAlerteKind.PortalPushTooBig => T("Courbes ou sauvegardes anciennes retirées pour tenir dans un message."),
         EtatAlerteKind.OutboundLoopbackAllowed => T("Option de démarrage Wilco__Sortant__BouclageAutorise : pile de test seulement."),

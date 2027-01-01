@@ -94,6 +94,8 @@ public static class GuestDeleteRules
         ArgumentNullException.ThrowIfNull(writerWarnings);
         if (groups.FirstOrDefault(g => g is { Exists: true, Collisions.Count: > 0 }) is { } mixed)
             return string.Format(CultureInfo.CurrentCulture, Messages.GuestDelete_BackupsMixed, mixed.Group, ObjectList.Block(mixed.Collisions));
+        if (groups.FirstOrDefault(g => g is { Exists: true, SharedWith.Count: > 0 }) is { } shared)
+            return string.Format(CultureInfo.CurrentCulture, Messages.GuestDelete_BackupsShared, shared.Group, ObjectList.Block(shared.SharedWith));
         if (groups.FirstOrDefault(g => g.Error is not null) is { } unreadable)
             return string.Format(CultureInfo.CurrentCulture, Messages.GuestDelete_BackupsUnreadable, unreadable.Storage, unreadable.Error);
         return groups.Any(g => g.Exists) && writerWarnings.Count > 0

@@ -55,7 +55,7 @@ public sealed class BackgroundServicesTests
 
             // A deleted record leaves nothing in memory to a record recreated under the same code.
             store.Set(new ClientChecksDto { Code = "ACME" });
-            store.SetEnvironment("ACME", new ClientEnvironmentFacts("lun 08:00-10:00", "Zoé", "2099.1.0"));
+            store.Set(new ClientChecksDto { Code = "ACME" }, facts: new ClientEnvironmentFacts("lun 08:00-10:00", "Zoé", "2099.1.0"));
             store.Forget("ACME");
 
             Assert.Multiple(() =>

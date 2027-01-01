@@ -111,7 +111,9 @@ public sealed class TrashIntegrationTests
         var now = DateTimeOffset.UtcNow;
         await using (var db = await DbAsync(factory))
         {
-            TrashBin.Add(db, TrashKinds.ActionSchedule, "Nuit", Schedule(dc.Id, now), _Alice, now, dc.Id);
+            var refused = Schedule(dc.Id, now);
+            (refused.LastOutcome, refused.LastMessage) = (ActionRunOutcome.Refused, "Heure dépassée.");
+            TrashBin.Add(db, TrashKinds.ActionSchedule, "Nuit", refused, _Alice, now, dc.Id);
             TrashBin.Add(db, TrashKinds.ActionSchedule, "Orpheline", Schedule("parti", now), _Alice, now.AddMinutes(-1), "parti");
             await db.SaveChangesAsync();
         }
@@ -125,6 +127,8 @@ public sealed class TrashIntegrationTests
         {
             Assert.That(row.Active, Is.False, "revient désactivée");
             Assert.That(row.PbsArmed, Is.False);
+            Assert.That(row.Arming, Is.Null, "son accord ne revient pas");
+            Assert.That(row.IsStoppedByWilco(), Is.False, "coupée par la personne : l'enregistrer ne la relance pas");
             Assert.That(back.Notes, Has.Count.EqualTo(1));
         });
         await Assert.ThatAsync(() => trash.RestoreAsync(items.Single(i => i.Name == "Orpheline").Id, _Alice, CancellationToken.None), Status(409));
@@ -272,6 +276,29 @@ public sealed class TrashIntegrationTests
         Assert.That(await trash.EmptyAsync(_Alice, CancellationToken.None), Is.EqualTo(1), "vider n'efface que ce qu'on voit");
     }
 
+    /// <summary>What was deleted after the list was shown is not erased with it.</summary>
+    [Test]
+    public async Task Empty_WhenAnItemArrivedAfterTheList_ShouldKeepIt()
+    {
+        var factory = await _Hosts.GetAsync();
+        var trash = Trash(factory);
+        async Task AddAsync(string name)
+        {
+            await using var db = await DbAsync(factory);
+            TrashBin.Add(db, TrashKinds.Wall, name, new WallTrashSnapshot { Wall = new WallRow { Name = name, Title = name } }, _Alice, DateTimeOffset.UtcNow);
+            await db.SaveChangesAsync();
+        }
+
+        await AddAsync("vu");
+        var shown = (await trash.ListAsync(_Alice, CancellationToken.None)).Max(i => i.Id);
+        await AddAsync("arrive");
+        using var client = factory.CreateClient();
+        using var response = await client.DeleteAsync($"/api/trash?through={shown}");
+
+        Assert.That(response.IsSuccessStatusCode, Is.True);
+        Assert.That((await trash.ListAsync(_Alice, CancellationToken.None)).Select(i => i.Name), Is.EqualTo(new[] { "arrive" }));
+    }
+
     [Test]
     public async Task PurgeExpired_WhenAnItemIsOlderThanTheRetention_ShouldEraseOnlyThatOne()
     {
@@ -340,7 +367,11 @@ public sealed class TrashIntegrationTests
         await walls.DeleteAsync(name, _Alice, CancellationToken.None);
         var id = (await trash.ListAsync(_Alice, CancellationToken.None)).Single(i => i.Name == name).Id;
 
-        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        // The row is held until the six callers have read it and wait for it: one that would read after the first restoration never raced it.
+        await using var held = await DbAsync(factory);
+        await using var hold = await held.Database.BeginTransactionAsync();
+        Assert.That(await held.TrashItems.Where(t => t.Id == id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Name, t => t.Name)), Is.EqualTo(1));
+        var calls = Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
         {
             try
             {
@@ -352,6 +383,13 @@ public sealed class TrashIntegrationTests
                 return ex;
             }
         }));
+        // Counted outside the transaction that holds the row: PostgreSQL would show it the same sessions until its end.
+        await using var watch = await DbAsync(factory);
+        await ApiCalls.WaitUntilAsync(async () => await watch.Database.SqlQuery<int>(
+                $"SELECT count(DISTINCT a.pid)::int AS \"Value\" FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()")
+            .SingleAsync() >= 6, 60, "les six restaurations n'attendent pas la ligne");
+        await hold.RollbackAsync();
+        var results = await calls;
 
         await using var check = await DbAsync(factory);
         Assert.Multiple(async () =>
@@ -376,7 +414,7 @@ public sealed class TrashIntegrationTests
 
     private static ActionScheduleRow Schedule(string datacenterId, DateTimeOffset now) => new()
     {
-        Id = 41, DatacenterId = datacenterId, Name = "Nuit", VmIdsJson = "[100]", StepsJson = "[]", WhenJson = "{}", Active = true, PbsArmed = true,
+        Id = 41, DatacenterId = datacenterId, Name = "Nuit", VmIdsJson = "[100]", StepsJson = "[]", WhenJson = "{}", Active = true, PbsArmed = true, Arming = "sceau",
         NextRunAt = now.AddHours(3), CreatedAt = now, UpdatedAt = now, UserId = "alice", UserEmail = "alice@x", UserRolesJson = "[\"DevOps\"]", AccessJson = "{}"
     };
 

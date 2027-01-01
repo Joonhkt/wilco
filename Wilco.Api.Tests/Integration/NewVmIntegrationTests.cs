@@ -478,6 +478,46 @@ public sealed class NewVmIntegrationTests
         });
     }
 
+    /// <summary>Production armed by passkey: one signature of the window, and the whole job goes through (VM, clone, container).</summary>
+    [Test]
+    public async Task Create_WhenTheWindowIsSigned_ShouldGoThroughToTheStart()
+    {
+        var options = await OptionsAsync();
+        var node = options.Nodes.First(n => n.Online).Name;
+        var production = await ApiFactory.CreateDatacenterAsync(_Client);
+        await ProductionPasskeyTestSetup.SetForTesterAsync(_Factory.Services);
+        try
+        {
+            async Task<string> CreateAsync(string tool, string path, object request)
+            {
+                await ProductionPasskeyTestSetup.SignAsync(_Client, production.Id, PasskeyPlan.ForTool(tool));
+                var response = await _Client.PostAsJsonAsync($"/api/datacenters/{production.Id}/new-vm{path}", request, ApiFactory.Json);
+                var body = (await response.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json))!;
+                if (body.Data is not { } launched)
+                    return body.Error!.Message;
+                var job = await WaitForJobAsync(launched.Id);
+                return $"{job.State} {string.Join(" | ", job.Steps.Where(s => s.State != JobState.Ok).Select(s => $"{s.Label} : {s.Message}"))}";
+            }
+
+            var vm = await CreateAsync(ToolIds.NewVm, "", Request(options, "v204", 41) with { Start = true, ExtraDisks = [new NewVmDiskRequest("ceph-vm", 20)] });
+            var clone = await CreateAsync(ToolIds.NewVm, "", Request(options, "vnet20", 42) with
+            {
+                Iso = "", Template = 9010, DiskGb = 20, CloudInitUser = "debian", CloudInitUpgrade = false, Start = true
+            });
+            var container = await CreateAsync(ToolIds.NewLxc, "/lxc", new NewLxcRequest
+            {
+                Name = "signed", Template = options.ContainerTemplates.First(t => t.Node == node).VolId, Vnet = "v204", Octet = 43, Node = node, Storage = "ceph-vm",
+                DiskGb = 8, Cores = 1, MemoryMb = 1536, Password = "secret-root", Start = true
+            });
+
+            Assert.That(new[] { vm, clone, container }, Is.All.EqualTo("Ok "));
+        }
+        finally
+        {
+            await ProductionPasskeyTestSetup.SetAsync(_Factory.Services, false);
+        }
+    }
+
     [Test]
     public async Task Create_WhenCpuTypeDoesNotWorkOnEveryHost_ShouldRefuseIt()
     {

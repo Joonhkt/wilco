@@ -1,7 +1,9 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Wilco.Connecteur.Zone.Passkeys;
 using Wilco.Contrats;
 
 namespace Wilco.Connecteur.Host;
@@ -9,14 +11,15 @@ namespace Wilco.Connecteur.Host;
 /// <summary>
 ///     Core keys kept by the connector: <c>trousseau.json</c> (valid public keys, overlap ends, revoked ones), read again
 ///     at startup; an accepted announcement saves it. <c>coeur-revoque.txt</c>, written by the <c>revoquer-coeur</c> command only, lists
-///     the revoked keys: applied at startup and every 2 s by the running service, it is never lost (the service does not write
-///     this file). /etc/wilco-connecteur stays read-only for the service (compose <c>:ro</c>, unit <c>ReadOnlyPaths</c>);
+///     the revoked keys: applied at startup and every 2 s by the running service, which closes the tunnel once no key is left
+///     (<see cref="SansCle" />); it is never lost (the service does not write this file). /etc/wilco-connecteur stays read-only for the service (compose <c>:ro</c>, unit <c>ReadOnlyPaths</c>);
 ///     both files are written to the state folder, under a subfolder specific to the enrollment (<see cref="DossierEtat" />: a new
 ///     enrollment starts from scratch, as when it erased both files of /etc). Reading: the keyring of the state folder first, that of
 ///     /etc as fallback (earlier installation: nothing to do); revocations of both folders, always combined. An unreadable or
 ///     incomplete state keyring (enrollment key missing) is never silently replaced by that of /etc, which could give trust back to a key
 ///     expired or revoked since: refusal to start, logged.
 /// </summary>
+[SuppressMessage("Design", "CA1001", Justification = "Un seul trousseau par service, gardé jusqu'à sa fin.")]
 internal sealed class TrousseauHote
 {
     public const string NomFichier = "trousseau.json";
@@ -30,6 +33,7 @@ internal sealed class TrousseauHote
     private readonly TimeProvider _Temps;
     private readonly ILogger _Logger;
     private readonly Lock _Verrou = new();
+    private readonly CancellationTokenSource _SansCle = new();
 
     private TrousseauHote(string dossierConfiguration, string dossierEtat, TrousseauCles trousseau, TimeProvider temps, ILogger logger)
     {
@@ -48,6 +52,10 @@ internal sealed class TrousseauHote
 
     /// <summary>Keyring verifying the orders.</summary>
     public TrousseauCles Trousseau { get; }
+
+    /// <summary>Canceled once no core key is active any more: the tunnel closes and does not open again (a new enrollment restarts the
+    /// service).</summary>
+    public CancellationToken SansCle => _SansCle.Token;
 
     /// <summary>
     ///     State folder of the core keys for the enrollment in place: <c>&lt;coffre&gt;/cles-coeur/&lt;empreinte&gt;</c>, fingerprint of the
@@ -74,7 +82,7 @@ internal sealed class TrousseauHote
         var cheminEtat = Path.Combine(dossierEtat, NomFichier);
         var cheminConfiguration = Path.Combine(dossierConfiguration, NomFichier);
         TrousseauCles trousseau;
-        if (File.Exists(cheminEtat))
+        if (FichierDonnees.Existe(cheminEtat))
         {
             var etat = Lire(cheminEtat, illisibleTolere, logger);
             // Revocation on an unreadable state keyring: that of /etc still gives keys to revoke.
@@ -105,14 +113,30 @@ internal sealed class TrousseauHote
         }
 
         var hote = new TrousseauHote(dossierConfiguration, dossierEtat, trousseau, temps, logger);
-        hote.AppliquerRevocations();
+        hote.RevoquerListees();
         if (trousseau.Etat(kid) == EtatCle.Inconnue)
             trousseau.Ajouter(kid, Convert.FromBase64String(cleBase64));
+        hote.CouperSansCle();
         return hote;
     }
 
-    /// <summary>Revokes the keys listed by <c>revoquer-coeur</c> (state folder and /etc); returns the number of newly revoked keys.</summary>
+    /// <summary>Revokes the keys listed by <c>revoquer-coeur</c> (state folder and /etc), and cuts the tunnel if none is left active
+    /// (<see cref="SansCle" />); returns the number of newly revoked keys.</summary>
     public int AppliquerRevocations()
+    {
+        var revoquees = RevoquerListees();
+        CouperSansCle();
+        return revoquees;
+    }
+
+    private void CouperSansCle()
+    {
+        var maintenant = _Temps.GetUtcNow();
+        if (Trousseau.Actives.All(kid => Trousseau.Etat(kid, maintenant) != EtatCle.Active))
+            _SansCle.Cancel();
+    }
+
+    private int RevoquerListees()
     {
         var revoquees = 0;
         foreach (var kid in LireRevocations(_DossierConfiguration, _DossierEtat))
@@ -201,7 +225,7 @@ internal sealed class TrousseauHote
 
     private static EtatTrousseau? Lire(string chemin, bool illisibleTolere, ILogger logger)
     {
-        if (!File.Exists(chemin))
+        if (!FichierDonnees.Existe(chemin))
             return null;
         var etat = SerialisationContrat.LireEtatTrousseau(File.ReadAllBytes(chemin));
         if (etat is not null)
@@ -223,7 +247,7 @@ internal sealed class TrousseauHote
 
     private static IEnumerable<string> LireRevocations(params string[] dossiers) =>
         dossiers.Select(d => Path.Combine(d, NomRevocations))
-            .Where(File.Exists)
+            .Where(FichierDonnees.Existe)
             .SelectMany(File.ReadAllLines)
             .Select(l => l.Trim())
             .Where(l => l.Length > 0)

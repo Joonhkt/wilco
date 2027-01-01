@@ -149,6 +149,9 @@ internal sealed class IsoMoveService(
 
             var targetVolId = IsoRules.VolId(plan.Target.Storage, file.Name);
             var action = plan.Copy ? AuditActions.IsoCopy : AuditActions.IsoMove;
+            // Before the copy and the drives emptied here: the original would stay anyway.
+            if (!plan.Copy)
+                await isos.EnsureUnusedElsewhereAsync(datacenter, file, token);
             if (step.Route == IsoMoveRoute.Script)
                 await CopyAsync(datacenter, plan, step, action, user, context, token);
             else if (await isos.RefetchAsync(datacenter, file, plan.Target.Storage, step.RunOn!, action, user, token) is not (TaskState.Ok or TaskState.Warning) and var state)

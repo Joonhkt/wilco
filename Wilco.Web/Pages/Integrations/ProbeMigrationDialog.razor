@@ -57,8 +57,12 @@
 
     private void SetClient(int id, ChangeEventArgs e) => _Clients[id] = e.Value?.ToString() ?? "";
 
+    /// <summary>Changes at each opening: an answer for a window closed since is not shown in the next one.</summary>
+    private int _Opening;
+
     public async Task OpenAsync()
     {
+        var opening = ++_Opening;
         _Busy = false;
         _Preview = null;
         _Error = null;
@@ -66,6 +70,8 @@
         StateHasChanged();
         await _Dialog.ShowAsync();
         var response = await _Api.GetProbeMigrationAsync();
+        if (opening != _Opening)
+            return;
         _Preview = response.Data;
         _Error = response.Error?.Message;
         StateHasChanged();
@@ -84,15 +90,22 @@
         }
 
         _Busy = true;
+        var opening = _Opening;
         var response = await _Api.MigrateProbesAsync(new ProbeMigrationRequest { Items = chosen });
-        _Busy = false;
-        if (response.Error is not null)
+        var current = opening == _Opening;
+        if (current)
+            _Busy = false;
+        if (response.Error is { } refused)
         {
-            _Error = response.Error.Message;
+            if (current)
+                _Error = refused.Message;
+            else
+                _Toasts.ShowError(refused, T("Enregistrement impossible."));
             return;
         }
 
         _Toasts.ShowSuccess(Words.Format(response.Data, T("{0} sonde écrite dans Gatus"), T("{0} sondes écrites dans Gatus")));
-        await _Dialog.CloseAsync();
+        if (current)
+            await _Dialog.CloseAsync();
     }
 }

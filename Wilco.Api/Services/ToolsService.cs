@@ -387,7 +387,11 @@ internal sealed partial class ToolsService(
                 }
 
                 await gate.PassAsync(i.VmId, token);
-                return (await guests.PowerAsync(datacenter.Id, i.VmId, PowerAction.Reboot, user, token)).Upid;
+                var upid = (await guests.PowerAsync(datacenter.Id, i.VmId, PowerAction.Reboot, user, token)).Upid;
+                if (upid is not null)
+                    await context.FollowAsync(upid);
+                await guests.EnsureRestartedAsync(datacenter.Id, i.VmId, upid, token);
+                return upid;
             })).ToList();
         return steps.Count > 0
             ? steps
@@ -573,6 +577,7 @@ internal sealed partial class ToolsService(
                 RebalanceBlockKind.LocalResources => Messages.Tool_Rebalance_BlockLocal,
                 RebalanceBlockKind.Locked => Messages.Tool_Rebalance_BlockLocked,
                 RebalanceBlockKind.Refused => Messages.Tool_Rebalance_BlockRefused,
+                RebalanceBlockKind.NoGain => Messages.Tool_Rebalance_BlockNoGain,
                 _ => Messages.Tool_Rebalance_BlockNoRoom
             }, b.Detail)));
             notes.Add(F(Messages.Tool_Rebalance_Blocked, plan.Blockers[0].Node, why));
@@ -589,7 +594,7 @@ internal sealed partial class ToolsService(
                 .Concat(all.Where(n => excluded.Contains(n.Name) && n is { Online: true, MemTotal: > 0 })
                     .Select(n => new NodeProjectionDto(n.Name, (double)n.MemUsed / n.MemTotal, (double)n.MemUsed / n.MemTotal, n.MemTotal, true)))
                 .OrderBy(n => n.Node, StringComparer.Ordinal).ToList(),
-            Moves = plan.Moves.Select(m => new ToolMoveDto(m.VmId, byId[m.VmId].Name, m.From, m.To, m.Mem)).ToList()
+            Moves = plan.Moves.Select(m => new ToolMoveDto(m.VmId, byId[m.VmId].Name, m.From, m.To, m.Mem, m.Freed)).ToList()
         };
     }
 
@@ -745,7 +750,7 @@ internal sealed partial class ToolsService(
         }
         catch (ApiException ex)
         {
-            await audit.LogAsync(user, AuditActions.AptRefresh, AuditEntityTypes.Node, node, context with { Success = false, Details = ex.Message });
+            await audit.LogAsync(user, AuditActions.AptRefresh, AuditEntityTypes.Node, node, context.Failed(ex.Message));
             // Sys.Modify (recommended role on /) missing from an older token: Proxmox's refusal is turned into an explanation, the technical detail kept.
             if (ex is ProxmoxApiException { ProxmoxStatus: 403 } forbidden)
             {

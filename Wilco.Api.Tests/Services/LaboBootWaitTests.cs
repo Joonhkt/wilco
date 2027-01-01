@@ -1,4 +1,5 @@
 using Wilco.Api.Services;
+using Wilco.Api.Tests.Support;
 
 namespace Wilco.Api.Tests.Services;
 
@@ -76,32 +77,6 @@ public sealed class LaboBootWaitTests
 
             Assert.That(async () => await LaboService.PollUntilAsync(_ => Task.FromResult(false), _Start.AddMinutes(15), TimeSpan.FromSeconds(5),
                 new InstantTimeProvider(_Start), cancel.Token), Throws.InstanceOf<OperationCanceledException>());
-        }
-    }
-
-    /// <summary>Test clock: each wait ends immediately, and the time advances by its duration.</summary>
-    private sealed class InstantTimeProvider(DateTimeOffset start) : TimeProvider
-    {
-        private DateTimeOffset _Now = start;
-
-        public override DateTimeOffset GetUtcNow() => _Now;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            _Now += dueTime;
-            callback(state);
-            return new DoneTimer();
-        }
-
-        private sealed class DoneTimer : ITimer
-        {
-            public bool Change(TimeSpan dueTime, TimeSpan period) => false;
-
-            public void Dispose()
-            {
-            }
-
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

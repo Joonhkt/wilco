@@ -38,6 +38,9 @@
     private bool _Ready;
     private bool _Busy;
 
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
     [Parameter, EditorRequired]
     public GuestDetailDto Guest { get; set; } = null!;
 
@@ -48,8 +51,14 @@
     [Parameter]
     public EventCallback OnChanged { get; set; }
 
-    private bool TagsChanged => !_Tags.Order(StringComparer.Ordinal).SequenceEqual(Guest.Summary.Tags.Order(StringComparer.Ordinal), StringComparer.Ordinal);
-    private bool PoolChanged => _Pool != (Guest.Summary.Pool ?? "");
+    // Tags and pool at the opening: a field left alone is not sent, even if the VM has been changed elsewhere meanwhile.
+    private IReadOnlyList<string> _OpenedTags = [];
+    private string _OpenedPool = "";
+
+    private bool TagsChanged => !SameTags(_OpenedTags) && !SameTags(Guest.Summary.Tags);
+    private bool PoolChanged => _Pool != _OpenedPool && _Pool != (Guest.Summary.Pool ?? "");
+
+    private bool SameTags(IReadOnlyList<string> tags) => _Tags.Order(StringComparer.Ordinal).SequenceEqual(tags.Order(StringComparer.Ordinal), StringComparer.Ordinal);
     private bool Changed => (TagsChanged || PoolChanged) && ProxmoxValidator.GuestTags(_Tags) is null;
 
     /// <summary>The chosen pool changes the VM's client: the warning sentence; null otherwise.</summary>
@@ -71,8 +80,10 @@
 
     public async Task ShowAsync()
     {
+        _Openings.Next();
         _Busy = false;
         (_Tags, _Pool, _Busy, _ActionError) = ([.. Guest.Summary.Tags], Guest.Summary.Pool ?? "", false, null);
+        (_OpenedTags, _OpenedPool) = (_Tags, _Pool);
         StateHasChanged();
         if (_Dialog is not null)
             await _Dialog.ShowAsync();
@@ -100,6 +111,7 @@
         var g = Guest.Summary;
         var (tags, pool, tagsChanged, poolChanged) = (_Tags, _Pool, TagsChanged, PoolChanged);
         _Busy = true;
+        var opening = _Openings.Current;
         _ActionError = null;
         var tagsSaved = false;
         var result = await _Runner.RunInFormAsync(async () =>
@@ -114,8 +126,9 @@
             }
 
             return poolChanged ? await _Api.SetGuestPoolAsync(Datacenter.Id, g.VmId, pool) : last!;
-        }, T("Tags et pool — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestTags_Saved, g.Name), error => _ActionError = error);
-        _Busy = false;
+        }, T("Tags et pool — {0}", g.Name), string.Format(CultureInfo.CurrentCulture, Messages.Ui_GuestTags_Saved, g.Name), error => _ActionError = _Openings.IsCurrent(opening) ? error : _ActionError);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
         if (result is null)
         {
             // Tags saved but pool refused: the window stays with the refusal, the page header already shows the new tags.
@@ -124,7 +137,7 @@
             return;
         }
 
-        if (_Dialog is not null)
+        if (_Openings.IsCurrent(opening) && _Dialog is not null)
             await _Dialog.CloseAsync();
         await OnChanged.InvokeAsync();
     }

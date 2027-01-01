@@ -29,8 +29,9 @@ public sealed class GuestIdentitySentGuardTests
     public void LaboDelete_WhenStopping_ShouldCheckTheIdentityFirst()
     {
         var source = Source("Wilco.Api", "Services", "LaboService.cs");
-        var stop = source[source.IndexOf("Messages.Labo_Step_Stop", StringComparison.Ordinal)..];
+        var stop = source[source.IndexOf("async Task<string?> StopAsync(LaboVmRow vm", StringComparison.Ordinal)..];
         Assert.That(stop[..stop.IndexOf("StopBeforeDeletionAsync", StringComparison.Ordinal)], Does.Contain("EnsureSameGuestAsync"));
+        Assert.That(source, Does.Contain("F(Messages.Labo_Step_Stop, vm.Name), token => StopAsync(vm, token)"));
     }
 
     [Test]

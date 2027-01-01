@@ -235,6 +235,7 @@
 .status-ok { color: var(--success); }
 .status-running { color: var(--primary); }
 .status-warning, .status-interrupted { color: var(--warning); }
+.status-passed { color: var(--text-muted); }
 .status-error { color: var(--danger); }
 
 /* Action: its icon and name, tinted according to what it does. */

@@ -62,9 +62,17 @@ public sealed class ServicePasskeys(
 
     private sealed record Rotation(PorteePasskey Sujet);
 
+    private sealed record Reglage(string Cle, string Valeur);
+
+    private sealed record Retrait(string PasskeyId, string Proprietaire);
+
+    private sealed record Mandat(string Objet, string Texte);
+
+    private sealed record Protection(string Datacenter, string Valeur);
+
     private sealed record Enregistrement(byte[] UserHandle, string Nom, bool Admin, string Upn);
 
-    private sealed record Contresignature(string PasskeyId, string Proprietaire);
+    private sealed record Contresignature(string PasskeyId, string Proprietaire, byte[] ClePublique);
 
     private sealed record LiaisonConnecteur(string Enrolement, string Code);
 
@@ -97,7 +105,7 @@ public sealed class ServicePasskeys(
     {
         var maintenant = temps.GetUtcNow();
         if (!portee.EstBienFormee() || (portee.Connecteur != connecteur && portee.Connecteur != distant) || portee.Fin <= maintenant
-            || portee.Fin > maintenant + dureeMax)
+            || (portee.Fin > maintenant + dureeMax && !(portee.EstSansFin && portee.Connecteur == connecteur)))
             return ResultatPasskey<DefiEmis>.Non(CodesPasskey.PorteeRefusee);
         var actives = (await DeAsync(portee.Oid, ct)).Where(Utilisable).ToList();
         if (actives.Count == 0)
@@ -108,16 +116,27 @@ public sealed class ServicePasskeys(
 
     /// <summary>
     ///     Signature of a scope: challenge served once, belonging to this person, less than 2 min old; active passkey of the person;
-    ///     assertion verified against the challenge recomputed from the connector's copy; the scope is then registered.
+    ///     assertion verified against the challenge recomputed from the connector's copy; the scope is then registered, if the door that receives
+    ///     the answer is the one that asked for it (<paramref name="admise" />).
     /// </summary>
-    public async Task<ResultatPasskey<PorteeSignee>> SignerAsync(string? defiId, string? reponse, string oid, CancellationToken ct)
+    public async Task<ResultatPasskey<PorteeSignee>> SignerAsync(string? defiId, string? reponse, string oid, CancellationToken ct,
+        Func<PorteePasskey, bool>? admise = null)
     {
         if (defis.Prendre<PorteePasskey>(defiId, oid) is not { Sujet: PorteePasskey portee } defi)
             return ResultatPasskey<PorteeSignee>.Non(CodesPasskey.DefiInvalide);
-        if (await VerifierAsync(defi, reponse, p => p.Oid == oid, ct) is null)
+        if (admise?.Invoke(portee) == false)
+            return ResultatPasskey<PorteeSignee>.Non(CodesPasskey.PorteeRefusee);
+        if (await VerifierAsync(defi, reponse, p => p.Oid == oid, ct) is not { } signataire)
             return ResultatPasskey<PorteeSignee>.Non(CodesPasskey.SignatureRefusee);
 
         var id = portees.Enregistrer(portee, new PreuvePortee(portee, ReponsePasskey.B64(defi.D), defi.Options, reponse!));
+        // Removed since the verification: its scopes were cancelled before this one was there.
+        if (!await EncoreActiveAsync(signataire.Id, oid, ct))
+        {
+            portees.Oublier(id);
+            return ResultatPasskey<PorteeSignee>.Non(CodesPasskey.SignatureRefusee);
+        }
+
         logger.LogInformation("Portée {Id} signée par {Oid} sur {Datacenter} : {Gestes}, {Nombre} au plus, jusqu'à {Fin:O}", id, oid,
             portee.Datacenter, string.Join(',', portee.Gestes), portee.NombreMax, portee.Fin);
         return ResultatPasskey<PorteeSignee>.Ok(new PorteeSignee(id, portee));
@@ -155,13 +174,23 @@ public sealed class ServicePasskeys(
         var portee = preuve.Portee;
         if (await RefusPreuveAsync(preuve, reference, ct, distant) is { } refus)
             return refus;
-        // Counted after the signature: a false proof does not use up the series.
-        if (!await _Compteur.PrendreAsync(CleCompteur.De(portee), portee.NombreMax, portee.Fin, ct))
+        // Counted after the signature: a false proof does not use up the series. A scope without an end has no series.
+        if (portee.EstSansFin && portee.Connecteur != connecteur)
+            return CodesPasskey.PorteeRefusee;
+        if (!portee.EstSansFin && !await _Compteur.PrendreAsync(CleCompteur.De(portee), portee.NombreMax, portee.Fin, ct))
             return CodesPasskey.PorteeDepassee;
 
         portees.EnregistrerPourJob(portee, jobId, finJob, distant is not null && portee.Connecteur == distant ? preuve : null);
-        return null;
+        // Same as at the signature: a passkey removed since the check leaves no run armed.
+        if (await EncoreActiveAsync(ReponsePasskey.Id(preuve.Reponse), portee.Oid, ct))
+            return null;
+        portees.AnnulerJob(jobId);
+        return CodesPasskey.SignatureRefusee;
     }
+
+    /// <summary>Is the passkey still an active one of this person, read again after the scope it signed is registered?</summary>
+    private async Task<bool> EncoreActiveAsync(string? passkeyId, string oid, CancellationToken ct) =>
+        (await stock.ListerAsync(ct)).Any(p => p.Id == passkeyId && p.Oid == oid && Utilisable(p));
 
     /// <summary>
     ///     Write of an API token in production under passkey: the proof signed when the token was created (<paramref name="reference" />) is
@@ -214,6 +243,89 @@ public sealed class ServicePasskeys(
     }
 
     /// <summary>
+    ///     Challenge of a protected setting (turning off production arming by passkey): an active admin passkey of this admin (role re-read,
+    ///     <paramref name="admin" />) signs SHA-256(d ‖ bytes(<see cref="PorteePasskey.Reglage" />)), bound to this setting and this value.
+    /// </summary>
+    public async Task<ResultatPasskey<DefiEmis>> DefiReglageAsync(string adminOid, bool admin, string cle, string valeur, CancellationToken ct)
+    {
+        var signataires = admin ? (await DeAsync(adminOid, ct)).Where(p => p.Admin && Utilisable(p)).ToList() : [];
+        return signataires.Count == 0
+            ? ResultatPasskey<DefiEmis>.Non(CodesPasskey.AucunePasskey)
+            : Emettre(new Reglage(cle, valeur), adminOid, d => PorteePasskey.Defi(d, PorteePasskey.Reglage(cle, valeur)),
+                defi => verificateur.OptionsAssertion(defi, signataires));
+    }
+
+    /// <summary>
+    ///     True if this admin signed this value of this setting: challenge served once, belonging to them, active admin passkey, admin role
+    ///     re-read.
+    /// </summary>
+    public async Task<bool> SignerReglageAsync(string? defiId, string? reponse, string adminOid, bool admin, string cle, string valeur, CancellationToken ct)
+    {
+        if (!admin || defis.Prendre<Reglage>(defiId, adminOid) is not { Sujet: Reglage sujet } defi || sujet != new Reglage(cle, valeur)
+            || await VerifierAsync(defi, reponse, p => p.Oid == adminOid && p.Admin, ct) is null)
+            return false;
+        logger.LogInformation("Réglage {Cle} = {Valeur} signé par {Admin}", cle, valeur, adminOid);
+        return true;
+    }
+
+    /// <summary>
+    ///     Challenge to remove the passkey of another admin: an active admin passkey of this admin (role re-read, <paramref name="admin" />) signs
+    ///     this removal only (<see cref="PorteePasskey.Retrait" />).
+    /// </summary>
+    public async Task<ResultatPasskey<DefiEmis>> DefiRetraitAsync(string adminOid, bool admin, string oid, string id, CancellationToken ct)
+    {
+        var signataires = admin ? (await DeAsync(adminOid, ct)).Where(p => p.Admin && Utilisable(p)).ToList() : [];
+        return signataires.Count == 0
+            ? ResultatPasskey<DefiEmis>.Non(CodesPasskey.AucunePasskey)
+            : Emettre(new Retrait(id, oid), adminOid, d => PorteePasskey.Defi(d, PorteePasskey.Retrait(id, oid)),
+                defi => verificateur.OptionsAssertion(defi, signataires));
+    }
+
+    /// <summary>True if this admin signed this removal: challenge served once, belonging to them, active admin passkey, admin role re-read.</summary>
+    public async Task<bool> SignerRetraitAsync(string? defiId, string? reponse, string adminOid, bool admin, string oid, string id, CancellationToken ct) =>
+        admin && defis.Prendre<Retrait>(defiId, adminOid) is { Sujet: Retrait sujet } defi && sujet == new Retrait(id, oid)
+        && await VerifierAsync(defi, reponse, p => p.Oid == adminOid && p.Admin, ct) is not null;
+
+    /// <summary>
+    ///     Challenge to allow the request of an API key: an active passkey of this person signs this request (<paramref name="objet" />) and this sentence
+    ///     (<paramref name="texte" />) only (<see cref="PorteePasskey.Mandat" />).
+    /// </summary>
+    public async Task<ResultatPasskey<DefiEmis>> DefiMandatAsync(string oid, string objet, string texte, CancellationToken ct)
+    {
+        var signataires = (await DeAsync(oid, ct)).Where(Utilisable).ToList();
+        return signataires.Count == 0
+            ? ResultatPasskey<DefiEmis>.Non(CodesPasskey.AucunePasskey)
+            : Emettre(new Mandat(objet, texte), oid, d => PorteePasskey.Defi(d, PorteePasskey.Mandat(objet, texte)),
+                defi => verificateur.OptionsAssertion(defi, signataires));
+    }
+
+    /// <summary>True if this person signed this approval: challenge served once, belonging to them, active passkey.</summary>
+    public async Task<bool> SignerMandatAsync(string? defiId, string? reponse, string oid, string objet, string texte, CancellationToken ct) =>
+        defis.Prendre<Mandat>(defiId, oid) is { Sujet: Mandat sujet } defi && sujet == new Mandat(objet, texte)
+        && await VerifierAsync(defi, reponse, p => p.Oid == oid, ct) is not null;
+
+    /// <summary>
+    ///     Challenge to change the protection of a datacenter (<paramref name="valeur" />): an active passkey of <paramref name="oid" /> signs this
+    ///     change only (<see cref="PorteePasskey.Protection" />).
+    /// </summary>
+    public async Task<ResultatPasskey<DefiEmis>> DefiProtectionAsync(string oid, string datacenter, string valeur, CancellationToken ct)
+    {
+        var signataires = (await DeAsync(oid, ct)).Where(Utilisable).ToList();
+        return signataires.Count == 0
+            ? ResultatPasskey<DefiEmis>.Non(CodesPasskey.AucunePasskey)
+            : Emettre(new Protection(datacenter, valeur), oid, d => PorteePasskey.Defi(d, PorteePasskey.Protection(datacenter, valeur)),
+                defi => verificateur.OptionsAssertion(defi, signataires));
+    }
+
+    /// <summary>True if this person signed this change of protection: challenge served once, belonging to them, active passkey.</summary>
+    public async Task<bool> SignerProtectionAsync(string? defiId, string? reponse, string oid, string datacenter, string valeur, CancellationToken ct) =>
+        defis.Prendre<Protection>(defiId, oid) is { Sujet: Protection sujet } defi && sujet == new Protection(datacenter, valeur)
+        && await VerifierAsync(defi, reponse, p => p.Oid == oid, ct) is not null;
+
+    /// <summary>True if this passkey can sign for an admin (switch off the arming by passkey, countersign).</summary>
+    public async Task<bool> EstAdminActiveAsync(string oid, string id, CancellationToken ct) => (await DeAsync(oid, ct)).Any(p => p.Id == id && p.Admin && Utilisable(p));
+
+    /// <summary>
     ///     Check of a kept proof (scheduled job, recurrence, token): scope of this connector and of this reference, well formed, before its
     ///     end, challenge recomputed from <c>d</c> and the scope, passkey of the person still active, valid signature (the passkey counter
     ///     is not replayed). Null if valid, otherwise the refusal code.
@@ -244,29 +356,31 @@ public sealed class ServicePasskeys(
     /// <summary>
     ///     Registers the created passkey: waiting for the countersignature of a known admin, except the very first admin
     ///     passkey of the connector, its anchor (no active admin passkey yet). New id, bound of pending passkeys and anchor are
-    ///     decided on the very reading of the write: several tabs or two admins at once do not exceed it.
+    ///     decided on the very reading of the write: several tabs or two admins at once do not exceed it. <paramref name="admin" />: role read
+    ///     again now, a role lost since the challenge does not make an admin passkey.
     /// </summary>
-    public async Task<ResultatPasskey<PasskeyConnue>> EnregistrerAsync(string? defiId, string? reponse, string oid, CancellationToken ct)
+    public async Task<ResultatPasskey<PasskeyConnue>> EnregistrerAsync(string? defiId, string? reponse, string oid, CancellationToken ct, bool admin = true)
     {
         if (defis.Prendre<Enregistrement>(defiId, oid) is not { Sujet: Enregistrement sujet } defi)
             return ResultatPasskey<PasskeyConnue>.Non(CodesPasskey.DefiInvalide);
         if (reponse is null || await verificateur.VerifierCreationAsync(defi.Options, reponse, ct) is not { } cle)
             return ResultatPasskey<PasskeyConnue>.Non(CodesPasskey.SignatureRefusee);
 
+        admin &= sujet.Admin;
         var refus = CodesPasskey.SignatureRefusee;
         var ancre = false;
         var passkey = await stock.ChangerAsync(tout =>
         {
             if (tout.Any(p => p.Id == cle.Id))
                 return null;
-            ancre = sujet.Admin && !tout.Any(p => p is { Admin: true, Etat: EtatPasskey.Active } && Utilisable(p));
+            ancre = admin && !tout.Any(p => p is { Admin: true, Etat: EtatPasskey.Active } && Utilisable(p));
             if (!ancre && tout.Count(p => p.Oid == oid && p.Etat == EtatPasskey.EnAttente) >= EnAttenteMax)
             {
                 refus = CodesPasskey.TropEnAttente;
                 return null;
             }
 
-            return new PasskeyConnue(cle.Id, oid, sujet.Nom, cle.ClePublique, sujet.UserHandle, cle.Compteur, sujet.Admin,
+            return new PasskeyConnue(cle.Id, oid, sujet.Nom, cle.ClePublique, sujet.UserHandle, cle.Compteur, admin,
                 ancre ? EtatPasskey.Active : EtatPasskey.EnAttente, temps.GetUtcNow(), null, verificateur.Simule, sujet.Upn);
         }, ct);
         if (passkey is null)
@@ -286,7 +400,7 @@ public sealed class ServicePasskeys(
         if (signataires.Count == 0)
             return ResultatPasskey<DefiEmis>.Non(CodesPasskey.ContresignatureRefusee);
 
-        var sujet = new Contresignature(cible.Id, cible.Oid);
+        var sujet = new Contresignature(cible.Id, cible.Oid, cible.ClePublique);
         return Emettre(sujet, adminOid, d => DefiContresignature(d, sujet), defi => verificateur.OptionsAssertion(defi, signataires));
     }
 
@@ -297,9 +411,11 @@ public sealed class ServicePasskeys(
             return ResultatPasskey<PasskeyConnue>.Non(CodesPasskey.DefiInvalide);
         if (await VerifierAsync(defi, reponse, p => p.Oid == adminOid && p.Admin && p.Id != sujet.PasskeyId, ct) is null)
             return ResultatPasskey<PasskeyConnue>.Non(CodesPasskey.SignatureRefusee);
-        // Still pending, of the same person, at the very moment of the write: a passkey removed in the meantime does not come back.
+        // Still pending, of the same person and with the same key, at the very moment of the write: a passkey removed in the meantime does not come
+        // back, and another key registered under its identifier is not the one that was reviewed.
         var active = await stock.ChangerAsync(tout =>
             tout.FirstOrDefault(p => p.Id == sujet.PasskeyId) is { Etat: EtatPasskey.EnAttente } cible && cible.Oid == sujet.Proprietaire && cible.Oid != adminOid
+                && cible.ClePublique.AsSpan().SequenceEqual(sujet.ClePublique)
                 ? cible with { Etat = EtatPasskey.Active }
                 : null, ct);
         if (active is null)

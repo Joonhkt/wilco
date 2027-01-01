@@ -19,7 +19,7 @@
     </EmbeddedResource>
     <!-- English translation of the interface (Text.T): one dictionary per area, with the French text as the key. -->
     <EmbeddedResource Include="Resources\Ui\en\*.json" />
-    <EmbeddedResource Include="Services\Scripts\*.sh" LogicalName="Entities.Services.Scripts.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Services\Scripts\*.sh;Services\Scripts\*.txt" LogicalName="Entities.Services.Scripts.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

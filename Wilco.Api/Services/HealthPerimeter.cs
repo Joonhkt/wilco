@@ -19,7 +19,7 @@ internal static partial class HealthPerimeter
     {
         HealthCheckIds.VmLocked, HealthCheckIds.VmDuplicateName, HealthCheckIds.VmQemuOutdated, HealthCheckIds.SnapshotOld,
         HealthCheckIds.DiskNotBackedUp, HealthCheckIds.BackupsMissing, HealthCheckIds.BackupsLate, HealthCheckIds.BackupsToCheck, HealthCheckIds.ReplicationFailed,
-        HealthCheckIds.ReplicationLate, HealthCheckIds.HaError, HealthCheckIds.HaPutBack, HealthCheckIds.RamReclaimInflated
+        HealthCheckIds.ReplicationLate, HealthCheckIds.HaError, HealthCheckIds.HaPutBack, HealthCheckIds.RamReclaimInflated, HealthCheckIds.GuestLeftOff
     };
 
     /// <summary>All-or-nothing items: they name other VMs by nature (same name carried elsewhere), kept only if all are in scope.</summary>

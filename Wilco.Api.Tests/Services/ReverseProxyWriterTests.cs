@@ -22,6 +22,14 @@ public sealed class ReverseProxyWriterTests
 
         public List<ReverseProxyCommand> Commands { get; } = [];
 
+        public List<TimeSpan> Timeouts { get; } = [];
+
+        /// <summary>SSH cut on the N-th command only; the root script has done its work, only the answer is lost.</summary>
+        public int? CutOnly { get; init; }
+
+        /// <summary>What a read of the site's file answers (null: the file does not exist).</summary>
+        public string? Content { get; init; }
+
         /// <summary>SSH cut from the N-th command on (1 = the first).</summary>
         public int? CutFrom { get; init; }
 
@@ -35,10 +43,13 @@ public sealed class ReverseProxyWriterTests
             // Like SSH: a command launched after the cancellation (page closed, request cut) is not sent.
             ct.ThrowIfCancellationRequested();
             Commands.Add(command);
-            if (Commands.Count >= CutFrom)
+            Timeouts.Add(timeout);
+            if (Commands.Count >= CutFrom || Commands.Count == CutOnly)
                 throw new Wilco.Connecteur.Ssh.NodeShellUnreachableException("Connection reset");
+            if (command.Verb == ReverseProxyVerb.Read)
+                return Task.FromResult(new ReverseProxyRun(Content is null ? ReverseProxyEditRules.MissingExit : 0, Content ?? "", "", "SHA256:k"));
             if (System.Text.RegularExpressions.Regex.IsMatch(command.Text, " put [0-9a-f]{64} [0-9]+$"))
-                return Task.FromResult(new ReverseProxyRun(HaproxyExit, "", HaproxyExit == 0 ? "" : "[ALERT] refused", "SHA256:k"));
+                return Task.FromResult(new ReverseProxyRun(HaproxyExit, "Configuration file is valid\n", HaproxyExit == 0 ? "" : "[ALERT] refused", "SHA256:k"));
             return Task.FromResult(refused.Contains(command.Verb) ? new ReverseProxyRun(1, "", "[ALERT] refused", "SHA256:k") : new ReverseProxyRun(0, "", "", "SHA256:k"));
         }
     }
@@ -111,6 +122,43 @@ public sealed class ReverseProxyWriterTests
         });
     }
 
+    private static ReverseProxyWritePlan HaproxyPlan => new(ReverseProxyKind.HaProxy, "s", Config, "old", "old\nbackend wilco_site_s\n", null);
+
+    /// <summary>"haproxy -c" accepted the file, HAProxy did not load it: its alert is the reason, not the "valid" of the check.</summary>
+    [TestCase(ReverseProxyEditRules.RestoredExit)]
+    [TestCase(ReverseProxyEditRules.RestoreFailedExit)]
+    public async Task HaproxyAsync_WhenTheNewFileIsNotLoaded_ShouldSaySoWithItsAlertOnly(int exit)
+    {
+        var outcome = await Writer(new FakeShell { HaproxyExit = exit }).HaproxyAsync(HaproxyPlan, CancellationToken.None);
+
+        Assert.That(outcome.Reason, Is.EqualTo("HAProxy n'a pas chargé le nouveau fichier : [ALERT] refused"));
+    }
+
+    /// <summary>Lock held by another write (11): nothing is changed; script killed midway (no code, or a signal): the file has to be checked.</summary>
+    [TestCase(11, true, "une autre écriture est en cours sur le proxy")]
+    [TestCase(-1, false, "refused")]
+    [TestCase(137, false, "refused")]
+    public async Task HaproxyAsync_WhenTheScriptIsLockedOutOrKilled_ShouldSayWhetherToCheckTheFile(int exit, bool rolledBack, string reason)
+    {
+        var outcome = await Writer(new FakeShell { HaproxyExit = exit }).HaproxyAsync(HaproxyPlan, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((outcome.Applied, outcome.RolledBack, outcome.RollbackFailed), Is.EqualTo((false, rolledBack, !rolledBack)));
+            Assert.That(outcome.Reason, Does.Contain(reason));
+        });
+    }
+
+    /// <summary>Lock, check, reload and rollback, each waiting for its proof: a write lasts longer than a read, and must not be cut midway.</summary>
+    [Test]
+    public async Task HaproxyAsync_ShouldLeaveTheScriptTheTimeToProveItsReloads()
+    {
+        var shell = new FakeShell();
+        await Writer(shell).HaproxyAsync(HaproxyPlan, CancellationToken.None);
+
+        Assert.That(shell.Timeouts.Single(), Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(80)));
+    }
+
     [Test]
     public async Task HaproxyAsync_WhenTheHelperRefusesTheFileOrFolder_ShouldThrowBeforeAnyChange()
     {
@@ -118,6 +166,112 @@ public sealed class ReverseProxyWriterTests
 
         await Assert.ThrowsAsync<ReverseProxyCommandException>(() =>
             Writer(shell).HaproxyAsync(new ReverseProxyWritePlan(ReverseProxyKind.HaProxy, "s", Config, "old", "old\nbackend wilco_site_s\n", null), CancellationToken.None));
+    }
+
+    /// <summary>Answer of the first write lost: the file is read again. In place: put back; not written: "write impossible"; unreadable: to check.</summary>
+    [TestCase("new", null, true)]
+    [TestCase("old", null, false)]
+    [TestCase("new", 1, false)]
+    public async Task TraefikAsync_WhenTheAnswerOfTheFirstWriteIsLost_ShouldReadTheFileAgain(string content, int? cutFrom, bool rolledBack)
+    {
+        var shell = new FakeShell { CutOnly = 1, CutFrom = cutFrom, Content = content };
+        var plan = new ReverseProxyWritePlan(ReverseProxyKind.Traefik, "s", $"{Directory}/wilco-site-s.yml", "old", "new", Directory);
+
+        Task<ReverseProxyWriteOutcome> Write() => Writer(shell).TraefikAsync(plan, _ => throw new InvalidOperationException("jamais interrogé"), TimeSpan.FromSeconds(5),
+            TimeProvider.System, CancellationToken.None);
+
+        if (content == "old")
+        {
+            await Assert.ThrowsAsync<Wilco.Connecteur.Ssh.NodeShellUnreachableException>(Write);
+            Assert.That(shell.Commands.Select(c => c.Verb), Is.EqualTo(new[] { ReverseProxyVerb.Write, ReverseProxyVerb.Read }), "rien n'a changé : rien à remettre");
+            return;
+        }
+
+        var outcome = await Write();
+        Assert.Multiple(() =>
+        {
+            Assert.That((outcome.Applied, outcome.RolledBack, outcome.RollbackFailed), Is.EqualTo((false, rolledBack, !rolledBack)), outcome.ToString());
+            Assert.That(outcome.Reason, Does.Contain("Connection reset"));
+            if (rolledBack)
+                Assert.That(shell.Commands.Select(c => c.Verb), Is.EqualTo(new[] { ReverseProxyVerb.Write, ReverseProxyVerb.Read, ReverseProxyVerb.Write }));
+        });
+    }
+
+    /// <summary>
+    ///     Site removed: done once Traefik no longer serves its router (answer of the removal lost or not); still served after the wait: the file
+    ///     is put back, so that the page and the proxy say the same thing.
+    /// </summary>
+    [TestCase(2, false, true)]
+    [TestCase(2, true, true)]
+    [TestCase(int.MaxValue, false, false)]
+    public async Task TraefikAsync_WhenASiteIsRemoved_ShouldWaitForItsRouterToGo(int looks, bool cut, bool applied)
+    {
+        var shell = new FakeShell { CutOnly = cut ? 1 : null };
+        var plan = new ReverseProxyWritePlan(ReverseProxyKind.Traefik, "s", $"{Directory}/wilco-site-s.yml", "old", null, Directory);
+        var seen = 0;
+
+        var outcome = await Writer(shell).TraefikAsync(plan, _ => Task.FromResult(new ReverseProxyRouterState(++seen < looks, null)), TimeSpan.FromSeconds(1.5),
+            TimeProvider.System, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((outcome.Applied, outcome.RolledBack), Is.EqualTo((applied, !applied)), outcome.ToString());
+            Assert.That(seen, Is.GreaterThanOrEqualTo(2), "routeur attendu");
+            Assert.That(shell.Commands[^1].Verb, Is.EqualTo(applied ? cut ? ReverseProxyVerb.Read : ReverseProxyVerb.Remove : ReverseProxyVerb.Write), "ancien fichier remis");
+        });
+    }
+
+    /// <summary>Only a list of routers without the site proves its removal; no answer, a page or a cut list does not.</summary>
+    [TestCase("[]", true)]
+    [TestCase("[{\"name\":\"other@file\",\"status\":\"enabled\"}]", true)]
+    [TestCase("[{\"name\":\"wilco-site-s@file\",\"status\":\"disabled\"}]", false)]
+    [TestCase("[{\"name\":\"oth", false)]
+    [TestCase("<html></html>", false)]
+    [TestCase("{\"message\":\"unauthorized\"}", false)]
+    [TestCase(null, false)]
+    public void TraefikGone_ShouldNeedAReadableListWithoutTheSite(string? routers, bool gone) =>
+        Assert.That(ReverseProxyEditRules.TraefikGone(routers, "s"), Is.EqualTo(gone));
+
+    [Test]
+    public async Task TraefikAsync_WhenTheRouterCannotBeJudged_ShouldPutTheOldFileBack()
+    {
+        var shell = new FakeShell();
+        var plan = new ReverseProxyWritePlan(ReverseProxyKind.Traefik, "s", $"{Directory}/wilco-site-s.yml", "old", "new", Directory);
+
+        var outcome = await Writer(shell).TraefikAsync(plan, _ => throw new System.Text.Json.JsonException("'<' is an invalid start of a value"), TimeSpan.FromSeconds(5),
+            TimeProvider.System, CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome is { Applied: false, RolledBack: true }, Is.True, outcome.ToString());
+            Assert.That(shell.Commands.Select(c => c.Verb), Is.EqualTo(new[] { ReverseProxyVerb.Write, ReverseProxyVerb.Write }));
+        });
+    }
+
+    [Test]
+    public async Task HaproxyAsync_WhenALineIsNotWilcos_ShouldRefuseItWithoutShowingItsPassword()
+    {
+        var shell = new FakeShell();
+
+        var outcome = await Writer(shell).HaproxyAsync(new ReverseProxyWritePlan(ReverseProxyKind.HaProxy, "s", Config, "old", "old\n    stats auth admin:motdepasse\n", null),
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome is { Applied: false, RolledBack: true }, Is.True, outcome.ToString());
+            Assert.That(outcome.Reason, Does.Contain("stats auth").And.Not.Contain("motdepasse"));
+            Assert.That(shell.Commands, Is.Empty);
+        });
+    }
+
+    /// <summary>Script of an earlier version (2: order unknown to it) or that refuses the order (13): the message says what to do, not "exit code 2".</summary>
+    [TestCase(2)]
+    [TestCase(13)]
+    public async Task HaproxyAsync_WhenTheScriptDoesNotKnowTheOrder_ShouldSayToConnectAgain(int exit)
+    {
+        var error = await Assert.ThrowsAsync<ReverseProxyCommandException>(() => Writer(new FakeShell { HaproxyExit = exit }).HaproxyAsync(HaproxyPlan, CancellationToken.None));
+
+        Assert.That(error?.Message, Is.EqualTo("le script de wilco sur le proxy n'est pas à jour : refaites « Connecter », « Lecture et écriture »"));
     }
 
     [Test]

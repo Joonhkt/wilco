@@ -28,10 +28,10 @@ public static class ZoneSettings
         "Numéros gardés par le connecteur contre le rejeu ; au-delà, il refuse plutôt que d'oublier.",
         SettingType.Integer, "100000", Min: 1000, Max: 1000000, Unit: "numéros", RequiresRestart: true, Order: 415);
 
-    public static readonly SettingDefinition ConsoleDailyPasskey = new(
-        "securite.zone.console-passkey", SettingGroups.Security, "Console en prod : passkey du jour",
-        "La console d'une VM de production n'est plus dispensée d'armement (passkey touchée une fois par jour) ; désactivé, elle reste sans armement.",
-        SettingType.Boolean, "false", Order: 420);
+    public static readonly SettingDefinition ConsolePasskey = new(
+        "securite.zone.console-passkey", SettingGroups.Security, "Consoles et fichiers en prod : passkey",
+        "Ouvrir l'écran ou le terminal d'une VM de production, ou les fichiers d'une de ses sauvegardes, se signe avec une passkey. Sans effet tant que « Armement de la prod par passkey » est désactivé.",
+        SettingType.Boolean, "true", Order: 420);
 
     public static readonly SettingDefinition ProductionPasskey = new(
         "securite.zone.armement-passkey", SettingGroups.Security, "Armement de la prod par passkey",
@@ -40,7 +40,7 @@ public static class ZoneSettings
 
     public static readonly SettingDefinition PasskeyScheduleDays = new(
         "securite.zone.passkey-programmation-jours", SettingGroups.Security, "Portée passkey d'une programmation",
-        "Durée la plus longue qu'une passkey peut signer pour un job programmé, une récurrence ou une clé API/MCP (série bornée) ; au-delà, signer à nouveau.",
+        "Durée la plus longue qu'une passkey peut signer pour une clé API/MCP, ou pour une programmation derrière un connecteur distant ; au-delà, signer à nouveau. Les autres programmations n'ont pas de fin.",
         SettingType.Integer, "30", Min: 1, Max: 365, Unit: "j", Order: 426);
 
     public static readonly SettingDefinition PasskeyOfflineMinutes = new(

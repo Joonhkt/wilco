@@ -9,6 +9,23 @@ namespace Wilco.FakePve;
 /// </summary>
 public sealed partial class FakePveState
 {
+    private bool _CopyTasksHidden;
+    private readonly HashSet<int> _Unlisted = [];
+
+    /// <summary>Tests: the status of the copy tasks is no longer found ("no such task") although they go on, then found again.</summary>
+    internal void HideCopyTasks(bool hidden)
+    {
+        lock (_Lock)
+            _CopyTasksHidden = hidden;
+    }
+
+    /// <summary>Tests: a VM that still exists is missing from the list of the cluster (GET /cluster/resources), then back in it.</summary>
+    internal void Unlist(int vmId, bool missing)
+    {
+        lock (_Lock)
+            _ = missing ? _Unlisted.Add(vmId) : _Unlisted.Remove(vmId);
+    }
+
     /// <summary>Configuration sent to the destination: disks on the target storage, network cards on the target bridges (under lock).</summary>
     internal (Dictionary<string, string> Config, bool Running) PrepareRemoteMigration(FakeGuest g, bool online, bool restart, string storageMap, string bridgeMap)
     {

@@ -43,6 +43,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("active");
 
+                    b.Property<string>("Arming")
+                        .HasColumnType("text")
+                        .HasColumnName("arming");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -568,6 +572,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasColumnType("character varying(256)")
                         .HasColumnName("revoked_by");
 
+                    b.Property<bool>("Signed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("signed");
+
                     b.Property<DateTimeOffset>("StartsAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("starts_at");
@@ -664,6 +672,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("perimeter");
+
+                    b.Property<long?>("RenewedAs")
+                        .HasColumnType("bigint")
+                        .HasColumnName("renewed_as");
 
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone")
@@ -3500,6 +3512,44 @@ namespace Wilco.Api.Data.Migrations
                     b.ToTable("guest_service_ports", (string)null);
                 });
 
+            modelBuilder.Entity("Wilco.Api.Data.GuestStopRow", b =>
+                {
+                    b.Property<string>("DatacenterId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("datacenter_id");
+
+                    b.Property<int>("VmId")
+                        .HasColumnType("integer")
+                        .HasColumnName("vm_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("JobId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("job_id");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Node")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("node");
+
+                    b.HasKey("DatacenterId", "VmId")
+                        .HasName("pk_guest_stops");
+
+                    b.ToTable("guest_stops", (string)null);
+                });
+
             modelBuilder.Entity("Wilco.Api.Data.HaPutBackRow", b =>
                 {
                     b.Property<long>("Id")
@@ -3968,6 +4018,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasColumnType("character varying(40)")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("ArmedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("armed_until");
+
                     b.Property<string>("CorrelationId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -4022,8 +4076,7 @@ namespace Wilco.Api.Data.Migrations
                         .HasColumnName("requested_by_id");
 
                     b.Property<string>("ResumeData")
-                        .HasMaxLength(8000)
-                        .HasColumnType("character varying(8000)")
+                        .HasColumnType("text")
                         .HasColumnName("resume_data");
 
                     b.Property<DateTimeOffset?>("ResumedAt")
@@ -5102,6 +5155,181 @@ namespace Wilco.Api.Data.Migrations
                         .HasDatabaseName("ix_maintenance_shutdowns_datacenter_id_node_restarted_at");
 
                     b.ToTable("maintenance_shutdowns", (string)null);
+                });
+
+            modelBuilder.Entity("Wilco.Api.Data.ModulePlaceRow", b =>
+                {
+                    b.Property<string>("Kind")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Record")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("record");
+
+                    b.Property<string>("Module")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("module");
+
+                    b.Property<string>("Place")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("place");
+
+                    b.HasKey("Kind", "Record")
+                        .HasName("pk_module_places");
+
+                    b.HasIndex("Module", "Place")
+                        .IsUnique()
+                        .HasDatabaseName("ix_module_places_module_place");
+
+                    b.ToTable("module_places", (string)null);
+                });
+
+            modelBuilder.Entity("Wilco.Api.Data.ModuleRow", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Accepted")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("accepted");
+
+                    b.Property<string>("DockerPlace")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("docker_place");
+
+                    b.Property<string>("Floors")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("floors");
+
+                    b.Property<string>("Functions")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("functions");
+
+                    b.Property<string>("Invitation")
+                        .HasColumnType("text")
+                        .HasColumnName("invitation");
+
+                    b.Property<DateTimeOffset?>("LastContact")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_contact");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("last_error");
+
+                    b.Property<string>("Maker")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("maker");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("Picked")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("picked");
+
+                    b.Property<string>("Places")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("places");
+
+                    b.Property<string>("Product")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("product");
+
+                    b.Property<string>("Refused")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("refused");
+
+                    b.Property<string>("Server")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("server");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("pk_modules");
+
+                    b.ToTable("modules", (string)null);
+                });
+
+            modelBuilder.Entity("Wilco.Api.Data.ModuleScopeRow", b =>
+                {
+                    b.Property<string>("Scope")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("scope");
+
+                    b.Property<DateTimeOffset>("Ends")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ends");
+
+                    b.Property<string>("Job")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("job");
+
+                    b.Property<string>("Module")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("module");
+
+                    b.Property<string>("Owner")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("owner");
+
+                    b.Property<string>("Person")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("person");
+
+                    b.Property<string>("Proof")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("proof");
+
+                    b.Property<bool>("Revoked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("revoked");
+
+                    b.HasKey("Scope")
+                        .HasName("pk_module_scopes");
+
+                    b.ToTable("module_scopes", (string)null);
                 });
 
             modelBuilder.Entity("Wilco.Api.Data.MsrcDocumentRow", b =>
@@ -7156,6 +7384,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasColumnType("character varying(8000)")
                         .HasColumnName("access_json");
 
+                    b.Property<string>("Arming")
+                        .HasColumnType("text")
+                        .HasColumnName("arming");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -7185,8 +7417,7 @@ namespace Wilco.Api.Data.Migrations
 
                     b.Property<string>("RequestJson")
                         .IsRequired()
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)")
+                        .HasColumnType("text")
                         .HasColumnName("request_json");
 
                     b.Property<DateTimeOffset>("RunAt")
@@ -7402,6 +7633,23 @@ namespace Wilco.Api.Data.Migrations
                     b.ToTable("signin_providers", (string)null);
                 });
 
+            modelBuilder.Entity("Wilco.Api.Data.SignOutRow", b =>
+                {
+                    b.Property<string>("PrincipalId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("principal_id");
+
+                    b.Property<long>("AtMilliseconds")
+                        .HasColumnType("bigint")
+                        .HasColumnName("at_milliseconds");
+
+                    b.HasKey("PrincipalId")
+                        .HasName("pk_sign_outs");
+
+                    b.ToTable("sign_outs", (string)null);
+                });
+
             modelBuilder.Entity("Wilco.Api.Data.SnapshotExpiryRow", b =>
                 {
                     b.Property<long>("Id")
@@ -7416,6 +7664,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasMaxLength(8000)
                         .HasColumnType("character varying(8000)")
                         .HasColumnName("access_json");
+
+                    b.Property<string>("Arming")
+                        .HasColumnType("text")
+                        .HasColumnName("arming");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -7611,6 +7863,10 @@ namespace Wilco.Api.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("Content")
+                        .HasColumnType("text")
+                        .HasColumnName("content");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -7719,6 +7975,10 @@ namespace Wilco.Api.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("token_name");
+
+                    b.Property<DateTimeOffset?>("UsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("used_at");
 
                     b.Property<string>("VmIds")
                         .IsRequired()

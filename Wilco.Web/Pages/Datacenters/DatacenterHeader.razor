@@ -335,10 +335,14 @@ right as the tool. *@
     {
         if (Overview.Datacenter.Id == _SilenceDc)
             return;
-        _SilenceDc = Overview.Datacenter.Id;
+        var id = Overview.Datacenter.Id;
+        (_SilenceDc, _Silence, _CertificatesBlocked) = (id, null, null);
         // Reading of the whole datacenter only: otherwise the API refuses and records an "Access denied".
         await _Access.EnsureLoadedAsync();
-        _Silence = _Access.ReadsWholeDatacenter(_SilenceDc) ? (await _Api.GetNotificationSilenceAsync(_SilenceDc)).Data : null;
+        var silence = _Access.ReadsWholeDatacenter(id) ? (await _Api.GetNotificationSilenceAsync(id)).Data : null;
+        // Another datacenter displayed during the reading: the state of the old one is not shown under the new one.
+        if (_SilenceDc == id)
+            _Silence = silence;
     }
 
     /// <summary>"14:00" today, "tomorrow 08:00" otherwise.</summary>
@@ -362,9 +366,10 @@ right as the tool. *@
         _Sending = true;
         try
         {
-            var response = await _Api.SetNotificationSilenceAsync(Overview.Datacenter.Id, new NotificationSilenceRequest { Choice = choice, AllowCritical = _AllowCritical });
+            var id = Overview.Datacenter.Id;
+            var response = await _Api.SetNotificationSilenceAsync(id, new NotificationSilenceRequest { Choice = choice, AllowCritical = _AllowCritical });
             if (response.Data is { } silence)
-                _Silence = silence;
+                _Silence = id == Overview.Datacenter.Id ? silence : _Silence;
             else
                 _Toasts.ShowError(response.Error, T("Notifications non coupées"), T("Couper les notifications"));
         }
@@ -382,9 +387,10 @@ right as the tool. *@
         _Sending = true;
         try
         {
-            var response = await _Api.ClearNotificationSilenceAsync(Overview.Datacenter.Id);
+            var id = Overview.Datacenter.Id;
+            var response = await _Api.ClearNotificationSilenceAsync(id);
             if (response.Data is { } silence)
-                _Silence = silence;
+                _Silence = id == Overview.Datacenter.Id ? silence : _Silence;
             else
                 _Toasts.ShowError(response.Error, T("Notifications non rétablies"), T("Rétablir les notifications"));
         }
@@ -491,8 +497,10 @@ right as the tool. *@
         if (_Menu != "admin")
             return;
         _CertificatesBlocked = null;
-        var preview = await _Api.GetAllNodesCertificatesAsync(Overview.Datacenter.Id);
-        _CertificatesBlocked = preview.Data?.Blocked;
+        var id = Overview.Datacenter.Id;
+        var preview = await _Api.GetAllNodesCertificatesAsync(id);
+        if (id == Overview.Datacenter.Id)
+            _CertificatesBlocked = preview.Data?.Blocked;
     }
 
     /// <summary>Escape closes the open menu, like the other menus.</summary>

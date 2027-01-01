@@ -188,6 +188,9 @@ public sealed partial class InfraMcpIntegrationTests
         var id = await ReplicationAsync();
 
         var run = await TextAsync(mcp, "run_replication", On(_Test, ("id", id)));
+        var leaving = await RemovingAsync(id, "full");
+        var kept = await mcp.CallToolAsync("run_replication", On(_Test, ("id", id)));
+        await RemovingAsync(id, null);
         var updated = await TextAsync(mcp, "update_replication", On(_Test, ("id", id), ("comment", "mcp")));
         var asked = await TextAsync(mcp, "set_replication_enabled", On(_Production, ("id", id), ("enabled", false)));
         var request = await PendingAsync(_Production.Id);
@@ -197,6 +200,8 @@ public sealed partial class InfraMcpIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(run, Does.Contain(id).And.Not.StartWith("Rien n'est fait"));
+            Assert.That(leaving, Is.True);
+            Assert.That(kept.IsError, Is.True, "job à retirer : jamais relancé");
             Assert.That(updated, Does.Not.StartWith("Rien n'est fait"));
             Assert.That(audit.Any(a => a.DatacenterId == _Test.Id && a.Action == AuditActions.ReplicationRun), Is.True);
             Assert.That(audit.Any(a => a.DatacenterId == _Test.Id && a.Action == AuditActions.ReplicationUpdate), Is.True);
@@ -281,6 +286,15 @@ public sealed partial class InfraMcpIntegrationTests
             Assert.That(still, Does.Contain("HAProxy MCP"), "rien n'est retiré sans le nom recopié");
             Assert.That(deleted, Does.Contain("fait"));
         });
+    }
+
+    /// <summary>Job marked as leaving on the fake Proxmox (<paramref name="mode" />: "full" or "local"), or no longer.</summary>
+    private async Task<bool> RemovingAsync(string id, string? mode)
+    {
+        using var pve = _Factory.CreateFakePveClient();
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string> { [mode is null ? "delete" : "remove_job"] = mode ?? "remove_job" });
+        using var put = await pve.PutAsync($"api2/json/cluster/replication/{id}", form);
+        return put.IsSuccessStatusCode;
     }
 
     /// <summary>Replication job set on the fake Proxmox (a VM from the first node to the second), like "Replicate" in Health.</summary>

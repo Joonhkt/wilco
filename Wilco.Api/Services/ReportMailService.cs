@@ -150,12 +150,9 @@ internal sealed class ReportMailService(
         ArgumentNullException.ThrowIfNull(layout);
         await RefuseAsync(layout, ct);
         var data = await DataForAsync(layout, ct);
-        // Preview in the browser: relative links (same site), images as data rather than attachments.
         var mail = ReportMailRender.Render(View(data), layout, shortVersion ?? settings.GetBoolean(RapportMailSettings.Short), PublicUrl ?? "/",
             await PreviousAsync(ct));
-        var html = mail.Images.Aggregate(mail.Html, (current, image) =>
-            current.Replace($"cid:{image.Id}\"", $"data:image/png;base64,{Convert.ToBase64String(image.Png)}\"", StringComparison.Ordinal));
-        return new ReportPreviewDto { Subject = mail.Subject, Html = html };
+        return new ReportPreviewDto { Subject = mail.Subject, Html = ReportMailRender.ForBrowser(mail, PublicUrl) };
     }
 
     public async Task<ReportTestResultDto> TestAsync(ReportLayoutDto layout, bool? shortVersion, string? recipient, AppUser user, CancellationToken ct)

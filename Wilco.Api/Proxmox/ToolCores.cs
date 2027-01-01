@@ -11,7 +11,8 @@ namespace Wilco.Api.Proxmox;
 ///     VM to move when evacuating a node; <paramref name="LocalStorages" />: storages of its local disks,
 ///     <paramref name="Snapshots" />: snapshots that cover one of them (<see cref="MigrationStorageRules.Snapshots" />),
 ///     <paramref name="Locked" />: lock set by Proxmox ("backup", "migrate"…) that refused the reading of its migration constraints,
-///     <paramref name="LocalBytes" />: bytes of its local disks per storage (return: space of the storage of the same name on the node).
+///     <paramref name="LocalBytes" />: bytes of its local disks per storage (return: space of the storage of the same name on the node),
+///     <paramref name="SnapshotsStuck" />: they do not leave even stopped, <paramref name="KeepSnapshotsOn" />: nodes that already have them (replication).
 /// </summary>
 internal sealed record EvacuationCandidate(
     int VmId,
@@ -28,7 +29,14 @@ internal sealed record EvacuationCandidate(
     long LocalDiskTotal = 0,
     bool Container = false,
     IReadOnlyList<string>? LocalCds = null,
-    IReadOnlyDictionary<string, long>? LocalBytes = null);
+    IReadOnlyDictionary<string, long>? LocalBytes = null,
+    bool SnapshotsStuck = false,
+    IReadOnlySet<string>? KeepSnapshotsOn = null)
+{
+    /// <summary>Its snapshots hold it back on the way to this node: to delete first, or it stays.</summary>
+    public bool SnapshotsHold(string target, bool running) =>
+        MigrationStorageRules.SnapshotsBlock(Snapshots ?? [], running, SnapshotsStuck) && KeepSnapshotsOn?.Contains(target) != true;
+}
 
 // NoRoom: held back for lack of room on the known hosts (greedy plan, biggest first), not for another reason.
 internal sealed record EvacuationDecision(int VmId, string? Target, IReadOnlyList<string> Reasons, bool NoRoom = false);

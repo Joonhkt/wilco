@@ -57,21 +57,37 @@ An import always starts with a check: you see what will change before you decide
 ### Merging or replacing {#import-modes}
 
 - **Merge** adds and updates. An object group with the same name is matched, not added twice.
-- **Replace** also removes what is not in the file. Your own account is always kept, and so is a datacenter that **Delete** refuses, such as that of the lab. The check names the linked rows a removal would erase.
+- **Replace** also removes what is not in the file. Your own account is always kept (its permissions are those of the file), and so is a datacenter that **Delete** refuses, such as that of the lab. The check names the linked rows a removal would erase.
+- A datacenter or a PBS keeps its number. If another one already has it here, it gets the next free number and the check says so.
+- A permission or a schedule of the file never takes the place of one that belongs to someone else, or of another schedule here: it is added.
 - An imported setting carries the name of the person who imports it and the import date.
+- A Docker host added, or whose address or fingerprint changes, waits for you to [tick its fingerprint](docker.md) before any action.
+- A schedule added or changed arrives **switched off**, in the name of the person who imports: turn them on again one by one.
+- An account disabled or removed by the file loses its API tokens and its passkey signatures, as from the **Permissions** page. A person who loses a permission through the file loses their passkey signatures.
+- An administrator already here keeps their password and e-mail address: those of the file are ignored, and the check says so.
 
 ### Rights needed {#import-droits}
 
 - Importing the rights needs the **Permissions and accounts** function.
-- Importing the rights, the datacenters or the integrations needs every datacenter armed.
+- Importing the rights, the datacenters or the integrations needs every datacenter and every PBS armed.
 - The export and the import are recorded in the audit log.
+- The check is recorded too. It names the accounts, groups, roles and permissions that the file adds, changes or removes.
+- Without the **Permissions and accounts** function or without arming, the check does not compare the secrets of the file with those kept here, and says so.
 
 ### Why an import is refused {#import-refus}
 
+- The file gives or removes administration while another administrator exists: do it from the [Permissions](droits.md) page, where they confirm.
+- No administrator could sign in any more after the import: for example **Replace** on the permissions with a file without secrets. Export with the secrets encrypted, or choose **Merge**.
 - The file has not been checked, or something has changed since: the file, the configuration, the ticked parts or their mode. It then has to be checked again.
 - The file comes from a newer version of {app}. An equal or older version is accepted.
 - The file is over the maximum size (`securite.configuration.import-max`, [Settings](parametres.md)).
+- The file would turn off production arming by passkey, or replaces the whole database while it is on: turn it off first in Settings, with your passkey ([My account](compte.md#passkeys)).
+- The file would take a datacenter or a PBS out of production while arming by passkey is on: change its protection in its form first, with your passkey.
 - A row is invalid: role with an unknown function, invalid HAProxy path, setting unknown or out of bounds, datacenter in http (outside the demo), unreadable row. The whole file is refused, and the check lists the errors together (`securite.configuration.erreurs-affichees`).
+
+### When an address changes {#import-adresses}
+
+A secret kept here never goes to an address it was not typed for. If the file changes the address, the account or the TLS check of a datacenter, a PBS, an integration or a setting with a secret (Loki, Prometheus, Grafana), the secret is erased. The check says so: type it again after the import.
 
 ### What is never imported {#import-jamais}
 
@@ -87,6 +103,10 @@ This option takes the whole PostgreSQL database, with the audit log, the tasks, 
 - Before the replacement, {app} backs up the database in the API data folder (`pre-import-<date>.dump.enc`, encrypted with the API key). If the import fails, it is put back on its own.
 - The last 3 of these backups are kept for 30 days (`securite.configuration.sauvegardes-gardees`, `securite.configuration.sauvegardes-jours`).
 - A file from an older version is migrated after the restore. A newer file is refused before anything is written.
+- Only the **rows** of the file are taken, into the tables of {app}. Its functions, triggers and other objects are never run.
+- The replacement is refused while a task is running or waiting: the message names them. A task “in progress” that comes from the file is marked interrupted.
+- Nothing starts on its own with old dates. The scheduled actions of the file arrive switched off, the snapshots waiting for deletion are kept and the planned maintenances are cancelled. An expired lab environment keeps its grace period.
+- A vault secret whose address is no longer the same in the file is erased: type it again.
 
 ## Demo {#demo}
 

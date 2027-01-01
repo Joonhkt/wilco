@@ -4,7 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Entities.Constants;
 using Entities.Models;
+using Entities.Services;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Wilco.Api.Tests.Integration;
 
@@ -257,6 +259,132 @@ public sealed class DeleteIdentityIntegrationTests
         var after = state.GuestFirewallOptionsNow(state.Guest(b.Node, "qemu", b.Id));
         Assert.That(after.GetValueOrDefault("enable"), Is.Not.EqualTo(1).And.Not.EqualTo("1").And.Not.EqualTo(true),
             $"profil (pare-feu activé, entrée DROP) posé sur « new-db » ({b.Id}), jamais montrée dans l'aperçu (« {b.Name} »)");
+    }
+
+    /// <summary>The deletion step waits for the lock of its VM; the number is taken by another VM during this wait: that one stays.</summary>
+    [Test]
+    public async Task Delete_WhenTheNumberIsReusedWhileTheStepWaitsForTheLock_ShouldNotDestroyTheNewVm()
+    {
+        await StartAsync(TimeSpan.FromSeconds(1));
+        using var poll = await _Client.PutAsJsonAsync($"/api/settings/{OperationsSettings.LockWaitPollSeconds.Key}", new SettingUpdateRequest { Value = "1" }, ApiFactory.Json);
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var vm = _Factory.FakePveState.Resources().First(r => r["type"] is "qemu" && r["template"] is 0 && r["status"] is "running" && r["vmid"] is not (101 or 105));
+        var (vmId, node, name) = ((int)vm["vmid"]!, (string)vm["node"]!, (string)vm["name"]!);
+        // Busy again as soon as it is stopped: the deletion step passes its check, then waits.
+        _Factory.FakePveState.Guest(vmId)!.LockOnceStopped = "backup";
+
+        var job = await PostAsync<JobDto>("/api/guests/delete", new GuestDeleteRequest
+        {
+            Targets = [new GuestTarget { DatacenterId = dc.Id, VmId = vmId }], Confirm = name, StopFirst = true, ForceStop = true
+        });
+        await WaitJobAsync(job.Id, j => j.IsFinished || j.Steps.Any(s => s.Watch is not null), 60);
+        Reuse(node, vmId, "vm-neuve-collegue");
+        _Factory.FakePveState.SetLock(vmId, null);
+        var done = await WaitJobAsync(job.Id, j => j.IsFinished, 60);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Fake(vmId)?["name"], Is.EqualTo("vm-neuve-collegue"), "VM neuve supprimée après l'attente : " + Steps(done));
+            Assert.That(done.State, Is.Not.EqualTo(JobState.Ok), Steps(done));
+        });
+    }
+
+    /// <summary>VM gone before its step without having been destroyed here (moved to another cluster, for instance): its backups stay.</summary>
+    [Test]
+    public async Task Delete_WhenTheVmLeftWithoutBeingDestroyed_ShouldKeepItsBackups()
+    {
+        await StartAsync(TimeSpan.FromSeconds(1));
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var stopped = _Factory.FakePveState.Resources().Where(r => r["type"] is "qemu" && r["template"] is 0 && r["status"] is "stopped" && r["vmid"] is not (101 or 105)).Take(2).ToList();
+        var (first, vm) = ((int)stopped[0]["vmid"]!, stopped[1]);
+        var vmId = (int)vm["vmid"]!;
+        // Born yesterday: the backup made now is its own.
+        _Factory.FakePveState.Guest((string)vm["node"]!, "qemu", vmId).Config["meta"] =
+            $"creation-qemu=9.0.2,ctime={DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)}";
+        await WaitBackupAsync(dc.Id, vmId);
+        GuestTarget[] targets = [new GuestTarget { DatacenterId = dc.Id, VmId = first }, new GuestTarget { DatacenterId = dc.Id, VmId = vmId }];
+        var plan = await PostAsync<GuestDeletePlanDto>("/api/guests/delete-plan", new GuestDeleteRequest { Targets = targets });
+        var volId = plan.Guests.Single(g => g.VmId == vmId).FileBackups.Select(b => b.VolId).FirstOrDefault();
+        Assert.That(volId, Is.Not.Null, "une sauvegarde partirait avec la VM : " + string.Join(" | ", plan.Warnings));
+        // It leaves while the first one is being deleted, without a deletion task.
+        _Factory.FakePveState.OnWrite = (method, path) =>
+        {
+            if (method == "DELETE" && path.EndsWith($"/qemu/{first.ToString(CultureInfo.InvariantCulture)}", StringComparison.Ordinal))
+                _Factory.FakePveState.RemoveVmForTest(vmId);
+            return Wilco.FakePve.WriteFault.None;
+        };
+
+        var job = await PostAsync<JobDto>("/api/guests/delete", new GuestDeleteRequest
+        {
+            Targets = targets, Confirm = "supprimer 2 VM", Backups = true, SeenBackups = [.. GuestDeleteRules.BackupKeys(plan.Guests)]
+        });
+        var done = await WaitJobAsync(job.Id, j => j.IsFinished, 90);
+        _Factory.FakePveState.OnWrite = null;
+        using var pve = _Factory.CreateFakePveClient();
+        var content = await pve.GetStringAsync($"api2/json/nodes/{(string)vm["node"]!}/storage/nfs-backup/content?content=backup");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(content, Does.Contain(volId!.Split('/')[^1]), "sauvegarde supprimée : " + Steps(done));
+            Assert.That(done.State, Is.Not.EqualTo(JobState.Ok), Steps(done));
+        });
+    }
+
+    /// <summary>A VM whose move to another datacenter runs is not deleted, neither at the request nor at the step.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Delete_WhenAMoveToAnotherDatacenterRuns_ShouldRefuse(bool startedAfterTheRequest)
+    {
+        await StartAsync(TimeSpan.FromSeconds(1));
+        var dc = await ApiFactory.CreateDatacenterAsync(_Client, DatacenterProtection.Test);
+        var state = _Factory.FakePveState;
+        var vms = state.Resources().Where(r => r["type"] is "qemu" && r["template"] is 0 && r["status"] is "running" && r["vmid"] is not (101 or 105)).Take(2).ToList();
+        var (vmId, name, other) = ((int)vms[0]["vmid"]!, (string)vms[0]["name"]!, (int)vms[1]["vmid"]!);
+        // Any job that is still running stands for that of the move: it waits for the lock of another VM.
+        state.SetLock(other, "backup");
+        var target = state.Resources().Where(r => r["type"] is "node").Select(r => (string)r["node"]!).First(n => n != (string)vms[1]["node"]!);
+        var moving = await PostAsync<JobDto>("/api/guests/bulk-migrate",
+            new BulkMigrateRequest { TargetNode = target, Targets = [new GuestTarget { DatacenterId = dc.Id, VmId = other, Name = (string)vms[1]["name"]! }] });
+        var store = _Factory.Services.GetRequiredService<Wilco.Api.Data.IRelocationStore>();
+        Task MoveAsync() => store.AddAsync(
+        [
+            new Wilco.Api.Data.RelocationRow
+            {
+                JobId = moving.Id, UserId = "a", SourceId = dc.Id, SourceName = dc.Name, VmId = vmId, Name = name, Type = GuestType.Qemu, DestinationId = "autre",
+                DestinationName = "Autre", Mode = RelocationMode.Pbs, State = RelocationState.Running, StartedAt = DateTimeOffset.UtcNow
+            }
+        ], CancellationToken.None);
+        if (startedAfterTheRequest)
+        {
+            var done = 0;
+            state.OnWrite = (method, path) =>
+            {
+                if (path.EndsWith($"/qemu/{vmId.ToString(CultureInfo.InvariantCulture)}/status/stop", StringComparison.Ordinal) && Interlocked.Exchange(ref done, 1) == 0)
+                    MoveAsync().GetAwaiter().GetResult();
+                return Wilco.FakePve.WriteFault.None;
+            };
+        }
+        else
+        {
+            await MoveAsync();
+        }
+
+        using var answer = await _Client.PostAsJsonAsync("/api/guests/delete", new GuestDeleteRequest
+        {
+            Targets = [new GuestTarget { DatacenterId = dc.Id, VmId = vmId }], Confirm = name, StopFirst = true, ForceStop = true
+        }, ApiFactory.Json);
+        var body = await answer.Content.ReadFromJsonAsync<ApiResponse<JobDto>>(ApiFactory.Json);
+        var said = body!.Success ? Steps(await WaitJobAsync(body.Data!.Id, j => j.IsFinished, 60)) : body.Error!.Message;
+        state.OnWrite = null;
+        state.SetLock(other, null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Fake(vmId), Is.Not.Null, "VM supprimée pendant son déménagement : " + said);
+            Assert.That(said, Does.Contain("Autre"));
+            if (!startedAfterTheRequest)
+                Assert.That(body.Success, Is.False);
+        });
     }
 
     /// <summary>Stop queued on a locked VM; the number is taken by another VM during the wait: that one is not stopped.</summary>

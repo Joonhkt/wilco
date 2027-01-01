@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 
@@ -46,10 +47,12 @@ public sealed partial class FakePveState
     internal Dictionary<string, object?> Permissions(string? path)
     {
         var root = _PvePrivileges.Concat(Options.MappingModify ? ["Mapping.Modify"] : Array.Empty<string>())
-            .Except(Options.DeniedPrivileges, StringComparer.Ordinal).ToDictionary(p => p, _ => (object?)1);
+            .Except(Denied, StringComparer.Ordinal).ToDictionary(p => p, _ => (object?)1);
+        var outsideVms = root.Where(p => !Options.VmsOnlyPrivileges.Contains(p.Key, StringComparer.Ordinal)).ToDictionary(p => p.Key, p => p.Value);
         var masked = Options.MaskedNodes.Select(n => "/nodes/" + n).ToList();
         Dictionary<string, object?> At(string at) =>
-            masked.Any(m => at == m || at.StartsWith(m + "/", StringComparison.Ordinal)) ? _MaskedNodePrivileges.ToDictionary(p => p, _ => (object?)1) : root;
+            masked.Any(m => at == m || at.StartsWith(m + "/", StringComparison.Ordinal)) ? _MaskedNodePrivileges.ToDictionary(p => p, _ => (object?)1)
+            : at == "/vms" || at.StartsWith("/vms/", StringComparison.Ordinal) ? root : outsideVms;
 
         if (path is { Length: > 0 })
             return At(path) is { Count: > 0 } here ? new Dictionary<string, object?> { [path] = here } : [];
@@ -146,11 +149,27 @@ public sealed partial class FakePveState
     /// <summary>Next restore to a new number that fails leaving the VM half done ("state is NOT cleaned up"): tests.</summary>
     private bool _FailNextRestoreHalfway;
 
+    /// <summary>With <see cref="_FailNextRestoreHalfway" />: another machine takes the number at once, itself locked "create".</summary>
+    private bool _TakeNumberAfterFailure;
+
     /// <summary>Tests: the next restore to a new number fails mid-data, VM left locked "create".</summary>
-    internal void FailNextRestoreHalfway()
+    internal void FailNextRestoreHalfway(bool numberTaken = false)
     {
         lock (_Lock)
+        {
             _FailNextRestoreHalfway = true;
+            _TakeNumberAfterFailure = numberTaken;
+        }
+    }
+
+    /// <summary>Tests: the machine of this number bears another name, without a task (number taken by another machine between two reads).</summary>
+    internal void RenameGuestForTest(int vmId, string name)
+    {
+        lock (_Lock)
+        {
+            var guest = _Guests.First(g => g.VmId == vmId);
+            guest.Config[guest.Type == "lxc" ? "hostname" : "name"] = name;
+        }
     }
 
     /// <summary>Tests: a VM or a container bears this number.</summary>
@@ -277,6 +296,23 @@ public sealed partial class FakePveState
             var found = _Storages.First(s => s.Id == storage);
             found.Content = string.Join(',', found.Content.Split(',').Where(c => c != content));
         }
+    }
+
+    /// <summary>Tests: the backup carries this configuration (backup of another machine with the same number).</summary>
+    internal void SetBackupConfig(string volId, string config)
+    {
+        lock (_Lock)
+            _BackupConfigs[volId] = config;
+    }
+
+    /// <summary>Tests: forms received by POST /nodes/{node}/vzdump, in order.</summary>
+    internal ConcurrentQueue<IReadOnlyDictionary<string, string>> VzdumpForms { get; } = new();
+
+    /// <summary>Tests: the backup is no longer there (pruned in the meantime).</summary>
+    internal void ForgetBackup(string volId)
+    {
+        lock (_Lock)
+            _Backups.RemoveAll(b => b.VolId == volId);
     }
 
     /// <summary>Keeps the configuration of a backup that has just been made (under lock).</summary>

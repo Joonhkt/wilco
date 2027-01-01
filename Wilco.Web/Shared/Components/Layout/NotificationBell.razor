@@ -248,13 +248,19 @@
         New = Math.Max(0, bell.New - bell.Families.Where(f => f.Family == BellFamily.Clients && f.Followed).Sum(f => f.New))
     };
 
+    // Readings of the bell (timer, page change, push, click): an older answer that arrives last is dropped, a failure included.
+    private readonly RequestSequence _Reads = new();
+
     private async Task RefreshAsync()
     {
+        var reading = _Reads.Next();
         var at = DateTimeOffset.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
         try
         {
             await _Access.EnsureLoadedAsync();
             var response = await _Api.GetBellAsync();
+            if (!_Reads.IsCurrent(reading))
+                return;
             if (response is { Success: true, Data: { } bell })
             {
                 _Bell = Shown(bell);
@@ -270,6 +276,8 @@
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             // Silent API: timeout exceeded, below.
+            if (!_Reads.IsCurrent(reading))
+                return;
             _FailedReason = null;
         }
 

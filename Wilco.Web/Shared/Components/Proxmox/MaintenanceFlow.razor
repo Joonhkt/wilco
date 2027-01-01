@@ -208,10 +208,6 @@ else
     [Parameter]
     public MaintenanceNonMigratable NonMigratable { get; set; }
 
-    /// <summary>VMs for which "Leave: blocks the maintenance" is chosen: "stays", plus "to choose".</summary>
-    [Parameter]
-    public IReadOnlySet<int> BlockChosen { get; set; } = new HashSet<int>();
-
     /// <summary>Click on a destination host: excludes it from the plan, or puts it back; without a delegate, the targets cannot be clicked.</summary>
     [Parameter]
     public EventCallback<string> OnToggleTarget { get; set; }
@@ -307,7 +303,7 @@ else
                 @foreach (var guest in stuck.Take(3))
                 {
                     <span class="mf-stuck" title="@T("{0} : {1}", $"{guest.Name} ({guest.VmId})", guest.Reason)">
-                        <span class="mf-dot mf-dot-warn" aria-hidden="true"></span>@guest.Name @(guest.ShutdownChosen ? T("éteinte") : guest.RetriedAtTurn || guest.Tried ? T("tentée") : NonMigratable == MaintenanceNonMigratable.Shutdown ? T("éteinte") : MaintenanceBlockerRules.Outcome(guest, false, BlockChosen.Contains(guest.VmId)) == MaintenanceBlockerOutcome.Asked ? T("à choisir") : T("reste"))
+                        <span class="mf-dot mf-dot-warn" aria-hidden="true"></span>@guest.Name @(guest.ShutdownChosen ? T("éteinte") : guest.RetriedAtTurn || guest.Tried ? T("tentée") : NonMigratable == MaintenanceNonMigratable.Shutdown ? T("éteinte") : MaintenanceBlockerRules.Outcome(guest, false) == MaintenanceBlockerOutcome.Asked ? T("à choisir") : T("reste"))
                     </span>
                 }
                 @if (stuck.Count > 3)

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Entities.Localization;
 using Entities.Models;
 using Entities.Resources;
+using Entities.Services;
 using Wilco.Api.Auth;
 using Wilco.Api.Data;
 using Wilco.Api.Services;
@@ -30,6 +32,48 @@ internal sealed class ArmementCoeur(
 {
     private readonly ConcurrentDictionary<string, Portee> _Portees = new(StringComparer.Ordinal);
 
+    /// <summary>
+    ///     Order of an action launched without a job, under an arming by passkey: it takes the number of the signed action it is a call of, reserved
+    ///     before it leaves (<see cref="DirectNumbers" />). Unchanged otherwise, or without such a signature: the veto then refuses it.
+    ///     <paramref name="demande" />: action that an arming question is for; without it, the question is refused.
+    ///     <paramref name="surParole" />: for a connector that takes the word of the core, which asks for a number too; the first action that fits.
+    /// </summary>
+    public async Task<Ordre> NumeroterAsync(AppUser user, DatacenterRecord datacenter, Ordre ordre, OperationCode? demande, CancellationToken ct, bool surParole = false)
+    {
+        var passkey = PasskeyExigee(datacenter);
+        if (ordre.Emetteur.NumeroOperation is not null || OperationScope.Direct is not { } direct || audit is null || portees is null
+            || !(passkey || surParole))
+            return ordre;
+        var ecriture = EcritureDe(ordre);
+        var gestes = !passkey
+            ? JugeGestes.GestesDe(ordre, ecriture)
+            : user.TokenId is { } token
+            ? tokenScopes is null ? [] : await tokenScopes.GesturesAsync(token, ordre, ecriture, ct)
+            : portees.GestesDe(ordre, ecriture);
+        // Nothing leaves with the question, so nothing tells what it is for: only the action asked counts, never another one that was signed.
+        if (passkey && ordre.Corps is Geste { Nom: GestesVeto.Armement })
+            gestes = [.. gestes.Where(g => g == demande?.ToString())];
+        if (gestes.Count == 0)
+            return ordre;
+        var numero = await direct.GetAsync(datacenter.Number, gestes, g => audit.ReserveNumberAsync(new OperationCode(int.Parse(g[..2], CultureInfo.InvariantCulture),
+            int.Parse(g[2..], CultureInfo.InvariantCulture)), datacenter, ct));
+        return ordre with { Emetteur = ordre.Emetteur with { NumeroOperation = numero } };
+    }
+
+    /// <summary>Write that the connector will judge for this order; null outside the Proxmox API and for a stream.</summary>
+    internal static ProxmoxWrite? EcritureDe(Ordre ordre) =>
+        ordre.Corps switch
+        {
+            Ecriture e => new ProxmoxWrite(new HttpMethod(e.Methode), e.Chemin, e.Formulaire.Select(c => new KeyValuePair<string, string?>(c.Nom, c.Valeur)))
+            {
+                // Only the connector knows which guests the operation created.
+                Origine = OrigineInvite.NonJugee
+            },
+            // Translated by the connector: here, only its VM counts.
+            Geste geste when CatalogueVm.EstGesteVm(geste) && CatalogueVm.Cible(geste) is var (noeud, vmId) => new ProxmoxWrite(HttpMethod.Post, $"nodes/{noeud}/qemu/{vmId}", null),
+            _ => null
+        };
+
     /// <summary>Opens the scope of an order (single-use number); release it at the end of the order.</summary>
     public PorteeOuverte Ouvrir(AppUser user, DatacenterRecord datacenter)
     {
@@ -44,7 +88,9 @@ internal sealed class ArmementCoeur(
     ///     nobody has armed anymore. A call by API token also passes under a current approval of that token which covers the write (arming
     ///     request validated by a link); never an SSH command (<paramref name="ecriture" /> missing).
     /// </summary>
-    public async Task<RefusArmement?> VerifierAsync(Ordre ordre, ProxmoxWrite? ecriture, CancellationToken ct)
+    public async Task<RefusArmement?> VerifierAsync(Ordre ordre, ProxmoxWrite? ecriture, CancellationToken ct) => Noter(ordre, await JugerAsync(ordre, ecriture, ct));
+
+    private async Task<RefusArmement?> JugerAsync(Ordre ordre, ProxmoxWrite? ecriture, CancellationToken ct)
     {
         if (ordre.Portee is null || !_Portees.TryGetValue(ordre.Portee, out var portee)
             || !string.Equals(portee.User.Id, ordre.Emetteur.Oid, StringComparison.Ordinal)
@@ -52,11 +98,10 @@ internal sealed class ArmementCoeur(
             return new RefusArmement(CodesVeto.PorteeInvalide, ordre.Datacenter ?? "");
 
         var (user, datacenter) = (portee.User, portee.Datacenter);
-        var repository = datacenter.Kind == EndpointKind.Pbs ? (IEndpointRepository)pbsServers : datacenters;
-        var current = await repository.GetAsync(datacenter.Id, ct) ?? datacenter with { Protection = DatacenterProtection.Production };
+        var current = await ActuelAsync(datacenter, ct);
         if (PasskeyExigee(current) && user.TokenId is { } tokenId && tokenScopes is not null)
             return await JetonAsync(user, tokenId, ordre, ecriture, current, ct);
-        if (PasskeyExigee(current) || ConsoleDuJour(current, ecriture))
+        if (PasskeyExigee(current))
             return Passkey(ordre, ecriture, current);
         if (!arming.IsArmed(user.ArmingId, current) && (ecriture is null || !await tokenGrants.AllowsAsync(user, current, ecriture, ct)))
             return new RefusArmement(CodesVeto.NonArme, current.Name);
@@ -73,6 +118,28 @@ internal sealed class ArmementCoeur(
 
         return null;
     }
+
+    /// <summary>The datacenter as it is now; deleted since, a production that nobody armed.</summary>
+    public async Task<DatacenterRecord> ActuelAsync(DatacenterRecord datacenter, CancellationToken ct)
+    {
+        var repository = datacenter.Kind == EndpointKind.Pbs ? (IEndpointRepository)pbsServers : datacenters;
+        return await repository.GetAsync(datacenter.Id, ct) ?? datacenter with { Protection = DatacenterProtection.Production };
+    }
+
+    private RefusArmement? Noter(Ordre ordre, RefusArmement? refus)
+    {
+        if (refus is null && ordre.Portee is { } id && _Portees.TryGetValue(id, out var portee))
+            portee.Permise = true;
+        return refus;
+    }
+
+    /// <summary>True if this order passed thanks to an arming, a signature or an approval, or if the person is armed anyway; never for a mere exemption.</summary>
+    public bool EstCouvert(AppUser user, DatacenterRecord datacenter, Ordre ordre) =>
+        ordre.Portee is { } id && _Portees.TryGetValue(id, out var portee) && portee.Permise
+        || ordre.Corps is not OuvrirFlux && arming.IsArmed(user.ArmingId, datacenter);
+
+    /// <inheritdoc />
+    public DateTimeOffset? FinDe(Ordre ordre) => portees?.FinDe(ordre);
 
     /// <summary>
     ///     Production under "Production arming by passkey": only a signed scope covers the order and the account,
@@ -97,7 +164,7 @@ internal sealed class ArmementCoeur(
             {
                 EntityName = current.Name, Datacenter = current, OperationNumber = ordre.Emetteur.NumeroOperation, Success = false,
                 Detail = AuditDetail.Of(nameof(Messages.AuditText_Passkey_TokenRefused), tokenId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    ecriture is null ? "SSH" : $"{ecriture.Method} {ecriture.Path}", refus)
+                    ecriture is not null ? $"{ecriture.Method} {ecriture.Path}" : ordre.Corps is OuvrirFlux flux ? flux.Cible.Split('?')[0] : "SSH", refus)
             });
         return new RefusArmement(refus, current.Name);
     }
@@ -114,24 +181,31 @@ internal sealed class ArmementCoeur(
             return new RefusArmement(CodesVeto.PorteeInvalide, ordre.Datacenter ?? "");
         var current = await datacenters.GetAsync(portee.Datacenter.Id, ct) ?? portee.Datacenter;
         var refus = portees is null ? CodesVeto.CommandeNonSignee : portees.ConsommerCommande(ordre, empreinte, invite);
-        return refus is null ? null : new RefusArmement(refus, current.Name);
+        return Noter(ordre, refus is null ? null : new RefusArmement(refus, current.Name));
     }
+
+    /// <summary>Refuses an order while the audit cannot be written (<see cref="IAuditService.EnsureWritableAsync" />); nothing without an audit (tests).</summary>
+    public Task ExigerAuditAsync(CancellationToken ct) => audit?.EnsureWritableAsync(ct) ?? Task.CompletedTask;
+
+    /// <summary>True if the write comes from an API key revoked since: nothing leaves anymore, whatever the arming, the job or the exemption.</summary>
+    public Task<bool> CleRevoqueeAsync(AppUser user, CancellationToken ct) => tokenGrants.RevokedAsync(user, ct);
+
+    /// <summary>True if the person's arming in the core allows a write now (what a remote connector does not see).</summary>
+    public bool EstArme(AppUser user, DatacenterRecord datacenter) => arming.IsArmed(user.ArmingId, datacenter);
+
+    /// <summary>Drops the scopes this person signed on this datacenter.</summary>
+    public void Oublier(AppUser user, DatacenterRecord datacenter) => portees?.Annuler(user.Id, datacenter.Id);
 
     /// <summary>True if this datacenter is armed by passkey: production, setting active, scope registry present.</summary>
     public bool PasskeyExigee(DatacenterRecord datacenter) =>
         portees is not null && settings is not null && datacenter.Protection == DatacenterProtection.Production
         && settings.GetBoolean(ZoneSettings.ProductionPasskey);
 
-    /// <summary>
-    ///     Console of a production VM under "Console in production: daily passkey": the veto removes its exemption, and
-    ///     only the day's scope covers it, even with passkey arming off; never the 4-digit code nor its 30 min.
-    /// </summary>
-    private bool ConsoleDuJour(DatacenterRecord datacenter, ProxmoxWrite? ecriture) =>
-        portees is not null && settings is not null && ecriture is not null && datacenter.Protection == DatacenterProtection.Production
-        && settings.GetBoolean(ZoneSettings.ConsoleDailyPasskey)
-        && ArmingExemptions.Match(ecriture.Method, ecriture.Path, ecriture.Form) is ArmingExemptions.Console or ArmingExemptions.GuestTerminal;
-
-    private sealed record Portee(AppUser User, DatacenterRecord Datacenter);
+    private sealed record Portee(AppUser User, DatacenterRecord Datacenter)
+    {
+        /// <summary>An arming, a signature or an approval let its order pass.</summary>
+        public bool Permise { get; set; }
+    }
 }
 
 /// <summary>Scope opened for the duration of an order: its identifier, removed on release.</summary>

@@ -37,6 +37,10 @@ public sealed partial class InstallationWizardTests
         return (certificate.Export(X509ContentType.Pfx, pfxPassword), Encoding.ASCII.GetBytes(certificate.ExportCertificatePem()), Encoding.ASCII.GetBytes(key.ExportPkcs8PrivateKeyPem()));
     }
 
+    /// <summary>The login proposed by default is reserved: "Finish" would refuse it. The person chooses theirs.</summary>
+    [Test]
+    public void FirstLaunch_WhenNothingIsTyped_ShouldProposeNoLogin() => Assert.That(FirstLaunchForm.From(new FirstLaunchDefaultsDto(), null).Login, Is.Empty);
+
     [Test]
     public void Read_WhenPfxWithItsPassword_ShouldGiveAPfxWithAFreshPassword()
     {
@@ -257,6 +261,30 @@ public sealed partial class InstallationWizardTests
         var css = ReadSource(Path.Combine(RepositoryRoot(), "Wilco.Web/Components/FirstLaunchPage.razor.css"));
 
         Assert.That(Regex.IsMatch(css, @"#[0-9A-Fa-f]{3,8}\b|rgba?\(|hsla?\("), Is.False, "toute couleur est un jeton de theme.css");
+    }
+
+    [Test]
+    public void Focus_WhenNothingIsWrong_ShouldTakeTheFirstFieldOfTheScreen()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(new FirstLaunchForm { Step = InstallationStep.Code }.Focus, Is.EqualTo("code"));
+            Assert.That(new FirstLaunchForm { Step = InstallationStep.Account }.Focus, Is.EqualTo("login"));
+            Assert.That(new FirstLaunchForm { Step = InstallationStep.Summary }.Focus, Is.Null);
+        });
+    }
+
+    [Test]
+    public void Focus_WhenFieldsAreWrong_ShouldTakeTheFirstOneToRetype()
+    {
+        var form = new FirstLaunchForm { Step = InstallationStep.Address }.WithError("cert", "illisible");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(form.Focus, Is.EqualTo("cert"), "un fichier refusé : son message prend le focus");
+            Assert.That(FirstLaunchForm.IsTyped("cert"), Is.False);
+            Assert.That(form.WithError("address", "invalide").Focus, Is.EqualTo("address"), "un champ à retaper passe avant");
+        });
     }
 
     private static FirstLaunchForm Complete(InstallationUploads uploads) => new()

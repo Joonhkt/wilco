@@ -91,6 +91,7 @@
 
 .bj-rest { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .bj-ok { margin-right: 0.35rem; color: var(--success); }
+.bj-warn { margin-right: 0.35rem; color: var(--warning); }
 .bj-pending { margin-right: 0.35rem; color: var(--text-muted); }
 
 /* Running VMs: name and path, then below the bar (at least a third of the screen, less if the screen is narrow) with its % right after, then the step. */

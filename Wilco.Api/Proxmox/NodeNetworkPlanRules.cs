@@ -9,7 +9,10 @@ namespace Wilco.Api.Proxmox;
 
 /// <summary>Network interface read for the plan of the new host (GET /nodes/{node}/network), with what the plan copies.</summary>
 internal sealed record PlanIface(string Name, string Type, int? Mtu, IReadOnlyList<string> Ports, string? Cidr, string? BondMode, string? HashPolicy,
-    bool VlanAware, string? Vids, int? VlanId, string? Comment, string? VlanRawDevice = null);
+    bool VlanAware, string? Vids, int? VlanId, string? Comment, string? VlanRawDevice = null)
+{
+    public KeptAddresses Kept { get; init; }
+}
 
 /// <summary>Proposed network: bond, VLAN, jumbo, the lines sent to "net-apply" and what changes (one sentence per line).</summary>
 internal sealed record NetworkPlan(string? Bond, IReadOnlyList<string> Slaves, NodeBondMode Mode, IReadOnlyList<NodeVlanDto> Vlans, int JumboMtu, bool Jumbo,
@@ -49,7 +52,7 @@ internal static class NodeNetworkPlanRules
                     (ports ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(p => p != "none").ToList(), NodeParsers.Text(i, "cidr"),
                     NodeParsers.Text(i, "bond_mode"), NodeParsers.Text(i, "bond_xmit_hash_policy"), NodeParsers.Number(i, "bridge_vlan_aware") is 1,
                     NodeParsers.Text(i, "bridge_vids"), vlanId, NodeParsers.Text(i, "comments")?.Trim(),
-                    type == "vlan" ? NodeParsers.Text(i, "vlan-raw-device") : null);
+                    type == "vlan" ? NodeParsers.Text(i, "vlan-raw-device") : null) { Kept = KeptAddresses.Of(i) };
             })
             .ToList();
     }
@@ -123,6 +126,7 @@ internal static class NodeNetworkPlanRules
 
         var lines = new List<NetPlanLine>();
         var changes = new List<string>();
+        var losing = new List<string>();
         int? Mtu(PlanIface i) => keepJumbo && i.Mtu is > HostRules.DefaultMtu ? i.Mtu : null;
 
         void Add(PlanIface? existing, string type, string name, List<KeyValuePair<string, string>> values, string change)
@@ -133,8 +137,16 @@ internal static class NodeNetworkPlanRules
             values.Insert(0, new("type", type));
             if (existing is null)
                 values.Add(new("autostart", "1"));
+            else
+                Keep(existing, values);
             lines.Add(new NetPlanLine(existing is null, name, values));
             changes.Add(change);
+        }
+
+        void Keep(PlanIface existing, List<KeyValuePair<string, string>> values)
+        {
+            if (!existing.Kept.Complete(values, NodeSshRules.NetPlanKeys) && !losing.Contains(existing.Name))
+                losing.Add(existing.Name);
         }
 
         foreach (var card in member.Where(i => i.Type == "eth" && needed.Contains(i.Name) && Mtu(i) is not null))
@@ -148,8 +160,10 @@ internal static class NodeNetworkPlanRules
             foreach (var used in host.Where(i => i.Type == "bridge" && i.Ports.Intersect(bond.Ports, StringComparer.Ordinal).Any()))
             {
                 var rest = used.Ports.Except(bond.Ports, StringComparer.Ordinal).ToList();
-                lines.Add(new NetPlanLine(false, used.Name,
-                    [new("type", "bridge"), rest.Count == 0 ? new("delete", "bridge_ports") : new("bridge_ports", string.Join(' ', rest))]));
+                List<KeyValuePair<string, string>> freed =
+                    [new("type", "bridge"), rest.Count == 0 ? new("delete", "bridge_ports") : new("bridge_ports", string.Join(' ', rest))];
+                Keep(used, freed);
+                lines.Add(new NetPlanLine(false, used.Name, freed));
             }
 
             var values = new List<KeyValuePair<string, string>>
@@ -207,6 +221,9 @@ internal static class NodeNetworkPlanRules
             Add(hostByName.GetValueOrDefault(vlan.Name), "vlan", vlan.Name, values, F(Messages.Onboard_NetVlan, vlan.Name, cidr ?? "—"));
         }
 
+        if (losing.Count > 0)
+            return new NetworkPlan(bond?.Name, bond?.Ports ?? [], chosenMode, vlanDtos, jumboMtu, keepJumbo, [], [],
+                ObjectList.Lines(losing.Select(name => F(Messages.NodeNet_LosesIpv6, name, node))));
         return new NetworkPlan(bond?.Name, bond?.Ports ?? [], chosenMode, vlanDtos, jumboMtu, keepJumbo, lines, changes, null);
     }
 

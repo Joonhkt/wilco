@@ -37,6 +37,25 @@ public static partial class GuestCommandRules
     /// </summary>
     public static string Fingerprint(string command) => TextRules.Sha256Hex(command);
 
+    /// <summary>
+    ///     Command on one line for the person who approves it: line break shown "⏎", any other invisible character (control, writing direction,
+    ///     zero width, special space) shown by its code; nothing is cut or hidden.
+    /// </summary>
+    public static string Readable(string command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var text = new StringBuilder(command.Length);
+        foreach (var rune in command.EnumerateRunes())
+            if (rune.Value == '\n')
+                text.Append(" ⏎ ");
+            else if (rune.Value != ' ' && Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
+                         or UnicodeCategory.ParagraphSeparator or UnicodeCategory.SpaceSeparator or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned)
+                text.Append(CultureInfo.InvariantCulture, $"\\u{{{rune.Value:X4}}}");
+            else
+                text.Append(rune);
+        return text.ToString();
+    }
+
     /// <summary>Script version that knows "guest-run".</summary>
     public const int Since = 39;
 

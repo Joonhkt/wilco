@@ -5,6 +5,7 @@ using Entities.Resources;
 using Entities.Services;
 using Microsoft.EntityFrameworkCore;
 using Wilco.Api.Data;
+using Wilco.Connecteur.Zone.Passkeys;
 using static Entities.Localization.Text;
 
 namespace Wilco.Api.Services;
@@ -26,7 +27,7 @@ internal sealed partial class LaboService
             var vms = await db.LaboVms.AsNoTracking().ToListAsync(ct);
             // Each environment is read, stopped and deleted on the datacenter of its creation (not necessarily that of the lab today):
             // otherwise its VMs, absent from the datacenter read, would be left orphaned by the deletion.
-            var sites = await SitesAsync(envs.Select(e => e.DatacenterId), ct);
+            var sites = await SitesAsync(envs.Select(e => e.DatacenterId), ct, onlyRead: true);
 
             foreach (var env in envs)
             {
@@ -35,20 +36,20 @@ internal sealed partial class LaboService
                 var envVms = vms.Where(v => v.EnvironmentId == env.Id).ToList();
                 var running = Ours(envVms, live).Where(v => live[v.VmId].IsRunning).ToList();
                 var decision = LaboRules.Decide(now, settings, new LaboScheduleState(env.State, env.AutoShutdown, env.NightlyReset, env.ExpiresAt,
-                    env.LastAutoShutdownAt, env.LastNightlyResetAt, running.Count > 0));
+                    env.LastAutoShutdownAt, env.LastNightlyResetAt, running.Count > 0, env.ExpiredNoticeAt));
                 if (decision == LaboScheduledAction.None || (env.JobId is not null && jobs.Get(env.JobId) is { IsFinished: false }))
                     continue;
 
                 try
                 {
-                    // Armed only at the moment of acting, on the environment's datacenter alone.
+                    // Opened only at the moment of acting, on the environment's datacenter and VMs alone.
                     if (decision.HasFlag(LaboScheduledAction.Delete))
                     {
                         // Deletion already tried and failed: no new job (and its audit lines) on every pass, nor any arming.
                         var retry = TimeSpan.FromHours(appSettings.GetInteger(Entities.Settings.LaboSettings.DeletionRetryHours));
                         if (!LaboRules.DeletionDue(_ScheduledDeletions.TryGetValue(env.Id, out var last) ? last : null, now, retry))
                             continue;
-                        arming.Arm(SchedulerUser.Id, datacenter);
+                        using var deletion = arming.EnterJob(await OpenPassAsync(env, envVms, datacenter, ct));
                         foreach (var gone in _ScheduledDeletions.Keys.Where(id => envs.All(e => e.Id != id)).ToList())
                             _ScheduledDeletions.TryRemove(gone, out _);
                         await StartDeletionAsync(env, envVms, datacenter, SchedulerUser, ct);
@@ -56,10 +57,20 @@ internal sealed partial class LaboService
                         continue;
                     }
 
-                    arming.Arm(SchedulerUser.Id, datacenter);
+                    if (decision.HasFlag(LaboScheduledAction.MissNightlyReset))
+                    {
+                        await UpdateEnvironmentAsync(env.Id, e => e.LastNightlyResetAt = now.ToUniversalTime(), ct);
+                        logger.LogWarning("Labo : retour de la nuit de {Environment} ({Owner}) prévu à {Hour} h, trop tard pour le faire : noté passé, rien n'est effacé",
+                            env.Name, env.OwnerName, settings.NightlyResetHour);
+                        if (decision == LaboScheduledAction.MissNightlyReset)
+                            continue;
+                    }
+
+                    using var pass = arming.EnterJob(await OpenPassAsync(env, envVms, datacenter, ct));
+                    OperationScope.Direct = new DirectNumbers();
                     if (decision.HasFlag(LaboScheduledAction.Expire))
                     {
-                        await ExpireAsync(env, running, datacenter, settings, ct);
+                        await ExpireAsync(env, running, datacenter, settings, now, ct);
                         continue;
                     }
 
@@ -99,6 +110,29 @@ internal sealed partial class LaboService
         await SendRemindersAsync(now, settings, ct);
     }
 
+    /// <summary>What a pass of the scheduler does by itself: shut down, put the clean state back, delete, write the date in the notes.</summary>
+    private static readonly IReadOnlyList<string> _PassGestures =
+    [
+        new OperationCode(OperationObjects.Vm, 12).ToString(), OperationCodes.LaboGestures.Configure.ToString(), OperationCodes.LaboGestures.Rollback.ToString(),
+        OperationCodes.LaboGestures.Delete.ToString()
+    ];
+
+    /// <summary>
+    ///     Opens one pass on one environment, for the flow returned (<see cref="IArmingService.EnterJob" />) and the jobs that it starts: the technical account
+    ///     is not armed. Under "Production arming by passkey", its VMs alone, where the core judges; behind a connector outside the stack, the writes are refused.
+    /// </summary>
+    private async Task<string> OpenPassAsync(LaboEnvironmentRow env, IReadOnlyList<LaboVmRow> vms, DatacenterRecord datacenter, CancellationToken ct)
+    {
+        var flow = $"labo-pass:{env.Id}:{Guid.NewGuid():N}";
+        if (passkeys is not null && vms.Count > 0 && PasskeyScheduling.Required(datacenter, appSettings)
+            && await passkeys.OpenApprovedAsync(SchedulerUser.Id, [datacenter], _PassGestures, [.. vms.Select(v => $"qemu/{v.VmId.ToString(CultureInfo.InvariantCulture)}")],
+                flow, time.GetUtcNow() + TimeSpan.FromHours(Math.Max(1, appSettings.GetInteger(Entities.Settings.SecuritySettings.JobArmingMaxHours))), ct,
+                PorteePasskey.NombreLimite) is { Length: > 0 } refusal)
+            logger.LogWarning("Labo : passage sur {Environment} ({Owner}) non couvert en production sous passkey ({Code})", env.Name, env.OwnerName, refusal);
+        arming.HoldForScheduledJob(flow, SchedulerUser.Id, datacenter);
+        return flow;
+    }
+
     /// <summary>Requests the shutdown of each VM; returns the names of those whose request was refused by Proxmox, without stopping the loop.</summary>
     internal static async Task<IReadOnlyList<string>> ShutdownEachAsync(IReadOnlyList<LaboVmRow> running, Func<LaboVmRow, Task> shutdown)
     {
@@ -123,15 +157,17 @@ internal sealed partial class LaboService
     ///     with a new date, with no way to power it on again).
     /// </summary>
     private async Task ExpireAsync(LaboEnvironmentRow env, IReadOnlyList<LaboVmRow> running, DatacenterRecord datacenter, LaboSettingsDto settings,
-        CancellationToken ct)
+        DateTimeOffset now, CancellationToken ct)
     {
         using var claim = await ClaimAsync(env.Id, ct);
         // A VM whose shutdown is refused (lock, HA in error) prevents neither the shutdown of the others nor the expiry: otherwise the environment
         // would stay "ready" past its date, never expired nor deleted, with a new attempt (and its audit lines) on every pass.
         var refused = await ShutdownEachAsync(running, vm => guests.PowerAsync(datacenter.Id, vm.VmId, PowerAction.Shutdown, SchedulerUser, ct));
         await using var db = await contexts.CreateDbContextAsync(ct);
+        // The grace period starts now, not at a date long past (wilco stopped meanwhile, older database): the owner always has it in full.
+        var expiredAt = LaboLifetime.ExpiredAt(env.ExpiresAt, now);
         var expired = await db.LaboEnvironments.Where(e => e.Id == env.Id && e.State == LaboState.Ready && e.ExpiresAt == env.ExpiresAt)
-            .ExecuteUpdateAsync(set => set.SetProperty(e => e.State, LaboState.Expired), ct);
+            .ExecuteUpdateAsync(set => set.SetProperty(e => e.State, LaboState.Expired).SetProperty(e => e.ExpiresAt, expiredAt), ct);
         if (expired == 0)
         {
             logger.LogInformation("Labo : {Environment} ({Owner}) prolongé pendant son expiration, laissé tel quel", env.Name, env.OwnerName);
@@ -146,10 +182,10 @@ internal sealed partial class LaboService
         }
 
         // The note of each VM goes from "Expire le …" to "Expiré depuis le …".
-        await RefreshNotesAsync(env, await db.LaboVms.AsNoTracking().Where(v => v.EnvironmentId == env.Id).ToListAsync(ct), datacenter, env.ExpiresAt, settings,
+        await RefreshNotesAsync(env, await db.LaboVms.AsNoTracking().Where(v => v.EnvironmentId == env.Id).ToListAsync(ct), datacenter, expiredAt, settings,
             SchedulerUser, ct, expired: true);
         await AuditEnvironmentAsync(SchedulerUser, datacenter, env,
-            AuditDetail.Of(nameof(Messages.AuditText_Labo_Expired), LaboLifetime.DeleteAt(env.ExpiresAt, settings.GraceDays).ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)), code: OperationCodes.LaboGestures.Shutdown);
+            AuditDetail.Of(nameof(Messages.AuditText_Labo_Expired), LaboLifetime.DeleteAt(expiredAt, settings.GraceDays).ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)), code: OperationCodes.LaboGestures.Shutdown);
     }
 
     public async Task<int> RecoverInterruptedAsync(DateTimeOffset processStartedAt, CancellationToken ct)

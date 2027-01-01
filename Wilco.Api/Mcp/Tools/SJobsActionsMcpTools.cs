@@ -17,8 +17,8 @@ using Wilco.Api.Services;
 namespace Wilco.Api.Mcp.Tools;
 
 /// <summary>
-///     MCP tools "Sensitive: job steps and scheduler": schedules of the action scheduler (create and modify
-///     require arming as on screen; delete, pause, resume: in the database only, rechecked by the service); answer to a manual step, step skipped or
+///     MCP tools "Sensitive: job steps and scheduler": schedules of the action scheduler (create, modify, delete and
+///     resume require arming; pause: in the database only, rechecked by the service); answer to a manual step, step skipped or
 ///     relaunched, job continued or part retried. Each tool takes over the checks of its action (<see cref="McpMirrorAttribute" />), the job
 ///     rechecked like the controller (function on its datacenter, or job launched by the person; refusals audited), then the arming of the job's
 ///     datacenter as on screen (the job named in the request); a job still armed for the person who launched it does not require it.
@@ -67,7 +67,7 @@ internal sealed class SJobsActionsMcpTools(
 
     [McpServerTool(Name = "update_planner", Title = "Change a schedule", Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Replace a schedule of the action planner with the JSON given (same shape as create_planner; read it first with get_planner). Who changes " +
-                 "it becomes its author." + InfraMcpGestures.Arming)]
+                 "it becomes its author. Sent active, a stopped one goes on." + InfraMcpGestures.Arming)]
     [McpMirror(typeof(ActionPlannerController), nameof(ActionPlannerController.UpdateAsync))]
     public Task<string> UpdatePlannerAsync([Description(IdHelp)] [Range(1, int.MaxValue)] int id,
         [Description(ScheduleHelp)] [Required] [MaxLength(65536)] string schedule, CancellationToken ct = default) =>
@@ -83,7 +83,8 @@ internal sealed class SJobsActionsMcpTools(
         });
 
     [McpServerTool(Name = "delete_planner", Title = "Delete a schedule", Destructive = true, Idempotent = false, OpenWorld = false)]
-    [Description("Delete a schedule of the action planner. Ask the user to type the schedule name and pass it as confirmName.")]
+    [Description("Delete a schedule of the action planner. Ask the user to type the schedule name and pass it as confirmName." +
+                 InfraMcpGestures.Arming)]
     [McpMirror(typeof(ActionPlannerController), nameof(ActionPlannerController.DeleteAsync))]
     public Task<string> DeletePlannerAsync([Description(IdHelp)] [Range(1, int.MaxValue)] int id,
         [Description("The schedule name, typed by the user to confirm (never filled in by you).")] [Required] [MaxLength(200)] string confirmName,
@@ -93,12 +94,11 @@ internal sealed class SJobsActionsMcpTools(
             var current = await ScheduleAsync(id, ct);
             if (!InfraMcpRules.ConfirmsObject(confirmName, current.Name))
                 throw await gate.RefusedAsync(Tool(), StatusCodes.Status400BadRequest, F(Messages.Error_Mcp_EcrVm_KeyNotConfirmed, current.Name));
-            await RefusedAsAuditedAsync(async () =>
+            return await PlannerArmedAsync(current.DatacenterId, TokenArmingRules.PlannerDelete, $"{current.Name} (id {id})", async () =>
             {
                 await planner.DeleteAsync(id, gate.User, ct);
-                return true;
-            });
-            return F(Messages.Mcp_SJobs_PlannerDeleted, current.Name);
+                return F(Messages.Mcp_SJobs_PlannerDeleted, current.Name);
+            }, ct);
         });
 
     [McpServerTool(Name = "pause_planner", Title = "Pause a schedule", Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -113,14 +113,18 @@ internal sealed class SJobsActionsMcpTools(
         });
 
     [McpServerTool(Name = "resume_planner", Title = "Resume a schedule", Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Resume a paused schedule of the action planner (next run computed again). Refused for a one-time schedule already past.")]
+    [Description("Resume a paused schedule of the action planner (next run computed again). Refused for a one-time schedule already past." +
+                 InfraMcpGestures.Arming)]
     [McpMirror(typeof(ActionPlannerController), nameof(ActionPlannerController.ResumeAsync))]
     public Task<string> ResumePlannerAsync([Description(IdHelp)] [Range(1, int.MaxValue)] int id, CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
         {
-            await ScheduleAsync(id, ct);
-            var saved = await RefusedAsAuditedAsync(() => planner.SetActiveAsync(id, true, gate.User, Inputs, ct));
-            return F(Messages.Mcp_SJobs_PlannerResumed, saved.Name);
+            var current = await ScheduleAsync(id, ct);
+            return await PlannerArmedAsync(current.DatacenterId, TokenArmingRules.PlannerResume, $"{current.Name} (id {id})", async () =>
+            {
+                var saved = await planner.SetActiveAsync(id, true, gate.User, Inputs, ct);
+                return F(Messages.Mcp_SJobs_PlannerResumed, saved.Name);
+            }, ct);
         });
 
     // ------------------------------------------------------------------ job steps
@@ -208,7 +212,7 @@ internal sealed class SJobsActionsMcpTools(
         });
 
     /// <summary>
-    ///     Creating or modifying a schedule requires the datacenter to be armed, as on screen (the service refuses otherwise): the arming first, the
+    ///     Creating, modifying, deleting or resuming a schedule requires the datacenter to be armed (the service refuses otherwise): the arming first, the
     ///     schedule named in the request; a test datacenter, or one already armed, lets the action through.
     /// </summary>
     private async Task<string> PlannerArmedAsync(string datacenterId, string gesture, string name, Func<Task<string>> act, CancellationToken ct,

@@ -32,7 +32,7 @@ public static partial class InfraMcpRules
             : "";
 
     /// <summary>Diagnosis of a point: cause, suggested action and target, and whether fix_health_point can do it (never on a PBS).</summary>
-    public static string HealthFix(HealthFixDto fix, bool onPbs = false)
+    public static string HealthFix(HealthFixDto fix, bool onPbs = false, string? previewId = null)
     {
         ArgumentNullException.ThrowIfNull(fix);
         var lines = new List<string> { string.Format(C, Messages.Mcp_HealthFix_Cause, fix.Cause) };
@@ -47,19 +47,42 @@ public static partial class InfraMcpRules
                 : fix.Existing ? Messages.Mcp_HealthFix_Existing
                 : fix.Blocker is { Length: > 0 } blocker ? string.Format(C, Messages.Mcp_HealthFix_Blocked, blocker)
                 : Messages.Mcp_HealthFix_Ready);
+            if (previewId is not null && !onPbs && HealthFixNeedsPreview(fix))
+                lines.Add(string.Format(C, Messages.Mcp_HealthFix_PreviewId, previewId));
         }
 
         return string.Join(Environment.NewLine, lines);
     }
 
     /// <summary>
-    ///     Fingerprint that fix_health_point will pin (action with fingerprints to compare: IPMI certificate, PBS fingerprint), to be named in the
-    ///     arming request; null for the other actions.
+    ///     What fix_health_point will act on, to be named in the arming request: fingerprint to pin (whole), or list and choice shown by the
+    ///     diagnosis (a long one: its start and its digest, another list never has the same name); null if the diagnosis shows none.
     /// </summary>
     public static string? HealthFixSeen(HealthFixDto fix)
     {
         ArgumentNullException.ThrowIfNull(fix);
-        return fix.Comparisons.Count > 0 ? fix.Shown : null;
+        return fix.Comparisons.Count > 0 || fix.Shown is not { Length: > MaxSeen } shown
+            ? fix.Shown
+            : $"{shown[..MaxSeen]}… {McpPreviewRules.Digest(shown)}";
+    }
+
+    private const string FixTool = "fix_health_point";
+
+    /// <summary>Longest list named whole in the arming request of a Health item.</summary>
+    private const int MaxSeen = 60;
+
+    /// <summary>Identifier of what the diagnosis shows (item, action, target, list): fix_health_point only does what was shown.</summary>
+    public static string HealthFixPreviewId(string datacenterId, HealthFixDto fix)
+    {
+        ArgumentNullException.ThrowIfNull(fix);
+        return McpPreviewRules.Id(FixTool, datacenterId, [$"check={fix.Check}", $"subject={fix.Subject}", $"gesture={fix.Gesture}", $"target={fix.TargetLabel}"], fix.Shown, false);
+    }
+
+    /// <summary>The action has a list or a choice that may change between the diagnosis and the fix: its previewId is asked.</summary>
+    public static bool HealthFixNeedsPreview(HealthFixDto fix)
+    {
+        ArgumentNullException.ThrowIfNull(fix);
+        return CanFix(fix) && !string.IsNullOrEmpty(fix.Shown);
     }
 
     /// <summary>Suggested action that fix_health_point can do: an action, no blocker, not an action opened elsewhere.</summary>

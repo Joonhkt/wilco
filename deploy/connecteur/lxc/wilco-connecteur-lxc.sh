@@ -2,7 +2,7 @@
 # wilco connector as an LXC container: to run as root on a Proxmox VE node (in the manner of the "Proxmox helper" scripts):
 #   bash -c "$(curl -fsSL <url of this script>)" -- --coeur https://wilco.example:8443 --jeton … --empreinte-ac …
 # Creates an UNprivileged container from the connector's .tar.zst template (SHA-256 verified), starts it, then enrolls it:
-# the 6-digit pairing code is shown here, to compare with that of "Add a production", then the service starts.
+# the pairing code is shown here, to compare with that of "Add a production", then the service starts.
 # Without a terminal (or NON_INTERACTIF=1), everything is set by variables: CTID=… STOCKAGE=… PONT=… IP=… (see --aide).
 set -euo pipefail
 
@@ -15,10 +15,11 @@ aide() {
     cat <<'AIDE'
 wilco connector as an LXC container (Proxmox VE node, as root).
 
-Usage: wilco-connecteur-lxc.sh [--coeur <url>] [--jeton <token>] [--empreinte-ac <fingerprint>] [--aide]
+Usage: wilco-connecteur-lxc.sh [--coeur <url>] [--jeton <token>] [--empreinte-ac <fingerprint>] [--empreinte-tls <fingerprint>] [--aide]
   --coeur, --jeton, --empreinte-ac: the command of the LXC tab of “Add a production”. Without them, the token is
   asked without echo (terminal), or the enrollment is left to do (no terminal). --jeton -: token read from the input
   (absent from the process list and the history).
+  --empreinte-tls: SHA-256 fingerprint of the certificate of wilco, only when it is self-signed.
 
 Variables (default value in brackets):
   CTID               container number (the next free one in the cluster)
@@ -45,14 +46,16 @@ info() { echo "› $*"; }
 coeur=""
 jeton=""
 empreinte=""
+tls=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --coeur | --jeton | --empreinte-ac) [[ -n "${2:-}" ]] || erreur "$1: value expected (see --aide)." ;;
+        --coeur | --jeton | --empreinte-ac | --empreinte-tls) [[ -n "${2:-}" ]] || erreur "$1: value expected (see --aide)." ;;
     esac
     case "$1" in
         --coeur) coeur="${2:-}"; shift 2 ;;
         --jeton) jeton="${2:-}"; shift 2 ;;
         --empreinte-ac) empreinte="${2:-}"; shift 2 ;;
+        --empreinte-tls) tls=(--empreinte-tls "${2:-}"); shift 2 ;;
         --aide | -h | --help) aide; exit 0 ;;
         --) shift ;;
         *) erreur "unknown option: $1 (see --aide)" ;;
@@ -200,7 +203,7 @@ fi
 
 info "Enrollment: compare the link code below with the one in wilco, then approve."
 # Token on the input of the container command: absent from the process list of the node.
-pct exec "$CTID" -- wilco-connecteur enroler --coeur "$coeur" --jeton - --empreinte-ac "$empreinte" <<< "$jeton"
+pct exec "$CTID" -- wilco-connecteur enroler --coeur "$coeur" --jeton - --empreinte-ac "$empreinte" "${tls[@]}" <<< "$jeton"
 jeton=""
 pct exec "$CTID" -- systemctl start wilco-connecteur
 info "Connector $CTID linked and started. Status: pct exec $CTID -- wilco-connecteur etat"

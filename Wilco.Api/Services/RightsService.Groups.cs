@@ -91,13 +91,13 @@ internal sealed partial class RightsService
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
         var row = await FindGroupAsync(db, id, ct);
-        var wanted = request.UserIds.Distinct(StringComparer.Ordinal).ToList();
+        var members = await db.GroupMembers.AsNoTracking().Where(m => m.GroupId == id).Select(m => m.UserId).ToListAsync(ct);
+        var wanted = GroupMembersRules.Wanted(members, request).ToList();
         var known = await db.Users.Where(u => wanted.Contains(u.Id)).Select(u => u.Id).ToListAsync(ct);
         if (wanted.Except(known).FirstOrDefault() is { } unknown)
             throw ApiException.NotFound(F(Messages.Error_User_NotFound, unknown));
         // Bringing someone in or out is giving them or removing from them the permissions of the group: only those one has (blocked group:
         // the permissions Blocked takes from or gives back to the person).
-        var members = await db.GroupMembers.AsNoTracking().Where(m => m.GroupId == id).Select(m => m.UserId).ToListAsync(ct);
         var moved = wanted.Except(members).Concat(members.Except(wanted)).ToList();
         if (moved.Count > 0)
         {
@@ -124,18 +124,24 @@ internal sealed partial class RightsService
         // Taking someone out of a group that gives them the admin (or bringing them into a blocked group), or bringing them into it: request to
         // another admin.
         var gate = await GateAsync(db, user, approval, state => state.WithMembers(id, wanted),
-            Pending(AdminGesture.GroupMembers, PrincipalType.Group, row.Id, row.Name, request with { UserIds = wanted }), ct);
+            Pending(AdminGesture.GroupMembers, PrincipalType.Group, row.Id, row.Name, request with { UserIds = wanted, SeenUserIds = members }), ct);
         var gained = gate.Note;
         // Removal and addition in a single transaction: a request cut between the two never leaves the group empty. Once committed,
         // the audit goes to completion (request token ignored).
+        bool gave;
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
+            gave = await db.RoleAssignments.AnyAsync(a => a.PrincipalType == PrincipalType.Group && a.PrincipalId == id, ct);
             await db.GroupMembers.Where(m => m.GroupId == id).ExecuteDeleteAsync(ct);
             db.GroupMembers.AddRange(wanted.Select(u => new GroupMemberRow { GroupId = id, UserId = u }));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
+        // Out of a group that gave permissions: they are removed from the person.
+        if (gave)
+            foreach (var person in members.Except(wanted))
+                DropPasskeyScopes(person);
         await AuditGestureAsync(user, gained is not null, AuditActions.GroupMembers, AuditEntityTypes.Group, row.Id, row.Name, AuditDetail.Of(nameof(Messages.Rights_Audit_Members), wanted.Count) + gained + approval?.Note,
             CancellationToken.None);
         await NotifyGainsAsync(gate, user, approval);
@@ -155,14 +161,21 @@ internal sealed partial class RightsService
         var gained = (await GateAsync(db, user, approval, state => state.WithoutGroup(id),
             Pending(row.EntraGroupId is null ? AdminGesture.GroupDelete : AdminGesture.GroupUnlink, PrincipalType.Group, row.Id, row.Name, null), ct)).Note;
 
+        // Read before the deletion takes them away.
+        List<string> members;
+        bool gave;
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
-            await db.RoleAssignments.Where(a => a.PrincipalType == PrincipalType.Group && a.PrincipalId == id).ExecuteDeleteAsync(ct);
+            members = await db.GroupMembers.AsNoTracking().Where(m => m.GroupId == id).Select(m => m.UserId).ToListAsync(ct);
+            gave = await db.RoleAssignments.Where(a => a.PrincipalType == PrincipalType.Group && a.PrincipalId == id).ExecuteDeleteAsync(ct) > 0;
             db.Groups.Remove(row);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
+        if (gave)
+            foreach (var person in members)
+                DropPasskeyScopes(person);
         await CloseRevocationsOfAsync(db, PrincipalType.Group, row.Id, user, CancellationToken.None);
         await AuditGestureAsync(user, gained is not null, AuditActions.GroupDelete, AuditEntityTypes.Group, row.Id, row.Name,
             (gained + approval?.Note).TrimStart(';', ' '), CancellationToken.None);

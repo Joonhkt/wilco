@@ -122,7 +122,7 @@ public static class JobRules
             Phases = interrupted.Phases.Select(p =>
             {
                 var phase = p.Planned ? p with { AwaitingDecision = false } : p with { State = JobState.Skipped };
-                return phase with { State = JobPhases.PhaseState(phase, JobPhases.StepsOf(interrupted, p.Index)) };
+                return phase with { State = JobPhases.PhaseState(phase, JobPhases.StepsOf(interrupted, p.Index)), EndedAt = phase.EndedAt ?? (phase.StartedAt is null ? null : interrupted.EndedAt) };
             }).ToList()
         };
     }
@@ -145,6 +145,7 @@ public static class JobRules
         FailedCount = job.Failed,
         SkippedCount = NotLaunched(job),
         PassedCount = Passed(job),
+        OnlyPassed = OnlyPassed(job),
         InterruptedCount = InterruptedPhases(job),
         PhaseCount = job.Phases.Count,
         CurrentPhase = JobPhases.Current(job)?.Label,
@@ -231,7 +232,7 @@ public static class JobRules
     }
 
     /// <summary>
-    ///     "Not started" steps of a job: never started or cancelled. After a resume, those it left behind (<see cref="JobStepDto.Resumed" />) no
+    ///     "Not started" steps of a job: never started, or cancelled before they ran (<see cref="CutShort" />). After a resume, those it left behind (<see cref="JobStepDto.Resumed" />) no
     ///     longer count once their subtask is redone (more recent steps in the same subtask): only the steps never redone remain.
     ///     The subtasks never planned of a finished job each count as one.
     /// </summary>
@@ -242,7 +243,7 @@ public static class JobRules
         // "7 not started", never the 8 steps they carried (a single counter).
         // After a resume, the count by steps below (redone subtasks) remains the rule.
         if (job.IsFinished && job.Phases.Count > 0 && job.ResumedAt is null)
-            return Math.Max(0, job.Phases.Count - JobPhases.DoneCount(job) - InterruptedPhases(job));
+            return Math.Max(0, job.Phases.Count - JobPhases.DoneCount(job) - InterruptedPhases(job) - job.Phases.Count(p => PassedPhase(JobPhases.StepsOf(job, p.Index))));
         // Maintenance: a subtask never planned (job finished before it) has no step yet, it counts anyway: one "not started".
         var neverPlanned = job.IsFinished ? job.Phases.Where(p => p is { Planned: false, State: JobState.Skipped }).Select(p => p.Index).ToHashSet() : [];
         // Subtask set back to be planned by "Resume" then never planned again (job stopped before it): it counts
@@ -252,26 +253,60 @@ public static class JobRules
         var finishedPhases = job.ResumedAt is not null && job.IsFinished
             ? job.Phases.Where(p => p.Planned && JobResume.PhaseDone(p, JobPhases.StepsOf(job, p.Index))).Select(p => p.Index).ToHashSet()
             : [];
-        return neverPlanned.Count + job.CountedSteps().Count(s => s.State is JobState.Skipped or JobState.Cancelled && !s.Passed
+        return neverPlanned.Count + job.CountedSteps().Count(s => s.State is JobState.Skipped or JobState.Cancelled && !WasPassed(s) && !CutShort(s)
                                                                   && !(s.Resumed && neverPlanned.Contains(s.Phase))
                                                                   && !finishedPhases.Contains(s.Phase));
     }
 
+    /// <summary>Subtask that a person skipped, with nothing left to start: its steps are counted "skipped" (<see cref="Passed" />), it is not "not started" too.</summary>
+    private static bool PassedPhase(IReadOnlyList<JobStepDto> steps) =>
+        steps.Any(WasPassed) && steps.All(s => s.State == JobState.Skipped && !JobPhases.NeverLaunched(s));
+
     /// <summary>
     ///     Subtasks of a finished job that "Stop" cut (successful but not all the way, <see cref="JobResume.CutShownDone" />): "2/3 · 1 interrupted",
-    ///     never counted as finished nor as "not started". 0 for a running job or without subtasks.
+    ///     never counted as finished nor as "not started", like a subtask or a step that was running when it was cut (<see cref="CutShort" />).
+    ///     0 for a running job.
     /// </summary>
     public static int InterruptedPhases(JobDto job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return job.IsFinished ? job.Phases.Count(p => JobResume.CutShownDone(JobPhases.PhaseState(p, JobPhases.StepsOf(job, p.Index)), JobPhases.StepsOf(job, p.Index))) : 0;
+        if (!job.IsFinished)
+            return 0;
+        return job.Phases.Count == 0
+            ? job.CountedSteps().Count(CutShort)
+            : job.Phases.Count(p => JobPhases.StepsOf(job, p.Index) is var steps && JobPhases.PhaseState(p, steps) is var state
+                                    && (JobResume.CutShownDone(state, steps) || state == JobState.Cancelled && steps.Any(CutShort)));
+    }
+
+    /// <summary>Step cut while it was running (a wait, a manual action): it did start. The go-ahead of a step by hand is not one.</summary>
+    public static bool CutShort(JobStepDto step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        return step is { State: JobState.Cancelled, StartedAt: not null } && step.Manual is not { Gate: true };
+    }
+
+    /// <summary>Step skipped by a person: "Skip" on a VM or a disk, or on a manual action.</summary>
+    public static bool WasPassed(JobStepDto step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        return step is { State: JobState.Skipped } && (step.Passed || step.Manual is { Resolution: JobManualResolution.Skipped });
     }
 
     /// <summary>Steps skipped by a person ("Skip"): counted as "skipped", not "not started".</summary>
     public static int Passed(JobDto job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        return job.CountedSteps().Count(s => s.Passed && s.State is JobState.Skipped);
+        return job.CountedSteps().Count(WasPassed);
+    }
+
+    /// <summary>
+    ///     Job ended without a failure where no step succeeded and a person skipped at least one: "Skipped", never "Succeeded". Its state stays
+    ///     <see cref="JobState.Ok" />: a skipped step is not a failure for what follows (schedule, notification, resume).
+    /// </summary>
+    public static bool OnlyPassed(JobDto job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return job.State == JobState.Ok && job.Succeeded == 0 && Passed(job) > 0;
     }
 
     /// <summary>Same sentence for a line of the job list (never "3 / 3 · 1 failure" when the window says "1 failed · 2 not started").</summary>
@@ -320,7 +355,8 @@ public static class JobRules
 
     /// <summary>
     ///     Last finished pass of the same operation (same tool, datacenter and <b>target</b>) started before <paramref name="job" />;
-    ///     null if there is none. The target is <see cref="TargetKey" />; without it (job without a step), the title. <paramref name="history" />:
+    ///     null if there is none. The target is <see cref="TargetKey" />; without it (job without a step), the title. A schedule is also
+    ///     recognized by its name: another one may do the same thing on the same VMs. <paramref name="history" />:
     ///     the history, in any order.
     /// </summary>
     public static JobSummaryDto? PreviousRun(JobDto job, IEnumerable<JobSummaryDto> history)
@@ -330,6 +366,7 @@ public static class JobRules
         var key = TargetKey(job);
         return history
             .Where(h => h.Id != job.Id && h.IsFinished && h.StartedAt < job.StartedAt && h.Tool == job.Tool && h.DatacenterId == job.DatacenterId
+                        && (job.Tool != ToolIds.ActionPlanner || string.Equals(h.Title, job.Title, StringComparison.OrdinalIgnoreCase))
                         && (key is not null && h.TargetKey is not null
                             ? key == h.TargetKey
                             : key is null && h.TargetKey is null && string.Equals(h.Title, job.Title, StringComparison.OrdinalIgnoreCase)))
@@ -407,6 +444,7 @@ public static class JobRules
         var text = job.State switch
         {
             JobState.Waiting => Messages.Notif_Maintenance_Waiting,
+            JobState.Ok when OnlyPassed(job) => Messages.Notif_Maintenance_Passed,
             JobState.Ok => Messages.Notif_Maintenance_Ok,
             JobState.Warning => Messages.Notif_Maintenance_Warning,
             JobState.Error => Messages.Notif_Maintenance_Error,

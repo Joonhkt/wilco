@@ -1,0 +1,266 @@
+@inject IProxmoxApiClient _Api
+@inject GuestActionRunner _Runner
+@inject AccessState _Access
+@inherits PanelWindow
+
+@*
+    "Disks" window (Disks tile): everything that changes on the disks of a VM or container happens in it. Growing is typed in the list, with the
+    target and arming at the bottom; every other action unfolds under its line with its own target, one at a time (never a window from a window).
+*@
+@{
+    // The open action of a line, just under it.
+    RenderFragment<string> under = line => @<text>
+        @if (Panel is { } open && open.Line == line)
+        {
+            <CascadingValue @key="Unfolding" Name="@Hosted" Value="true" IsFixed="true">
+                @switch (open.Kind)
+                {
+                    case Add:
+                        <GuestAddDiskDialog Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Edit:
+                        <GuestEditDiskDialog Guest="Guest" Datacenter="Datacenter" Line="@line" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Detach:
+                        <GuestDetachDiskDialog Guest="Guest" Datacenter="Datacenter" Line="@line" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Attach:
+                        <GuestAttachDiskDialog Guest="Guest" Datacenter="Datacenter" Line="@line" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Cd:
+                        <GuestCdromDialog Guest="Guest" Datacenter="Datacenter" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Remove:
+                        <GuestVolumeRemoveDialog Guest="Guest" Datacenter="Datacenter" Line="@line" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Move:
+                        <GuestDisksMoveDialog Guest="Guest" Datacenter="Datacenter" Locked="Locked" SnapshotNames="SnapshotNames" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                    case Boot:
+                        <GuestBootOrderDialog Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold" OnAddCloudInit="@(() => Unfold(new WindowPanel(CloudInit)))"/>
+                        break;
+                    case CloudInit:
+                        <GuestCloudInitDriveDialog Guest="Guest" Datacenter="Datacenter" Locked="Locked" OnChanged="OnChanged" OnClosed="Fold"/>
+                        break;
+                }
+            </CascadingValue>
+        }
+    </text>;
+}
+<DetailDialog @ref="_Dialog" Title="@(T("Disques · {0}", Guest.Summary.Name))" TitleIcon="bi-device-hdd" CssClass="vm-dialog" OnClose="Fold" CloseLabel="@(Changes.Count > 0 ? T("Annuler") : T("Fermer"))">
+    <ChildContent>
+        <div class="vmcfg-list">
+            @foreach (var disk in GuestResourceLists.Disks(Guest.Disks))
+            {
+                <div class="vmcfg-row" @key="disk.Key">
+                    <i class="bi bi-device-hdd vmcfg-icon" aria-hidden="true"></i>
+                    <div class="vmcfg-name"><code>@disk.Key</code><small>@SizeLine(disk)</small></div>
+                    @if (Panel is null && CanGrow && Resizable(disk))
+                    {
+                        <label class="vmcfg-grow">
+                            <span>+</span>
+                            <input type="number" min="0" max="65536" class="form-control form-control-sm @(_Grow.ContainsKey(disk.Key) ? "changed" : "")" disabled="@Off"
+                                   @bind:get="@(_Typed.GetValueOrDefault(disk.Key, "0"))" @bind:set="v => SetGrow(disk.Key, v)" @bind:event="oninput" aria-label="@T("Agrandir {0} de (Go)", disk.Key)"/>
+                            <span>@T("Go")</span>
+                        </label>
+                    }
+                    <div class="vmcfg-acts">
+                        @if (CanConfigure && !IsContainer && DiskEditRules.IsEditable(disk))
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Modifier le disque {0}", disk.Key)" aria-expanded="@(IsOpen(Edit, disk.Key) ? "true" : "false")" @onclick="() => Toggle(Edit, disk.Key)"><i class="bi bi-sliders" aria-hidden="true"></i> @T("Options")</button>
+                        }
+                        @if (CanConfigure && !IsContainer && DiskEditRules.IsDetachable(disk))
+                        {
+                            <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Détacher le disque {0}", disk.Key)" aria-expanded="@(IsOpen(Detach, disk.Key) ? "true" : "false")" @onclick="() => Toggle(Detach, disk.Key)"><i class="bi bi-eject" aria-hidden="true"></i> @T("Détacher")</button>
+                        }
+                    </div>
+                </div>
+                @under(disk.Key)
+            }
+            @foreach (var cd in Cds)
+            {
+                <div class="vmcfg-row" @key="cd.Key">
+                    <i class="bi bi-disc vmcfg-icon" aria-hidden="true"></i>
+                    <div class="vmcfg-name"><code>@cd.Key</code><small>@T("CD") · @NewVmRules.IsoName($"{cd.Storage}:{cd.Volume}")</small></div>
+                    <div class="vmcfg-acts">
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Changer le CD du lecteur {0}", cd.Key)" aria-expanded="@(IsOpen(Cd, cd.Key) ? "true" : "false")" @onclick="() => Toggle(Cd, cd.Key)"><i class="bi bi-disc" aria-hidden="true"></i> @T("Changer")</button>
+                        <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Retirer cette ISO du lecteur {0}", cd.Key)" aria-expanded="@(IsOpen(Remove, cd.Key) ? "true" : "false")" @onclick="() => Toggle(Remove, cd.Key)"><i class="bi bi-eject" aria-hidden="true"></i> @T("Éjecter")</button>
+                    </div>
+                </div>
+                @under(cd.Key)
+            }
+            @if (CanConfigure && !Guest.Summary.IsTemplate)
+            {
+                @foreach (var old in GuestResourceLists.UnusedVolumes(Guest.Disks))
+                {
+                    <div class="vmcfg-row" @key="old.Key">
+                        <i class="bi bi-hdd vmcfg-icon off" aria-hidden="true"></i>
+                        <div class="vmcfg-name" title="@($"{old.Storage}:{old.Volume}")"><code>@old.Key</code><small>@SizeLine(old) · @T("inutilisé")</small></div>
+                        <div class="vmcfg-acts">
+                            @if (!IsContainer)
+                            {
+                                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Rattacher le volume inutilisé {0}", old.Key)" aria-expanded="@(IsOpen(Attach, old.Key) ? "true" : "false")" @onclick="() => Toggle(Attach, old.Key)"><i class="bi bi-hdd" aria-hidden="true"></i> @T("Rattacher")</button>
+                            }
+                            <button type="button" class="btn btn-sm act-red" disabled="@Off" aria-label="@T("Supprimer le volume inutilisé {0}", old.Key)" aria-expanded="@(IsOpen(Remove, old.Key) ? "true" : "false")" @onclick="() => Toggle(Remove, old.Key)"><i class="bi @CommandIcons.Delete" aria-hidden="true"></i> @T("Supprimer")</button>
+                        </div>
+                    </div>
+                    @under(old.Key)
+                }
+            }
+            @* A disk or a CD added, a move, the boot order: a new line at the end of the list. *@
+            @under("")
+        </div>
+        <div class="vmcfg-add">
+            @if (!IsContainer && Guest.Allows(Capabilities.VmDisks) && Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-expanded="@(IsOpen(Add) ? "true" : "false")" @onclick="() => Toggle(Add)"><i class="bi bi-device-hdd" aria-hidden="true"></i> @T("Ajouter un disque")</button>
+            }
+            @if (!IsContainer && Guest.Allows(Capabilities.VmConfig))
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-expanded="@(IsOpen(Cd) ? "true" : "false")" @onclick="() => Toggle(Cd)"><i class="bi bi-disc" aria-hidden="true"></i> @T("Insérer un CD")</button>
+            }
+            @if (GuestSheetRules.CanMoveDisks(Guest))
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Déplacer les disques")" aria-expanded="@(IsOpen(Move) ? "true" : "false")" @onclick="() => Toggle(Move)"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> @T("Déplacer")</button>
+            }
+            @if (CanConfigure && !IsContainer)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@Off" aria-label="@T("Ordre de démarrage")" aria-expanded="@(IsOpen(Boot) ? "true" : "false")" @onclick="() => Toggle(Boot)"><i class="bi bi-list-ol" aria-hidden="true"></i> @T("Démarrage")</button>
+            }
+        </div>
+        @if (Why is { } why)
+        {
+            <p class="text-muted small"><i class="bi bi-info-circle" aria-hidden="true"></i> @why</p>
+        }
+        @if (Panel is null && CanGrow)
+        {
+            @if (Invalid is { } refusal)
+            {
+                <p class="text-danger small" role="alert"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> @refusal</p>
+            }
+            else
+            {
+                <p class="text-muted small">@(Changes.Count > 0 ? string.Join(" · ", Changes) : T("Un disque s'agrandit à chaud, il ne se réduit pas."))</p>
+            }
+            <ApiErrorAlert Error="_Error"/>
+            <OperationTargetCard @ref="_TargetCard" Target="new OperationTarget(Datacenter, VmDetail.Scope(Guest.Summary), Passkey: VmDetail.Passkey(Guest.Summary, AuditActions.UpdateConfig))" ReadyChanged="@(ready => _Ready = ready)"/>
+        }
+    </ChildContent>
+    <Footer>
+        @if (Panel is null && CanGrow)
+        {
+            <ArmedSubmit Ready="_Ready" Busy="_Busy" Blocked="@(Off || Invalid is not null || Changes.Count == 0)" Title="@(Why ?? (Changes.Count == 0 ? T("Tapez d'abord de combien agrandir un disque") : null))" CssClass="vm-dialog-primary" OnClick="ApplyAsync"><i class="bi bi-check2-circle" aria-hidden="true"></i> @(_Grow.Count == 1 ? T("Agrandir {0}", _Grow.Keys.First()) : T("Agrandir les disques"))</ArmedSubmit>
+        }
+    </Footer>
+</DetailDialog>
+
+@code {
+    private OperationTargetCard? _TargetCard;
+    private ErrorDetail? _Error;
+    private bool _Ready;
+    private bool _Busy;
+
+    // Each opening takes a number: the end of a call sent from the previous one neither closes nor fills the window.
+    private readonly RequestSequence _Openings = new();
+
+    // Growth of each disk in whole GB, with the size shown when it was typed: the API refuses it if the disk changed since.
+    private readonly Dictionary<string, (int Gb, long? From)> _Grow = new(StringComparer.Ordinal);
+
+    // The typed text, never a number: a field written back while "1.5" is being typed loses its "1.".
+    private readonly Dictionary<string, string> _Typed = new(StringComparer.Ordinal);
+
+    /// <summary>Snapshots of the VM, for "Move"; null: not read.</summary>
+    [Parameter]
+    public IReadOnlyList<string>? SnapshotNames { get; set; }
+
+    // The actions: also the buttons of the Disks tile, which open this window on one of them.
+    public const string Add = "add";
+    public const string Edit = "edit";
+    public const string Detach = "detach";
+    public const string Attach = "attach";
+    public const string Cd = "cd";
+    public const string Remove = "remove";
+    public const string Move = "move";
+    public const string Boot = "boot";
+    private const string CloudInit = "cloud-init";
+
+    protected override bool HasLine(string line) => Guest.Disks.Any(d => d.Key == line);
+
+    private bool IsContainer => Guest.Summary.Type == GuestType.Lxc;
+    private bool CanConfigure => Guest.Allows(Capabilities.VmConfig) && !Guest.Summary.IsTemplate;
+    private bool CanGrow => CanConfigure && Guest.Disks.Any(Resizable);
+    private bool Off => _Access.IsViewingAs || Why is not null || _Busy;
+
+    /// <summary>CDs in their drives: those of a template too can be ejected.</summary>
+    private IReadOnlyList<GuestDisk> Cds => !IsContainer && Guest.Allows(Capabilities.VmConfig) ? IsoRules.Loaded(Guest.Disks) : [];
+
+    private static bool Resizable(GuestDisk d) => d is { Storage: not null, IsCdrom: false, IsCloudInit: false, IsUnused: false, IsEfiOrTpm: false };
+
+    private static string SizeLine(GuestDisk disk) =>
+        string.Join(" · ", new[] { disk.Storage, disk.SizeBytes is { } size ? DisplayFormat.Bytes(size) : disk.Size, disk.BackupOff ? T("hors sauvegarde") : null }.Where(p => !string.IsNullOrEmpty(p)));
+
+    /// <summary>Growth typed for a disk, in whole GB: anything else (1.5) is out of bounds, and refused with the message of the size.</summary>
+    private void SetGrow(string key, string? value)
+    {
+        _Typed[key] = value ?? "";
+        var gb = string.IsNullOrWhiteSpace(value) ? 0 : int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var typed) ? typed : -1;
+        if (gb == 0)
+            _Grow.Remove(key);
+        else
+            _Grow[key] = (gb, Guest.Disks.FirstOrDefault(d => d.Key == key)?.SizeBytes);
+    }
+
+    private GuestConfigUpdateRequest BuildRequest() => new()
+    {
+        ShownConfig = Guest.ConfigVersion,
+        DiskResizes = _Grow.Select(g => new DiskResize { Disk = g.Key, AddGb = g.Value.Gb, FromBytes = g.Value.From }).ToList()
+    };
+
+    /// <summary>First typed number out of bounds: the shared validator's message, as soon as typed.</summary>
+    private string? Invalid => ProxmoxValidator.GuestConfig(BuildRequest());
+
+    /// <summary>Readable changes: "scsi0 +8 GB".</summary>
+    private List<string> Changes => _Grow.Where(g => g.Value.Gb > 0).Select(g => T("{0} +{1} Go", g.Key, g.Value.Gb)).ToList();
+
+    public override async Task OpenAsync(WindowPanel? panel)
+    {
+        _Openings.Next();
+        _Busy = false;
+        _Error = null;
+        _Grow.Clear();
+        _Typed.Clear();
+        await base.OpenAsync(panel);
+        if (_TargetCard is not null)
+            await _TargetCard.ResetAsync();
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_Busy)
+            return;
+
+        var g = Guest.Summary;
+        var request = BuildRequest();
+        _Busy = true;
+        var opening = _Openings.Current;
+        _Error = null;
+        // Stopped VM: nothing pending, everything is taken into account, it will start with it; the toast says so.
+        var result = g.IsRunning
+            ? await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("Disques — {0}", g.Name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error)
+            : await _Runner.RunInFormAsync(() => _Api.UpdateConfigAsync(Datacenter.Id, g.VmId, request), T("Disques — {0}", g.Name),
+                string.Format(CultureInfo.CurrentCulture, Messages.Ui_Config_StoppedDone, g.Name), error => _Error = _Openings.IsCurrent(opening) ? error : _Error);
+        if (_Openings.IsCurrent(opening))
+            _Busy = false;
+        if (result is not null && _Openings.IsCurrent(opening))
+        {
+            // The window stays: its lines show the new sizes.
+            _Grow.Clear();
+            _Typed.Clear();
+            if (_TargetCard is not null)
+                await _TargetCard.ResetAsync();
+        }
+
+        // Refused because a disk changed meanwhile: the page is read again too, the next try starts from it.
+        await OnChanged.InvokeAsync();
+    }
+}

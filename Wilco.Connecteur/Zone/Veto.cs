@@ -1,3 +1,4 @@
+using Entities.Models;
 using Entities.Services;
 using Entities.Settings;
 using Microsoft.Extensions.Logging;
@@ -33,15 +34,17 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
         return verification;
     }
 
-    /// <summary>Veto of a write to Proxmox: null if it may go out, otherwise the refusal.</summary>
-    public async Task<RefusArmement?> EcritureAsync(Ordre ordre, ProxmoxWrite ecriture, CancellationToken ct)
+    /// <summary>Veto of a write to Proxmox: null if it may go out, otherwise the refusal. <paramref name="protection" />: of its datacenter.</summary>
+    public async Task<RefusArmement?> EcritureAsync(Ordre ordre, ProxmoxWrite ecriture, CancellationToken ct,
+        DatacenterProtection protection = DatacenterProtection.Production)
     {
         if (!ProxmoxPaths.IsSafePath(ecriture.Path))
             return new RefusArmement(CodesVeto.CheminRefuse, ordre.Datacenter ?? "");
         // Execution, file write and monitor only through a catalog action, never as a generic write.
-        if (CatalogueVm.ReserveAuCatalogue(ecriture.Path))
+        // Access to the host itself: refused even armed.
+        if (CatalogueVm.ReserveAuCatalogue(ecriture.Path) || AccesHote.Vise(ecriture))
             return Journaliser(ordre, new RefusArmement(CodesVeto.HorsCatalogue, ordre.Datacenter ?? ""));
-        if (Dispense(ecriture) is { } dispense)
+        if (Dispense(ecriture, protection) is { } dispense)
         {
             logger.LogDebug("Écriture {Method} {Path} sur {Datacenter} dispensée d'armement ({Exemption})", ecriture.Method, ecriture.Path,
                 ordre.Datacenter, dispense);
@@ -49,6 +52,20 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
         }
 
         return Journaliser(ordre, await armement.VerifierAsync(ordre, ecriture, ct));
+    }
+
+    /// <summary>
+    ///     Veto of a stream. Screen, terminal, backup file of a production under "Production arming by passkey": the signed scope covers it, and
+    ///     <c>Fin</c> is its end; otherwise, as for the shell of a node, nothing is asked here: the ticket comes from a write already judged.
+    /// </summary>
+    public async Task<(RefusArmement? Refus, DateTimeOffset? Fin)> FluxAsync(Ordre ordre, NatureFlux nature, DatacenterProtection protection, CancellationToken ct)
+    {
+        if (nature == NatureFlux.Shell || !OuvertureSigneeExigee(protection))
+            return (null, null);
+        var refus = await armement.VerifierAsync(ordre, null, ct);
+        // Without an end, the signature ran out in between.
+        var fin = refus is null ? armement.FinDe(ordre) : null;
+        return fin is null ? (Journaliser(ordre, refus ?? new RefusArmement(CodesVeto.NonArme, ordre.Datacenter ?? "")), null) : (null, fin);
     }
 
     /// <summary>
@@ -60,6 +77,8 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
     {
         if (!ProxmoxPaths.IsSafePath(ecriture.Path))
             return new RefusArmement(CodesVeto.CheminRefuse, ordre.Datacenter ?? "");
+        if (AccesHote.Vise(ecriture))
+            return Journaliser(ordre, new RefusArmement(CodesVeto.HorsCatalogue, ordre.Datacenter ?? ""));
         if (PortailZone.EstPortail(ordre.Emetteur))
             return ordre.Corps is Geste geste && PortailZone.Permis(geste, settings.GetText(PortailSettings.AllowedGestures))
                 ? null
@@ -70,9 +89,9 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
     /// <summary>
     ///     Veto of a command of the maintenance SSH key (or, without a command, of a board action): a catalog reading
     ///     (<see cref="NodeSshRules.Modifies" /> false) goes out without arming; exempted if the whitelist covers it (backup of a host);
-    ///     arming otherwise.
+    ///     arming otherwise. <paramref name="nettoyage" />: request of the command that cleans a template (<see cref="CatalogueVm.Nettoyage" />).
     /// </summary>
-    public async Task<RefusArmement?> CommandeAsync(Ordre ordre, NodeSshCommand? commande, CancellationToken ct)
+    public async Task<RefusArmement?> CommandeAsync(Ordre ordre, NodeSshCommand? commande, CancellationToken ct, ProxmoxWrite? nettoyage = null)
     {
         // Free-form command inside a VM ("guest-run"): under "Production arming by passkey", signed by passkey, exact command in the
         // scope, on every datacenter; setting disabled, the classic arming (the exact command is in the signed order and in the audit).
@@ -82,6 +101,9 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
         {
             if (CatalogueVm.CommandeLibre(argument) is not { } libre)
                 return Journaliser(ordre, new RefusArmement(CodesVeto.HorsCatalogue, ordre.Datacenter ?? ""));
+            // Always the same text: under a signature, it needs the one of its template, whose VM is judged.
+            if (nettoyage is not null && CommandeSigneeExigee())
+                return Journaliser(ordre, await armement.VerifierAsync(ordre, nettoyage, ct));
             // The signed scope (exact command) is enough: stronger than arming, it carries no API path.
             if (!CatalogueVm.EstLectureErreurs(libre) && !CatalogueVm.EstCommandeRam(libre) && CommandeSigneeExigee())
                 return Journaliser(ordre, await armement.CommandeLibreAsync(ordre, CatalogueVm.EmpreinteCommande(libre), GuestCommandRules.GuestOf(argument), ct));
@@ -112,13 +134,22 @@ public sealed class Veto(VerificateurOrdres verificateur, IArmementZone armement
     internal bool CommandeSigneeExigee() => settings.GetBoolean(ZoneSettings.ProductionPasskey);
 
     /// <summary>
-    ///     Exemption of a write (<see cref="ArmingExemptions" />). The console of a VM (vncproxy, terminal of a guest) loses it
-    ///     when "Console in production: daily passkey" is enabled: it then goes through the scope, which production requires.
+    ///     True if a screen, a terminal or a backup file must be signed by passkey: production, "Production arming by passkey" on, and
+    ///     "Consoles and files in production: passkey" not turned off.
     /// </summary>
-    internal string? Dispense(ProxmoxWrite ecriture)
+    private bool OuvertureSigneeExigee(DatacenterProtection protection) =>
+        protection != DatacenterProtection.Test && settings.GetBoolean(ZoneSettings.ProductionPasskey) && settings.GetBoolean(ZoneSettings.ConsolePasskey);
+
+    /// <summary>
+    ///     Exemption of a write (<see cref="ArmingExemptions" />). The console of a VM (vncproxy, terminal of a guest) loses it when it must be
+    ///     signed. Never a streamed body: the form judged would not be what goes out.
+    /// </summary>
+    private string? Dispense(ProxmoxWrite ecriture, DatacenterProtection protection)
     {
+        if (ecriture.StreamedBody)
+            return null;
         var dispense = ArmingExemptions.Match(ecriture.Method, ecriture.Path, ecriture.Form);
-        return dispense is ArmingExemptions.Console or ArmingExemptions.GuestTerminal && settings.GetBoolean(ZoneSettings.ConsoleDailyPasskey)
+        return dispense is ArmingExemptions.Console or ArmingExemptions.GuestTerminal && OuvertureSigneeExigee(protection)
             ? null
             : dispense;
     }
@@ -171,6 +202,8 @@ public static class LecturesAutorisees
     private static bool AccesPermis(List<string> segments, string requete) =>
         segments.Count >= 2 && _Access.TryGetValue(segments[1], out var parametres)
                             && (segments[1] != "acl" || segments.Count == 2)
+                            // ";" also separates parameters for Proxmox: a second one would hide in the value of the first.
+                            && !requete.Contains(';', StringComparison.Ordinal)
                             && requete.Split('&', StringSplitOptions.RemoveEmptyEntries)
                                 .All(champ => parametres.Contains(Uri.UnescapeDataString(champ.Split('=', 2)[0]), StringComparer.Ordinal));
 }

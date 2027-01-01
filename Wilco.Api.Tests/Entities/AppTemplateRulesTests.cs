@@ -54,6 +54,10 @@ public sealed class AppTemplateRulesTests
     }
 
     [Test]
+    public void Problems_WhenTheUrlCarriesAnAccount_ShouldRefuseIt() =>
+        Assert.That(AppTemplateRules.Problems(Request("tar xzf {{fichier}}", AppSourceKind.Url, url: "https://user:secret@example.org/app.tgz"), false, false), Is.Not.Empty);
+
+    [Test]
     public void Problems_WhenUrlIsHttp_ShouldNeedTheSettingAndTheSha()
     {
         var sha = new string('a', 64);
@@ -645,6 +649,46 @@ public sealed class AppTemplateRulesTests
     [TestCase(null, null)]
     public void DownloadFailure_WhenTheToolExitsWithAKnownCode_ShouldExplainThatCodeOnly(int? exitCode, string? key) =>
         Assert.That(AppTemplateRules.DownloadFailure(exitCode), Is.EqualTo(key is null ? null : typeof(Messages).GetProperty(key)!.GetValue(null)));
+
+    /// <summary>An address that holds a secret: given to curl or wget on their standard input, never among their arguments.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DownloadScriptOfSecret_WhenRun_ShouldGiveTheAddressOnTheStandardInputOnly(bool curl)
+    {
+        if (!File.Exists("/bin/sh"))
+            Assert.Ignore("/bin/sh absent");
+        const string url = "https://example.org/a?t=S3cret";
+        var script = AppTemplateRules.DownloadScriptOfSecret("ab12", url, "a", null, false);
+        var fake = $"command() {{ return {(curl ? 0 : 1)}; }}; curl() {{ echo \"args $*\"; cat; }}; wget() {{ echo \"args $*\"; cat; }}; cd() {{ :; }}; " + script;
+        using var process = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", fake]) { RedirectStandardOutput = true })!;
+        var lines = process.StandardOutput.ReadToEnd().TrimEnd().Split('\n');
+        process.WaitForExit();
+        Assert.Multiple(() =>
+        {
+            Assert.That(process.ExitCode, Is.Zero);
+            Assert.That(lines[0], Does.StartWith("args ").And.Not.Contain("S3cret"));
+            Assert.That(lines[1], Is.EqualTo(curl ? $"url = \"{url}\"" : url));
+        });
+    }
+
+    [Test]
+    public void UrlHasSecret_WhenRendered_ShouldTellOnlyAnAddressBuiltWithASecret()
+    {
+        var values = new Dictionary<string, string> { ["jeton"] = "abc", ["version"] = "1" };
+        Assert.Multiple(() =>
+        {
+            Assert.That(AppTemplateRules.UrlHasSecret("https://e.org/a?t={{jeton}}", values, ["jeton"]), Is.True);
+            Assert.That(AppTemplateRules.UrlHasSecret("https://e.org/a-{{version}}", values, ["jeton"]), Is.False);
+        });
+    }
+
+    [TestCase("https://e.org/a", "./i.sh", AppSourceKind.Url, true)]
+    [TestCase("https://autre.org/a", "./i.sh", AppSourceKind.Url, false)]
+    [TestCase("https://e.org/a", "./autre.sh", AppSourceKind.Url, false)]
+    [TestCase("https://e.org/a", "./i.sh", AppSourceKind.Command, false)]
+    public void KeepsSecrets_WhenTheSourceOrACommandChanged_ShouldForgetThem(string url, string install, AppSourceKind source, bool kept) =>
+        Assert.That(AppTemplateRules.KeepsSecrets(AppSourceKind.Url, "https://e.org/a", null, "./i.sh",
+            new AppTemplateSaveRequest { Name = "x", Source = source, Url = url, InstallCommand = install }), Is.EqualTo(kept));
 
     [Test]
     public void DownloadScript_WhenWgetFails_ShouldShiftItsExitCode()

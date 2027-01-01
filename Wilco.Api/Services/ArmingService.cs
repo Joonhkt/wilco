@@ -27,6 +27,18 @@ public interface IArmingService
     /// <summary>Arms the person on this datacenter for the configured duration (the code, if required, is verified beforehand by the caller).</summary>
     ArmingStatusDto Arm(string userId, DatacenterRecord datacenter);
 
+    /// <summary>
+    ///     Arms the person for the gestures of the lab only (<see cref="EnterLabo" />), for the configured duration: whoever uses the lab does not
+    ///     arm the other machines of its datacenter.
+    /// </summary>
+    ArmingStatusDto ArmLabo(string userId, DatacenterRecord datacenter);
+
+    /// <summary>State shown in the lab: arming of the lab, or that of the whole datacenter.</summary>
+    ArmingStatusDto LaboStatus(string userId, DatacenterRecord datacenter);
+
+    /// <summary>The writes that follow, in this execution flow, are gestures of the lab: its arming covers them. Dispose restores the previous flow.</summary>
+    IDisposable EnterLabo();
+
     /// <summary>Disarms the person: personal arming, holds of their jobs, tool approvals and signed scopes on this datacenter.</summary>
     ArmingStatusDto Disarm(string userId, DatacenterRecord datacenter);
 
@@ -36,12 +48,18 @@ public interface IArmingService
     /// <summary>
     ///     The job keeps the person's arming for its own writes only (<see cref="EnterJob" />), up to the maximum duration of a job,
     ///     if the person is armed now, or under a tool approval, or if a parent job of the flow already holds it (its end is taken over).
-    ///     Nothing otherwise. A disarm, a <see cref="Forget" /> or <see cref="ReleaseJob" /> removes it.
+    ///     Nothing otherwise. A disarm (except under a schedule's own arming), a <see cref="Forget" /> or <see cref="ReleaseJob" /> removes it.
     /// </summary>
     void HoldForJob(string jobId, string userId, DatacenterRecord datacenter);
 
-    /// <summary>Scheduled job: the person armed it when scheduling; hold up to the maximum duration of a job, without a current arming.</summary>
+    /// <summary>
+    ///     Run of a schedule, which has an arming of its own, given when it was saved: held up to the maximum duration of a job. It never arms the person,
+    ///     and their disarm leaves it.
+    /// </summary>
     void HoldForScheduledJob(string jobId, string userId, DatacenterRecord datacenter);
+
+    /// <summary>The current flow is the run of a schedule under its own arming (<see cref="HoldForScheduledJob" />), a job it started included.</summary>
+    bool IsScheduledRun => false;
 
     /// <summary>Job resumed by its person after an API restart: hold set again until <paramref name="until" /> if that is in the future.</summary>
     void HoldForResumedJob(string jobId, string userId, DatacenterRecord datacenter, DateTimeOffset until);
@@ -103,9 +121,11 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
     private static readonly TimeSpan _RetiredKept = TimeSpan.FromHours(1);
 
     private readonly AsyncLocal<ImmutableList<ToolGrant>?> _FlowGrants = new();
+    private readonly AsyncLocal<bool> _FlowLabo = new();
     private readonly Lock _Gate = new();
     private readonly Dictionary<Who, DateTimeOffset> _Personal = [];
-    private readonly Dictionary<(string JobId, Who Who), DateTimeOffset> _Holds = [];
+    private readonly Dictionary<Who, DateTimeOffset> _Labo = [];
+    private readonly Dictionary<(string JobId, Who Who), JobHold> _Holds = [];
     private readonly Dictionary<Who, PendingCode> _Codes = [];
     private readonly Dictionary<(Who Who, string Id), (Retired Why, DateTimeOffset At)> _Retired = [];
     private readonly HashSet<ToolGrant> _LiveGrants = [];
@@ -138,21 +158,33 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
     {
         var grants = _FlowGrants.Value;
         var frame = _Flow.Value;
+        var labo = _FlowLabo.Value;
         lock (_Gate)
-            return OriginLocked(who, now, grants, frame);
+            return OriginLocked(who, now, grants, frame, labo);
     }
 
     // Called under _Gate.
-    private Source OriginLocked(Who who, DateTimeOffset now, ImmutableList<ToolGrant>? grants, JobFrame? frame)
+    private Source OriginLocked(Who who, DateTimeOffset now, ImmutableList<ToolGrant>? grants, JobFrame? frame, bool labo)
     {
         if (_Personal.TryGetValue(who, out var until) && now < until)
+            return Source.Person;
+        if (labo && _Labo.TryGetValue(who, out var laboUntil) && now < laboUntil)
             return Source.Person;
         if (grants is not null && grants.Any(g => g.Covers(who, now)))
             return Source.ToolGrant;
         return frame is not null && HoldEnd(frame.JobId, who, now) is not null ? Source.Job : Source.None;
     }
 
-    public ArmingStatusDto Status(string userId, DatacenterRecord datacenter)
+    public ArmingStatusDto Status(string userId, DatacenterRecord datacenter) => Status(userId, datacenter, _Personal);
+
+    public ArmingStatusDto LaboStatus(string userId, DatacenterRecord datacenter)
+    {
+        var whole = Status(userId, datacenter);
+        var own = Status(userId, datacenter, _Labo);
+        return whole.IsArmed && (!own.IsArmed || whole.ArmedUntil >= own.ArmedUntil) ? whole : own;
+    }
+
+    private ArmingStatusDto Status(string userId, DatacenterRecord datacenter, Dictionary<Who, DateTimeOffset> armed)
     {
         if (Open(datacenter))
             return new ArmingStatusDto { IsArmed = true, ArmedByDefault = true };
@@ -162,12 +194,12 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
         DateTimeOffset? until = null;
         lock (_Gate)
         {
-            if (_Personal.TryGetValue(who, out var end))
+            if (armed.TryGetValue(who, out var end))
             {
                 if (now < end)
                     until = end;
                 else
-                    _Personal.Remove(who);
+                    armed.Remove(who);
             }
         }
 
@@ -176,14 +208,25 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
 
     // ------------------------------------------------------------------ Armement personnel
 
-    public ArmingStatusDto Arm(string userId, DatacenterRecord datacenter)
+    public ArmingStatusDto Arm(string userId, DatacenterRecord datacenter) => Arm(userId, datacenter, _Personal);
+
+    public ArmingStatusDto ArmLabo(string userId, DatacenterRecord datacenter) => Arm(userId, datacenter, _Labo);
+
+    public IDisposable EnterLabo()
+    {
+        var before = _FlowLabo.Value;
+        _FlowLabo.Value = true;
+        return new OnDispose(() => _FlowLabo.Value = before);
+    }
+
+    private ArmingStatusDto Arm(string userId, DatacenterRecord datacenter, Dictionary<Who, DateTimeOffset> armed)
     {
         if (Open(datacenter))
             return Status(userId, datacenter);
 
         var until = time.GetUtcNow() + PersonalSpan;
         lock (_Gate)
-            _Personal[new Who(userId, datacenter.Id)] = until;
+            armed[new Who(userId, datacenter.Id)] = until;
         return new ArmingStatusDto { IsArmed = true, ArmedUntil = until, Passkey = PasskeyMode(datacenter) };
     }
 
@@ -193,8 +236,10 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
         lock (_Gate)
         {
             _Personal.Remove(who);
-            foreach (var key in _Holds.Keys.Where(k => k.Who == who).ToList())
-                _Holds.Remove(key);
+            _Labo.Remove(who);
+            foreach (var (key, hold) in _Holds.Where(h => h.Key.Who == who).ToList())
+                if (!hold.IsScheduled)
+                    _Holds.Remove(key);
             RevokeGrants(g => g.Who == who);
         }
 
@@ -219,7 +264,10 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
     public void DropPersonal(string userId, DatacenterRecord datacenter)
     {
         lock (_Gate)
+        {
             _Personal.Remove(new Who(userId, datacenter.Id));
+            _Labo.Remove(new Who(userId, datacenter.Id));
+        }
     }
 
     public void Forget(string datacenterId)
@@ -228,6 +276,8 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
         {
             foreach (var who in _Personal.Keys.Where(w => w.DatacenterId == datacenterId).ToList())
                 _Personal.Remove(who);
+            foreach (var who in _Labo.Keys.Where(w => w.DatacenterId == datacenterId).ToList())
+                _Labo.Remove(who);
             foreach (var key in _Holds.Keys.Where(k => k.Who.DatacenterId == datacenterId).ToList())
                 _Holds.Remove(key);
             foreach (var who in _Codes.Keys.Where(w => w.DatacenterId == datacenterId).ToList())
@@ -255,30 +305,49 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
         var who = new Who(userId, datacenter.Id);
         var grants = _FlowGrants.Value;
         var frame = _Flow.Value;
+        var labo = _FlowLabo.Value;
         lock (_Gate)
         {
             // Hold already set for this job (expired or not): its end is still counted from its launch.
             if (_Holds.ContainsKey((jobId, who)))
                 return;
             // Origin read under the same lock as the write: a disarm cannot slip in between the two.
-            var source = OriginLocked(who, now, grants, frame);
+            var source = OriginLocked(who, now, grants, frame, labo);
             DateTimeOffset? end = source is Source.Person or Source.ToolGrant ? fullTerm : null;
+            var isScheduled = false;
             for (var parent = frame; parent is not null; parent = parent.Parent)
-                if (parent.JobId != jobId && HoldEnd(parent.JobId, who, now) is { } inherited && (end is null || inherited > end))
-                    end = inherited;
+                if (parent.JobId != jobId && HoldOf(parent.JobId, who, now) is { } inherited)
+                {
+                    isScheduled |= inherited.IsScheduled;
+                    if (end is null || inherited.Until > end)
+                        end = inherited.Until;
+                }
+
             if (end is { } until)
-                Hold(jobId, who, until);
+                Hold(jobId, who, until, isScheduled);
         }
     }
 
     public void HoldForScheduledJob(string jobId, string userId, DatacenterRecord datacenter)
     {
-        if (Open(datacenter))
-            return;
-
+        // On a test datacenter too: the run is known as one of a schedule.
         var until = time.GetUtcNow() + JobSpan;
         lock (_Gate)
-            Hold(jobId, new Who(userId, datacenter.Id), until);
+            Hold(jobId, new Who(userId, datacenter.Id), until, true);
+    }
+
+    public bool IsScheduledRun
+    {
+        get
+        {
+            var now = time.GetUtcNow();
+            var frame = _Flow.Value;
+            lock (_Gate)
+                for (var job = frame; job is not null; job = job.Parent)
+                    if (_Holds.Any(h => h.Key.JobId == job.JobId && h.Value.IsScheduled && now < h.Value.Until))
+                        return true;
+            return false;
+        }
     }
 
     public void HoldForResumedJob(string jobId, string userId, DatacenterRecord datacenter, DateTimeOffset until)
@@ -287,7 +356,7 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
             return;
 
         lock (_Gate)
-            Hold(jobId, new Who(userId, datacenter.Id), until);
+            Hold(jobId, new Who(userId, datacenter.Id), until, false);
     }
 
     public DateTimeOffset? JobArmedUntil(string jobId, string userId, DatacenterRecord datacenter)
@@ -320,14 +389,23 @@ internal sealed class ArmingService(TimeProvider time, ISettingsService settings
     }
 
     // Called under _Gate.
-    private DateTimeOffset? HoldEnd(string jobId, Who who, DateTimeOffset now) =>
-        _Holds.TryGetValue((jobId, who), out var until) && now < until ? until : null;
+    private JobHold? HoldOf(string jobId, Who who, DateTimeOffset now) => _Holds.TryGetValue((jobId, who), out var hold) && now < hold.Until ? hold : null;
 
-    private void Hold(string jobId, Who who, DateTimeOffset until)
+    // Called under _Gate.
+    private DateTimeOffset? HoldEnd(string jobId, Who who, DateTimeOffset now) => HoldOf(jobId, who, now)?.Until;
+
+    private void Hold(string jobId, Who who, DateTimeOffset until, bool isScheduled)
     {
-        if (!_Holds.TryGetValue((jobId, who), out var current) || current < until)
-            _Holds[(jobId, who)] = until;
+        // The runs of schedules are never released one by one: the ended ones go here.
+        var now = time.GetUtcNow();
+        foreach (var ended in _Holds.Where(h => h.Value.Until <= now).Select(h => h.Key).ToList())
+            _Holds.Remove(ended);
+        if (!_Holds.TryGetValue((jobId, who), out var current) || current.Until < until)
+            _Holds[(jobId, who)] = new JobHold(until, isScheduled || current?.IsScheduled == true);
     }
+
+    /// <summary>Arming kept by a job; <c>IsScheduled</c>: that of a schedule, not of the person.</summary>
+    private sealed record JobHold(DateTimeOffset Until, bool IsScheduled);
 
     // ------------------------------------------------------------------ Accords d'outil
 

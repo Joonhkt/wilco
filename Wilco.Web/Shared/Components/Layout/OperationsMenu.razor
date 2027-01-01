@@ -246,6 +246,7 @@
         { IsActive: true } => @<RunningIcon AdditionalClass="text-primary" />,
         { Job: { } job } => job.State switch
         {
+            JobState.Ok when JobRules.OnlyPassed(job) => @<i class="bi bi-skip-forward-fill text-muted"></i>,
             JobState.Ok => @<i class="bi bi-check-circle-fill text-success"></i>,
             JobState.Error => @<i class="bi bi-x-circle-fill text-danger"></i>,
             _ => @<i class="bi bi-exclamation-triangle-fill text-warning"></i>

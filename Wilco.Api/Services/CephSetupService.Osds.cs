@@ -100,11 +100,15 @@ internal sealed partial class CephSetupService
         // Before any action: healthy Ceph, flags, room, disk found, neither shared between several OSDs nor with a separate DB/WAL.
         var target = await FindOsdAsync(datacenterId, osdId, ct);
         await EnsureConsistentAsync(target.Datacenter, CephGesture.Osd, request.IgnoreConsistency, user, F(Messages.CephOsd_Title_Recreate, target.Osd.Name, target.Node), ct);
-        var (info, device) = await ReadOsdAsync(target, ct);
+        var (info, device, disk) = await ReadOsdAsync(target, ct);
         if (info.RecreateReasons.Count > 0)
             throw await RefuseAsync(target.Datacenter, user, F(Messages.CephOsd_Title_Recreate, target.Osd.Name, target.Node),
                 ApiException.InvalidState(F(Messages.CephOsd_RecreateRefused, string.Join(Words.Semicolon, info.RecreateReasons))));
-        return await OsdJobAsync(target, CephSetupRules.RecreateCommands, device, user, ct);
+        // Hours of draining lie ahead: without the identity of the disk now, nothing would prove it is still the same one at the deletion.
+        if (disk is null)
+            throw await RefuseAsync(target.Datacenter, user, F(Messages.CephOsd_Title_Recreate, target.Osd.Name, target.Node),
+                ApiException.InvalidState(F(Messages.CephOsd_DiskChanged, device, target.Node)));
+        return await OsdJobAsync(target, CephSetupRules.RecreateCommands, device, user, ct, disk: disk);
     }
 
     public async Task<JobDto> RemoveOsdAsync(string datacenterId, int osdId, CephOsdRemoveRequest request, AppUser user, CancellationToken ct)
@@ -118,7 +122,7 @@ internal sealed partial class CephSetupService
         if (!ConfirmNameRules.Matches(request.Confirm, name))
             throw await RefuseAsync(target.Datacenter, user, title, ApiException.Validation(F(Messages.CephOsd_RemoveConfirm, name)));
         await EnsureConsistentAsync(target.Datacenter, CephGesture.Osd, request.IgnoreConsistency, user, title, ct);
-        var (info, _) = await ReadOsdAsync(target, ct);
+        var (info, _, _) = await ReadOsdAsync(target, ct);
         if (info.RemoveReasons.Count > 0)
             throw await RefuseAsync(target.Datacenter, user, title,
                 ApiException.InvalidState(F(Messages.CephOsd_RemoveRefused, string.Join(Words.Semicolon, info.RemoveReasons))));
@@ -176,10 +180,10 @@ internal sealed partial class CephSetupService
     }
 
     /// <summary>
-    ///     Disk of the OSD (the one "Recreate" will use), Ceph health and reasons to refuse each action (all of them), read before any
-    ///     action.
+    ///     Disk of the OSD (the one "Recreate" will use, with its identity), Ceph health and reasons to refuse each action (all of them), read
+    ///     before any action.
     /// </summary>
-    private async Task<(CephOsdActionInfoDto Info, string? Device)> ReadOsdAsync(OsdTarget target, CancellationToken ct)
+    private async Task<(CephOsdActionInfoDto Info, string? Device, DiskIdentity? Disk)> ReadOsdAsync(OsdTarget target, CancellationToken ct)
     {
         var reader = clients.CreateReader(target.Datacenter);
         var osdId = target.Osd.Id;
@@ -214,7 +218,58 @@ internal sealed partial class CephSetupService
             OutReasons = OutReasons(target, nearfull), InReasons = CephSetupRules.InReasons(target.Osd.In),
             RunningJobId = running?.Id, RunningJobTitle = running?.Title, OsdBySsh = (await OsdBySshAsync(target.Datacenter, ct))(target.Node)
         };
-        return (info, device);
+        return (info, device, disk is null ? null : IdentityOf(disk));
+    }
+
+    private static DiskIdentity IdentityOf(PveDisk disk) => DiskIdentity.Of(disk.Serial, disk.Wwn, disk.Model, disk.Size);
+
+    /// <summary>Identity of the disks of a node now, by "/dev" name; unreadable: none (what follows is then refused).</summary>
+    private async Task<IReadOnlyDictionary<string, DiskIdentity>> DiskIdentitiesAsync(DatacenterRecord datacenter, string node, CancellationToken ct)
+    {
+        try
+        {
+            return (await clients.CreateReader(datacenter).GetAsync<List<PveDisk>>($"nodes/{node}/disks/list", ct: ct))
+                .DistinctBy(d => d.DevPath, StringComparer.Ordinal).ToDictionary(d => d.DevPath, IdentityOf, StringComparer.Ordinal);
+        }
+        catch (ApiException ex)
+        {
+            _Logger.LogWarning("Disques de {Node} illisibles avant une écriture : {Message}", node, ex.Message);
+            return new Dictionary<string, DiskIdentity>(StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>
+    ///     Right before what erases a disk: the one chosen at launch still carries this "/dev" name (names move after a restart or a disk
+    ///     change). Another one, missing or unreadable: refused, nothing is erased.
+    /// </summary>
+    private async Task EnsureSameDisksAsync(DatacenterRecord datacenter, string node, IReadOnlyDictionary<string, DiskIdentity?> chosen, CancellationToken ct)
+    {
+        var now = await DiskIdentitiesAsync(datacenter, node, ct);
+        foreach (var (device, disk) in chosen)
+            if (disk is null || now.GetValueOrDefault(device) != disk)
+                throw ApiException.InvalidState(F(Messages.CephOsd_DiskChanged, device, node));
+    }
+
+    /// <summary>
+    ///     The answer of "safe to destroy" may be hours old at the deletion (other OSD down, step retried): asked again; no, or unreadable: refused.
+    /// </summary>
+    private async Task EnsureStillSafeAsync(OsdStepArgs step, CancellationToken ct)
+    {
+        string status;
+        try
+        {
+            var (safe, text) = Safety(await clients.CreateReader(step.Datacenter).GetAsync<JsonElement>($"nodes/{step.Node}/ceph/cmd-safety",
+                new Dictionary<string, string?> { ["service"] = "osd", ["id"] = step.Id, ["action"] = "destroy" }, ct));
+            if (safe == true)
+                return;
+            status = text;
+        }
+        catch (ApiException ex)
+        {
+            status = ex.Message;
+        }
+
+        throw ApiException.InvalidState(F(Messages.CephOsd_NoLongerSafe, step.Name, status));
     }
 
     /// <summary>
@@ -304,13 +359,13 @@ internal sealed partial class CephSetupService
     }
 
     private async Task<JobDto> OsdJobAsync(OsdTarget target, IReadOnlyList<CephOsdCommand> commands, string? device, AppUser user, CancellationToken ct,
-        bool remove = false, string? title = null, bool starting = false)
+        bool remove = false, string? title = null, bool starting = false, DiskIdentity? disk = null)
     {
         var name = CephSetupRules.OsdName(target.Osd.Id);
         var run = new OsdRun(target.Osd.Id, target.Osd.In) { Removing = remove, Starting = starting };
         // Each step waits for the previous one and stops at the first failure; creation always follows deletion; removing noout, putting the
         // OSD back "in" and restarting it are always attempted.
-        var steps = commands.Select(command => OsdStep(target, user, device, command, run) with
+        var steps = commands.Select(command => OsdStep(new OsdStepArgs(target, user, device, run) { Disk = disk }, command) with
         {
             Guard = !CephSetupRules.IsFinal(command), Closing = CephSetupRules.IsFinal(command), Always = CephSetupRules.IsFinal(command),
             WithPrevious = CephSetupRules.IsBoundToPrevious(command)
@@ -321,9 +376,8 @@ internal sealed partial class CephSetupService
             () => jobs.StartAsync(ToolIds.CephOsd, title, datacenter, user, steps, 1, OriginPath(datacenter)), ct);
     }
 
-    private JobStep OsdStep(OsdTarget target, AppUser user, string? device, CephOsdCommand command, OsdRun run)
+    private JobStep OsdStep(OsdStepArgs step, CephOsdCommand command)
     {
-        var step = new OsdStepArgs(target, user, device, run);
         return command switch
         {
             CephOsdCommand.SetNoout => SetNooutStep(step),
@@ -349,6 +403,9 @@ internal sealed partial class CephSetupService
         public int OsdId => Target.Osd.Id;
         public string Name => CephSetupRules.OsdName(Target.Osd.Id);
         public string Id => Target.Osd.Id.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>Identity of <see cref="Device" /> at launch (recreation).</summary>
+        public DiskIdentity? Disk { get; init; }
     }
 
     private Task<string?> OsdWriteAsync(OsdStepArgs step, string details, Func<ProxmoxClient, Task<string?>> write) =>
@@ -457,6 +514,14 @@ internal sealed partial class CephSetupService
         var label = F(Messages.CephOsd_Step_Destroy, step.Name);
         return new JobStep(label, async (context, token) =>
         {
+            // Both read again before the deletion, which cannot be undone; refused here, the OSD is intact and takes its place back.
+            if (!run.DestroyAttempted)
+            {
+                await EnsureStillSafeAsync(step, token);
+                if (device is not null)
+                    await EnsureSameDisksAsync(datacenter, node, new Dictionary<string, DiskIdentity?> { [device] = step.Disk }, token);
+            }
+
             run.DestroyAttempted = true;
             run.OldGroup ??= device is null ? null : await DiskGroupAsync(datacenter, node, device, token);
             return await OsdShellAsync(datacenter, step.User, node, NodeSshCommand.OsdDestroy, step.Id, canSkip: false, context, token, step.OsdId);
@@ -474,6 +539,7 @@ internal sealed partial class CephSetupService
         var label = F(Messages.CephOsd_Step_Create, device);
         return new JobStep(label, async (context, token) =>
             {
+                await EnsureSameDisksAsync(datacenter, node, new Dictionary<string, DiskIdentity?> { [device!] = step.Disk }, token);
                 await WipeOrphanNowAsync(datacenter, user, AuditActions.CephOsd, node, device!, false, context, token);
                 return await OsdShellAsync(datacenter, user, node, NodeSshCommand.OsdCreate, device!, canSkip: false, context, token,
                     previous: step.Run);

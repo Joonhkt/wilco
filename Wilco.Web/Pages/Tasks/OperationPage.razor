@@ -44,7 +44,12 @@ else
                 <h1>@T("Opération") <span class="opn-no">@(parsed?.Short ?? Number)</span><span class="title-accent">.</span></h1>
                 @if (job is not null)
                 {
-                    <JobStateBadge State="job.State" Failed="job.Failed" Outcome="true"/>
+                    <JobStateBadge State="job.State" Failed="job.Failed" Outcome="true" Passed="JobRules.OnlyPassed(job)"/>
+                }
+                else if (JobEnd is { } ended)
+                {
+                    @* Job no longer kept: its end entry says how it ended, its launch only that it started. *@
+                    <JobStateBadge State="AuditDisplay.JobEndState(ended)" Failed="@(ended.Success ? 0 : 1)" Outcome="true" Passed="AuditDisplay.Status(ended) == AuditEntryStatus.Passed"/>
                 }
                 else
                 {
@@ -54,6 +59,11 @@ else
                 <CopyButton Text="@Link" Label="@T("Copier le lien")" CssClass="btn-sm"/>
                 <CopyButton Text="@op.Number" Label="@T("Copier le n°")" CssClass="btn-sm"/>
             </header>
+
+            @if (job is not null)
+            {
+                <MaintenanceLeftovers Job="job" NooutGone="_NooutGone"/>
+            }
 
             @if (op.Truncated)
             {
@@ -70,10 +80,10 @@ else
                         <strong>@step.Label</strong>
                         @if (!string.IsNullOrWhiteSpace(step.Message))
                         {
-                            <span class="text-muted small">@step.Message</span>
+                            <span class="text-muted small opn-lines">@step.Message</span>
                         }
                         <span class="opn-spacer"></span>
-                        <JobStateBadge State="step.State"/>
+                        <JobStateBadge State="step.State" Passed="JobRules.WasPassed(step)"/>
                     </div>
                 }
                 @if (!_AllSteps && job.Steps.Count > 3)
@@ -101,7 +111,7 @@ else
 
                 @if (failed && error is not null)
                 {
-                    <div class="opn-fail" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span><strong>@T("Échec en {0} :", AuditDisplay.Duration(OperationRetryRules.DurationMsOf(_Operation)))</strong> <ProxmoxMessage Raw="@error"/></span></div>
+                    <div class="opn-fail" role="alert"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> <span><strong>@(InTime(OperationRetryRules.DurationMsOf(_Operation)) is { } after ? T("Échec en {0} :", after) : T("Échec :"))</strong> <ProxmoxMessage Raw="@error"/></span></div>
                 }
 
                 @if (main is not null)
@@ -120,7 +130,7 @@ else
                         <ol class="opn-timeline" aria-label="@T("Déroulé")">
                             @foreach (var step in Timeline())
                             {
-                                <li class="opn-t-@step.Tone">@if (step.Icon == "bi-arrow-repeat") { <RunningIcon /> } else { <i class="bi @step.Icon" aria-hidden="true"></i> }<span class="opn-t-text"><strong>@step.Title</strong><span class="text-muted small">@step.Sub</span></span><span class="text-muted small">@step.Time</span></li>
+                                <li class="opn-t-@step.Tone">@if (step.Icon == "bi-arrow-repeat") { <RunningIcon /> } else { <i class="bi @step.Icon" aria-hidden="true"></i> }<span class="opn-t-text"><strong>@step.Title</strong><span class="text-muted small opn-lines">@step.Sub</span></span><span class="text-muted small">@step.Time</span></li>
                             }
                         </ol>
                     </div>
@@ -176,7 +186,10 @@ else
     /// <summary>Entry that carries the operation: the first one that is not an arming (otherwise the first one).</summary>
     private AuditEntryDto? Main => OperationRetryRules.MainOf(_Operation);
 
-    private TaskState State => Main is { } e ? AuditDisplay.Status(e) switch
+    /// <summary>End entry of the job, null as long as it runs or without a job.</summary>
+    private AuditEntryDto? JobEnd => _Operation?.Entries.Where(AuditDisplay.IsJobEnd).MaxBy(e => e.Timestamp);
+
+    private TaskState State => (JobEnd ?? Main) is { } e ? AuditDisplay.Status(e) switch
     {
         AuditEntryStatus.Running => TaskState.Running,
         AuditEntryStatus.Warning or AuditEntryStatus.Interrupted => TaskState.Warning,
@@ -204,8 +217,12 @@ else
         else
             _Operation = response.Data;
         await LoadRetryAsync();
+        _NooutGone = await MaintenanceLeftovers.NooutGoneAsync(_Api, _Operation?.Job);
         _Loading = false;
     }
+
+    /// <summary>The noout left by this maintenance is no longer set on the cluster.</summary>
+    private bool _NooutGone;
 
     /// <summary>
     ///     "Retry": only for an operation that can be run again as is and a person who has the right to power a VM; the VM and
@@ -248,51 +265,91 @@ else
         }
     }
 
-    private sealed record TimelineStep(string Icon, string Tone, string Title, string Sub, string Time);
-
-    /// <summary>Arming, start, Proxmox task, outcome: read from the audit entries of the operation (oldest first).</summary>
-    private IEnumerable<TimelineStep> Timeline()
+    private sealed record TimelineStep(string Icon, string Tone, string Title, string Sub, DateTimeOffset At)
     {
-        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        public string Time => At.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture);
+    }
+
+    /// <summary>Arming, start, Proxmox task, outcome, in the order of their times: a task ends after the launch of the next ones.</summary>
+    private IEnumerable<TimelineStep> Timeline() => TimelineSteps().OrderBy(s => s.At);
+
+    private IEnumerable<TimelineStep> TimelineSteps()
+    {
+        // Two entries may tell the same task (its launch, then its failure once the tries are over): one launch, one outcome.
+        var told = new Dictionary<string, AuditEntryStatus>(StringComparer.Ordinal);
         foreach (var e in _Operation?.Entries ?? [])
         {
-            var time = e.Timestamp.ToLocalTime().ToString("HH:mm:ss", culture);
+            var time = AuditDisplay.LaunchOf(e);
+            // The entry carries the time of the launch: a Proxmox task ends later.
+            var end = AuditDisplay.EndOf(e);
             if (e.Action is AuditActions.Arm or AuditActions.TokenArmingGrant)
             {
+                if (!e.Success)
+                {
+                    yield return new TimelineStep("bi-x-lg", "bad", T("Armement refusé : {0}", e.DatacenterName ?? e.EntityName ?? ""), e.Details ?? "", time);
+                    continue;
+                }
                 yield return new TimelineStep("bi-lock", "info", T("Armement de {0}", e.DatacenterName ?? e.EntityName ?? ""), T("{0}, code d'armement", PersonNames.Display(e.UserEmail)), time);
                 continue;
             }
 
             // A job has two entries: start (OK), then end (the outcome); the end is not a second "Start", the start not an outcome.
             // An action on the job (Skip, Continue, manual answer) is neither one nor the other: its detail says what was done.
-            if (AuditDisplay.IsJobGesture(e))
+            var again = e.Upid is { Length: > 0 } upid && !told.TryAdd(upid, AuditDisplay.Status(e));
+            if (again && told[e.Upid!] == AuditDisplay.Status(e))
+                continue;
+            if (again)
+                told[e.Upid!] = AuditDisplay.Status(e);
+            else if (AuditDisplay.IsJobGesture(e))
                 yield return new TimelineStep("bi-hand-index-thumb", "info", T("Geste sur le job"), e.Details ?? "", time);
             else
                 yield return new TimelineStep("bi-play", "info", AuditDisplay.IsJobEnd(e) ? T("Fin du job") : T("Lancement"), AuditDisplay.LaunchLine(e.Action, AuditDisplay.EntityName(e), e.Details), time);
-            if (AuditDisplay.TaskOf(e) is { } task)
+            if (!again && AuditDisplay.TaskOf(e) is { } task)
                 yield return new TimelineStep("bi-hdd-rack", "info", T("Tâche Proxmox {0}", task.Type), $"{task.Node} · {OperationCatalog.ShortUpid(e.Upid!)}", time);
             var status = AuditDisplay.Status(e);
-            if ((AuditDisplay.IsJobStart(e) || AuditDisplay.IsJobGesture(e)) && status == AuditEntryStatus.Ok)
+            // The end of a job only says that no step failed: stopped on request, or ended with warnings, its state says it.
+            if (status == AuditEntryStatus.Ok && AuditDisplay.IsJobEnd(e))
+                status = _Operation?.Job?.State switch
+                {
+                    JobState.Cancelled => AuditEntryStatus.Interrupted,
+                    JobState.Warning => AuditEntryStatus.Warning,
+                    _ => status
+                };
+            // Same for the launch of a schedule: its job says how it ended. A step skipped by a person is not the outcome either.
+            if ((AuditDisplay.IsJobStart(e) || AuditDisplay.IsJobGesture(e) || e.Action == AuditActions.ActionScheduleRun) && status is AuditEntryStatus.Ok or AuditEntryStatus.Passed)
+                continue;
+            // A note without task nor duration ("datacenter token used") is not an outcome either: only the end of the job, or the main entry without a job.
+            if (status == AuditEntryStatus.Ok && e.DurationMs <= 0 && AuditDisplay.TaskOf(e) is null && !AuditDisplay.IsJobEnd(e) && (_Operation?.Job is not null || !ReferenceEquals(e, Main)))
                 continue;
             // Task stopped by "Skip": a skipped step, not a failure.
             if (status == AuditEntryStatus.Error && AuditDisplay.PassGestureOf(_Operation?.Entries ?? [], e) is { } pass)
             {
                 // Time of the "Skip" action, not that of the task.
                 yield return new TimelineStep("bi-skip-forward", "warn", T("Interrompue"), T("Arrêtée par Passer"),
-                    pass.Timestamp.ToLocalTime().ToString("HH:mm:ss", culture));
+                    pass.Timestamp);
+                continue;
+            }
+
+            // Nothing failed, but all that it had to do was skipped: said by its end, or by the job when its end was written by an older version.
+            if (status == AuditEntryStatus.Passed || status == AuditEntryStatus.Ok && AuditDisplay.IsJobEnd(e) && _Operation?.Job is { } skipped && JobRules.OnlyPassed(skipped))
+            {
+                yield return new TimelineStep("bi-skip-forward", "warn", T("Passée"), "", end);
                 continue;
             }
 
             yield return status switch
             {
-                AuditEntryStatus.Error => new TimelineStep("bi-x-lg", "bad", T("Échec"), AuditDisplay.TaskError(e) ?? e.Details ?? "", time),
-                AuditEntryStatus.Warning => new TimelineStep("bi-exclamation-triangle", "warn", T("Avertissements"), AuditDisplay.TaskError(e) ?? "", time),
-                AuditEntryStatus.Interrupted => new TimelineStep("bi-stop-circle", "warn", T("Interrompue"), T("Arrêtée en {0}", AuditDisplay.Duration(e.DurationMs)), time),
+                AuditEntryStatus.Error => new TimelineStep("bi-x-lg", "bad", T("Échec"), AuditDisplay.TaskError(e) ?? e.Details ?? "", end),
+                AuditEntryStatus.Warning => new TimelineStep("bi-exclamation-triangle", "warn", T("Avertissements"), e.Success ? "" : e.Details ?? "", end),
+                AuditEntryStatus.Interrupted => new TimelineStep("bi-stop-circle", "warn", T("Interrompue"), InTime(e.DurationMs) is { } stopped ? T("Arrêtée en {0}", stopped) : "", end),
                 AuditEntryStatus.Running => new TimelineStep("bi-arrow-repeat", "info", T("En cours"), "", time),
-                _ => new TimelineStep("bi-check2-circle", "ok", T("Terminée"), T("OK en {0}", AuditDisplay.Duration(e.DurationMs > 0 ? e.DurationMs : OperationRetryRules.DurationMsOf(_Operation))), time)
+                _ => new TimelineStep("bi-check2-circle", "ok", T("Terminée"), InTime(e.DurationMs > 0 ? e.DurationMs : OperationRetryRules.DurationMsOf(_Operation)) is { } spent ? T("OK en {0}", spent) : "", end)
             };
         }
     }
+
+    /// <summary>Duration to put in a sentence; null when it is unknown (never "OK in —").</summary>
+    private static string? InTime(long milliseconds) => milliseconds > 0 ? AuditDisplay.Duration(milliseconds) : null;
 
     /// <summary>"Explain" request on the task log, read on click; null if it is unreadable.</summary>
     private async Task<AiExplainRequest?> ExplainAsync(TaskDto task)

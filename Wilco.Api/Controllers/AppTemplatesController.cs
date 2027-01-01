@@ -84,7 +84,7 @@ public sealed class AppTemplatesController(IAppTemplateService templates, ICurre
     public async Task<ActionResult<ApiResponse<AppTemplateDto>>> UploadAsync(long id, [FromQuery] string? fileName, CancellationToken ct)
     {
         RefuseToken();
-        return Ok(ApiResponse<AppTemplateDto>.Ok(await templates.UploadAsync(id, fileName, Request.Body, users.Current, ct)));
+        return Ok(ApiResponse<AppTemplateDto>.Ok(await templates.UploadAsync(id, fileName, Request.Body, users.Current, WilcoClaimsTransformation.InputsOf(HttpContext), ct)));
     }
 
     /// <summary>Templates the caller can run (no lines, no file, no secret).</summary>

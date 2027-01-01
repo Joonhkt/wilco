@@ -96,7 +96,8 @@ internal sealed partial class ClientsService : IClientActionsService
         SemaphoreTaskDto task;
         try
         {
-            task = await semaphore.StartTaskAsync(project, template.Id, environment, variables, ct);
+            // Neither the launch nor its tracking row is cut by an abandoned request, like the catalogue operations.
+            task = await StartTaskAsync(project, template.Id, environment, variables, null, CancellationToken.None);
         }
         catch (ApiException ex)
         {
@@ -113,15 +114,13 @@ internal sealed partial class ClientsService : IClientActionsService
             Id = 0, ProjectId = project, TemplateId = template.Id, TemplateName = template.Name, Label = what, Category = ClientOperationCategory.Maintenance,
             Capability = Capabilities.ClientsOperate
         };
-        var row = await RecordRunAsync(client, datacenter, ClientRunKind.Action, operation, task, environment, user, [], null, ct);
-        await RememberNumberAsync(row, await audit.LogAsync(user, AuditActions.ClientRun, AuditEntityTypes.Client, client.Code, new AuditContext
-        {
-            EntityName = client.Name, Datacenter = datacenter, Detail = RunDetail(nameof(Messages.ClientOps_Audit_Launched), what, template.Name, task.Id, [])
-        }));
+        var row = await RecordRunAsync(client, datacenter, ClientRunKind.Action, operation, task, environment, user, [], null, CancellationToken.None);
+        await TraceLaunchAsync(user, AuditActions.ClientRun, client, datacenter, template.Name, task, row,
+            RunDetail(nameof(Messages.ClientOps_Audit_Launched), what, template.Name, task.Id, []));
         return new ClientActionResultDto
         {
             Action = action, Run = row.ToDto(canStop: true),
-            Message = string.Format(CultureInfo.CurrentCulture, Messages.ClientActions_Launched, what, task.Id)
+            Message = row.LaunchUnknown ? row.Message! : string.Format(CultureInfo.CurrentCulture, Messages.ClientActions_Launched, what, task.Id)
         };
     }
 
@@ -150,22 +149,24 @@ internal sealed partial class ClientsService : IClientActionsService
 
         // Identity gate: each VM confirmed now (displayed name and markers), checked again just before its action (the sequence takes time).
         IGuestGate gate;
+        string? number;
         try
         {
             gate = await guests.ConfirmShownAsync([.. targets.Select(v => new GuestTarget { DatacenterId = datacenter.Id, VmId = v.VmId, Name = v.Name })], ct,
                 ClientOperatorRules.PowerOf(action) == PowerAction.Start);
+            var order = string.Join(", ", targets.Select(v => string.Create(CultureInfo.InvariantCulture, $"{v.Name} ({v.VmId})")));
+            number = await audit.LogAsync(user, AuditActions.ClientOperation, AuditEntityTypes.Client, client.Code, new AuditContext
+            {
+                EntityName = client.Name, Datacenter = datacenter, Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_SequenceLaunched), what, order)
+            });
         }
         catch
         {
+            // Whatever cuts the launch, the lock of the client never outlives it.
             sequences.End(client.Code);
             throw;
         }
 
-        var order = string.Join(", ", targets.Select(v => string.Create(CultureInfo.InvariantCulture, $"{v.Name} ({v.VmId})")));
-        var number = await audit.LogAsync(user, AuditActions.ClientOperation, AuditEntityTypes.Client, client.Code, new AuditContext
-        {
-            EntityName = client.Name, Datacenter = datacenter, Detail = AuditDetail.Of(nameof(Messages.AuditText_Client_SequenceLaunched), what, order)
-        });
         // Run in the background: the request returns, the page follows the lock; shutting down the application interrupts the wait (failure recorded).
         _ = Task.Run(() => RunSequenceAsync(client, datacenter, action, what, targets, state, user, number, access, gate), CancellationToken.None);
         return new ClientActionResultDto
@@ -324,8 +325,8 @@ internal sealed partial class ClientsService : IClientActionsService
     {
         var client = await FindVisibleAsync(code, access, ct);
         var dc = await ReadDatacenterAsync(client.DatacenterId, ct);
-        Visible(Context(client, dc, access), client, dc);
-        return new ClientLockStateDto(await locks.FindAsync(client, dc.Datacenter, ct), await locks.UnfollowedAsync(client, ct));
+        var partial = Visible(Context(client, dc, access), client, dc).View.Partial;
+        return new ClientLockStateDto(ClientLockRules.Shown(await locks.FindAsync(client, dc.Datacenter, ct), partial), partial ? [] : await locks.UnfollowedAsync(client, ct));
     }
 
     /// <summary>Refusal of a launch during another launch on the same client (409).</summary>
@@ -411,13 +412,22 @@ internal sealed partial class ClientsService : IClientActionsService
 
     public async Task<ConsoleTicketDto> OpenConsoleAsync(string code, int vmId, AppUser user, EffectiveAccessDto access, CancellationToken ct)
     {
+        var (client, guest) = await RunningGuestAsync(code, vmId, user, access, ct);
+        return await guests.OpenClientConsoleAsync(guest.Datacenter.Id, vmId, client, user, ct);
+    }
+
+    public async Task<GuestContext> ConsoleGuestAsync(string code, int vmId, AppUser user, EffectiveAccessDto access, CancellationToken ct) =>
+        (await RunningGuestAsync(code, vmId, user, access, ct)).Guest;
+
+    private async Task<(ClientDto Client, GuestContext Guest)> RunningGuestAsync(string code, int vmId, AppUser user, EffectiveAccessDto access, CancellationToken ct)
+    {
         var (client, _) = await AccessibleVmAsync(code, vmId, user, access, ct);
         var datacenter = await RequireDatacenterAsync(client, ct);
         // VM read again when opening (the node and pool may have changed): it must still be in the client's pool, and running.
         var guest = await GuestInPoolAsync(user, client, datacenter, Capabilities.ClientsAccess, vmId, ct);
         if (!guest.Guest.IsRunning)
             throw ApiException.InvalidState(string.Format(CultureInfo.CurrentCulture, Messages.Clients_Console_NotRunning, guest.Guest.Name));
-        return await guests.OpenClientConsoleAsync(datacenter.Id, vmId, client, user, ct);
+        return (client, guest);
     }
 
     // =========================================================================================== RDP file

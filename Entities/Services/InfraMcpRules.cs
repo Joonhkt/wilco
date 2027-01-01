@@ -318,7 +318,7 @@ public static partial class InfraMcpRules
         List<string> lines = [];
         if (specs.Cpu is { } cpu)
         {
-            lines.Add(string.Format(C, Messages.Mcp_Node_Cpu, cpu.Model ?? Dash, cpu.Sockets, cpu.Cores, cpu.Threads,
+            lines.Add(string.Format(C, Messages.Mcp_Node_Cpu, cpu.Model ?? Dash, cpu.Sockets, cpu.Cores / Math.Max(1, cpu.Sockets), cpu.Threads,
                 cpu.NominalMhz is { } nominal ? string.Create(C, $"{nominal / 1000:0.###} GHz") : Dash,
                 cpu.CurrentMhz is { } current ? string.Create(C, $"{current:0} MHz") : Dash));
         }
@@ -581,7 +581,15 @@ public static partial class InfraMcpRules
     /// <summary>Audit log of a VM, the most recent first: time, person, action, result (failures and refusals included) and detail.</summary>
     public static string GuestAudit(IReadOnlyCollection<AuditEntryDto> entries, int limit) =>
         Lines(entries, e => string.Format(C, Messages.Mcp_GuestAudit_Line, DisplayFormat.DateTimeMinutes(e.Timestamp), e.UserEmail, AuditDisplay.ActionLabel(e.Action),
-            e.Success ? Messages.Mcp_GuestAudit_Ok : Messages.Mcp_GuestAudit_Failed, e.Details is { Length: > 0 } details ? " · " + details : ""), limit);
+            AuditOutcome(e), e.Details is { Length: > 0 } details ? " · " + details : ""), limit);
+
+    /// <summary>Result of an audit entry, as on the Audit page: "succeeded" only for what went to its end without a warning.</summary>
+    private static string AuditOutcome(AuditEntryDto entry) => AuditDisplay.Status(entry) switch
+    {
+        AuditEntryStatus.Ok => Messages.Mcp_GuestAudit_Ok,
+        AuditEntryStatus.Error => Messages.Mcp_GuestAudit_Failed,
+        var status => AuditDisplay.StatusLabel(status)
+    };
 
     /// <summary>Backup report: figures, late VMs, and VMs in no scheduled backup of a datacenter read entirely.</summary>
     public static string Backups(BackupsReportDto report, string? datacenterId, IReadOnlyList<GuestSummary>? uncovered, int limit)
@@ -698,7 +706,7 @@ public static partial class InfraMcpRules
                 _ => string.Join(", ", job.VmIds)
             });
 
-    /// <summary>Choices of a new VM: VNets (last number suggested), nodes, storages, ready templates, ISO, bounds.</summary>
+    /// <summary>Choices of a new VM: VNets (last number suggested), bridges, nodes, storages, ready templates, ISO, bounds.</summary>
     public static string NewVmOptions(NewVmOptionsDto options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -706,6 +714,7 @@ public static partial class InfraMcpRules
         var text = new StringBuilder();
         text.AppendLine(string.Format(C, Messages.Mcp_NewVm_Vnets, Join(options.Vnets.Select(v =>
             $"{v.Name} ({v.Prefix}.x/{v.PrefixLength}{(v.SuggestedOctet is { } octet ? string.Format(C, Messages.Mcp_NewVm_Octet, octet) : "")}{(v.SuggestedVmId is { } id ? $", vmId {id}" : "")})"))));
+        text.AppendLine(string.Format(C, Messages.Mcp_NewVm_Bridges, Join(options.Bridges.Select(b => $"{b.Name}@{b.Node}"))));
         text.AppendLine(string.Format(C, Messages.Mcp_NewVm_Nodes, Join(options.Nodes.Select(n =>
             $"{n.Name}{(n.Online ? "" : Messages.Mcp_NewVm_NodeOffline)}{(n.Maintenance is { Length: > 0 } m ? $" ({m})" : "")}{(n.Recommended ? " *" : "")}"))));
         text.AppendLine(string.Format(C, Messages.Mcp_NewVm_Storages, Join(options.Storages.Select(s =>

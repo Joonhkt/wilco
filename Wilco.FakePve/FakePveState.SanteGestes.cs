@@ -22,6 +22,12 @@ public sealed partial class FakePveState
     /// <summary>Host of the QDevice set by "qdevice-setup": /cluster/config/qdevice then returns it as a joined QDevice.</summary>
     private string? _QDeviceSet;
 
+    /// <summary>"pvecm qdevice setup" writes the device in the cluster configuration, then fails on the second node.</summary>
+    internal bool QDeviceSetupFailsOnceWritten { get; set; }
+
+    /// <summary>"pvecm qdevice setup" lasts until this is set (tests: another cluster on the same third host meanwhile).</summary>
+    internal ManualResetEventSlim? QDeviceSetupHold { get; set; }
+
     /// <summary>Node keys authorized for root by "qnetd-install" (simulated third host), removed by "qnetd-remove".</summary>
     private readonly HashSet<string> _QnetdKeys = new(StringComparer.Ordinal);
 
@@ -115,8 +121,11 @@ public sealed partial class FakePveState
 
     private FakeShellAnswer QDeviceSetup(string address)
     {
+        QDeviceSetupHold?.Wait(TimeSpan.FromSeconds(30));
         lock (_Lock)
             _QDeviceSet = address;
+        if (QDeviceSetupFailsOnceWritten)
+            return new FakeShellAnswer(1, ["starting corosync-qdevice on the second node failed"]);
         return new FakeShellAnswer(0, [$"qdevice={address}"]);
     }
 

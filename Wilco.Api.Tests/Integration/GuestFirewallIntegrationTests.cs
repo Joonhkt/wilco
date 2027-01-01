@@ -83,6 +83,8 @@ public sealed class GuestFirewallIntegrationTests
         foreach (var port in new[] { "22", "443" })
             await client.PostAsJsonAsync($"{url}/rules", new FirewallRuleRequest { Type = "in", Action = "ACCEPT", Proto = "tcp", Dport = port }, ApiFactory.Json);
         var read = await GetAsync<GuestFirewallDto>(client, url);
+        var blindUpdate = await client.PutAsJsonAsync($"{url}/rules/0", new FirewallRuleRequest { Type = "in", Action = "DROP", Proto = "tcp", Dport = "443" }, ApiFactory.Json);
+        var blindDelete = await client.DeleteAsync($"{url}/rules/0");
 
         // Firewall disabled (VM 103 with no firewall enabled here): the top rule (443) is modified then turned off without being deleted.
         var update = await client.PutAsJsonAsync($"{url}/rules/0",
@@ -96,6 +98,7 @@ public sealed class GuestFirewallIntegrationTests
         Assert.Multiple(() =>
         {
             Assert.That(read.Digest, Is.Not.Null.And.Not.Empty, "version lue avec la liste");
+            Assert.That((blindUpdate.StatusCode, blindDelete.StatusCode), Is.EqualTo((HttpStatusCode.BadRequest, HttpStatusCode.BadRequest)), "sans version lue : refus");
             Assert.That(update.StatusCode, Is.EqualTo(HttpStatusCode.OK));
             Assert.That(updated.Rules[0], Has.Property(nameof(FirewallRuleDto.Dport)).EqualTo("8443").And.Property(nameof(FirewallRuleDto.Enabled)).False);
             Assert.That(updated.Rules[0].Comment, Is.EqualTo("web"));

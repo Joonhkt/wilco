@@ -35,7 +35,11 @@ public interface IJobRunner
     ///     Tasks like the other jobs, audited and numbered under <paramref name="code" />. Neither arming nor write: the confirmation (and
     ///     arming according to its level) was done when the action was started.
     /// </summary>
-    Task<JobDto> FollowAsync(string tool, string title, DatacenterRecord datacenter, AppUser user, JobStep step, string origin, OperationCode code);
+    Task<JobDto> FollowAsync(string tool, string title, DatacenterRecord datacenter, AppUser user, JobStep step, string origin, OperationCode code) =>
+        FollowAsync(tool, title, datacenter, user, [step], origin, code);
+
+    /// <summary>The same with steps around the one that was authorized, run in order.</summary>
+    Task<JobDto> FollowAsync(string tool, string title, DatacenterRecord datacenter, AppUser user, IReadOnlyList<JobStep> steps, string origin, OperationCode code);
 
     /// <summary>
     ///     Starts a job with subtasks, run in order (the steps of each computed when it starts); a failed blocking subtask
@@ -135,6 +139,18 @@ public interface IJobRunner
     ///     presenting person did not start them.
     /// </summary>
     Task HandOverFinishedAsync(string origin, string requestedBy, CancellationToken ct);
+
+    /// <summary>
+    ///     Replacement of the whole database: refused, naming them, while jobs run or wait (their rows would be gone, their next steps would find
+    ///     neither database nor token); no job starts until the returned scope is closed.
+    /// </summary>
+    IDisposable EnterDatabaseReplacement();
+
+    /// <summary>
+    ///     Database replaced (<see cref="EnterDatabaseReplacement" /> still held): memory takes the jobs of the new one, those it has "running" become
+    ///     "interrupted", as at startup.
+    /// </summary>
+    Task DatabaseReplacedAsync(CancellationToken ct);
 }
 
 /// <summary>
@@ -166,6 +182,12 @@ internal sealed partial class JobRunner(
 
     private readonly ConcurrentDictionary<string, RunningJob> _Jobs = new(StringComparer.Ordinal);
 
+    /// <summary>Jobs being resumed, not in memory yet.</summary>
+    private readonly ConcurrentDictionary<string, byte> _Resuming = new(StringComparer.Ordinal);
+
+    /// <summary>The jobs cut by the previous shutdown have been read (<see cref="RecoverAsync(CancellationToken)" />).</summary>
+    internal bool Recovered { get; private set; }
+
     public event Action<JobDto>? Finished;
 
     /// <summary>
@@ -196,13 +218,15 @@ internal sealed partial class JobRunner(
         return await LaunchAsync(job, $"{tool} : {steps.Count} étape(s), {job.Snapshot.Parallelism} à la fois");
     }
 
-    public async Task<JobDto> FollowAsync(string tool, string title, DatacenterRecord datacenter, AppUser user, JobStep step, string origin, OperationCode code)
+    public async Task<JobDto> FollowAsync(string tool, string title, DatacenterRecord datacenter, AppUser user, IReadOnlyList<JobStep> steps, string origin,
+        OperationCode code)
     {
         var job = new RunningJob(JobTexts.InEachLanguage(NewJob(tool, title, datacenter, user, origin) with
         {
-            Parallelism = 1, Steps = [new JobStepDto { Index = 0, Label = step.Label, CanPass = step.Pass is not null, Guest = step.Guest }]
+            Parallelism = 1, Steps = [.. steps.Select((s, i) => new JobStepDto { Index = i, Label = s.Label, CanPass = s.Pass is not null, Guest = s.Guest })]
         }), datacenter, user, []) { Code = code };
-        job.StepDefs[0] = step;
+        for (var i = 0; i < steps.Count; i++)
+            job.StepDefs[i] = steps[i];
         return await LaunchAsync(job, $"{tool} : suivi de « {title} »");
     }
 
@@ -279,12 +303,31 @@ internal sealed partial class JobRunner(
     public async Task<JobDto> ResumePhasesAsync(JobDto stored, DatacenterRecord datacenter, AppUser user, IReadOnlyList<JobPhase> phases,
         IReadOnlyCollection<int>? alsoRedo = null, Func<IReadOnlyList<JobPhase>>? rebuild = null)
     {
-        if (_Jobs.TryGetValue(stored.Id, out var live) && !live.Snapshot.IsFinished)
+        ArgumentNullException.ThrowIfNull(stored);
+        // Two people resume the same job at the same moment: only one goes on, the job is in memory a while later only.
+        if (!_Resuming.TryAdd(stored.Id, 0))
+            throw ApiException.Conflict(Messages.Jobs_ResumeRunning);
+        try
+        {
+            return await ResumeReservedAsync(stored, datacenter, user, phases, alsoRedo, rebuild);
+        }
+        finally
+        {
+            _Resuming.TryRemove(stored.Id, out _);
+        }
+    }
+
+    private async Task<JobDto> ResumeReservedAsync(JobDto stored, DatacenterRecord datacenter, AppUser user, IReadOnlyList<JobPhase> phases,
+        IReadOnlyCollection<int>? alsoRedo, Func<IReadOnlyList<JobPhase>>? rebuild)
+    {
+        // Running, or resumed and finished since it was read: its done steps would be done again.
+        if (_Jobs.TryGetValue(stored.Id, out var live) && (!live.Snapshot.IsFinished || live.Snapshot.EndedAt > stored.EndedAt))
             throw ApiException.Conflict(Messages.Jobs_ResumeRunning);
         // Labels rebuilt in each language (rebuild, without side effects): the job may have been started in another language than that
         // of the person resuming; without rebuild, only in the current language.
         if (!JobResume.SamePhases(stored, () => (rebuild?.Invoke() ?? phases).Select(p => p.Label)))
             throw ApiException.InvalidState(Messages.Jobs_ResumeMismatch);
+        RefuseDuringReplacement();
         var first = JobResume.FirstToRedo(stored);
         // Interrupted by an API restart, resumed by its person within the maximum duration: no arming, the job authorization is
         // set again until the same deadline; stopped by someone, failed or with warning: arming asked again.
@@ -301,7 +344,7 @@ internal sealed partial class JobRunner(
             arming.HoldForResumedJob(snapshot.Id, user.ArmingId, datacenter, JobArmingRules.ResumeDeadline(stored, jobMax));
         // The log from before the resume remains: memory starts again from what the database keeps, otherwise the first output write would overwrite it.
         await SeedJournalAsync(job);
-        _Jobs[snapshot.Id] = job;
+        Hold(job);
         Trim();
         // Same ID as the start: the resume and the following steps attach to it.
         await audit.LogAsync(user, AuditActions.MaintenanceResume, AuditEntityTypes.Job, snapshot.Id, new AuditContext
@@ -309,7 +352,7 @@ internal sealed partial class JobRunner(
             EntityName = snapshot.Title, Datacenter = datacenter, OperationNumber = snapshot.OperationNumber,
             Detail = AuditDetail.Of(nameof(Messages.AuditText_Job_Resumed), snapshot.Tool, first is { } index ? stored.Phases[index].Label : "?", stored.RequestedBy)
         });
-        await PersistAsync(snapshot.Id, ct => store.SaveAsync(snapshot, ct));
+        await PersistAsync(snapshot.Id, ct => WriteAsync(job, () => store.SaveAsync(Latest(job), ct), ct));
         await notifier.JobUpdatedAsync(snapshot);
         job.Launcher = access?.Current;
         _ = Task.Run(() => AsLauncherAsync(job.Launcher, () => RunAsync(job)));
@@ -336,10 +379,9 @@ internal sealed partial class JobRunner(
     {
         foreach (var job in _Jobs.Values.Where(j => j.Snapshot.IsFinished && j.Snapshot.Origin == origin).ToList())
         {
-            JobDto snapshot;
             lock (job.Lock)
-                snapshot = job.Snapshot = job.Snapshot with { RequestedBy = requestedBy, RequestedById = null };
-            await PersistAsync(snapshot.Id, token => store.SaveAsync(snapshot, token));
+                job.Snapshot = job.Snapshot with { RequestedBy = requestedBy, RequestedById = null };
+            await PersistAsync(job.Snapshot.Id, token => WriteAsync(job, () => store.SaveAsync(Latest(job), token), token));
         }
     }
 
@@ -419,14 +461,17 @@ internal sealed partial class JobRunner(
             throw ApiException.Validation(Messages.SousTaches_Manual_CannotSkip);
         await EnsureResolverArmedAsync(job, user, AuditDetail.Verbatim(step.Label) + " : " + (chosen is null ? ResolutionDetail(resolution) : AuditDetail.Verbatim(chosen.Label)));
         // "Done" on an action that can be observed: re-read first; nothing observed, the step stays pending (refusal audited).
-        if (resolution == JobManualResolution.Done && job.ManualDetect.TryGetValue(stepIndex, out var detect) && !await SeenAsync(job, stepIndex, detect))
+        var early = resolution != JobManualResolution.Done ? null
+            : job.ManualDetect.TryGetValue(stepIndex, out var detect) && !await SeenAsync(job, stepIndex, detect) ? Messages.SousTaches_Manual_NotSeen
+            : job.ManualNotYet.TryGetValue(stepIndex, out var notYet) ? notYet() : null;
+        if (early is not null)
         {
             await audit.LogAsync(user, AuditActions.RunTool, AuditEntityTypes.Job, id, new AuditContext
             {
                 EntityName = job.Snapshot.Title, Datacenter = job.Datacenter, OperationNumber = job.Snapshot.OperationNumber, Success = false,
                 Detail = AuditDetail.Of(nameof(Messages.AuditText_Job_ManualNotSeen), job.Snapshot.Tool, step.Label)
             });
-            throw ApiException.InvalidState(Messages.SousTaches_Manual_NotSeen);
+            throw ApiException.InvalidState(early);
         }
 
         // Two simultaneous answers: the noted choice and the taken answer go together (the second touches neither), so the choice
@@ -542,6 +587,9 @@ internal sealed partial class JobRunner(
         if (!_Jobs.TryGetValue(id, out var job))
             throw ApiException.NotFound(Messages.Jobs_NotFound);
         await SettledReplayAsync(job);
+        RefuseDuringReplacement();
+        // Operation of the lab retried from the list of operations: the arming of the lab still covers it.
+        using var labo = job.Snapshot.Tool == LaboService.ToolId ? arming.EnterLabo() : null;
         var step = job.Snapshot.Steps.FirstOrDefault(s => s.Index == stepIndex) ?? throw ApiException.NotFound(Messages.SousTaches_StepNotFound);
         if (!step.CanRetry || step.State != JobState.Error || !job.StepDefs.ContainsKey(stepIndex))
             throw ApiException.InvalidState(Messages.Jobs_Retry_NotPossible);
@@ -603,7 +651,10 @@ internal sealed partial class JobRunner(
         {
             await RunStepAsync(job, index);
             if (reopened)
+            {
+                await RunFollowersAsync(job, index);
                 await FinishAsync(job, JobPhases.FinalState(job.Snapshot, cancelled: false));
+            }
             else if (JobPhases.Next(job.Snapshot, cancelled: false).Kind != JobNextKind.AwaitDecision && job.Decision is { } decision)
             {
                 job.ClearedByRetry = true;
@@ -621,6 +672,23 @@ internal sealed partial class JobRunner(
             if (reopened)
                 arming.ReleaseJob(job.Snapshot.Id);
             Interlocked.Exchange(ref job.Retrying, 0);
+        }
+    }
+
+    /// <summary>Steps that the failure of this precondition had ruled out, run now that its retry succeeded (<see cref="JobStep.FollowsRetry" />).</summary>
+    private async Task RunFollowersAsync(RunningJob job, int index)
+    {
+        if (job.Snapshot.Steps.First(s => s.Index == index) is not { State: JobState.Ok or JobState.Warning } retried || !job.StepDefs[index].Guard)
+            return;
+        var followers = job.Snapshot.Steps.Where(s => s.Index > index && s.Phase == retried.Phase && s is { State: JobState.Skipped, StartedAt: null }
+                                                      && !JobRules.WasPassed(s) && job.StepDefs.TryGetValue(s.Index, out var def) && def.FollowsRetry)
+            .Select(s => s.Index).ToList();
+        foreach (var follower in followers)
+        {
+            if (job.Cancellation.IsCancellationRequested)
+                return;
+            await UpdateStepAsync(job, follower, s => s with { State = JobState.Pending, EndedAt = null, Message = null });
+            await RunStepAsync(job, follower);
         }
     }
 
@@ -732,16 +800,20 @@ internal sealed partial class JobRunner(
     /// <summary>
     ///     API startup: the jobs left "running" in the database (process stopped in mid-execution) become "interrupted"
     ///     (audited like an end of job), then the last jobs are reloaded into memory for the job panel. A database error is
-    ///     logged, never blocking. Returns the interrupted jobs (noout left by a Ceph job, removed afterwards).
+    ///     logged, never blocking, and leaves <see cref="Recovered" /> false: to try again (<see cref="JobMaintenance" />). Returns the interrupted
+    ///     jobs (noout left by a Ceph job, removed afterwards).
     /// </summary>
-    internal async Task<IReadOnlyList<JobDto>> RecoverAsync(CancellationToken ct)
+    internal Task<IReadOnlyList<JobDto>> RecoverAsync(CancellationToken ct) => RecoverAsync(_CreatedAt, ct);
+
+    private async Task<IReadOnlyList<JobDto>> RecoverAsync(DateTimeOffset startedBefore, CancellationToken ct)
     {
         var cut = new List<JobDto>();
         try
         {
-            foreach (var stale in await store.GetUnfinishedAsync(_CreatedAt, ct))
+            foreach (var stale in await store.GetUnfinishedAsync(startedBefore, ct))
             {
-                if (_Jobs.ContainsKey(stale.Id))
+                // Resumed since the startup: it is running, not interrupted.
+                if (_Jobs.TryGetValue(stale.Id, out var live) && !live.Snapshot.IsFinished)
                     continue;
                 var interrupted = JobRules.Interrupt(stale, time.GetUtcNow());
                 await store.SaveAsync(interrupted, ct);
@@ -761,6 +833,7 @@ internal sealed partial class JobRunner(
             }
 
             Trim();
+            Recovered = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -886,6 +959,7 @@ internal sealed partial class JobRunner(
     /// </summary>
     private async Task EnsureResolverArmedAsync(RunningJob job, AppUser user, AuditDetail what)
     {
+        using var labo = job.Snapshot.Tool == LaboService.ToolId ? arming.EnterLabo() : null;
         if (arming.IsArmed(user.ArmingId, job.Datacenter)
             || (!job.Snapshot.IsFinished && user.Id == job.User.Id && arming.JobArmedUntil(job.Snapshot.Id, user.ArmingId, job.Datacenter) is not null))
             return;
@@ -900,7 +974,7 @@ internal sealed partial class JobRunner(
 
     private async Task<JobDto> LaunchAsync(RunningJob job, string details)
     {
-        _Jobs[job.Snapshot.Id] = job;
+        Hold(job);
         Trim();
 
         // ID of the operation, given at start by the audit entry of the start (a job started by another's step has its own), then
@@ -1008,7 +1082,7 @@ internal sealed partial class JobRunner(
         arming.HoldForJob(job.Snapshot.Id, job.User.ArmingId, job.Datacenter);
         // End of the authorization shown in the interface: its person answers the job without re-arming.
         if (arming.JobArmedUntil(job.Snapshot.Id, job.User.ArmingId, job.Datacenter) is var until && until != job.Snapshot.ArmedUntil)
-            await UpdateAsync(job, current => current with { ArmedUntil = until });
+            await KeepArmedUntilAsync(job, until);
         await RunStepCoreAsync(job, index);
     }
 
@@ -1079,6 +1153,7 @@ internal sealed partial class JobRunner(
         // An operation on a locked VM waits for its release on this step instead of failing (GuestOperationsService).
         GuestLockWaiter.Step.Value = context;
         OperationScope.Job = (job.Snapshot.Id, job.Snapshot.Title);
+        OperationScope.Closing = step.Always || step.GivesBack || PreviousDone(job, index);
         try
         {
             if (step.Pass is not null)
@@ -1113,7 +1188,7 @@ internal sealed partial class JobRunner(
                 message = TaskExitRules.IsInterrupted(task.ExitStatus) ? Messages.Tasks_Interrupted
                     : task.State != TaskState.Ok ? task.ExitStatus
                     : task.ExitStatus is { Length: > 0 } said && !said.Equals("OK", StringComparison.OrdinalIgnoreCase) ? said : message;
-                if (state == JobState.Error && step.Explain is not null)
+                if (state == JobState.Error && step.Explain is not null && !TaskExitRules.IsInterrupted(task.ExitStatus))
                     message = await step.Explain(message, timeout.Token) ?? message;
             }
             else if (followed is not null)
@@ -1225,10 +1300,12 @@ internal sealed partial class JobRunner(
 ///     purge per day (setting "jobs.historique.retention"); the bin is purged at the same pace ("Bin: duration"), as are the
 ///     other histories (<see cref="HistoryPurge" />).
 /// </summary>
-internal sealed class JobMaintenance(JobRunner runner, ITrashService trash, HistoryPurge history, TimeProvider time, ICephSetupService ceph,
-    IHostApplicationLifetime lifetime) : BackgroundService
+internal sealed class JobMaintenance(JobRunner runner, ITrashService trash, HistoryPurge history, TimeProvider time, ICephSetupService ceph, ICephManageService cephManage,
+    IHostApplicationLifetime lifetime, IGuestStopStore stops, PbsKeylessRestore keyless,
+    IInventoryService inventory, IArmingService arming, ILogger<JobMaintenance> logger) : BackgroundService
 {
     private static readonly TimeSpan _PurgeInterval = TimeSpan.FromDays(1);
+    private static readonly TimeSpan _RecoverInterval = TimeSpan.FromMinutes(1);
 
     /// <summary>Jobs interrupted by the previous shutdown: their Ceph noout is removed in the background, after startup.</summary>
     private IReadOnlyList<JobDto> _Interrupted = [];
@@ -1238,19 +1315,40 @@ internal sealed class JobMaintenance(JobRunner runner, ITrashService trash, Hist
         // Awaited before requests: the job panel and the lab see the resumed state right away.
         _Interrupted = await runner.RecoverAsync(cancellationToken);
         await runner.PurgeAsync(cancellationToken);
+        if (arming is ArmingService service)
+            service.Disarmed += Disarmed;
         await base.StartAsync(cancellationToken);
     }
 
+    public override Task StopAsync(CancellationToken cancellationToken)
+    {
+        if (arming is ArmingService service)
+            service.Disarmed -= Disarmed;
+        return base.StopAsync(cancellationToken);
+    }
+
+    private void Disarmed(string userId, string datacenterId) => _ = runner.ForgetArmingAsync(userId, datacenterId);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Database that did not answer at startup: without another reading, the jobs cut by the restart stay "running" and their noout is never lifted.
+        while (!runner.Recovered)
+        {
+            await Task.Delay(_RecoverInterval, time, stoppingToken);
+            _Interrupted = [.. _Interrupted, .. await runner.RecoverAsync(stoppingToken)];
+        }
+
         if (_Interrupted.Count > 0)
         {
+            await WarnGuestsLeftOffAsync(stoppingToken);
             // After full startup (connector, vault): before that, Ceph cannot be read and noout would be wrongly left.
             var started = new TaskCompletionSource();
             await using (lifetime.ApplicationStarted.Register(() => started.TrySetResult()))
             await using (stoppingToken.Register(() => started.TrySetCanceled(stoppingToken)))
                 await started.Task;
             await ceph.ClearLeftNooutAsync(_Interrupted, stoppingToken);
+            await cephManage.ClearInterruptedDestroyAsync(_Interrupted, stoppingToken);
+            await SweepTemporaryStoragesAsync(stoppingToken);
         }
         await trash.PurgeExpiredAsync(stoppingToken);
         await history.PurgeAsync(stoppingToken);
@@ -1260,6 +1358,44 @@ internal sealed class JobMaintenance(JobRunner runner, ITrashService trash, Hist
             await runner.PurgeAsync(stoppingToken);
             await trash.PurgeExpiredAsync(stoppingToken);
             await history.PurgeAsync(stoppingToken);
+            // Again: a restore still running in Proxmox at the start kept its storage.
+            await SweepTemporaryStoragesAsync(stoppingToken);
+        }
+    }
+
+    /// <summary>Temporary PBS storages of the restores that the restart cut: removed, one datacenter at a time.</summary>
+    private async Task SweepTemporaryStoragesAsync(CancellationToken ct)
+    {
+        foreach (var job in _Interrupted.Where(PbsKeylessRestore.MayHaveLeft).DistinctBy(j => j.DatacenterId))
+        {
+            try
+            {
+                await keyless.SweepLeftAsync(await inventory.GetDatacenterAsync(job.DatacenterId, ct), job, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Stockage temporaire laissé par le job {Job} interrompu : non retiré", job.Id);
+            }
+        }
+    }
+
+    /// <summary>VMs stopped by a job that the restart cut before it started them again: said in the log, nobody else would know why they are off.</summary>
+    private async Task WarnGuestsLeftOffAsync(CancellationToken ct)
+    {
+        try
+        {
+            var cut = _Interrupted.ToDictionary(j => j.Id, StringComparer.Ordinal);
+            foreach (var stop in await stops.PendingAsync(ct))
+            {
+                if (stop.JobId is not null && cut.TryGetValue(stop.JobId, out var job))
+                    logger.LogWarning("VM {Name} ({VmId}, {Datacenter}) arrêtée par le job {JobId} ({Title}), coupé par le redémarrage : à redémarrer si elle est encore éteinte",
+                        stop.Name, stop.VmId, job.DatacenterName, job.Id, job.Title);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Never blocking: only a message is lost.
+            logger.LogWarning(ex, "VM arrêtées par un job coupé : liste illisible");
         }
     }
 }

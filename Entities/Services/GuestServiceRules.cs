@@ -140,6 +140,13 @@ public static partial class GuestServiceRules
     }
 
     /// <summary>
+    ///     The reading of a VM was made with another address than its current ones, or without any (the VM did not give it): its web links lead
+    ///     nowhere until it is read again. The addresses only count if they were read after the VM: older ones say nothing of its new address.
+    /// </summary>
+    public static bool AddressChanged(string known, DateTimeOffset readAt, IReadOnlyList<string> ips, DateTimeOffset? ipsReadAt) =>
+        ipsReadAt > readAt && ServiceAddress(ips) is not null && Ipv4s(ips).All(ip => ip.ToString() != known);
+
+    /// <summary>
     ///     Public address of a VM (exposure on the Internet): the first IPv4 that is neither private, nor loopback, link-local, CGNAT or
     ///     multicast; null otherwise.
     /// </summary>

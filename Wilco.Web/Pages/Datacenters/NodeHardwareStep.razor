@@ -39,7 +39,7 @@
                     {
                         var on = (_Editing ? _Kind : card?.Kind) == kind && (_Editing || card is not null);
                         <button type="button" role="radio" aria-checked="@(on ? "true" : "false")" class="nhw-kind @(on ? "on" : "")"
-                                disabled="@(!_Editing)" @onclick="() => _Kind = kind">@NodeHardwareRules.KindName(kind)</button>
+                                disabled="@(!_Editing)" @onclick="() => (_Kind, _Test) = (kind, null)">@NodeHardwareRules.KindName(kind)</button>
                     }
                 </div>
             </div>
@@ -47,7 +47,7 @@
                 <label class="nhw-label" for="nhw-address-@_Id">@T("Adresse")</label>
                 @if (_Editing)
                 {
-                    <input id="nhw-address-@_Id" class="form-control nhw-input" @bind="_Address" @bind:event="oninput" maxlength="@NodeHardwareValidator.AddressMax"
+                    <input id="nhw-address-@_Id" class="form-control nhw-input" @bind="_Address" @bind:event="oninput" @bind:after="ForgetTest" maxlength="@NodeHardwareValidator.AddressMax"
                            spellcheck="false" placeholder="10.0.9.14"/>
                 }
                 else if (card is not null)
@@ -77,13 +77,13 @@
             <div class="nhw-card">
                 <div class="nhw-field">
                     <label class="nhw-label" for="nhw-user-@_Id">@T("Compte")</label>
-                    <input id="nhw-user-@_Id" class="form-control nhw-input" @bind="_Username" @bind:event="oninput"
+                    <input id="nhw-user-@_Id" class="form-control nhw-input" @bind="_Username" @bind:event="oninput" @bind:after="ForgetTest"
                            maxlength="@(_Kind == ManagementCardKind.Ipmi ? NodeHardwareValidator.IpmiUsernameMax : NodeHardwareValidator.UsernameMax)"
                            spellcheck="false" autocomplete="off"/>
                 </div>
                 <div class="nhw-field">
                     <label class="nhw-label" for="nhw-password-@_Id">@T("Mot de passe")</label>
-                    <input id="nhw-password-@_Id" type="password" class="form-control nhw-input" @bind="_Password" @bind:event="oninput" autocomplete="new-password"
+                    <input id="nhw-password-@_Id" type="password" class="form-control nhw-input" @bind="_Password" @bind:event="oninput" @bind:after="ForgetTest" autocomplete="new-password"
                            placeholder="@(card is { HasPassword: true } ? T("inchangé") : "")"/>
                 </div>
                 <span class="nhw-actions">
@@ -330,6 +330,10 @@
     [Parameter]
     public EventCallback<bool> SavedChanged { get; set; }
 
+    /// <summary>Card read: true if updating the firmwares empties the node first, which the window signs as a maintenance.</summary>
+    [Parameter]
+    public EventCallback<bool> DrainChanged { get; set; }
+
     /// <summary>After a requested start or a started update (the window can close).</summary>
     [Parameter]
     public EventCallback OnLaunched { get; set; }
@@ -365,6 +369,7 @@
         // No card: the input opens by default for those who can do it.
         if (_Hardware.Card is null && CanManage && response.Success)
             StartEdit();
+        await DrainChanged.InvokeAsync(_Hardware is { Outdated: > 0, RunningGuests: > 0 });
         StateHasChanged();
         await LoadArrivalsAsync();
     }
@@ -417,6 +422,9 @@
         (_Kind, _Address, _Username, _Password, _Editing, _Test) = (card?.Kind ?? ManagementCardKind.Idrac, card?.Address ?? "", card?.Username ?? "", "", true, null);
     }
 
+    /// <summary>Input changed: the result shown was that of another card.</summary>
+    private void ForgetTest() => _Test = null;
+
     private ManagementCardRequest Request() =>
         new() { Kind = _Kind, Address = _Address.Trim(), Username = _Username.Trim(), Password = _Password.Length > 0 ? _Password : null };
 
@@ -442,7 +450,9 @@
             return;
         }
 
-        _Test = response.Data;
+        // Input changed during the test: its result is not that of the card now entered.
+        if (request == Request())
+            _Test = response.Data;
     }
 
     private string TestDetail(ManagementCardTestDto test) => string.Join(" · ", new[]

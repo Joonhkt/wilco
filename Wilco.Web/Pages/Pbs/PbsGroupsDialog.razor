@@ -202,7 +202,7 @@
         PbsOperationRules.Refusal(_Action, group) ?? (_Action == PbsGroupAction.Prune ? PbsOperationRules.PruneRefusal(group, Store, Jobs) : null);
 
     private IReadOnlyList<PbsGroupRef> Refs =>
-        [.. Kept.Select(g => new PbsGroupRef { Namespace = g.Namespace, BackupType = g.BackupType, BackupId = g.BackupId })];
+        [.. Kept.Select(g => new PbsGroupRef { Namespace = g.Namespace, BackupType = g.BackupType, BackupId = g.BackupId, SeenCount = g.Count, SeenLast = g.LastBackup })];
 
     private string Title => Kept.Count == 0 ? PbsOperationRules.Title(_Action, [.. _Groups.Select(g => new PbsGroupRef { BackupType = g.BackupType, BackupId = g.BackupId })])
         : PbsOperationRules.Title(_Action, Refs);

@@ -4,6 +4,9 @@ using Entities.Models;
 using Entities.Resources;
 using Entities.Services;
 using Entities.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Wilco.Api.Auth;
+using Wilco.Api.Services;
 using Wilco.FakePve;
 using static Entities.Localization.Text;
 
@@ -431,6 +434,63 @@ public sealed class CephSetupIntegrationTests
         });
     }
 
+    /// <summary>Hours can pass while an OSD is emptied and /dev names move: another disk under the name, nothing is erased and the OSD comes back.</summary>
+    [Test]
+    public async Task RecreateOsd_WhenAnotherDiskTookTheNameDuringTheDrain_ShouldEraseNothing()
+    {
+        var dc = await SetUpAsync(seed: 1, _Healthy, ssh: true);
+        using var pve = _Factory.CreateFakePveClient();
+        var disks = await pve.GetStringAsync("api2/json/nodes/pve-node-02/disks/list");
+        var serial = (await GetAsync<CephOsdActionInfoDto>($"/api/datacenters/{dc.Id}/ceph/osds/5")).Disk!.Serial!;
+        _Factory.FakePveState.OnWrite = (_, path) =>
+        {
+            if (path.EndsWith("/ceph/osd/5/out", StringComparison.Ordinal))
+                _Factory.Network.Tamper("/nodes/pve-node-02/disks/list", disks.Replace(serial, "AUTRE-1", StringComparison.Ordinal));
+            return WriteFault.None;
+        };
+
+        var job = await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/osds/5/recreate", new CephOsdRecreateRequest());
+        var done = await WaitAsync(job.Id);
+        _Factory.FakePveState.OnWrite = null;
+        _Factory.Network.Untamper("/nodes/pve-node-02/disks/list");
+        var osds = (await GetAsync<CephOverviewDto>($"/api/datacenters/{dc.Id}/ceph/overview?refresh=true")).Hosts.SelectMany(h => h.Osds).ToList();
+        var audit = await GetAsync<AuditPage>($"/api/audit?action={AuditActions.CephOsd}&datacenterId={dc.Id}&pageSize=100");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.Not.EqualTo(JobState.Ok), Steps(done));
+            Assert.That(done.Steps.Single(s => s.Label.StartsWith("Supprimer", StringComparison.Ordinal)).State, Is.Not.EqualTo(JobState.Ok), Steps(done));
+            Assert.That(audit.Items.Where(a => a.Success).Select(a => a.Details), Has.None.Contains("osd-destroy").And.None.Contains("osd-create"));
+            Assert.That(osds.Single(o => o.Id == 5) is { Up: true, In: true }, Is.True, "remis dans le cluster, intact");
+        });
+    }
+
+    /// <summary>Ceph is asked again just before the destruction: another OSD may have fallen since the drain.</summary>
+    [Test]
+    public async Task RemoveOsd_WhenCephNoLongerCallsTheDestructionSafe_ShouldNotDestroyIt()
+    {
+        var dc = await SetUpAsync(seed: 1, _Healthy, ssh: true);
+        _Factory.FakePveState.OnWrite = (_, path) =>
+        {
+            if (path.EndsWith("/ceph/stop", StringComparison.Ordinal))
+                _Factory.Network.Tamper("/ceph/cmd-safety", """{"data":{"safe":0,"status":"osd.5 : 3 PG n'ont plus d'autre copie"}}""");
+            return WriteFault.None;
+        };
+
+        var job = await PostAsync<JobDto>($"/api/datacenters/{dc.Id}/ceph/osds/5/remove", new CephOsdRemoveRequest { Confirm = "osd.5" });
+        var done = await WaitAsync(job.Id);
+        _Factory.FakePveState.OnWrite = null;
+        _Factory.Network.Untamper("/ceph/cmd-safety");
+        var osds = (await GetAsync<CephOverviewDto>($"/api/datacenters/{dc.Id}/ceph/overview?refresh=true")).Hosts.SelectMany(h => h.Osds).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.Not.EqualTo(JobState.Ok), Steps(done));
+            Assert.That(done.Steps.Single(s => s.Label.StartsWith("Supprimer", StringComparison.Ordinal)).Message, Does.Contain("3 PG"));
+            Assert.That(osds.Any(o => o.Id == 5), Is.True);
+        });
+    }
+
     [Test]
     public async Task RemoveOsd_ShouldAskItsNameThenMarkItOutWaitUntilEmptiedAndDestroyIt()
     {
@@ -745,6 +805,35 @@ public sealed class CephSetupIntegrationTests
                 "jamais de pool suivant sur le « propre » lu avant que Ceph ait pris la règle");
             Assert.That(overview.Pools.Where(p => p.Type != "erasure").Select(p => (p.CrushRule, p.SpreadsSites)).Distinct(),
                 Is.EqualTo(new[] { ((string?)"wilco_sites_2", (bool?)true) }), "tous les pools répartis, plus d'alerte");
+        });
+    }
+
+    [Test]
+    public async Task SetRedundancyAsync_WhenAPoolHasOneCopy_ShouldRaiseMinSizeOnlyOnceTheCopiesExist()
+    {
+        var dc = await SetUpAsync(seed: 1, _Healthy);
+        await PutSettingAsync(CephSettings.SpreadSettleSeconds.Key, "10");
+        var state = _Factory.FakePveState;
+        state.SetCephPool("pve-node-01", ".mgr", null, size: "1", minSize: "1");
+        await Task.Delay(1500);
+        (int Size, int MinSize) Copies() => state.CephPools("pve-node-01").Where(p => (string?)p["pool_name"] == ".mgr").Select(p => ((int)p["size"]!, (int)p["min_size"]!)).Single();
+        var before = new List<(int, int)>();
+        state.OnWrite = (_, path) =>
+        {
+            if (path.Contains("ceph/pool", StringComparison.Ordinal))
+                before.Add(Copies());
+            return default;
+        };
+
+        var job = await _Factory.Services.GetRequiredService<ICephSetupService>().SetRedundancyAsync(dc.Id, [".mgr"], AppUser.System, CancellationToken.None);
+        var done = await WaitAsync(job.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(done.State, Is.EqualTo(JobState.Ok), Steps(done));
+            Assert.That(before, Is.EqualTo(new[] { (1, 1), (3, 1) }), "min_size reste à 1 tant que les copies n'existent pas");
+            Assert.That(Copies(), Is.EqualTo((3, 2)));
+            Assert.That(done.Steps[1].EndedAt - done.Steps[1].StartedAt, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(3)), "attente avant min_size 2");
         });
     }
 

@@ -10,5 +10,6 @@
   "Passages {0} → {1}": "Runs {0} → {1}",
   "Gardé pour vous. Par défaut : les heures où il y a des passages.": "Kept for you. Default: the hours with runs.",
   "{0} en fond grisé": "{0} greyed in the background",
-  "Programmer ici": "Schedule here"
+  "Programmer ici": "Schedule here",
+  "toute la journée": "all day"
 }

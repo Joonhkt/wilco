@@ -106,9 +106,9 @@ public sealed class PackageEndOfLifeOtherOsTests
 
         void YumArchiveAwk_WhenAFamilyIsEndOfLife_ShouldPointOnlyItsOfficialSectionsToTheVaultOnce(string repo, string family, string baseUrl, string mirrorList)
         {
-            var once = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesYumArchiveAwk, $" {family} ", ("os.repo", repo.Replace("\r\n", "\n", StringComparison.Ordinal)));
-            var twice = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesYumArchiveAwk, $" {family} ", ("os.repo", once!));
-            var other = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesYumArchiveAwk, " rhel ", ("os.repo", repo.Replace("\r\n", "\n", StringComparison.Ordinal)));
+            var once = PackageEndOfLifeTests.RunAwk(NodeScriptParts.YumArchiveAwk, $" {family} ", ("os.repo", repo.Replace("\r\n", "\n", StringComparison.Ordinal)));
+            var twice = PackageEndOfLifeTests.RunAwk(NodeScriptParts.YumArchiveAwk, $" {family} ", ("os.repo", once!));
+            var other = PackageEndOfLifeTests.RunAwk(NodeScriptParts.YumArchiveAwk, " rhel ", ("os.repo", repo.Replace("\r\n", "\n", StringComparison.Ordinal)));
             Assert.Multiple(() =>
             {
                 Assert.That(once, Does.Contain(baseUrl + "\n").And.Contain(mirrorList));
@@ -121,8 +121,8 @@ public sealed class PackageEndOfLifeOtherOsTests
 
         void ArchiveAwk_WhenUbuntuSuitesAreEndOfLife_ShouldMoveOnlyThemToOldReleasesOnce()
         {
-            var once = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesArchiveAwk, " mantic mantic-updates mantic-security ", ("sources.list", UbuntuList.Replace("\r\n", "\n", StringComparison.Ordinal)));
-            var twice = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesArchiveAwk, " mantic mantic-updates mantic-security ", ("sources.list", once!));
+            var once = PackageEndOfLifeTests.RunAwk(NodeScriptParts.ArchiveAwk, " mantic mantic-updates mantic-security ", ("sources.list", UbuntuList.Replace("\r\n", "\n", StringComparison.Ordinal)));
+            var twice = PackageEndOfLifeTests.RunAwk(NodeScriptParts.ArchiveAwk, " mantic mantic-updates mantic-security ", ("sources.list", once!));
             Assert.Multiple(() =>
             {
                 Assert.That(once, Does.Contain("deb http://old-releases.ubuntu.com/ubuntu mantic main restricted\n"));
@@ -154,14 +154,14 @@ public sealed class PackageEndOfLifeOtherOsTests
                 Assert.That(NodeSshRules.ScriptVersion, Is.GreaterThanOrEqualTo(NodeSshRules.PackagesVaultSince));
                 Assert.That(NodeSshRules.MinVersion(NodeSshCommand.PkgUpdate), Is.EqualTo(NodeSshRules.PackagesAppliancesSince));
                 Assert.That(NodeSshRules.NodeScript(), Does.Contain("yum_archive").And.Contain("vault.centos.org").And.Not.Contain("@YUM"));
-                Assert.That(NodeSshRules.PackagesProbe, Does.Not.Contain("rm -f \"$f").And.Not.Contain("distro-sync").And.Not.Contain("releasever="), "ni suppression de dépôt, ni montée de version");
-                Assert.That(NodeSshRules.PackagesYumEolAwk + NodeSshRules.PackagesYumArchiveAwk, Has.None.Matches<char>(c => c > 127 || c == '\''), "ASCII, jamais d'apostrophe");
+                Assert.That(NodeScriptParts.Packages, Does.Not.Contain("rm -f \"$f").And.Not.Contain("distro-sync").And.Not.Contain("releasever="), "ni suppression de dépôt, ni montée de version");
+                Assert.That(NodeScriptParts.YumEolAwk + NodeScriptParts.YumArchiveAwk, Has.None.Matches<char>(c => c > 127 || c == '\''), "ASCII, jamais d'apostrophe");
             });
         }
 
         void EndOfLifeSuites_WhenUbuntuReleasesAre404_ShouldListOnlyOfficialUbuntuSuites()
         {
-            var found = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesEolAwk, null, ("log", string.Join('\n', _Ubuntu) + "\n"));
+            var found = PackageEndOfLifeTests.RunAwk(NodeScriptParts.EolAwk, null, ("log", string.Join('\n', _Ubuntu) + "\n"));
             Assert.Multiple(() =>
             {
                 Assert.That(PackageUpdateRules.EndOfLifeSuites(_Ubuntu), Is.EqualTo(new[] { "mantic", "mantic-security", "mantic-updates" }));
@@ -176,7 +176,7 @@ public sealed class PackageEndOfLifeOtherOsTests
 
     private static void YumEolAwk_WhenRunOnARealFailure_ShouldNameOnlyAnEndOfLifeFamilyCas(string os, string log, string expected)
     {
-        var found = PackageEndOfLifeTests.RunAwk(NodeSshRules.PackagesYumEolAwk, os, ("log", log + "\n"), "os");
+        var found = PackageEndOfLifeTests.RunAwk(NodeScriptParts.YumEolAwk, os, ("log", log + "\n"), "os");
         Assert.That(string.Join(' ', found!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Distinct()), Is.EqualTo(expected), "jamais une panne DNS ni un dépôt tiers sur un OS encore suivi");
     }
 }

@@ -41,6 +41,9 @@ internal sealed class ApiTokenMandateRow
     /// <summary>Who removed it, or why it lapsed (the system).</summary>
     public string? RevokedBy { get; set; }
 
+    /// <summary>Given knowing that it touches a production (code typed, or none asked for by the settings). False for a mandate given before this column.</summary>
+    public bool Signed { get; set; }
+
     public ApiTokenMandateFall? Fall { get; set; }
 
     /// <summary>Missing action (or "arming") of a lapsed mandate.</summary>

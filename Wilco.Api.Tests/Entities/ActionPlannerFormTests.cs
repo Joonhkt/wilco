@@ -29,6 +29,7 @@ public sealed class ActionPlannerFormTests
         Scenarios.Run(
             ("ToRequest_WhenOnce_ShouldUseTheZoneOffsetAndIgnoreRepeatFields", ToRequest_WhenOnce_ShouldUseTheZoneOffsetAndIgnoreRepeatFields),
             ("From_WhenExistingSchedule_ShouldGiveTheSameRequestBack", From_WhenExistingSchedule_ShouldGiveTheSameRequestBack),
+            ("From_WhenOnceIsOver_ShouldRunAtTheTimeGivenNext", From_WhenOnceIsOver_ShouldRunAtTheTimeGivenNext),
             ("ToRequest_WhenWeekly_ShouldOrderDaysFromMondayAndDropOtherParameters", ToRequest_WhenWeekly_ShouldOrderDaysFromMondayAndDropOtherParameters),
             ("Move_WhenAtTheEdge_ShouldKeepOrderAndReturnFalse", Move_WhenAtTheEdge_ShouldKeepOrderAndReturnFalse),
             ("ToDto_WhenSettingsComeFromTheActionWindows_ShouldKeepGovernorJobAndGroups", ToDto_WhenSettingsComeFromTheActionWindows_ShouldKeepGovernorJobAndGroups),
@@ -72,13 +73,26 @@ public sealed class ActionPlannerFormTests
                 When = new ActionScheduleWhen { Repeat = ActionRepeat.Once, RunAt = at }
             };
 
-            var request = ActionPlannerForm.From(dto, Zone).ToRequest(Zone);
+            var request = ActionPlannerForm.From(dto, Zone, at.AddDays(-1)).ToRequest(Zone);
 
             Assert.That(request.When.RunAt, Is.EqualTo(at));
             Assert.That(request.VmIds, Is.EqualTo(new[] { 7, 9 }));
             Assert.That(request.Steps[0].TargetNode, Is.EqualTo("pve-2"));
             Assert.That(request.Steps[0].Online, Is.False);
             Assert.That(request.Active, Is.False);
+            Assert.That(ActionPlannerForm.From(dto with { StoppedByWilco = true }, Zone, at.AddDays(-1)).ToRequest(Zone).Active, Is.True, "arrêtée par wilco : l'enregistrer la reprend");
+        }
+
+        void From_WhenOnceIsOver_ShouldRunAtTheTimeGivenNext()
+        {
+            var at = new DateTimeOffset(2026, 11, 3, 21, 30, 0, TimeSpan.FromHours(1));
+            var once = new ActionScheduleDto { DatacenterId = "dc1", Name = "Patch", VmIds = [7], Active = false, When = new ActionScheduleWhen { Repeat = ActionRepeat.Once, RunAt = at } };
+            var daily = once with { When = new ActionScheduleWhen { Repeat = ActionRepeat.Daily, Time = new TimeOnly(3, 0) } };
+
+            Assert.That(ActionPlannerForm.From(once with { LastOutcome = ActionRunOutcome.Started, LastRunAt = at }, Zone, at.AddDays(1)).Active, Is.True, "déjà partie");
+            Assert.That(ActionPlannerForm.From(once, Zone, at.AddDays(1)).Active, Is.True, "importée, son heure est passée");
+            Assert.That(ActionPlannerForm.From(once, Zone, at.AddHours(-1)).Active, Is.False, "en pause, son heure est à venir");
+            Assert.That(ActionPlannerForm.From(daily, Zone, at.AddDays(1)).Active, Is.False, "répétée, en pause");
         }
 
         void ToRequest_WhenWeekly_ShouldOrderDaysFromMondayAndDropOtherParameters()

@@ -32,6 +32,8 @@ internal sealed class EcrStockageJobsMcpTools(
     IInfraScope scope,
     IAuditService audit,
     ITaskQueryService tasks,
+    IArmingService arming,
+    IEndpointResolver endpoints,
     ILogger<EcrStockageJobsMcpTools> logger)
 {
     private const string PbsHelp = "PBS server id or name (see list_pbs).";
@@ -85,7 +87,7 @@ internal sealed class EcrStockageJobsMcpTools(
 
     [McpServerTool(Name = "cancel_job", Title = "Stop a job", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Stop a job of the app (see list_jobs): no new step starts, running steps finish. Allowed with the Stop function on its whole datacenter, " +
-                 "or to the person who started it.")]
+                 "or to the person who started it." + InfraMcpGestures.Arming)]
     [McpMirror(typeof(JobsController), nameof(JobsController.CancelAsync))]
     public Task<string> CancelJobAsync([Description("Job id (see list_jobs or get_job).")] [Required] [MaxLength(64)] string id, CancellationToken ct = default) =>
         McpCalls.RunAsync(logger, async () =>
@@ -105,9 +107,17 @@ internal sealed class EcrStockageJobsMcpTools(
                 throw;
             }
 
-            return await jobs.CancelAsync(job.Id, gate.User)
+            async Task<string> Stop() => await jobs.CancelAsync(job.Id, gate.User)
                 ? F(Messages.Mcp_EcrStockageJobs_JobCancel, job.Title)
                 : F(Messages.Mcp_EcrStockageJobs_JobOver, job.Title);
+
+            // Like the API: a finished job, or one of the key that still carries its arming, does not ask anything.
+            if (job.IsFinished || await endpoints.FindAsync(job.DatacenterId, ct) is not { } record || arming.JobArmedUntil(job.Id, gate.User.ArmingId, record) is not null)
+                return await Stop();
+            return await gate.RunArmedAsync([
+                new McpGesture(record, TokenArmingRules.JobCancel, null, InfraMcpRules.ArmingName($"{job.Title} {job.Id}"),
+                    Kind: record.Kind == EndpointKind.Pbs ? TokenArmingTarget.Pbs : TokenArmingTarget.Datacenter)
+            ], Stop, ct);
         });
 
     [McpServerTool(Name = "stop_task", Title = "Stop a Proxmox task", Destructive = true, Idempotent = false, OpenWorld = false)]

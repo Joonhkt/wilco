@@ -21,8 +21,9 @@ Ces règles valent pour tous les outils de la page. Chaque section ne donne ensu
 - **Lectures** : la réponse a une ligne `Clé : valeur` par objet ou par fait, et une ligne `- …` par élément d'une liste.
 - **Secrets** : aucun outil ne rend un secret (jeton, mot de passe, clé privée). Il se lit « défini / non défini », ou `***` à la place de la valeur.
 - **Écritures** : un outil a les mêmes droits, la même limite de la clé, le même débit et le même audit que l'action de l'écran. Tout refus laisse une trace.
-- **Armement** : en production, le premier appel d'un geste armé ne fait rien. Il rend le lien de la demande, qui nomme l'objet et la valeur voulue.
+- **Armement** : en production, le premier appel d'un geste armé ne fait rien. Il rend le lien de la demande, qui nomme l'objet et la valeur voulue. Une personne l'accorde avec sa passkey.
 - **Nom recopié** : un geste destructif exige `confirmName`, le nom exact tapé par la personne. Il est vérifié avant tout appel.
+- **Règles de pare-feu** : modifier ou supprimer une règle demande `digest`, la version rendue par la lecture de la liste. L'outil refuse si la liste a changé depuis.
 - **Aperçu** : un geste en masse, une maintenance ou un déploiement rend d'abord un aperçu et son `previewId`, puis n'agit qu'avec lui.
 
 ## Fonctions fermées aux clés
@@ -263,7 +264,7 @@ Ces gestes peuvent effacer des données : chacun demande l'armement en productio
 Vous trouverez ici les gestes sur les serveurs PBS et les restaurations. Détail dans [Outils de Claude par zone](mcp-outils.md#ecritures-pbs).
 
 - Les droits se vérifient sur le PBS, le datastore ou la VM.
-- Un geste sur un PBS de production demande l'armement de ce PBS, par le lien de la demande ou le code reçu par mail. La synchro entre deux PBS demande les deux.
+- Un geste sur un PBS de production demande l'armement de ce PBS, par le lien de la demande. La synchro entre deux PBS demande les deux.
 - Une restauration ou un geste sur une sauvegarde de VM demande l'armement du datacenter.
 - Ajouter, retirer ou tester un serveur PBS n'écrit que dans {app}, comme l'aperçu d'une purge.
 - Supprimer, éteindre, remplacer un fichier ou formater un disque demande `confirmName`.
@@ -275,6 +276,7 @@ Vous trouverez ici les gestes sur les serveurs PBS et les restaurations. Détail
 | `test_pbs`, `preview_pbs_prune_job` | Le résultat, une ligne par fait ; rien n'est enregistré. |
 | `power_pbs`, `garbage_pbs_collect`, `verify_pbs`, `prune_pbs`, `create_pbs_namespace`, `create_pbs_datastore`, `save_pbs_job`, `delete_pbs_job`, `run_pbs_job`, `add_pbs_remote`, `delete_pbs_remote`, `create_pbs_sync_pair`, `restore_backup_restore`, `restore_pbs_restore`, `update_guest_backup_volumes`, `delete_guest_backup_volumes` | `<geste> : c'est lancé.`, la tâche (`wait_task`) ou le job (`wait_job`) et le n° de l'opération s'il y en a. |
 | `upgrade_pbs`, `run_pbs_groups`, `test_pbs_restore` | Le job lancé, ses étapes et son n° (`wait_job`). |
+| `run_pbs_groups` pour supprimer, sans le nombre et la date | Ce que tient chaque groupe, et la forme à renvoyer (`vm/100@12@1793700000`). |
 | `run_pbs_snapshot` | `<objet> : fait.` |
 | `list_backup_file`, `get_backup_file_search` | `chemin : nature, taille, date`, une ligne par élément ; recherche coupée au plafond : dit. |
 | `get_backup_file_access` | Les droits qui manquent au jeton, ou que rien ne manque. |
@@ -380,6 +382,7 @@ Ces outils agissent sur les hôtes Docker et sur la liste des datacenters. Déta
 - Ne demandent pas d'armement : connecter, essayer, tester ou oublier un hôte, gérer la clé, lire un compose à une adresse.
 - Un datacenter s'ajoute, se colore, se teste ou se retire dans {app} seulement. Seule sa sortie de la production est armée.
 - Un fichier `.env` n'est jamais rendu ni journalisé. Les journaux et le terminal Docker n'ont pas d'outil.
+- `change_docker_host` supprime une pile sans conteneurs seulement avec `withFolder: true`, car tout son dossier part avec elle.
 
 | Outil | Rend |
 |---|---|

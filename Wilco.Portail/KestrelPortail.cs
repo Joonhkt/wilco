@@ -10,6 +10,9 @@ public static class KestrelPortail
 {
     public const long CorpsMax = 64 * 1024;
 
+    /// <summary>Connections of the screens held open by one visitor (a browser opens a few), see <see cref="ConnexionsParAdresse" />.</summary>
+    public const int ConnexionsParVisiteur = 128;
+
     public static readonly TimeSpan DelaiEnTetes = TimeSpan.FromSeconds(15);
 
     public static void Durcir(KestrelServerOptions kestrel)
