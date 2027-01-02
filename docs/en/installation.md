@@ -374,7 +374,7 @@ The other volumes:
 
 > **Back up first.** {app} 1.0.0-beta.3 does not start on a database updated by 1.0.0-beta.4 or later: without the backup, there is no way back.
 
-Installed from the release page: download `backup.sh`, `restore.sh` and the new `docker-compose.yml` there, over the old one, then run `bash backup.sh && docker compose up -d`. The `.env` and the data stay. The backup goes to `wilco-backups`, next to them, and `bash restore.sh <folder>` puts it back. From the sources:
+Installed from the release page: download `wilco-backup.tar.gz` and the new `docker-compose.yml` there, over the old one, then run `tar xzf wilco-backup.tar.gz && bash backup.sh && docker compose up -d`. The `.env` and the data stay. The backup goes to `wilco-backups`, next to them, and `bash restore.sh <folder>` puts it back. From the sources:
 
 1. Get the sources of the new version (`git pull`).
 2. Back up, build the new images and restart the kit. If a step fails, the next ones do not run:

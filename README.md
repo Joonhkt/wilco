@@ -248,7 +248,7 @@ docker compose logs api | grep -i code   # the installation code
 
 Then open `https://<your server>:8443`, and follow the [installation guide](docs/en/installation.md) and [first steps](docs/en/premiers-pas.md).
 wilco speaks English and French: `WILCO_LANGUAGE=fr docker compose up -d` starts a new installation in French. The release page also has
-`backup.sh` and `restore.sh`, to put next to this file. To build the images yourself, see the guide.
+`wilco-backup.tar.gz`, the backup and restore scripts, to unpack next to this file. To build the images yourself, see the guide.
 
 **Update from an earlier beta**: back up wilco first, then read “Before you update” in the [release notes](RELEASE-NOTES.md).
 

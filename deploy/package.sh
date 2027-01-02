@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The files of a release page, for a server that downloads the images instead of building them:
 #   deploy/package.sh <registry> <folder>      e.g. ghcr.io/joonhkt/
-# docker-compose.yml with this registry by default (enough to start), demo.env (the demo), backup.sh and restore.sh.
+# docker-compose.yml with this registry by default (enough to start), demo.env (the demo), wilco-backup.tar.gz (backup.sh and restore.sh).
 set -euo pipefail
 registry=${1:?usage: deploy/package.sh <registry> <folder>}
 out=$(realpath -e "${2:?usage: deploy/package.sh <registry> <folder>}")
@@ -21,5 +21,5 @@ WILCO_PORT=8453
 WILCO_TUNNEL_PORT=7434
 WILCO_PORTAIL_PORT=8454
 DEMO
-cp deploy/backup.sh deploy/restore.sh "$out/"
+tar czf "$out/wilco-backup.tar.gz" --owner=0 --group=0 --mode=755 -C deploy backup.sh restore.sh
 echo "== $out"

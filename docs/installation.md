@@ -374,7 +374,7 @@ Les autres volumes :
 
 > **Sauvegardez d'abord.** {app} 1.0.0-beta.3 ne démarre pas sur une base passée en 1.0.0-beta.4 ou plus récente : sans la sauvegarde, aucun retour n'est possible.
 
-Installé depuis la page de la version : téléchargez-y `backup.sh`, `restore.sh` et le nouveau `docker-compose.yml`, à la place de l'ancien, puis lancez `bash backup.sh && docker compose up -d`. Le `.env` et les données restent. La sauvegarde va dans `wilco-backups`, à côté, et `bash restore.sh <dossier>` la remet. Depuis les sources :
+Installé depuis la page de la version : téléchargez-y `wilco-backup.tar.gz` et le nouveau `docker-compose.yml`, à la place de l'ancien, puis lancez `tar xzf wilco-backup.tar.gz && bash backup.sh && docker compose up -d`. Le `.env` et les données restent. La sauvegarde va dans `wilco-backups`, à côté, et `bash restore.sh <dossier>` la remet. Depuis les sources :
 
 1. Récupérez les sources de la nouvelle version (`git pull`).
 2. Sauvegardez, construisez les nouvelles images et relancez le kit. Si une étape échoue, les suivantes ne partent pas :
